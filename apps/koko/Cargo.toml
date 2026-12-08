@@ -15,3 +15,5 @@ koko-core = { path = "../../crates/koko-core" }
 koko-platform = { path = "../../crates/koko-platform" }
 koko-protocol = { path = "../../crates/koko-protocol" }
 koko-ui = { path = "../../crates/koko-ui" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "time"] }

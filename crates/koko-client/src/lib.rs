@@ -12,4 +12,7 @@
 
 pub mod backoff;
 pub mod connection;
+pub mod discovery;
 pub mod error;
+pub mod session;
+pub mod transport;

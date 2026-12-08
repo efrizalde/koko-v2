@@ -84,6 +84,25 @@ pub struct RpcError {
     pub data: Option<Value>,
 }
 
+impl RpcError {
+    /// The `data.problem` detail the daemon attaches to every error.
+    pub fn problem(&self) -> Option<crate::model::Problem> {
+        self.data
+            .as_ref()
+            .and_then(|d| d.get("problem"))
+            .and_then(|p| serde_json::from_value(p.clone()).ok())
+    }
+
+    /// `data.retry_after_ms`, present on capacity refusals (safe to retry:
+    /// the call was never started).
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        self.data
+            .as_ref()
+            .and_then(|d| d.get("retry_after_ms"))
+            .and_then(Value::as_u64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

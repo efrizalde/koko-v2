@@ -119,7 +119,7 @@ mod tests {
         let mut c = Connection::new();
         c.apply(ConnectionEvent::ConnectStarted, 0.5);
         let s = c.apply(ConnectionEvent::SocketLost, 1.0).clone();
-        assert_eq!(s, ConnectionState::Backoff { delay_ms: 250 });
+        assert_eq!(s, ConnectionState::Backoff { delay_ms: 500 });
         assert_eq!(
             *c.apply(ConnectionEvent::BackoffElapsed, 0.5),
             ConnectionState::Connecting

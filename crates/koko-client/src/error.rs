@@ -25,6 +25,20 @@ pub enum ClientError {
     /// The connection dropped while requests were in flight.
     #[error("connection lost")]
     ConnectionLost,
+    /// Endpoint/credential discovery failed.
+    #[error("discovery failed: {0}")]
+    Discovery(String),
+    /// A call exceeded its deadline.
+    #[error("call timed out: {0}")]
+    Timeout(String),
+    /// The daemon speaks a different protocol version (fatal).
+    #[error("protocol version mismatch: expected {expected}, daemon reports {got}")]
+    ProtocolVersion {
+        /// Version this client speaks.
+        expected: u32,
+        /// Version the daemon reported.
+        got: u32,
+    },
     /// Wire-level protocol failure.
     #[error(transparent)]
     Protocol(#[from] koko_protocol::error::ProtocolError),

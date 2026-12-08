@@ -1,33 +1,55 @@
-//! Method names for the kokod RPC surface.
+//! Method and notification names for the kokod RPC surface.
 //!
-//! The full registry is ported surface-by-surface as milestones need it;
-//! M1 needs connection/session and read-only listing methods. Names are
-//! the wire contract — they must match the daemon exactly.
+//! Names are the wire contract — they must match the daemon exactly. The
+//! full registry (372 methods) is ported surface-by-surface as milestones
+//! need it; M1 carries the shell subset.
 
-/// Session / connection methods.
-pub mod session {
-    /// Authenticate a paired client session.
-    pub const AUTHENTICATE: &str = "session.authenticate";
-    /// Liveness probe.
-    pub const PING: &str = "session.ping";
+/// Daemon/session methods.
+pub mod daemon {
+    /// Post-connect probe: version, identity, scopes, features. Scope-free.
+    pub const INFO: &str = "daemon.info";
 }
 
-/// Machine (daemon host) methods.
+/// Network/machine methods.
+pub mod network {
+    /// Machine list + self status.
+    pub const STATUS: &str = "network.status";
+}
+
+/// Machine methods.
 pub mod machines {
-    /// List machines known to the session.
-    pub const LIST: &str = "machines.list";
+    /// Detail for this machine.
+    pub const INFO: &str = "machines.info";
 }
 
 /// Project methods.
 pub mod projects {
-    /// List projects on a machine.
+    /// List projects.
     pub const LIST: &str = "projects.list";
 }
 
 /// Thread methods.
 pub mod threads {
-    /// List threads (sidebar, M2).
+    /// List threads with activity + `head_seq`.
     pub const LIST: &str = "threads.list";
-    /// Subscribe to thread events.
-    pub const SUBSCRIBE: &str = "threads.subscribe";
+    /// Thread snapshot with transcript projection.
+    pub const GET: &str = "threads.get";
+}
+
+/// Event subscription methods.
+pub mod events {
+    /// Subscribe (replay + live).
+    pub const SUBSCRIBE: &str = "events.subscribe";
+    /// Unsubscribe.
+    pub const UNSUBSCRIBE: &str = "events.unsubscribe";
+}
+
+/// Server-initiated notification names.
+pub mod notifications {
+    /// One daemon event: `{subscription_id, event}`.
+    pub const EVENT: &str = "event";
+    /// Replay finished: `{subscription_id, head_seq}`.
+    pub const EVENTS_READY: &str = "events.ready";
+    /// Consumer fell behind; resubscribe from last applied seq.
+    pub const EVENTS_LAGGED: &str = "events.lagged";
 }
