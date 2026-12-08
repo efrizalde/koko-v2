@@ -9,6 +9,11 @@ description = "Transport, pairing, reconnect and event streaming for kokod"
 [lints]
 workspace = true
 
+[dev-dependencies]
+koko-core = { path = "../koko-core" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
 [dependencies]
 koko-protocol = { path = "../koko-protocol" }
 serde = { version = "1", features = ["derive"] }

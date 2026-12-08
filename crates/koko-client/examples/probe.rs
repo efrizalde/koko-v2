@@ -1,11 +1,11 @@
-//! Koko v2 shell entry point (composition root).
+//! Daemon probe: the M1 dev harness for the protocol client.
 //!
 //! M1: connects to the local daemon, runs the shell sequence
 //! (`daemon.info` -> lists -> global subscribe), prints the verified
-//! session summary, and holds the heartbeat. The declarative UI surface
-//! attaches here once the framework pin is integrated.
+//! session summary, and holds the heartbeat. The Exact shell data crate
+//! runs the same sequence through the host socket.
 //!
-//! Usage: `koko [--data-dir <path>]` (default data dir: `~/.koko`).
+//! Usage: `cargo run -p koko-client --example probe -- [--data-dir <path>]`
 
 use std::path::PathBuf;
 use std::time::Duration;
