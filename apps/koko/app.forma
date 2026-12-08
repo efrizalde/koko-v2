@@ -1,0 +1,29 @@
+forma koko
+
+theme
+  family.text = "Geist", system-ui, sans-serif
+  family.mono = "Geist Mono", ui-monospace, monospace
+  surface.frame = light-dark(#deddd7, #2a2a2a)
+  surface.sidebar = light-dark(#e7e6e1, #1e1e1e)
+  surface.content = light-dark(#f1f0ea, #151515)
+  surface.under = light-dark(#f1f0ea, #141414)
+  surface.panel = light-dark(#f3f3ee, #171717)
+  surface.popover = light-dark(#f2f1ec, #2e2e2e)
+  surface.composer = light-dark(rgba(242, 241, 235, 0.864), #2a2a2a)
+  text.primary = light-dark(#151515, #f1f0ea)
+  text.secondary = light-dark(rgba(21, 21, 21, 0.598), rgba(241, 240, 234, 0.62))
+  text.tertiary = light-dark(rgba(21, 21, 21, 0.398), rgba(241, 240, 234, 0.329))
+  text.placeholder = light-dark(rgba(21, 21, 21, 0.431), rgba(241, 240, 234, 0.446))
+  border.hairline = light-dark(rgba(21, 21, 21, 0.069), rgba(241, 240, 234, 0.072))
+  fill.hover = light-dark(rgba(21, 21, 21, 0.04), rgba(241, 240, 234, 0.039))
+  fill.selected = light-dark(rgba(21, 21, 21, 0.04), rgba(241, 240, 234, 0.026))
+  edge.card = light-dark(rgba(0, 0, 0, 0.10), rgba(255, 255, 255, 0.08))
+  accent.brand = light-dark(#526d28, #e0f9aa)
+  accent.control = light-dark(#0169cc, #3386d6)
+  accent.controlFg = light-dark(#0160bd, #8cc1f4)
+  ring.focus = light-dark(rgba(1, 105, 204, 0.85), rgba(51, 134, 214, 0.85))
+  button.primary = light-dark(#151515, #f1f0ea)
+  button.primaryText = light-dark(#f1f0ea, #151515)
+  status.green = light-dark(#00a240, #40c977)
+  status.red = light-dark(#ba2623, #fa423e)
+  status.warning = light-dark(#d97706, #f5b44a)

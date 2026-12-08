@@ -1,0 +1,406 @@
+//! The daemon link as a pure state machine: frames in, frames out.
+//!
+//! Both transports drive this same logic — the tokio transport (dev
+//! harness, fake-daemon tests) and Exact's host-run socket (the shell,
+//! ADR 0003) — so session behavior cannot drift between them. The link
+//! owns request correlation and the M1 session sequence:
+//! `daemon.info` (exact protocol-version check) -> `projects.list` +
+//! `threads.list` (record `head_seq`) -> `events.subscribe(after_seq)`.
+//! After that it is live: notifications fold into [`LinkEvent`]s and
+//! `last_seq` tracks the applied head for resubscribe.
+
+use std::collections::HashMap;
+
+use koko_protocol::envelope::{Inbound, Request, RequestId};
+use koko_protocol::methods::{self, notifications};
+use koko_protocol::model::{
+    DaemonInfo, EventNotification, EventsReady, EventsSubscribeParams, EventsSubscribeResult,
+    PROTOCOL_VERSION, ProjectSummary, ProjectsListResult, ThreadSummary, ThreadsListResult,
+};
+use serde_json::{Value, json};
+
+/// What the link wants its driver to know.
+#[derive(Debug, Clone)]
+pub enum LinkEvent {
+    /// `daemon.info` verified; the session is authenticated.
+    Info(Box<DaemonInfo>),
+    /// Project list loaded.
+    Projects(Vec<ProjectSummary>),
+    /// Thread list loaded; `head_seq` is the subscribe cursor.
+    Threads {
+        /// Thread rows.
+        threads: Vec<ThreadSummary>,
+        /// Event head at list time.
+        head_seq: i64,
+    },
+    /// Subscription live (replay finished or not required).
+    Live {
+        /// Subscription id.
+        subscription_id: String,
+        /// Head seq covered by replay.
+        head_seq: i64,
+    },
+    /// A daemon event arrived (already seq-checked).
+    Event(Box<EventNotification>),
+    /// The daemon says this consumer fell behind; resubscribe now.
+    Lagged,
+    /// A call failed. `fatal` ends the session (auth/version); otherwise
+    /// the driver may retry the failed step.
+    Failed {
+        /// Human-readable failure (problem title/message, never raw
+        /// transport text).
+        message: String,
+        /// Whether retrying on this connection is pointless.
+        fatal: bool,
+    },
+}
+
+/// Frames to send plus events to fold, produced by one link step.
+#[derive(Debug, Default)]
+pub struct LinkOutput {
+    /// JSON text frames to write to the socket, in order.
+    pub send: Vec<String>,
+    /// Events for the driver (core store / data crate) to fold.
+    pub events: Vec<LinkEvent>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Info,
+    Projects,
+    Threads,
+    Subscribe,
+    Heartbeat,
+    Call,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    AwaitingInfo,
+    AwaitingLists,
+    AwaitingSubscribe,
+    Live,
+    Dead,
+}
+
+/// One daemon connection's protocol state.
+#[derive(Debug)]
+pub struct Link {
+    next_id: i64,
+    pending: HashMap<i64, Pending>,
+    stage: Stage,
+    lists_done: u8,
+    head_seq: i64,
+    last_seq: i64,
+    subscription_id: Option<String>,
+    /// Daemon info once verified.
+    pub info: Option<DaemonInfo>,
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Link {
+    /// A fresh link; call [`Link::on_open`] when the socket opens.
+    pub fn new() -> Self {
+        Self {
+            next_id: 1,
+            pending: HashMap::new(),
+            stage: Stage::AwaitingInfo,
+            lists_done: 0,
+            head_seq: 0,
+            last_seq: 0,
+            subscription_id: None,
+            info: None,
+        }
+    }
+
+    /// Socket opened: probe `daemon.info` (scope-free; auth already
+    /// happened at the upgrade).
+    pub fn on_open(&mut self) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        self.call(&mut out, Pending::Info, methods::daemon::INFO, json!({}));
+        out
+    }
+
+    /// Heartbeat probe (drivers call this every 20s while live).
+    pub fn heartbeat(&mut self) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::Heartbeat,
+                methods::daemon::INFO,
+                json!({}),
+            );
+        }
+        out
+    }
+
+    /// Issues an arbitrary call; the response arrives as
+    /// [`LinkEvent::Failed`] on error and is otherwise dropped (M1 has
+    /// no generic callers yet; typed calls land with their milestones).
+    pub fn call_raw(&mut self, method: &str, params: Value) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        self.call(&mut out, Pending::Call, method, params);
+        out
+    }
+
+    /// One inbound text frame.
+    pub fn on_frame(&mut self, text: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Dead {
+            return out;
+        }
+        let Ok(inbound) = serde_json::from_str::<Inbound>(text) else {
+            return out; // Unparseable frame: ignore, never fatal.
+        };
+        match inbound {
+            Inbound::Response(resp) => self.on_response(resp, &mut out),
+            Inbound::Notification(n) => self.on_notification(&n.method, n.params, &mut out),
+        }
+        out
+    }
+
+    /// Whether the session sequence completed.
+    pub fn is_live(&self) -> bool {
+        self.stage == Stage::Live
+    }
+
+    /// Last applied event seq (the resubscribe cursor).
+    pub fn last_seq(&self) -> i64 {
+        self.last_seq
+    }
+
+    fn call(&mut self, out: &mut LinkOutput, kind: Pending, method: &str, params: Value) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending.insert(id, kind);
+        let req = Request::new(RequestId::Number(id), method, params);
+        if let Ok(frame) = serde_json::to_string(&req) {
+            out.send.push(frame);
+        }
+    }
+
+    fn fail(&mut self, out: &mut LinkOutput, message: String, fatal: bool) {
+        if fatal {
+            self.stage = Stage::Dead;
+        }
+        out.events.push(LinkEvent::Failed { message, fatal });
+    }
+
+    fn on_response(&mut self, resp: koko_protocol::envelope::Response, out: &mut LinkOutput) {
+        let RequestId::Number(id) = resp.id else {
+            return;
+        };
+        let Some(kind) = self.pending.remove(&id) else {
+            return;
+        };
+        if let Some(err) = resp.error {
+            let problem = err.problem();
+            let fatal = matches!(err.code, -32001 | -32002)
+                || problem
+                    .as_ref()
+                    .is_some_and(|p| p.kind == "permission" && !p.retryable);
+            let message = problem
+                .and_then(|p| p.title.or(p.hint))
+                .unwrap_or(err.message);
+            self.fail(out, message, fatal);
+            return;
+        }
+        let Some(result) = resp.result else { return };
+        match kind {
+            Pending::Info => self.on_info(result, out),
+            Pending::Projects => {
+                if let Ok(list) = serde_json::from_value::<ProjectsListResult>(result) {
+                    out.events.push(LinkEvent::Projects(list.projects));
+                    self.list_done(out);
+                }
+            }
+            Pending::Threads => {
+                if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
+                    self.head_seq = list.head_seq.unwrap_or(0);
+                    self.last_seq = self.head_seq;
+                    out.events.push(LinkEvent::Threads {
+                        threads: list.threads,
+                        head_seq: self.head_seq,
+                    });
+                    self.list_done(out);
+                }
+            }
+            Pending::Subscribe => {
+                if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result) {
+                    self.subscription_id = Some(sub.subscription_id.clone());
+                    self.head_seq = sub.head_seq;
+                    if !sub.replay_ready {
+                        self.stage = Stage::Live;
+                        out.events.push(LinkEvent::Live {
+                            subscription_id: sub.subscription_id,
+                            head_seq: sub.head_seq,
+                        });
+                    }
+                }
+            }
+            Pending::Heartbeat | Pending::Call => {}
+        }
+    }
+
+    fn on_info(&mut self, result: Value, out: &mut LinkOutput) {
+        let Ok(info) = serde_json::from_value::<DaemonInfo>(result) else {
+            self.fail(
+                out,
+                "The daemon sent an unexpected reply.".to_string(),
+                true,
+            );
+            return;
+        };
+        if info.protocol_version != PROTOCOL_VERSION {
+            self.fail(
+                out,
+                format!(
+                    "This daemon speaks protocol {}, this app speaks {}. Update one of them.",
+                    info.protocol_version, PROTOCOL_VERSION
+                ),
+                true,
+            );
+            return;
+        }
+        self.stage = Stage::AwaitingLists;
+        self.info = Some(info.clone());
+        out.events.push(LinkEvent::Info(Box::new(info)));
+        self.call(out, Pending::Projects, methods::projects::LIST, json!({}));
+        self.call(out, Pending::Threads, methods::threads::LIST, json!({}));
+    }
+
+    fn list_done(&mut self, out: &mut LinkOutput) {
+        self.lists_done += 1;
+        if self.lists_done >= 2 && self.stage == Stage::AwaitingLists {
+            self.stage = Stage::AwaitingSubscribe;
+            let params = EventsSubscribeParams {
+                thread_id: None,
+                after_seq: Some(self.head_seq),
+            };
+            if let Ok(params) = serde_json::to_value(params) {
+                self.call(out, Pending::Subscribe, methods::events::SUBSCRIBE, params);
+            }
+        }
+    }
+
+    fn on_notification(&mut self, method: &str, params: Value, out: &mut LinkOutput) {
+        match method {
+            notifications::EVENT => {
+                if let Ok(ev) = serde_json::from_value::<EventNotification>(params) {
+                    if ev.event.seq > self.last_seq {
+                        self.last_seq = ev.event.seq;
+                    }
+                    out.events.push(LinkEvent::Event(Box::new(ev)));
+                }
+            }
+            notifications::EVENTS_READY => {
+                if let Ok(ready) = serde_json::from_value::<EventsReady>(params) {
+                    self.stage = Stage::Live;
+                    out.events.push(LinkEvent::Live {
+                        subscription_id: ready.subscription_id,
+                        head_seq: ready.head_seq,
+                    });
+                }
+            }
+            notifications::EVENTS_LAGGED => out.events.push(LinkEvent::Lagged),
+            _ => {} // Unknown notifications are ignored, never fatal.
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info_frame(id: i64) -> String {
+        json!({
+            "jsonrpc": "2.0", "id": id,
+            "result": {
+                "version": "0.1.6", "protocol_version": 1,
+                "environment_id": "env-1", "hostname": "box", "os": "linux",
+                "arch": "x86_64", "data_dir": "/tmp/k", "scopes": ["orchestration:read"],
+                "started_at": "2026-12-09T00:00:00Z"
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn session_sequence_reaches_live() {
+        let mut link = Link::new();
+        let out = link.on_open();
+        assert_eq!(out.send.len(), 1);
+        assert!(out.send[0].contains("daemon.info"));
+
+        let out = link.on_frame(&info_frame(1));
+        assert!(matches!(out.events[0], LinkEvent::Info(_)));
+        assert_eq!(out.send.len(), 2); // projects + threads
+
+        let out = link.on_frame(
+            &json!({"id": 2, "result": {"projects": [{"id": "p1", "name": "Koko"}]}}).to_string(),
+        );
+        assert!(matches!(out.events[0], LinkEvent::Projects(_)));
+        assert_eq!(out.send.len(), 0);
+
+        let out =
+            link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 41}}).to_string());
+        assert!(matches!(
+            out.events[0],
+            LinkEvent::Threads { head_seq: 41, .. }
+        ));
+        assert_eq!(out.send.len(), 1);
+        assert!(out.send[0].contains("events.subscribe"));
+        assert!(out.send[0].contains("\"after_seq\":41"));
+
+        let out = link.on_frame(
+            &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 41, "replay_ready": true}})
+                .to_string(),
+        );
+        assert_eq!(out.events.len(), 0); // waits for events.ready
+
+        let out = link.on_frame(
+            &json!({"method": "events.ready", "params": {"subscription_id": "s1", "head_seq": 41}})
+                .to_string(),
+        );
+        assert!(matches!(out.events[0], LinkEvent::Live { .. }));
+        assert!(link.is_live());
+    }
+
+    #[test]
+    fn protocol_mismatch_is_fatal() {
+        let mut link = Link::new();
+        link.on_open();
+        let mut frame: Value = serde_json::from_str(&info_frame(1)).unwrap();
+        frame["result"]["protocol_version"] = json!(2);
+        let out = link.on_frame(&frame.to_string());
+        assert!(matches!(
+            out.events[0],
+            LinkEvent::Failed { fatal: true, .. }
+        ));
+    }
+
+    #[test]
+    fn events_advance_last_seq_and_unknowns_are_ignored() {
+        let mut link = Link::new();
+        link.on_open();
+        link.on_frame(&info_frame(1));
+        link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+        link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 5}}).to_string());
+        let out = link.on_frame(
+            &json!({"method": "event", "params": {"subscription_id": "s1", "event": {"seq": 9, "kind": "thread.updated"}}})
+                .to_string(),
+        );
+        assert!(matches!(out.events[0], LinkEvent::Event(_)));
+        assert_eq!(link.last_seq(), 9);
+        let out = link.on_frame(&json!({"method": "future.thing", "params": {}}).to_string());
+        assert_eq!(out.events.len(), 0);
+        let out = link.on_frame("not json");
+        assert_eq!(out.events.len(), 0);
+    }
+}

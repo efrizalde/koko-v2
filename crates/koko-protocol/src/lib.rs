@@ -11,3 +11,4 @@
 pub mod envelope;
 pub mod error;
 pub mod methods;
+pub mod model;

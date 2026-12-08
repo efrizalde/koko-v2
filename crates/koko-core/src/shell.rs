@@ -1,0 +1,219 @@
+//! Shell view state: what the M1 shell renders for each connection and
+//! data condition. Mirrors the reference shell's state model:
+//!
+//! - Connecting: logo + spinner (spinner appears only after 400ms so fast
+//!   connects never flash) + "Connecting to {env}".
+//! - Welcome empty: first connection, no projects/threads, onboarding not
+//!   finished — "Add a project to begin".
+//! - Draft: post-onboarding steady state with no thread selected.
+//! - Unavailable: first load failed — "This environment is unavailable."
+//! - Connection banner: floating pill over the content card while
+//!   reconnecting or after a failed reconnect.
+
+use koko_client::connection::ConnectionState;
+
+/// What the content area shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellPhase {
+    /// First connect in flight.
+    Connecting {
+        /// Whether the 400ms spinner delay has elapsed.
+        show_spinner: bool,
+    },
+    /// Connected, lists loaded, nothing to open, onboarding unfinished.
+    WelcomeEmpty,
+    /// Connected, no thread selected (steady-state empty).
+    Draft,
+    /// A thread is open.
+    ThreadOpen {
+        /// Selected thread id.
+        thread_id: String,
+    },
+    /// First load failed or the environment went away.
+    Unavailable,
+}
+
+/// The floating connection banner over the content card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Banner {
+    /// No banner.
+    Hidden,
+    /// Reconnect in progress: spinner + "Reconnecting to {env}…".
+    Reconnecting,
+    /// Reconnect failed: red dot + human failure line + Reconnect button.
+    Failed {
+        /// Human-readable failure line (never raw transport text).
+        message: String,
+    },
+}
+
+/// Inputs the shell phase derivation needs.
+#[derive(Debug, Clone, Default)]
+pub struct ShellInputs {
+    /// Whether the first projects/threads load completed.
+    pub lists_loaded: bool,
+    /// Project count from the last load.
+    pub project_count: usize,
+    /// Thread count from the last load.
+    pub thread_count: usize,
+    /// Currently selected thread, if any.
+    pub selected_thread: Option<String>,
+    /// Whether first-run onboarding finished.
+    pub onboarding_finished: bool,
+    /// Whether the first load ever succeeded.
+    pub ever_connected: bool,
+    /// Milliseconds since the current connect attempt started.
+    pub connecting_for_ms: u64,
+}
+
+/// Spinner delay: fast connects must never flash a spinner.
+pub const SPINNER_DELAY_MS: u64 = 400;
+
+/// Derives the content phase from connection + shell inputs.
+pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
+    match connection {
+        ConnectionState::Ready => {
+            if let Some(id) = &inputs.selected_thread {
+                ShellPhase::ThreadOpen {
+                    thread_id: id.clone(),
+                }
+            } else if inputs.lists_loaded
+                && inputs.project_count == 0
+                && inputs.thread_count == 0
+                && !inputs.onboarding_finished
+            {
+                ShellPhase::WelcomeEmpty
+            } else {
+                ShellPhase::Draft
+            }
+        }
+        ConnectionState::NeedsPairing => ShellPhase::Unavailable,
+        ConnectionState::Disconnected
+        | ConnectionState::Connecting
+        | ConnectionState::Authenticating
+        | ConnectionState::Backoff { .. } => {
+            if inputs.ever_connected {
+                // We had a session; keep showing the last content phase
+                // under the banner rather than blanking the shell.
+                match &inputs.selected_thread {
+                    Some(id) => ShellPhase::ThreadOpen {
+                        thread_id: id.clone(),
+                    },
+                    None => ShellPhase::Draft,
+                }
+            } else if matches!(connection, ConnectionState::Backoff { .. }) {
+                ShellPhase::Unavailable
+            } else {
+                ShellPhase::Connecting {
+                    show_spinner: inputs.connecting_for_ms >= SPINNER_DELAY_MS,
+                }
+            }
+        }
+    }
+}
+
+/// Derives the connection banner. A recorded failure shows the Failed
+/// pill even on first load (over the Unavailable phase, matching the
+/// reference capture); the Reconnecting pill only appears once a
+/// session existed.
+pub fn banner(connection: &ConnectionState, inputs: &ShellInputs, failure: Option<&str>) -> Banner {
+    if let Some(message) = failure {
+        return Banner::Failed {
+            message: message.to_string(),
+        };
+    }
+    if !inputs.ever_connected {
+        return Banner::Hidden;
+    }
+    match connection {
+        ConnectionState::Ready => Banner::Hidden,
+        _ => Banner::Reconnecting,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready_inputs() -> ShellInputs {
+        ShellInputs {
+            lists_loaded: true,
+            project_count: 0,
+            thread_count: 0,
+            selected_thread: None,
+            onboarding_finished: false,
+            ever_connected: true,
+            connecting_for_ms: 0,
+        }
+    }
+
+    #[test]
+    fn first_connect_empty_is_welcome() {
+        assert_eq!(
+            phase(&ConnectionState::Ready, &ready_inputs()),
+            ShellPhase::WelcomeEmpty
+        );
+    }
+
+    #[test]
+    fn post_onboarding_empty_is_draft() {
+        let mut i = ready_inputs();
+        i.onboarding_finished = true;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+    }
+
+    #[test]
+    fn spinner_waits_400ms() {
+        let mut i = ready_inputs();
+        i.ever_connected = false;
+        i.connecting_for_ms = 399;
+        assert_eq!(
+            phase(&ConnectionState::Connecting, &i),
+            ShellPhase::Connecting {
+                show_spinner: false
+            }
+        );
+        i.connecting_for_ms = 400;
+        assert_eq!(
+            phase(&ConnectionState::Connecting, &i),
+            ShellPhase::Connecting { show_spinner: true }
+        );
+    }
+
+    #[test]
+    fn first_load_backoff_is_unavailable_without_banner() {
+        let mut i = ready_inputs();
+        i.ever_connected = false;
+        let conn = ConnectionState::Backoff { delay_ms: 500 };
+        assert_eq!(phase(&conn, &i), ShellPhase::Unavailable);
+        assert_eq!(banner(&conn, &i, None), Banner::Hidden);
+        // A recorded failure shows the Failed pill over Unavailable
+        // (reference disconnected capture).
+        assert_eq!(
+            banner(&conn, &i, Some("Access was revoked. Pair it again.")),
+            Banner::Failed {
+                message: "Access was revoked. Pair it again.".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn drop_after_session_keeps_content_and_shows_banner() {
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t1".to_string());
+        let conn = ConnectionState::Backoff { delay_ms: 500 };
+        assert_eq!(
+            phase(&conn, &i),
+            ShellPhase::ThreadOpen {
+                thread_id: "t1".to_string()
+            }
+        );
+        assert_eq!(banner(&conn, &i, None), Banner::Reconnecting);
+        assert_eq!(
+            banner(&conn, &i, Some("The daemon stopped responding.")),
+            Banner::Failed {
+                message: "The daemon stopped responding.".to_string()
+            }
+        );
+    }
+}

@@ -36,12 +36,43 @@ jobs:
       - uses: actions/checkout@v4
       - name: Reject JS/TS files
         run: |
-          found=$(git ls-files | grep -E '\.(js|jsx|ts|tsx|mjs|cjs)$' || true)
+          # Authored JS/TS is banned. The one exception is the
+          # framework-generated launcher (tooling, not app code);
+          # see docs/framework-pin.md.
+          found=$(git ls-files | grep -E '\.(js|jsx|ts|tsx|mjs|cjs)$' | grep -vE '^apps/koko/exact\.mjs$' || true)
           if [ -n "$found" ]; then
             echo "JavaScript/TypeScript files are not allowed in koko-v2:"
             echo "$found"
             exit 1
           fi
+
+  contract:
+    name: Contract + data crate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
+      - uses: oven-sh/setup-bun@v2
+      - name: Fetch framework at the pin
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "$pin"
+          echo "EXACT=$RUNNER_TEMP/exact" >> "$GITHUB_ENV"
+      - name: Contract build (errors only)
+        working-directory: apps/koko
+        run: bun exact.mjs contract build app.contract --json --errors-only
+      - name: Forma check
+        working-directory: apps/koko
+        run: bun exact.mjs forma check .
+      - name: Data crate clippy + test
+        working-directory: apps/koko
+        run: |
+          bun exact.mjs lock
+          cargo clippy --manifest-path data/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path data/Cargo.toml
 
   commits:
     name: Commit messages

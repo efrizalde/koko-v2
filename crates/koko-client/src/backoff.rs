@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-/// Computes reconnect delays: 250ms doubling to a 30s cap, full jitter.
+/// Computes reconnect delays: 500ms doubling to a 15s cap (matching the reference client), full jitter.
 #[derive(Debug, Clone)]
 pub struct Backoff {
     attempt: u32,
@@ -27,8 +27,8 @@ impl Backoff {
 
     /// The ceiling for the next delay before jitter.
     pub fn ceiling(&self) -> Duration {
-        let exp = 250u64.saturating_mul(1u64 << self.attempt.min(8));
-        Duration::from_millis(exp.min(30_000))
+        let exp = 500u64.saturating_mul(1u64 << self.attempt.min(8));
+        Duration::from_millis(exp.min(15_000))
     }
 
     /// The next delay: uniform in `[0, ceiling]`. `rand_unit` is a caller-
@@ -48,13 +48,13 @@ mod tests {
     #[test]
     fn ceiling_doubles_to_cap() {
         let mut b = Backoff::new();
-        assert_eq!(b.ceiling(), Duration::from_millis(250));
-        b.next_delay(1.0);
         assert_eq!(b.ceiling(), Duration::from_millis(500));
+        b.next_delay(1.0);
+        assert_eq!(b.ceiling(), Duration::from_secs(1));
         for _ in 0..20 {
             b.next_delay(1.0);
         }
-        assert_eq!(b.ceiling(), Duration::from_secs(30));
+        assert_eq!(b.ceiling(), Duration::from_secs(15));
     }
 
     #[test]
@@ -62,6 +62,6 @@ mod tests {
         let mut b = Backoff::new();
         b.next_delay(0.5);
         b.reset();
-        assert_eq!(b.ceiling(), Duration::from_millis(250));
+        assert_eq!(b.ceiling(), Duration::from_millis(500));
     }
 }

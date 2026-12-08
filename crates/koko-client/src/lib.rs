@@ -12,4 +12,10 @@
 
 pub mod backoff;
 pub mod connection;
+pub mod discovery;
 pub mod error;
+pub mod link;
+#[cfg(feature = "transport")]
+pub mod session;
+#[cfg(feature = "transport")]
+pub mod transport;

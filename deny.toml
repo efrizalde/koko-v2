@@ -1,6 +1,7 @@
 # cargo-deny: license + advisory gate. Run in CI on dependency changes.
 [licenses]
-allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0"]
+# CDLA-Permissive-2.0: Mozilla root-store data via webpki-roots (rustls).
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "CDLA-Permissive-2.0"]
 confidence-threshold = 0.8
 
 [advisories]
