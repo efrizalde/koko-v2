@@ -346,7 +346,7 @@ mod tests {
             &json!({"id": 2, "result": {"projects": [{"id": "p1", "name": "Koko"}]}}).to_string(),
         );
         assert!(matches!(out.events[0], LinkEvent::Projects(_)));
-        assert!(out.send.is_empty());
+        assert_eq!(out.send.len(), 0);
 
         let out =
             link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 41}}).to_string());
@@ -362,7 +362,7 @@ mod tests {
             &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 41, "replay_ready": true}})
                 .to_string(),
         );
-        assert!(out.events.is_empty()); // waits for events.ready
+        assert_eq!(out.events.len(), 0); // waits for events.ready
 
         let out = link.on_frame(
             &json!({"method": "events.ready", "params": {"subscription_id": "s1", "head_seq": 41}})
@@ -399,8 +399,8 @@ mod tests {
         assert!(matches!(out.events[0], LinkEvent::Event(_)));
         assert_eq!(link.last_seq(), 9);
         let out = link.on_frame(&json!({"method": "future.thing", "params": {}}).to_string());
-        assert!(out.events.is_empty());
+        assert_eq!(out.events.len(), 0);
         let out = link.on_frame("not json");
-        assert!(out.events.is_empty());
+        assert_eq!(out.events.len(), 0);
     }
 }

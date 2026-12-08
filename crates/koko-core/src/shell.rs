@@ -112,19 +112,21 @@ pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
     }
 }
 
-/// Derives the connection banner. Only shown after a session existed;
-/// first-connect failures use the Unavailable phase instead.
+/// Derives the connection banner. A recorded failure shows the Failed
+/// pill even on first load (over the Unavailable phase, matching the
+/// reference capture); the Reconnecting pill only appears once a
+/// session existed.
 pub fn banner(connection: &ConnectionState, inputs: &ShellInputs, failure: Option<&str>) -> Banner {
+    if let Some(message) = failure {
+        return Banner::Failed {
+            message: message.to_string(),
+        };
+    }
     if !inputs.ever_connected {
         return Banner::Hidden;
     }
     match connection {
         ConnectionState::Ready => Banner::Hidden,
-        ConnectionState::Backoff { .. } | ConnectionState::Disconnected => {
-            failure.map_or(Banner::Reconnecting, |m| Banner::Failed {
-                message: m.to_string(),
-            })
-        }
         _ => Banner::Reconnecting,
     }
 }
@@ -185,6 +187,14 @@ mod tests {
         let conn = ConnectionState::Backoff { delay_ms: 500 };
         assert_eq!(phase(&conn, &i), ShellPhase::Unavailable);
         assert_eq!(banner(&conn, &i, None), Banner::Hidden);
+        // A recorded failure shows the Failed pill over Unavailable
+        // (reference disconnected capture).
+        assert_eq!(
+            banner(&conn, &i, Some("Access was revoked. Pair it again.")),
+            Banner::Failed {
+                message: "Access was revoked. Pair it again.".to_string()
+            }
+        );
     }
 
     #[test]

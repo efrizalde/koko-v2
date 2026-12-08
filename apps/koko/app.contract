@@ -34,10 +34,18 @@ component Koko
   resource threads = threads() as shape ThreadRow[]
   mutation reconnected as shape Reply refreshes shell
   mutation drafted as shape Reply refreshes threads
+  mutation heartbeat as shape Reply refreshes shell
   state draftText = ""
   state sidebarOpen = true
   state railPage = "home"
 
+  task pulse mount
+    every(20000, beat)
+  task spinnerGate when shell.phase == "connecting"
+    after(400, beat)
+
+  action beat
+    send heartbeat = heartbeat()
   action reconnect
     send reconnected = reconnect()
   action sendDraft
