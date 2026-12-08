@@ -1,0 +1,181 @@
+// Koko shell (Milestone 1): window chrome, nav rail, workspace card with
+// the thread sidebar, and the Draft content surface. All state comes from
+// the Rust data crate; presentation is stated explicitly to match the
+// reference design 1:1 (see parity/shell/LOG.md). Colours are forma
+// tokens (app.forma); geometry is the reference shell's: 46px titlebar,
+// 52px rail, 256px sidebar, 12px card inset 8px right/bottom.
+
+shape ShellState
+  phase: string
+  banner: string
+  bannerMessage: string
+  machineName: string
+  modelLabel: string
+  connection: string
+
+shape ProjectRow
+  id: string
+  name: string
+
+shape ThreadRow
+  id: string
+  title: string
+  state: string
+
+shape Reply
+  ok: bool
+
+routes nav
+  home "/"
+
+component Koko
+  resource shell = shellState() as shape ShellState
+  resource projects = projects() as shape ProjectRow[]
+  resource threads = threads() as shape ThreadRow[]
+  mutation reconnected as shape Reply refreshes shell
+  mutation drafted as shape Reply refreshes threads
+  state draftText = ""
+  state sidebarOpen = true
+  state railPage = "home"
+
+  action reconnect
+    send reconnected = reconnect()
+  action sendDraft
+    send drafted = sendDraft(draftText)
+  action editDraft(v: string)
+    draftText = v
+  action toggleSidebar
+    sidebarOpen = not sidebarOpen
+  action pickRail(page: string)
+    railPage = page
+
+  view
+    main testId="root" navigationKey=`${top(nav).id}` width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.frame" color="text.primary" font-family="family.text" font-size="14px"
+          // Title bar (46px, painted on the frame surface).
+          row height="46px" display="flex" align-items="center" padding="0 8px" gap=4 testId="titlebar"
+            button press=toggleSidebar testId="sidebar-toggle" aria-label="Toggle sidebar" width="28px" height="28px"
+              image "symbol:layers"
+            button testId="nav-back" aria-label="Back" width="28px" height="28px"
+              image "symbol:back"
+            button testId="nav-forward" aria-label="Forward" width="28px" height="28px"
+              image "symbol:forward-chevron"
+            column width="1px" height="20px" background-color="border.hairline" margin="0 6px"
+            column flex=1
+            button testId="panel-toggle" aria-label="Toggle panel" width="28px" height="28px"
+              image "symbol:document"
+          // Body: rail + workspace card.
+          row flex=1 min-height=0 display="flex" flex-direction="row"
+            // Nav rail (52px).
+            column width="52px" display="flex" flex-direction="column" align-items="center" padding="6px 0" gap=6 testId="rail"
+              button press=pickRail("home") testId="rail-home" aria-label="Home" width="36px" height="36px" border-radius="9px" background-color=(railPage == "home" ? "fill.hover" : "transparent")
+                image "symbol:home"
+              button press=pickRail("notes") testId="rail-notes" aria-label="Notes" width="36px" height="36px" border-radius="9px" background-color=(railPage == "notes" ? "fill.hover" : "transparent")
+                image "symbol:document"
+              button press=pickRail("tasks") testId="rail-tasks" aria-label="Tasks" width="36px" height="36px" border-radius="9px" background-color=(railPage == "tasks" ? "fill.hover" : "transparent")
+                image "symbol:checkmark"
+              button press=pickRail("schedules") testId="rail-schedules" aria-label="Schedules" width="36px" height="36px" border-radius="9px" background-color=(railPage == "schedules" ? "fill.hover" : "transparent")
+                image "symbol:timer"
+              button press=pickRail("prs") testId="rail-prs" aria-label="Pull requests" width="36px" height="36px" border-radius="9px" background-color=(railPage == "prs" ? "fill.hover" : "transparent")
+                image "symbol:layers"
+              button press=pickRail("usage") testId="rail-usage" aria-label="Usage" width="36px" height="36px" border-radius="9px" background-color=(railPage == "usage" ? "fill.hover" : "transparent")
+                image "symbol:chart"
+              column flex=1
+              button testId="rail-settings" aria-label="Settings" width="36px" height="36px" border-radius="9px"
+                image "symbol:settings"
+            // Workspace card.
+            row flex=1 min-width=0 margin="0 8px 8px 0" border-radius="12px" border="0.6px solid" border-color="edge.card" overflow="hidden" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
+              if sidebarOpen
+                column width="256px" background-color="surface.sidebar" display="flex" flex-direction="column" padding="8px" gap=2 testId="sidebar"
+                  row display="flex" align-items="center" gap=4 height="28px"
+                    text "K" font-weight="bold" testId="logo-mark"
+                    text "Koko" font-weight="bold" font-size="15px" testId="app-name"
+                    image "symbol:forward-chevron"
+                    column flex=1
+                    button testId="sidebar-search" aria-label="Search" width="28px" height="28px"
+                      image "symbol:search"
+                    button testId="sidebar-bell" aria-label="Notifications" width="28px" height="28px"
+                      image "symbol:notifications"
+                  row display="flex" align-items="center" gap=8 height="28px" padding="0 6px"
+                    image "symbol:smartphone"
+                    text shell.machineName testId="machine-name"
+                    column flex=1
+                    column width="6px" height="6px" border-radius="999px" background-color="status.green" testId="machine-dot"
+                    image "symbol:forward-chevron"
+                  button testId="new-chat" height="28px" border-radius="8px" background-color="fill.selected" display="flex" align-items="center" gap=8 padding="0 8px"
+                    image "symbol:compose"
+                    text "New chat"
+                  button testId="resume-session" height="28px" border-radius="8px" display="flex" align-items="center" gap=8 padding="0 8px"
+                    image "symbol:timer"
+                    text "Resume session"
+                  row display="flex" align-items="center" height="28px" padding="0 6px" margin="8px 0 0 0"
+                    text "Projects" color="text.secondary" font-size="12px"
+                    column flex=1
+                    button testId="projects-filter" aria-label="Filter projects" width="24px" height="24px"
+                      image "symbol:layers"
+                    button testId="projects-add" aria-label="Add project" width="24px" height="24px"
+                      image "symbol:add"
+                  if projects.length == 0
+                    column gap=6 padding="2px 6px"
+                      text "No projects yet" testId="no-projects"
+                      button testId="add-project" height="24px" border-radius="8px" background-color="fill.hover" padding="0 8px" align-self="flex-start"
+                        text "Add project" font-size="12px"
+                  else
+                    for p in projects key=p.id
+                      row height="28px" display="flex" align-items="center" padding="0 8px" border-radius="8px"
+                        text p.name
+                  row display="flex" align-items="center" height="28px" padding="0 6px" margin="8px 0 0 0"
+                    text "Recents" color="text.secondary" font-size="12px"
+                    image "symbol:forward-chevron"
+                  list id="threads" flex=1 min-height=0 testId="thread-list"
+                    section
+                      for t in threads key=t.id
+                        row height="28px" display="flex" align-items="center" padding="0 8px"
+                          text t.title testId=`thread-${t.id}`
+              // Content.
+              column flex=1 min-width=0 position="relative" display="flex" flex-direction="column" testId="content"
+                if shell.phase == "connecting"
+                  column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=12 testId="phase-connecting"
+                    text "K" font-size="40px" font-weight="bold" color="text.secondary"
+                    progress testId="connecting-spinner"
+                    text `Connecting to ${shell.machineName}` color="text.secondary" font-size="12px" testId="connecting-text"
+                else if shell.phase == "unavailable"
+                  column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=12 testId="phase-unavailable"
+                    text "K" font-size="40px" font-weight="bold" color="text.secondary"
+                    text "This environment is unavailable. Reconnect or choose another machine." font-size="14px" testId="unavailable-text"
+                    button press=reconnect testId="reconnect" height="28px" border-radius="9px" background-color="fill.hover" padding="0 12px"
+                      text "Reconnect"
+                else if shell.phase == "welcome"
+                  column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=8 testId="phase-welcome"
+                    text "K" font-size="40px" font-weight="bold" color="text.secondary"
+                    text "Add a project to begin" font-size="30px" font-weight="bold" testId="welcome-headline"
+                    text "Koko works in your projects. Add one and your agents can start." color="text.secondary" font-size="12px" max-width="384px" testId="welcome-subcopy"
+                else
+                  column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=10 testId="phase-draft"
+                    text "Let's work in" color="text.secondary" font-size="12px" testId="draft-eyebrow"
+                    row display="flex" align-items="center" gap=6
+                      text "Free chat" font-size="30px" font-weight="bold" testId="draft-headline"
+                      image "symbol:forward-chevron"
+                    column width="100%" max-width="736px" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 margin="10px 24px 0 24px" testId="composer"
+                      input value=draftText input=editDraft placeholder="Ask anything, @ to mention, $ skills, or / commands" aria-label="Message" testId="composer-input" width="100%"
+                      row display="flex" align-items="center" gap=6
+                        button testId="composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px"
+                          image "symbol:add"
+                        button testId="composer-approval" height="28px" border-radius="999px" padding="0 8px"
+                          text "Ask for approval" font-size="13px"
+                        column flex=1
+                        button testId="composer-model" height="28px" border-radius="999px" padding="0 8px"
+                          text shell.modelLabel font-size="13px" testId="model-label"
+                        button press=sendDraft testId="composer-send" aria-label="Send" width="28px" height="28px" border-radius="999px" background-color="fill.hover"
+                          image "symbol:send"
+                if shell.banner != "hidden"
+                  row position="absolute" top="56px" left="50%" max-width="576px" background-color="surface.popover" border-radius="10px" padding="8px 12px" gap=12 display="flex" align-items="center" testId="connection-banner"
+                    if shell.banner == "reconnecting"
+                      progress testId="banner-spinner"
+                      text `Reconnecting to ${shell.machineName}…` font-size="13px" testId="banner-text"
+                    else
+                      column width="6px" height="6px" border-radius="999px" background-color="status.red" testId="banner-dot"
+                      text shell.bannerMessage font-size="13px" testId="banner-text"
+                      button press=reconnect testId="banner-reconnect" height="24px" border-radius="8px" background-color="fill.hover" padding="0 8px"
+                        text "Reconnect" font-size="12px"

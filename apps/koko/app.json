@@ -1,0 +1,28 @@
+{
+  "host": {
+    "web": {},
+    "linux": {}
+  },
+  "deploy": {
+    "store": {
+      "web": "0",
+      "linux": "0"
+    }
+  },
+  "$schema": ".exact/checkout/scripts/app.schema.json",
+  "name": "Koko",
+  "short_name": "Koko",
+  "id": "day.efri.koko",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "day.efri.koko",
+    "name": "Koko"
+  },
+  "rust": {
+    "data": {
+      "crate": "koko-data",
+      "type": "koko_data::Koko"
+    }
+  }
+}

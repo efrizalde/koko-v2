@@ -122,6 +122,53 @@ pub struct EventsSubscribeParams {
     pub after_seq: Option<i64>,
 }
 
+/// One project row from `projects.list` (M1 subset of the daemon's
+/// `Project`; unknown fields ignored).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectSummary {
+    /// Project id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+}
+
+/// Result of `projects.list`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectsListResult {
+    /// All projects on this machine.
+    pub projects: Vec<ProjectSummary>,
+}
+
+/// One thread row from `threads.list` (M1 subset of the daemon's
+/// `Thread`; unknown fields ignored).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThreadSummary {
+    /// Thread id.
+    pub id: String,
+    /// Owning project id.
+    #[serde(default)]
+    pub project_id: String,
+    /// Thread title.
+    pub title: String,
+    /// Model label, when set.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Thread status (`running`, `idle`, ...), kept as text so new
+    /// daemon statuses never break decoding.
+    #[serde(default)]
+    pub status: String,
+}
+
+/// Result of `threads.list` (M1 subset).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThreadsListResult {
+    /// Threads visible to this session.
+    pub threads: Vec<ThreadSummary>,
+    /// Event head read before the rows; the `after_seq` for subscribing.
+    #[serde(default)]
+    pub head_seq: Option<i64>,
+}
+
 /// Result of `events.subscribe`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct EventsSubscribeResult {
