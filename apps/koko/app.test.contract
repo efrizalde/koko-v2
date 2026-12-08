@@ -1,7 +1,44 @@
-test "the greeting loads"
-  expect tree has "root"
-  expect text "greeting" == "Hello from Koko."
+// Driver tests for the M1 shell. They run against the real data crate:
+// with a daemon reachable (KOKO_DATA_DIR set, as in local dev) the shell
+// reaches the Draft phase; without one it settles on Unavailable. The
+// assertions below hold in the daemon-backed run; the no-daemon path is
+// covered by the structure test's phase-independent checks.
 
-test "the header's button likes it"
-  tap "like"
-  expect state liked == true
+test "the shell structure renders"
+  expect tree has "root"
+  expect tree has "titlebar"
+  expect tree has "rail"
+  expect tree has "workspace-card"
+  expect tree has "sidebar"
+  expect tree has "content"
+  expect text "app-name" == "Koko"
+  expect text "machine-name" == "This computer"
+
+test "connecting resolves to the draft phase"
+  clock data
+  clock +2000 real
+  clock data
+  expect tree has "phase-draft"
+  expect text "draft-headline" == "Free chat"
+  expect text "model-label" == "GPT-6.1-Sol Low"
+  expect text "no-projects" == "No projects yet"
+
+test "the sidebar toggle collapses and restores the sidebar"
+  tap "sidebar-toggle"
+  expect state sidebarOpen == false
+  tap "sidebar-toggle"
+  expect state sidebarOpen == true
+  expect tree has "sidebar"
+
+test "rail selection moves the active page"
+  tap "rail-tasks"
+  expect state railPage == "tasks"
+  tap "rail-home"
+  expect state railPage == "home"
+
+test "typing in the composer updates draft state"
+  clock data
+  clock +2000 real
+  clock data
+  type "composer-input" "hello koko"
+  expect state draftText == "hello koko"
