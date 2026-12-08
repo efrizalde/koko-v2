@@ -11,6 +11,7 @@ workspace = true
 
 [dev-dependencies]
 koko-core = { path = "../koko-core" }
+koko-platform = { path = "../koko-platform" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
