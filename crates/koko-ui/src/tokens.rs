@@ -1,6 +1,13 @@
-//! Design tokens. Values are filled from the reference-app inventory
-//! during M1; the structure (roles, not raw values at call sites) is the
-//! contract components code against.
+//! Design tokens transcribed from the reference app's resolved theme.
+//!
+//! Values come from executing the reference theme builder and recording
+//! resolved colors (not seed guesses); the capture record lives in
+//! `parity/shell/LOG.md`. Two accent systems coexist by design and both
+//! are reproduced: the lime/olive brand accent (links, content
+//! selection) and the blue control accent (interactive control state).
+//!
+//! Neutral fills are ink-alpha composites (bone/carbon at 2.6–12%), never
+//! solid grays, so they composite identically over glass materials.
 
 /// An sRGB color with alpha, channels in `0..=255`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,38 +28,154 @@ impl Color {
         let [_, r, g, b] = hex.to_be_bytes();
         Self { r, g, b, a: 255 }
     }
+
+    /// Color from explicit channels.
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// Relative luminance (0.0–1.0), for contrast assertions in tests.
+    pub fn luminance(self) -> f64 {
+        (0.2126 * f64::from(self.r) + 0.7152 * f64::from(self.g) + 0.0722 * f64::from(self.b))
+            / 255.0
+    }
 }
 
 /// Semantic color roles. Components reference roles; themes supply values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
-    /// Window background.
-    pub background: Color,
-    /// Raised surface (sidebar, cards).
-    pub surface: Color,
-    /// Hairline borders/dividers.
-    pub border: Color,
+    /// Window frame: titlebar, rail, gutters.
+    pub frame: Color,
+    /// Sidebar/panel surface inside the workspace card.
+    pub sidebar: Color,
+    /// Content surface (transcript area).
+    pub content: Color,
+    /// Under-surface (window background behind the card).
+    pub surface_under: Color,
+    /// Card/panel fill (`--card`).
+    pub panel: Color,
+    /// Popover/menu fill.
+    pub popover: Color,
+    /// Composer fill.
+    pub composer: Color,
     /// Primary text.
     pub text: Color,
     /// Secondary text.
-    pub text_muted: Color,
-    /// Accent (selection, focus, primary actions).
+    pub text_secondary: Color,
+    /// Tertiary text (disabled, placeholders' quieter sibling).
+    pub text_tertiary: Color,
+    /// Hairline borders/dividers.
+    pub border: Color,
+    /// List hover fill.
+    pub hover: Color,
+    /// List selected fill.
+    pub selected: Color,
+    /// Workspace-card edge (0.6px stroke).
+    pub card_edge: Color,
+    /// Brand accent: links, content selection (lime dark / olive light).
     pub accent: Color,
+    /// Control accent: interactive state (blue family).
+    pub control_accent: Color,
+    /// Control accent foreground (text/icons on tinted fills).
+    pub control_accent_fg: Color,
+    /// Focus ring color (drawn 2px outside the shape).
+    pub focus_ring: Color,
+    /// Primary button fill (solid bone/carbon).
+    pub button_primary: Color,
+    /// Text on primary buttons.
+    pub button_primary_text: Color,
+    /// Success.
+    pub green: Color,
+    /// Danger/error.
+    pub red: Color,
+    /// Warning.
+    pub warning: Color,
 }
 
-/// Spacing scale in logical pixels.
+/// Spacing scale (4pt grid), logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spacing {
-    /// 4px step.
+    /// 2px.
+    pub xxs: u16,
+    /// 4px.
     pub xs: u16,
-    /// 8px step.
+    /// 6px.
     pub sm: u16,
-    /// 12px step.
+    /// 8px.
     pub md: u16,
-    /// 16px step.
+    /// 12px.
     pub lg: u16,
-    /// 24px step.
+    /// 16px.
     pub xl: u16,
+    /// 20px.
+    pub xxl: u16,
+    /// 24px.
+    pub huge: u16,
+    /// 32px.
+    pub max: u16,
+}
+
+/// Corner radii scale, logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Radii {
+    /// 5px (checks, kbd).
+    pub xs: u16,
+    /// 8px.
+    pub sm: u16,
+    /// 9px (fields).
+    pub md: u16,
+    /// 11px.
+    pub lg: u16,
+    /// 13px.
+    pub xl: u16,
+    /// Workspace card radius: 12px.
+    pub card: u16,
+    /// Banner/popover radius: 10px.
+    pub popover: u16,
+    /// Fully rounded.
+    pub pill: u16,
+}
+
+/// Shell geometry: the fixed chrome dimensions of the reference shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellGeometry {
+    /// Title bar height: 46px.
+    pub titlebar_height: u16,
+    /// Nav rail width: 52px.
+    pub rail_width: u16,
+    /// Sidebar default width: 256px.
+    pub sidebar_width: u16,
+    /// Sidebar minimum width: 208px.
+    pub sidebar_min: u16,
+    /// Sidebar maximum width: 480px.
+    pub sidebar_max: u16,
+    /// Workspace-card inset from the window's right/bottom edges: 8px.
+    pub card_inset: u16,
+    /// Minimum window width: 900px (scaled by zoom).
+    pub window_min_width: u16,
+    /// Minimum window height: 600px (scaled by zoom).
+    pub window_min_height: u16,
+    /// Sidebar row height: 28px.
+    pub sidebar_row_height: u16,
+    /// Chrome control size: 28px squares, 16px glyphs.
+    pub chrome_control: u16,
+}
+
+/// Typography: Geist variable for UI, Geist Mono for code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Typography {
+    /// UI font family.
+    pub ui_family: &'static str,
+    /// Code/mono font family.
+    pub mono_family: &'static str,
+    /// Base UI size: 14px.
+    pub base_size: u16,
+    /// Small control text: 12px.
+    pub control_sm: u16,
+    /// Medium control text: 13px.
+    pub control_md: u16,
+    /// Large control text: 14px.
+    pub control_lg: u16,
 }
 
 /// The full token set for one theme variant.
@@ -60,54 +183,148 @@ pub struct Spacing {
 pub struct Tokens {
     /// Colors for this variant.
     pub palette: Palette,
-    /// Spacing scale (density variants scale these).
+    /// Spacing scale.
     pub spacing: Spacing,
-    /// Corner radius for cards/controls.
-    pub radius: u16,
-    /// Sidebar width in logical pixels.
-    pub sidebar_width: u16,
+    /// Radii scale.
+    pub radii: Radii,
+    /// Shell geometry (theme-invariant).
+    pub shell: ShellGeometry,
+    /// Typography (theme-invariant).
+    pub typography: Typography,
 }
 
-/// Placeholder palettes until the reference inventory lands (M1 task).
-/// Structure is final; values are replaced wholesale, never tweaked ad hoc.
-pub mod placeholder {
-    use super::{Color, Palette, Spacing, Tokens};
+const SPACING: Spacing = Spacing {
+    xxs: 2,
+    xs: 4,
+    sm: 6,
+    md: 8,
+    lg: 12,
+    xl: 16,
+    xxl: 20,
+    huge: 24,
+    max: 32,
+};
+const RADII: Radii = Radii {
+    xs: 5,
+    sm: 8,
+    md: 9,
+    lg: 11,
+    xl: 13,
+    card: 12,
+    popover: 10,
+    pill: 999,
+};
+const SHELL: ShellGeometry = ShellGeometry {
+    titlebar_height: 46,
+    rail_width: 52,
+    sidebar_width: 256,
+    sidebar_min: 208,
+    sidebar_max: 480,
+    card_inset: 8,
+    window_min_width: 900,
+    window_min_height: 600,
+    sidebar_row_height: 28,
+    chrome_control: 28,
+};
+const TYPE: Typography = Typography {
+    ui_family: "Geist",
+    mono_family: "Geist Mono",
+    base_size: 14,
+    control_sm: 12,
+    control_md: 13,
+    control_lg: 14,
+};
 
-    const SPACING: Spacing = Spacing {
-        xs: 4,
-        sm: 8,
-        md: 12,
-        lg: 16,
-        xl: 24,
-    };
+/// Dark theme, resolved from the reference theme builder.
+pub const DARK: Tokens = Tokens {
+    palette: Palette {
+        frame: Color::rgb(0x2A_2A_2A),
+        sidebar: Color::rgb(0x1E_1E_1E),
+        content: Color::rgb(0x15_15_15),
+        surface_under: Color::rgb(0x14_14_14),
+        panel: Color::rgb(0x17_17_17),
+        popover: Color::rgb(0x2E_2E_2E),
+        composer: Color::rgb(0x2A_2A_2A),
+        text: Color::rgb(0xF1_F0_EA),
+        text_secondary: Color::rgba(241, 240, 234, 158),
+        text_tertiary: Color::rgba(241, 240, 234, 84),
+        border: Color::rgba(241, 240, 234, 18),
+        hover: Color::rgba(241, 240, 234, 10),
+        selected: Color::rgba(241, 240, 234, 7),
+        card_edge: Color::rgba(255, 255, 255, 20),
+        accent: Color::rgb(0xE0_F9_AA),
+        control_accent: Color::rgb(0x33_86_D6),
+        control_accent_fg: Color::rgb(0x8C_C1_F4),
+        focus_ring: Color::rgba(51, 134, 214, 217),
+        button_primary: Color::rgb(0xF1_F0_EA),
+        button_primary_text: Color::rgb(0x15_15_15),
+        green: Color::rgb(0x40_C9_77),
+        red: Color::rgb(0xFA_42_3E),
+        warning: Color::rgb(0xF5_B4_4A),
+    },
+    spacing: SPACING,
+    radii: RADII,
+    shell: SHELL,
+    typography: TYPE,
+};
 
-    /// Light placeholder.
-    pub const LIGHT: Tokens = Tokens {
-        palette: Palette {
-            background: Color::rgb(0xFF_FF_FF),
-            surface: Color::rgb(0xF5_F5_F5),
-            border: Color::rgb(0xE0_E0_E0),
-            text: Color::rgb(0x11_11_11),
-            text_muted: Color::rgb(0x66_66_66),
-            accent: Color::rgb(0x25_63_EB),
-        },
-        spacing: SPACING,
-        radius: 8,
-        sidebar_width: 260,
-    };
+/// Light theme, resolved from the reference theme builder.
+pub const LIGHT: Tokens = Tokens {
+    palette: Palette {
+        frame: Color::rgb(0xDE_DD_D7),
+        sidebar: Color::rgb(0xE7_E6_E1),
+        content: Color::rgb(0xF1_F0_EA),
+        surface_under: Color::rgb(0xF1_F0_EA),
+        panel: Color::rgb(0xF3_F3_EE),
+        popover: Color::rgb(0xF2_F1_EC),
+        composer: Color::rgba(242, 241, 235, 220),
+        text: Color::rgb(0x15_15_15),
+        text_secondary: Color::rgba(21, 21, 21, 152),
+        text_tertiary: Color::rgba(21, 21, 21, 101),
+        border: Color::rgba(21, 21, 21, 18),
+        hover: Color::rgba(21, 21, 21, 10),
+        selected: Color::rgba(21, 21, 21, 10),
+        card_edge: Color::rgba(0, 0, 0, 26),
+        accent: Color::rgb(0x52_6D_28),
+        control_accent: Color::rgb(0x01_69_CC),
+        control_accent_fg: Color::rgb(0x01_60_BD),
+        focus_ring: Color::rgba(1, 105, 204, 217),
+        button_primary: Color::rgb(0x15_15_15),
+        button_primary_text: Color::rgb(0xF1_F0_EA),
+        green: Color::rgb(0x00_A2_40),
+        red: Color::rgb(0xBA_26_23),
+        warning: Color::rgb(0xD9_77_06),
+    },
+    spacing: SPACING,
+    radii: RADII,
+    shell: SHELL,
+    typography: TYPE,
+};
 
-    /// Dark placeholder.
-    pub const DARK: Tokens = Tokens {
-        palette: Palette {
-            background: Color::rgb(0x11_11_11),
-            surface: Color::rgb(0x1C_1C_1C),
-            border: Color::rgb(0x2A_2A_2A),
-            text: Color::rgb(0xF5_F5_F5),
-            text_muted: Color::rgb(0x99_99_99),
-            accent: Color::rgb(0x3B_82_F6),
-        },
-        spacing: SPACING,
-        radius: 8,
-        sidebar_width: 260,
-    };
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dark_frame_is_lighter_than_content() {
+        // The workspace card reads inset into the frame in both themes.
+        assert!(DARK.palette.frame.luminance() > DARK.palette.sidebar.luminance());
+        assert!(DARK.palette.sidebar.luminance() > DARK.palette.content.luminance());
+        assert!(LIGHT.palette.frame.luminance() < LIGHT.palette.sidebar.luminance());
+        assert!(LIGHT.palette.sidebar.luminance() < LIGHT.palette.content.luminance());
+    }
+
+    #[test]
+    fn shell_geometry_matches_reference() {
+        assert_eq!(DARK.shell.titlebar_height, 46);
+        assert_eq!(DARK.shell.rail_width, 52);
+        assert_eq!(DARK.shell.sidebar_width, 256);
+        assert_eq!(DARK.radii.card, 12);
+    }
+
+    #[test]
+    fn both_accent_systems_present() {
+        assert_ne!(DARK.palette.accent, DARK.palette.control_accent);
+        assert_ne!(LIGHT.palette.accent, LIGHT.palette.control_accent);
+    }
 }
