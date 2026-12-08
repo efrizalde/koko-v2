@@ -30,7 +30,7 @@ use koko_protocol::model::{ProjectSummary, ThreadSummary};
 mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }
-use shapes::{ContractValue, ProjectRow, Reply, ShellState, ThreadRow};
+use shapes::{ContractValue, LinkState, ProjectRow, Reply, ShellState, ThreadRow};
 
 /// Topic the list resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";
@@ -48,7 +48,6 @@ pub struct Koko {
     ever_connected: bool,
     failure: Option<String>,
     fatal: bool,
-    started: bool,
     reconnect_now: bool,
     backoff: Backoff,
     attempt_started_ms: f64,
@@ -69,7 +68,6 @@ impl Default for Koko {
             ever_connected: false,
             failure: None,
             fatal: false,
-            started: false,
             reconnect_now: false,
             backoff: Backoff::new(),
             attempt_started_ms: 0.0,
@@ -97,6 +95,10 @@ impl Koko {
 
     fn shell_value(&self, store: &Store) -> Value {
         let inputs = self.shell_inputs(store);
+        let show_spinner = matches!(
+            phase(&self.connection, &inputs),
+            ShellPhase::Connecting { show_spinner: true }
+        );
         let phase = match phase(&self.connection, &inputs) {
             ShellPhase::Connecting { .. } => "connecting",
             ShellPhase::WelcomeEmpty => "welcome",
@@ -104,12 +106,12 @@ impl Koko {
             ShellPhase::ThreadOpen { .. } => "thread",
             ShellPhase::Unavailable => "unavailable",
         };
-        let (banner, banner_message) = match banner(&self.connection, &inputs, self.failure.as_deref())
-        {
-            Banner::Hidden => ("hidden", String::new()),
-            Banner::Reconnecting => ("reconnecting", String::new()),
-            Banner::Failed { message } => ("failed", message),
-        };
+        let (banner, banner_message) =
+            match banner(&self.connection, &inputs, self.failure.as_deref()) {
+                Banner::Hidden => ("hidden", String::new()),
+                Banner::Reconnecting => ("reconnecting", String::new()),
+                Banner::Failed { message } => ("failed", message),
+            };
         let connection = match self.connection {
             ConnectionState::Ready => "ready",
             ConnectionState::NeedsPairing => "needs-pairing",
@@ -124,6 +126,20 @@ impl Koko {
             // M4 reads the provider/model from the daemon; M1 shows the
             // reference default label.
             model_label: "GPT-6.1-Sol".to_string(),
+            connection: connection.to_string(),
+            show_spinner,
+        }
+        .to_value()
+    }
+
+    fn link_value(&self) -> Value {
+        let connection = match self.connection {
+            ConnectionState::Ready => "ready",
+            ConnectionState::NeedsPairing => "needs-pairing",
+            ConnectionState::Backoff { .. } => "backoff",
+            _ => "connecting",
+        };
+        LinkState {
             connection: connection.to_string(),
         }
         .to_value()
@@ -141,10 +157,7 @@ impl Koko {
     }
 
     fn ticket_request(&mut self, store: &Store, delay_ms: u64) -> Result<Request, DataError> {
-        let ep = self
-            .endpoint()
-            .map_err(|e| DataError::Unavailable(e))?
-            .clone();
+        let ep = self.endpoint().map_err(DataError::Unavailable)?.clone();
         let http_base = ep
             .ws_url
             .replacen("ws://", "http://", 1)
@@ -175,7 +188,14 @@ impl Koko {
             self.backoff.next_delay(frac).as_millis() as u64
         };
         self.connection = ConnectionState::Backoff { delay_ms: delay };
-        Ok(Answer::Later(self.ticket_request(store, delay)?))
+        match self.ticket_request(store, delay) {
+            Ok(req) => Ok(Answer::Later(req)),
+            Err(_) => {
+                self.endpoint = None;
+                self.failure = Some("Koko's daemon isn't running on this computer.".to_string());
+                Ok(Answer::Now(self.link_value()))
+            }
+        }
     }
 
     fn send_frames(&mut self, store: &mut Store, frames: &[String]) {
@@ -200,10 +220,9 @@ impl Koko {
                     if !info.hostname.is_empty() {
                         // Loopback keeps the reference "This computer"
                         // label; remote machines show their hostname.
-                        let local = self
-                            .endpoint
-                            .as_ref()
-                            .is_some_and(|ep| ep.ws_url.contains("127.0.0.1") || ep.ws_url.contains("localhost"));
+                        let local = self.endpoint.as_ref().is_some_and(|ep| {
+                            ep.ws_url.contains("127.0.0.1") || ep.ws_url.contains("localhost")
+                        });
                         if !local {
                             self.machine_name = info.hostname.clone();
                         }
@@ -269,6 +288,11 @@ impl DataSource for Koko {
                 machine_name: "This computer".to_string(),
                 model_label: "GPT-6.1-Sol".to_string(),
                 connection: "connecting".to_string(),
+                show_spinner: false,
+            }
+            .to_value()),
+            "link" => Ok(LinkState {
+                connection: "connecting".to_string(),
             }
             .to_value()),
             "projects" => Ok(Value::list(vec![])),
@@ -284,12 +308,34 @@ impl DataSource for Koko {
         args: &[Value],
     ) -> Result<Answer, DataError> {
         match source {
+            "link" => {
+                // Owns the ticket fetch + socket stream. Never
+                // observes the topic, and a re-ask always restarts
+                // the flow: answering Now while the stream is in
+                // flight would make the runner forget it. Re-asks
+                // come only from boot and the reconnect mutation.
+                if self.fatal {
+                    return Ok(Answer::Now(self.link_value()));
+                }
+                self.socket = None;
+                match self.ticket_request(store, 0) {
+                    Ok(req) => Ok(Answer::Later(req)),
+                    Err(_) => {
+                        // No daemon to talk to: the shell renders
+                        // Unavailable (never fail the resource —
+                        // bake and boot need a value). Reconnect
+                        // refreshes this resource to retry.
+                        self.endpoint = None;
+                        self.connection = ConnectionState::Backoff { delay_ms: 0 };
+                        self.failure =
+                            Some("Koko's daemon isn't running on this computer.".to_string());
+                        self.announce();
+                        Ok(Answer::Now(self.link_value()))
+                    }
+                }
+            }
             "shellState" => {
                 store.observe_topic(TOPIC);
-                if !self.started {
-                    self.started = true;
-                    return Ok(Answer::Later(self.ticket_request(store, 0)?));
-                }
                 Ok(Answer::Now(self.shell_value(store)))
             }
             "projects" => {
@@ -328,10 +374,14 @@ impl DataSource for Koko {
                 self.fatal = false;
                 self.failure = None;
                 if let Some(socket) = self.socket.take() {
+                    // Closing ends the stream; parse(Closed) retries
+                    // immediately because reconnect_now is set.
                     let _ = socket.close(store, 1000, "reconnect");
-                } else if !self.started {
-                    self.started = true;
-                    self.announce();
+                } else {
+                    // No live stream: the mutation refreshes the
+                    // link resource, whose answer restarts the flow
+                    // (and re-resolves the endpoint).
+                    self.endpoint = None;
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -359,7 +409,7 @@ impl DataSource for Koko {
         _args: &[Value],
         outcome: Outcome,
     ) -> Result<Answer, DataError> {
-        if source != "shellState" {
+        if source != "link" {
             return Err(DataError::UnknownSource(source.into()));
         }
         match outcome {
@@ -372,7 +422,7 @@ impl DataSource for Koko {
                         "Access to this computer was revoked or is no longer valid. Pair it again."
                             .to_string(),
                     );
-                    return Ok(Answer::Now(self.shell_value(store)));
+                    return Ok(Answer::Now(self.link_value()));
                 }
                 if resp.status != 200 {
                     self.failure = Some(format!("Connection setup failed ({}).", resp.status));
@@ -386,7 +436,7 @@ impl DataSource for Koko {
                         "This computer sent an unexpected reply. Update Koko on it, then reconnect."
                             .to_string(),
                     );
-                    return Ok(Answer::Now(self.shell_value(store)));
+                    return Ok(Answer::Now(self.link_value()));
                 };
                 let ws_url = format!(
                     "{}?ticket={}",
@@ -401,7 +451,7 @@ impl DataSource for Koko {
                 self.link = Link::new();
                 let out = self.link.on_open();
                 self.send_frames(store, &out.send);
-                Ok(Answer::Now(self.shell_value(store)))
+                Ok(Answer::Now(self.link_value()))
             }
             Outcome::Message(msg) => {
                 let out = self.link.on_frame(&msg.data);
@@ -413,15 +463,12 @@ impl DataSource for Koko {
                         let _ = socket.close(store, 1000, "resubscribe");
                     }
                 }
-                Ok(Answer::Now(self.shell_value(store)))
+                Ok(Answer::Now(self.link_value()))
             }
             Outcome::Closed { .. } | Outcome::Failed { .. } => {
                 self.socket = None;
                 if self.fatal {
-                    return Ok(Answer::Now(self.shell_value(store)));
-                }
-                if self.failure.is_none() && self.ever_connected {
-                    self.failure = None; // Reconnecting pill, not Failed.
+                    return Ok(Answer::Now(self.link_value()));
                 }
                 self.retry(store)
             }
