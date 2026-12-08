@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned so a new stable's lints cannot break `-D warnings` in CI on their
+# own day. Bump deliberately, together with the toolchain in CI workflows.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

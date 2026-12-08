@@ -1,0 +1,13 @@
+# Rust build output (share one CARGO_TARGET_DIR; never commit targets)
+/target/
+**/target/
+
+# Parity intermediates: only final accepted pairs are committed
+parity/**/intermediates/
+parity/**/diffs/
+*.diff.png
+
+# Local tooling state
+.DS_Store
+.idea/
+.vscode/

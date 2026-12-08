@@ -1,0 +1,17 @@
+[package]
+name = "koko"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+description = "Koko v2 app shell (composition root)"
+
+[lints]
+workspace = true
+
+[dependencies]
+koko-client = { path = "../../crates/koko-client" }
+koko-core = { path = "../../crates/koko-core" }
+koko-platform = { path = "../../crates/koko-platform" }
+koko-protocol = { path = "../../crates/koko-protocol" }
+koko-ui = { path = "../../crates/koko-ui" }

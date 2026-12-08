@@ -1,0 +1,10 @@
+//! Domain state for Koko v2: a single-writer store with unidirectional
+//! data flow.
+//!
+//! UI components emit [`Intent`]s; the store reduces them into [`State`];
+//! side effects (daemon calls) are described as [`Effect`]s and executed
+//! by the shell, which feeds results back as intents. The store itself is
+//! synchronous and deterministic — every transition is unit-testable
+//! without a socket or a clock.
+
+pub mod store;

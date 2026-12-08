@@ -1,0 +1,67 @@
+//! Reconnect backoff: exponential with full jitter, reset on success.
+
+use std::time::Duration;
+
+/// Computes reconnect delays: 250ms doubling to a 30s cap, full jitter.
+#[derive(Debug, Clone)]
+pub struct Backoff {
+    attempt: u32,
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Backoff {
+    /// A fresh backoff (next delay is the base delay).
+    pub fn new() -> Self {
+        Self { attempt: 0 }
+    }
+
+    /// Records a successful connection; the next failure starts over.
+    pub fn reset(&mut self) {
+        self.attempt = 0;
+    }
+
+    /// The ceiling for the next delay before jitter.
+    pub fn ceiling(&self) -> Duration {
+        let exp = 250u64.saturating_mul(1u64 << self.attempt.min(8));
+        Duration::from_millis(exp.min(30_000))
+    }
+
+    /// The next delay: uniform in `[0, ceiling]`. `rand_unit` is a caller-
+    /// supplied value in `[0, 1)` so tests stay deterministic.
+    pub fn next_delay(&mut self, rand_unit: f64) -> Duration {
+        let ceiling = self.ceiling();
+        self.attempt = self.attempt.saturating_add(1);
+        let unit = rand_unit.clamp(0.0, 1.0);
+        ceiling.mul_f64(unit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ceiling_doubles_to_cap() {
+        let mut b = Backoff::new();
+        assert_eq!(b.ceiling(), Duration::from_millis(250));
+        b.next_delay(1.0);
+        assert_eq!(b.ceiling(), Duration::from_millis(500));
+        for _ in 0..20 {
+            b.next_delay(1.0);
+        }
+        assert_eq!(b.ceiling(), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn reset_restarts_the_sequence() {
+        let mut b = Backoff::new();
+        b.next_delay(0.5);
+        b.reset();
+        assert_eq!(b.ceiling(), Duration::from_millis(250));
+    }
+}

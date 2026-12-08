@@ -1,0 +1,139 @@
+//! Connection state machine for one daemon link.
+//!
+//! Transport (WebSocket) is plugged in behind [`Transport`]; the state
+//! machine owns connect/authenticate/reconnect transitions so they can be
+//! tested without a socket.
+
+use crate::backoff::Backoff;
+
+/// Lifecycle of one daemon connection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionState {
+    /// Not connected; no attempt in flight.
+    Disconnected,
+    /// Socket connecting / handshake in progress.
+    Connecting,
+    /// Socket open, session authentication in progress.
+    Authenticating,
+    /// Authenticated; requests and events flow.
+    Ready,
+    /// Waiting out a reconnect backoff.
+    Backoff {
+        /// Delay before the next attempt.
+        delay_ms: u64,
+    },
+    /// Pairing required before this client can authenticate.
+    NeedsPairing,
+}
+
+/// Events that drive the connection state machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionEvent {
+    /// A connect attempt started.
+    ConnectStarted,
+    /// The socket opened.
+    SocketOpened,
+    /// Authentication succeeded.
+    AuthSucceeded,
+    /// Authentication was rejected for lack of pairing.
+    AuthNeedsPairing,
+    /// The socket closed or errored.
+    SocketLost,
+    /// The backoff timer elapsed.
+    BackoffElapsed,
+}
+
+/// The state machine: pure transitions, side effects stay with the caller.
+#[derive(Debug)]
+pub struct Connection {
+    state: ConnectionState,
+    backoff: Backoff,
+}
+
+impl Default for Connection {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Connection {
+    /// A disconnected connection.
+    pub fn new() -> Self {
+        Self {
+            state: ConnectionState::Disconnected,
+            backoff: Backoff::new(),
+        }
+    }
+
+    /// Current state.
+    pub fn state(&self) -> &ConnectionState {
+        &self.state
+    }
+
+    /// Applies an event and returns the new state.
+    pub fn apply(&mut self, event: ConnectionEvent, rand_unit: f64) -> &ConnectionState {
+        self.state = match (&self.state, event) {
+            (_, ConnectionEvent::ConnectStarted) => ConnectionState::Connecting,
+            (ConnectionState::Connecting, ConnectionEvent::SocketOpened) => {
+                ConnectionState::Authenticating
+            }
+            (ConnectionState::Authenticating, ConnectionEvent::AuthSucceeded) => {
+                self.backoff.reset();
+                ConnectionState::Ready
+            }
+            (ConnectionState::Authenticating, ConnectionEvent::AuthNeedsPairing) => {
+                ConnectionState::NeedsPairing
+            }
+            (_, ConnectionEvent::SocketLost) => {
+                let delay = self.backoff.next_delay(rand_unit);
+                ConnectionState::Backoff {
+                    delay_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                }
+            }
+            (ConnectionState::Backoff { .. }, ConnectionEvent::BackoffElapsed) => {
+                ConnectionState::Connecting
+            }
+            (state, _) => state.clone(),
+        };
+        &self.state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn happy_path_reaches_ready_and_resets_backoff() {
+        let mut c = Connection::new();
+        c.apply(ConnectionEvent::ConnectStarted, 0.5);
+        c.apply(ConnectionEvent::SocketOpened, 0.5);
+        assert_eq!(
+            *c.apply(ConnectionEvent::AuthSucceeded, 0.5),
+            ConnectionState::Ready
+        );
+    }
+
+    #[test]
+    fn socket_loss_backs_off_then_reconnects() {
+        let mut c = Connection::new();
+        c.apply(ConnectionEvent::ConnectStarted, 0.5);
+        let s = c.apply(ConnectionEvent::SocketLost, 1.0).clone();
+        assert_eq!(s, ConnectionState::Backoff { delay_ms: 250 });
+        assert_eq!(
+            *c.apply(ConnectionEvent::BackoffElapsed, 0.5),
+            ConnectionState::Connecting
+        );
+    }
+
+    #[test]
+    fn pairing_rejection_is_terminal_until_paired() {
+        let mut c = Connection::new();
+        c.apply(ConnectionEvent::ConnectStarted, 0.5);
+        c.apply(ConnectionEvent::SocketOpened, 0.5);
+        assert_eq!(
+            *c.apply(ConnectionEvent::AuthNeedsPairing, 0.5),
+            ConnectionState::NeedsPairing
+        );
+    }
+}

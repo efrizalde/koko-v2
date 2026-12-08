@@ -1,0 +1,12 @@
+[package]
+name = "koko-ui"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+description = "Design tokens and view state for the Koko v2 interface"
+
+[lints]
+workspace = true
+
+[dependencies]

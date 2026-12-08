@@ -1,0 +1,14 @@
+[package]
+name = "koko-core"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+description = "Domain state and unidirectional data flow for Koko v2"
+
+[lints]
+workspace = true
+
+[dependencies]
+koko-client = { path = "../koko-client" }
+koko-protocol = { path = "../koko-protocol" }

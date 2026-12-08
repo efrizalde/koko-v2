@@ -1,0 +1,12 @@
+[package]
+name = "koko-platform"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+description = "OS adapters: window materials, secrets, notifications"
+
+[lints]
+workspace = true
+
+[dependencies]
