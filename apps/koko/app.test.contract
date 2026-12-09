@@ -93,3 +93,33 @@ test "recents collapses and expands"
   tap "recents"
   clock data
   expect tree has "thread-01a2583e-0000-7000-8000-000000000101"
+
+test "sidebar width persists at minimum"
+    stored sidebarWidth 208
+    size 1280x820
+    clock data
+    clock +2500 real
+    clock data
+    expect state sidebarWidth == 208
+    expect layout "sidebar" width == 208
+    tap "thread-open-01a2583e-0000-7000-8000-000000000201"
+    clock data
+    prefer color-scheme dark
+    screenshot "/home/hatch/workspace/koko-v2-work/parity-staging/sidebar/new/sidebar-min-dark-1280x820.png"
+    prefer color-scheme light
+    screenshot "/home/hatch/workspace/koko-v2-work/parity-staging/sidebar/new/sidebar-min-light-1280x820.png"
+
+test "sidebar at maximum width"
+  stored sidebarWidth 480
+  size 1280x820
+  clock data
+  clock +2500 real
+  clock data
+  expect state sidebarWidth == 480
+  expect layout "sidebar" width == 480
+  tap "thread-open-01a2583e-0000-7000-8000-000000000201"
+  clock data
+  prefer color-scheme dark
+  screenshot "/home/hatch/workspace/koko-v2-work/parity-staging/sidebar/new/sidebar-max-dark-1280x820.png"
+  prefer color-scheme light
+  screenshot "/home/hatch/workspace/koko-v2-work/parity-staging/sidebar/new/sidebar-max-light-1280x820.png"

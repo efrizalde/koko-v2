@@ -448,12 +448,12 @@ component Koko
                         button press=reconnect testId="banner-reconnect" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px"
                           text "Reconnect" font-size="12px"
           if searchOpen
-            column position="absolute" inset=0 background-color="#000000" opacity=0.45 testId="search-backdrop"
-            column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" padding="300px 24px 0 24px" testId="search-palette-wrap"
+            column position="absolute" inset=0 background-color="surface.scrim" testId="search-backdrop"
+            column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px 90px 24px" testId="search-palette-wrap"
               column width="672px" max-width="100%" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=4 testId="search-palette"
-                row display="flex" align-items="center" gap=8 height="44px" padding="0 8px"
+                row display="flex" align-items="center" gap=8 height="42px" padding="0 8px"
                   image "symbol:search"
-                  input value=searchText input=editSearch placeholder="Search threads" aria-label="Search threads" testId="search-input" flex=1 height="44px" box-sizing="border-box" background-color="transparent" border="none"
+                  input value=searchText input=editSearch placeholder="Search threads" aria-label="Search threads" testId="search-input" color="text.primary" flex=1 height="42px" box-sizing="border-box" background-color="transparent" border="none"
                     ::placeholder
                       color="text.tertiary"
                   button press=closeSearch testId="search-close" aria-label="Close search" width="24px" height="24px" background-color="transparent" border="none"
@@ -468,4 +468,4 @@ component Koko
                       text h.projectName color="text.secondary" font-size="12px"
                       text h.timeLabel color="text.tertiary" font-size="12px"
                 else if searchText != ""
-                  text "No matches. Try a thread title or a project name." color="text.secondary" padding="24px 8px" testId="search-empty"
+                  text "No matches. Try a thread title or a project name." color="text.secondary" padding="36px 8px" text-align="center" testId="search-empty"
