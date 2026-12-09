@@ -2508,6 +2508,17 @@ pub fn default_model(status: &ProviderStatus) -> Option<&ProviderModel> {
         .or_else(|| status.models.first())
 }
 
+/// The model the chip resolves to: the explicit pick, else the
+/// catalog-marked default. No first-model fallback — an unmarked
+/// catalog leaves the chip on the provider name.
+#[must_use]
+pub fn resolved_model<'a>(
+    status: &'a ProviderStatus,
+    selector: Option<&str>,
+) -> Option<&'a ProviderModel> {
+    find_model(status, selector).or_else(|| status.models.iter().find(|m| m.is_default))
+}
+
 /// Efforts the target can pick: variant → model → status.
 #[must_use]
 pub fn effort_options(

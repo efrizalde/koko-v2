@@ -130,6 +130,8 @@ pub struct ComposerUi {
     pub providers: Vec<ProviderStatus>,
     /// Per-account catalogs (`kind/instance`).
     pub catalogs: HashMap<String, ProviderStatus>,
+    /// Catalog fetches already requested (`kind/instance`).
+    pub catalog_requested: std::collections::HashSet<String>,
     /// Configured accounts.
     pub accounts: Vec<koko_protocol::composer::AccountSummary>,
     /// Next-message target for the active surface.
@@ -259,6 +261,21 @@ impl Koko {
         } else {
             self.composer.draft_target.clone()
         }
+    }
+
+    /// Fetches the active provider's catalog once, so the model
+    /// chip names the real model (ACP agents resolve per instance)
+    /// without waiting for the picker.
+    pub fn ensure_active_catalog(&mut self) -> Vec<String> {
+        let provider = self.active_target().provider;
+        let key = format!("{}/{}", provider.kind, provider.instance);
+        if self.composer.catalogs.contains_key(&key) || !self.composer.catalog_requested.insert(key)
+        {
+            return Vec::new();
+        }
+        self.link
+            .accounts_catalog(&provider, self.composer_project().as_deref())
+            .send
     }
 
     /// Provider status for a kind (account catalog preferred).
@@ -606,14 +623,20 @@ impl Koko {
         "Ask anything, @ to mention, $ skills, or / commands".to_string()
     }
 
-    /// Model chip label (`GPT-6.1-Sol`, `Claude Code`...).
+    /// Model chip label: ACP chips lead with the agent name
+    /// (`Echo Echo small`); otherwise the resolved model's
+    /// display name, falling back to the provider name when no
+    /// model resolves (`Claude Code`).
     pub fn model_label(&self) -> String {
         let target = self.active_target();
         if let Some(status) = self.status_for(&target.provider) {
             if let Some(model) =
-                find_model(status, target.model.as_deref()).or_else(|| default_model(status))
+                koko_core::composer::resolved_model(status, target.model.as_deref())
             {
                 if !model.display_name.is_empty() {
+                    if target.provider.kind == "acp" && !status.display_name.is_empty() {
+                        return format!("{} {}", status.display_name, model.display_name);
+                    }
                     return model.display_name.clone();
                 }
             }
@@ -640,13 +663,12 @@ impl Koko {
                 0,
             );
         };
-        let model = find_model(status, target.model.as_deref()).or_else(|| default_model(status));
+        let model = koko_core::composer::resolved_model(status, target.model.as_deref());
         let levels = effort_options(status, model, target.model.as_deref());
         let current = target
             .effort
             .clone()
-            .or_else(|| model.and_then(|m| m.default_effort.clone()))
-            .or_else(|| levels.first().cloned());
+            .or_else(|| model.and_then(|m| m.default_effort.clone()));
         let index = current
             .as_deref()
             .and_then(|c| levels.iter().position(|l| l == c))
@@ -2191,6 +2213,7 @@ impl Koko {
             LinkEvent::TargetState { thread_id, state } => {
                 if self.selected_id.as_deref() == Some(thread_id.as_str()) {
                     self.composer.target = ComposerTarget::from_state(state);
+                    frames.extend(self.ensure_active_catalog());
                     self.announce();
                 }
             }
@@ -2203,6 +2226,7 @@ impl Koko {
             }
             LinkEvent::Providers { providers } => {
                 self.composer.providers = providers.clone();
+                frames.extend(self.ensure_active_catalog());
                 self.announce();
             }
             LinkEvent::AccountCatalog { provider, status } => {

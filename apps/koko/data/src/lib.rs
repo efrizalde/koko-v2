@@ -2129,6 +2129,10 @@ impl DataSource for Koko {
                 if let Some(request) = self.settings_tick(store) {
                     return Ok(Answer::Later(request));
                 }
+                if self.shell.persist_dirty {
+                    self.shell.persist_dirty = false;
+                    return Ok(self.persist_ui());
+                }
                 // Flush paced transcript announces; elapsed labels
                 // re-derive on the announce. The tick carries the
                 // framework clock's UTC offset so row times render in

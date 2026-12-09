@@ -56,7 +56,9 @@ use koko_core::sidebar::{
     attention_items, bell_kind, dismiss_attention_signals, mark_unread_signals,
     next_attention_thread_id, AttentionItem,
 };
-use koko_core::transcript::{Block, TranscriptState};
+use koko_core::transcript::{
+    build_rows as build_transcript_rows, Block, RowContext, TranscriptState,
+};
 use koko_protocol::composer::{PermissionMode, ThreadsCreateParams, ThreadsUpdateParams};
 use koko_protocol::methods;
 use koko_protocol::model::{
@@ -1914,6 +1916,37 @@ pub fn find_jump_key(hit: &koko_protocol::surfaces::ThreadFindHit, blocks: &[Blo
         "message" => format!("user:{}", hit.item_id),
         _ => hit.item_id.clone(),
     }
+}
+
+/// The concrete row key holding a hit: walks the block's text
+/// rows with the same char cursor the highlight wrap uses and
+/// returns the row whose span covers `offset`. Falls back to the
+/// block's first row, then the block key itself. Pure.
+#[must_use]
+pub fn find_jump_row_key(
+    rows: &[koko_core::transcript::TranscriptRow],
+    block_key: &str,
+    offset: usize,
+) -> String {
+    let prefix = format!("{block_key}:");
+    let mut first: Option<String> = None;
+    let mut cursor = 0usize;
+    for r in rows {
+        if r.key != block_key && !r.key.starts_with(&prefix) {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(r.key.clone());
+        }
+        if matches!(r.kind, "prose" | "user" | "thinking") {
+            let len = r.text.chars().count();
+            if offset < cursor + len {
+                return r.key.clone();
+            }
+            cursor += len;
+        }
+    }
+    first.unwrap_or_else(|| block_key.to_string())
 }
 
 /// The add-project folder browser.
@@ -6102,8 +6135,25 @@ impl Koko {
             return frames;
         }
         self.shell.find.pending_jump = false;
+        let provider_label = self.selected_thread().map_or_else(String::new, |t| {
+            koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+        });
+        let thread_is_subagent = self
+            .selected_thread()
+            .is_some_and(|t| t.subagent.is_some() || t.parent_thread_id.is_some());
+        let pending = self
+            .transcript
+            .as_ref()
+            .map(|state| {
+                self.pending_sends
+                    .for_thread(&state.thread_id)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         if let Some(state) = &mut self.transcript {
-            self.shell.find.jump_key = find_jump_key(&hit, &state.blocks);
+            let block_key = find_jump_key(&hit, &state.blocks);
             if let Some(block) = state.blocks.iter().find(|block| block.seq() == hit.seq) {
                 let turn = block.turn_id().to_string();
                 state.disclosures.insert(format!("work:{turn}"), true);
@@ -6113,6 +6163,20 @@ impl Koko {
                         .insert(format!("tool:{}", hit.item_id), true);
                 }
             }
+            // Scroll target must be a real row key: prose rows are
+            // `{block}:p{i}s{seg}`, so resolve the row holding the
+            // hit offset (same cursor walk as the highlights).
+            let ctx = RowContext {
+                now_ms: self.last_now_ms,
+                utc_offset_min: self.utc_offset_min,
+                provider_label,
+                machine: None,
+                pending,
+                thread_is_subagent,
+                selected_thread_id: state.thread_id.clone(),
+            };
+            let rows = build_transcript_rows(state, &ctx);
+            self.shell.find.jump_key = find_jump_row_key(&rows, &block_key, hit.offset as usize);
         }
         self.shell.find.jump_rev += 1;
         frames
@@ -9336,10 +9400,9 @@ impl Koko {
             _ => return None,
         }
         self.send_frames(store, &frames);
-        if self.shell.persist_dirty {
-            self.shell.persist_dirty = false;
-            return Some(Ok(self.persist_ui()));
-        }
+        // persist_dirty flushes on the tick: socket mutations must
+        // answer synchronously, so the storage write cannot ride
+        // this reply.
         Some(ok())
     }
 }
@@ -9567,6 +9630,46 @@ mod tests {
             ..hit
         };
         assert_eq!(find_jump_key(&hit, &[]), "user:m-1");
+    }
+
+    #[test]
+    fn find_jump_row_key_picks_the_row_holding_the_offset() {
+        let mk = |key: &str, kind: &'static str, text: &str| {
+            koko_core::transcript::TranscriptRow {
+                kind,
+                key: key.to_string(),
+                text: text.to_string(),
+                detail: String::new(),
+                meta: String::new(),
+                toggle: String::new(),
+                expanded: false,
+                live: false,
+                error: false,
+                icon: "",
+                extra: String::new(),
+                tone: "",
+                indent: false,
+                action_id: String::new(),
+                action_params: String::new(),
+                secondary_id: String::new(),
+                detail_text: String::new(),
+                hover_only: false,
+                can_copy: false,
+                can_save: false,
+                clamped: false,
+                depth: 0,
+            }
+        };
+        let rows = vec![
+            mk("b1:p0s0", "prose", "hello "),
+            mk("b1:p0s1", "prose", "world"),
+            mk("b2", "user", "other"),
+        ];
+        assert_eq!(find_jump_row_key(&rows, "b1", 2), "b1:p0s0");
+        assert_eq!(find_jump_row_key(&rows, "b1", 8), "b1:p0s1");
+        assert_eq!(find_jump_row_key(&rows, "b1", 99), "b1:p0s0");
+        assert_eq!(find_jump_row_key(&rows, "b2", 0), "b2");
+        assert_eq!(find_jump_row_key(&rows, "nope", 0), "nope");
     }
 
     #[test]
