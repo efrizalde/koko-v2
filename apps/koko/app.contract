@@ -475,13 +475,13 @@ component Koko
                               else if r.kind == "userimage"
                                 column display="flex" flex-direction="column" align-items="flex-end" padding="10px 0 0 0" testId="user-image"
                                   if r.icon == "ready"
-                                    image r.extra width="240px" border-radius="12px" testId="user-image-img"
+                                    image r.extra width="64px" height="64px" object-fit="cover" border-radius="12px" testId="user-image-img"
                                   else if r.icon == "error"
-                                    column width="240px" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="12px"
-                                      text r.detail color="text.secondary" font-size="12px"
+                                    column width="64px" height="64px" border-radius="12px" background-color="surface.code" display="flex" align-items="center" justify-content="center" aria-label=r.detail testId="user-image-error"
+                                      image "symbol:alert" color="text.tertiary"
                                   else
-                                    column width="240px" height="120px" border-radius="12px" background-color="surface.code" display="flex" align-items="center" justify-content="center"
-                                      text "Loading image…" color="text.tertiary" font-size="12px"
+                                    column width="64px" height="64px" border-radius="12px" background-color="surface.code" display="flex" align-items="center" justify-content="center" testId="user-image-loading"
+                                      progress
                               else if r.kind == "caption"
                                 text r.text color="text.tertiary" font-size="12px" padding="2px 0 6px 0" testId="code-caption"
                               else if r.kind == "user"
