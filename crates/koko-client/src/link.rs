@@ -15,7 +15,7 @@ use koko_protocol::envelope::{Inbound, Request, RequestId};
 use koko_protocol::methods::{self, notifications};
 use koko_protocol::model::{
     DaemonInfo, EventNotification, EventsReady, EventsSubscribeParams, EventsSubscribeResult,
-    PROTOCOL_VERSION, ProjectSummary, ProjectsListResult, ThreadSummary, ThreadsListResult,
+    PROTOCOL_VERSION, ProjectSummary, ProjectsListResult, ThreadsListResult,
 };
 use serde_json::{Value, json};
 
@@ -24,15 +24,22 @@ use serde_json::{Value, json};
 pub enum LinkEvent {
     /// `daemon.info` verified; the session is authenticated.
     Info(Box<DaemonInfo>),
-    /// Project list loaded.
+    /// Project list loaded (initial load or refresh; replace).
     Projects(Vec<ProjectSummary>),
-    /// Thread list loaded; `head_seq` is the subscribe cursor.
+    /// Initial thread list loaded; its `head_seq` is the subscribe
+    /// cursor. Replace semantics.
     Threads {
-        /// Thread rows.
-        threads: Vec<ThreadSummary>,
-        /// Event head at list time.
-        head_seq: i64,
+        /// Full list result (threads, activity, counts).
+        list: Box<ThreadsListResult>,
     },
+    /// Incremental `threads.list(since_seq)` result: upsert the
+    /// returned threads, replace their activity, drop archived ones.
+    ThreadsRefreshed {
+        /// Incremental list result.
+        list: Box<ThreadsListResult>,
+    },
+    /// `threads.search` hits for the latest query.
+    SearchResults(Vec<koko_protocol::model::ThreadSearchHit>),
     /// Subscription live (replay finished or not required).
     Live {
         /// Subscription id.
@@ -68,7 +75,10 @@ pub struct LinkOutput {
 enum Pending {
     Info,
     Projects,
+    ProjectsRefresh,
     Threads,
+    ThreadsRefresh,
+    Search,
     Subscribe,
     Heartbeat,
     Call,
@@ -141,11 +151,63 @@ impl Link {
     }
 
     /// Issues an arbitrary call; the response arrives as
-    /// [`LinkEvent::Failed`] on error and is otherwise dropped (M1 has
-    /// no generic callers yet; typed calls land with their milestones).
+    /// [`LinkEvent::Failed`] on error and is otherwise dropped (no
+    /// generic callers yet; typed calls land with their milestones).
     pub fn call_raw(&mut self, method: &str, params: Value) -> LinkOutput {
         let mut out = LinkOutput::default();
         self.call(&mut out, Pending::Call, method, params);
+        out
+    }
+
+    /// Re-reads the project list (replace semantics).
+    pub fn refresh_projects(&mut self) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::ProjectsRefresh,
+                methods::projects::LIST,
+                json!({}),
+            );
+        }
+        out
+    }
+
+    /// Incrementally re-reads threads changed after `since_seq`
+    /// (the last list head). The result upserts; see
+    /// [`LinkEvent::ThreadsRefreshed`].
+    pub fn refresh_threads(&mut self, since_seq: Option<i64>) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::model::ThreadsListParams {
+                since_seq,
+                settled_limit: None,
+            };
+            if let Ok(params) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::ThreadsRefresh,
+                    methods::threads::LIST,
+                    params,
+                );
+            }
+        }
+        out
+    }
+
+    /// Full-text thread search across all projects.
+    pub fn search_threads(&mut self, query: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::model::ThreadsSearchParams {
+                all_projects: true,
+                query: Some(query.to_string()),
+                limit: 50,
+            };
+            if let Ok(params) = serde_json::to_value(params) {
+                self.call(&mut out, Pending::Search, methods::threads::SEARCH, params);
+            }
+        }
         out
     }
 
@@ -220,15 +282,37 @@ impl Link {
                     self.list_done(out);
                 }
             }
+            Pending::ProjectsRefresh => {
+                if let Ok(list) = serde_json::from_value::<ProjectsListResult>(result) {
+                    out.events.push(LinkEvent::Projects(list.projects));
+                }
+            }
             Pending::Threads => {
                 if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
                     self.head_seq = list.head_seq.unwrap_or(0);
                     self.last_seq = self.head_seq;
                     out.events.push(LinkEvent::Threads {
-                        threads: list.threads,
-                        head_seq: self.head_seq,
+                        list: Box::new(list),
                     });
                     self.list_done(out);
+                }
+            }
+            Pending::ThreadsRefresh => {
+                if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
+                    if let Some(head) = list.head_seq {
+                        self.head_seq = head;
+                        self.last_seq = self.last_seq.max(head);
+                    }
+                    out.events.push(LinkEvent::ThreadsRefreshed {
+                        list: Box::new(list),
+                    });
+                }
+            }
+            Pending::Search => {
+                if let Ok(result) =
+                    serde_json::from_value::<koko_protocol::model::ThreadsSearchResult>(result)
+                {
+                    out.events.push(LinkEvent::SearchResults(result.threads));
                 }
             }
             Pending::Subscribe => {
@@ -351,8 +435,8 @@ mod tests {
         let out =
             link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 41}}).to_string());
         assert!(matches!(
-            out.events[0],
-            LinkEvent::Threads { head_seq: 41, .. }
+            &out.events[0],
+            LinkEvent::Threads { list } if list.head_seq == Some(41)
         ));
         assert_eq!(out.send.len(), 1);
         assert!(out.send[0].contains("events.subscribe"));

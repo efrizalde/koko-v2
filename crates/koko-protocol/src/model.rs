@@ -1,4 +1,4 @@
-//! Wire model types for the M1 shell subset.
+//! Wire model types for the shell subset (M1 shell, M2 sidebar).
 //!
 //! Shapes mirror the daemon's protocol definitions (the spec). Unknown
 //! fields are ignored on decode: additive daemon changes must never break
@@ -101,6 +101,15 @@ pub struct RawEvent {
     pub body: Value,
 }
 
+impl RawEvent {
+    /// The full thread carried by `thread_created` / `thread_updated`
+    /// events, when this event has one.
+    pub fn thread_payload(&self) -> Option<ThreadSummary> {
+        let thread = self.body.get("thread")?;
+        serde_json::from_value(thread.clone()).ok()
+    }
+}
+
 /// Params of the `events.ready` notification: replay through `head_seq`
 /// has been queued; live events follow without overtaking it.
 #[derive(Debug, Clone, Deserialize)]
@@ -122,7 +131,50 @@ pub struct EventsSubscribeParams {
     pub after_seq: Option<i64>,
 }
 
-/// One project row from `projects.list` (M1 subset of the daemon's
+/// The daemon-owned project id that holds free chats (threads with no
+/// project folder). Free chats render under Recents, not Projects.
+pub const FREE_CHAT_PROJECT_ID: &str = "00000000-0000-0000-0000-000000000001";
+
+/// Whether a project id is the free-chat pseudo-project.
+pub fn is_free_chat_project(project_id: &str) -> bool {
+    project_id == FREE_CHAT_PROJECT_ID
+}
+
+/// Lifecycle status of a thread. Unknown future statuses decode as
+/// [`ThreadStatus::Unknown`] so new daemon statuses never break an
+/// older client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThreadStatus {
+    /// No turn running.
+    #[default]
+    Idle,
+    /// A turn is running.
+    Running,
+    /// Waiting on the user (approval or question).
+    AwaitingApproval,
+    /// The last turn failed.
+    Failed,
+    /// Archived (hidden from lists unless requested).
+    Archived,
+    /// A status this client does not know yet.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A provider harness account (`kind` + instance id; `default` is the
+/// terminal login). `kind` stays text so new harnesses decode.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProviderInstance {
+    /// Harness kind (`claude-code`, `codex`, ...).
+    #[serde(default)]
+    pub kind: String,
+    /// Account instance id.
+    #[serde(default)]
+    pub instance: String,
+}
+
+/// One project row from `projects.list` (subset of the daemon's
 /// `Project`; unknown fields ignored).
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProjectSummary {
@@ -130,6 +182,15 @@ pub struct ProjectSummary {
     pub id: String,
     /// Display name.
     pub name: String,
+    /// Absolute path on the daemon host.
+    #[serde(default)]
+    pub path: String,
+    /// Whether the folder is a git repository.
+    #[serde(default)]
+    pub is_git: bool,
+    /// Space this project belongs to, when the daemon has spaces.
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 /// Result of `projects.list`.
@@ -139,34 +200,181 @@ pub struct ProjectsListResult {
     pub projects: Vec<ProjectSummary>,
 }
 
-/// One thread row from `threads.list` (M1 subset of the daemon's
-/// `Thread`; unknown fields ignored).
+/// One thread row from `threads.list` / `thread_created` /
+/// `thread_updated` (subset of the daemon's `Thread`; unknown fields
+/// ignored, missing fields defaulted).
 #[derive(Debug, Clone, Deserialize)]
 pub struct ThreadSummary {
     /// Thread id.
     pub id: String,
-    /// Owning project id.
+    /// Owning project id ([`FREE_CHAT_PROJECT_ID`] for free chats).
     #[serde(default)]
     pub project_id: String,
     /// Thread title.
     pub title: String,
+    /// Provider harness + account.
+    #[serde(default)]
+    pub provider: ProviderInstance,
     /// Model label, when set.
     #[serde(default)]
     pub model: Option<String>,
-    /// Thread status (`running`, `idle`, ...), kept as text so new
-    /// daemon statuses never break decoding.
+    /// Reasoning effort, when set.
     #[serde(default)]
-    pub status: String,
+    pub effort: Option<String>,
+    /// Lifecycle status.
+    #[serde(default)]
+    pub status: ThreadStatus,
+    /// Pinned threads sort first in the sidebar.
+    #[serde(default)]
+    pub pinned: bool,
+    /// RFC 3339 creation timestamp.
+    #[serde(default)]
+    pub created_at: String,
+    /// RFC 3339 last-update timestamp (sidebar ordering).
+    #[serde(default)]
+    pub updated_at: String,
+    /// Seq of the last event on this thread.
+    #[serde(default)]
+    pub last_seq: i64,
+    /// Parent thread for helper/delegated threads.
+    #[serde(default)]
+    pub parent_thread_id: Option<String>,
+    /// Set when this thread is its project's Coordinator.
+    #[serde(default)]
+    pub coordinator_project_id: Option<String>,
+    /// Present when this thread mirrors a provider-native subagent
+    /// (read-only; hidden from top-level lists).
+    #[serde(default)]
+    pub subagent: Option<Value>,
+    /// Present when this thread is a delegated child (hidden from
+    /// top-level lists the same way).
+    #[serde(default)]
+    pub delegation: Option<Value>,
+    /// Set while the thread sits in its project's Older group.
+    #[serde(default)]
+    pub older_at: Option<String>,
+    /// The user chose "Never move to Older" for this thread.
+    #[serde(default)]
+    pub keep_out_of_older: bool,
+    /// Plain text of the latest completed reply (~240 chars), filled
+    /// by the daemon on list/get reads only — never on event threads.
+    #[serde(default)]
+    pub latest_reply_preview: Option<String>,
 }
 
-/// Result of `threads.list` (M1 subset).
+impl ThreadSummary {
+    /// Whether this is a child thread (subagent mirror or delegated
+    /// child), hidden from top-level sidebar lists.
+    pub fn is_child(&self) -> bool {
+        self.subagent.is_some() || self.delegation.is_some()
+    }
+
+    /// Whether this thread is its project's Coordinator.
+    pub fn is_coordinator_of(&self, project_id: &str) -> bool {
+        self.coordinator_project_id.as_deref() == Some(project_id)
+    }
+}
+
+/// Compact per-thread activity for sidebar rendering.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThreadActivitySummary {
+    /// Thread this summary describes.
+    pub thread_id: String,
+    /// Activity state (`working` / `monitoring`), when active.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Agents currently working.
+    #[serde(default)]
+    pub active_agents: u32,
+    /// Background processes currently running.
+    #[serde(default)]
+    pub active_processes: u32,
+    /// Monitors currently watching.
+    #[serde(default)]
+    pub active_monitors: u32,
+    /// Running delegated children.
+    #[serde(default)]
+    pub active_children: u32,
+    /// What the oldest waiting request asks for, when one waits.
+    #[serde(default)]
+    pub pending_request: Option<String>,
+    /// A delegated descendant waits on the user.
+    #[serde(default)]
+    pub pending_child_request: Option<String>,
+}
+
+/// How many threads of one project a list result left out.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectThreadCount {
+    /// Project the count belongs to.
+    pub project_id: String,
+    /// Thread count.
+    pub count: u32,
+}
+
+/// Params for `threads.list` (subset).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ThreadsListParams {
+    /// Only threads changed after this cursor (incremental refresh;
+    /// archived threads are returned when they changed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_seq: Option<i64>,
+    /// Per project: all active threads plus at most this many newest
+    /// settled ones; the rest are counted in `omitted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settled_limit: Option<u32>,
+}
+
+/// Result of `threads.list`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ThreadsListResult {
     /// Threads visible to this session.
     pub threads: Vec<ThreadSummary>,
-    /// Event head read before the rows; the `after_seq` for subscribing.
+    /// Activity summaries for sidebar rendering.
+    #[serde(default)]
+    pub activity: Vec<ThreadActivitySummary>,
+    /// Event head read before the rows; the `since_seq` for the next
+    /// call and the `after_seq` for subscribing.
     #[serde(default)]
     pub head_seq: Option<i64>,
+    /// Settled threads per project left out by `settled_limit`.
+    #[serde(default)]
+    pub omitted: Vec<ProjectThreadCount>,
+    /// Archived top-level threads per project.
+    #[serde(default)]
+    pub archived: Vec<ProjectThreadCount>,
+}
+
+/// Params for `threads.search` (subset).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ThreadsSearchParams {
+    /// Search every project (not just one).
+    pub all_projects: bool,
+    /// Search text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Maximum hits.
+    pub limit: u32,
+}
+
+/// One `threads.search` hit.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThreadSearchHit {
+    /// The matching thread.
+    pub thread: ThreadSummary,
+    /// Matching text excerpt, when the match is in a message.
+    #[serde(default)]
+    pub snippet: Option<String>,
+    /// When the matching message was written.
+    #[serde(default)]
+    pub matched_at: Option<String>,
+}
+
+/// Result of `threads.search`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThreadsSearchResult {
+    /// Hits, best first.
+    pub threads: Vec<ThreadSearchHit>,
 }
 
 /// Result of `events.subscribe`.
