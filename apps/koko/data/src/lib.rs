@@ -53,6 +53,8 @@ use serde_json::json;
 mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }
+
+mod composer;
 use shapes::{
     ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
 };
@@ -111,6 +113,14 @@ pub struct Koko {
     last_elapsed_announce_ms: f64,
     /// Local UTC offset in minutes, from the framework clock.
     utc_offset_min: i64,
+    /// Monotonic counter mixed into generated client ids (M4).
+    id_counter: u64,
+    /// Optimistic sends awaiting real events (M4).
+    pending_sends: koko_core::composer::PendingSends,
+    /// Composer state (M4).
+    composer: composer::ComposerUi,
+    /// Last unix-ms reading (for folds without a store).
+    last_now_ms: i64,
 }
 
 impl Default for Koko {
@@ -155,6 +165,10 @@ impl Default for Koko {
             last_transcript_announce_ms: 0.0,
             last_elapsed_announce_ms: 0.0,
             utc_offset_min: 0,
+            id_counter: 0,
+            pending_sends: koko_core::composer::PendingSends::default(),
+            composer: composer::ComposerUi::default(),
+            last_now_ms: 0,
         }
     }
 }
@@ -183,6 +197,23 @@ impl Koko {
     fn selected_thread(&self) -> Option<&ThreadSummary> {
         let id = self.selected_id.as_deref()?;
         self.threads.iter().find(|t| t.id == id)
+    }
+
+    /// Next client-generated UUIDv7 (time + counter-mixed entropy;
+    /// ids only need local uniqueness + daemon idempotence).
+    fn next_id(&mut self, store: &Store) -> String {
+        self.id_counter = self.id_counter.wrapping_add(1);
+        let now_ms = exact_data::time::unix_ms(store) as u64;
+        let mono = exact_data::time::monotonic_ms(store) as u64;
+        let mut seed = now_ms ^ mono.rotate_left(17) ^ self.id_counter.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut bytes = [0u8; 10];
+        for chunk in bytes.chunks_mut(8) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            chunk.copy_from_slice(&seed.to_le_bytes()[..chunk.len()]);
+        }
+        koko_core::composer::uuid_v7(now_ms, bytes)
     }
 
     fn shell_value(&self, store: &Store) -> Value {
@@ -231,6 +262,7 @@ impl Koko {
                             koko_core::sidebar::provider_label(&t.provider.kind).to_string()
                         }),
                         machine: None,
+                        pending: self.pending_sends.for_thread(&state.thread_id).into_iter().cloned().collect(),
                     };
                     let rows = build_transcript_rows(state, &ctx);
                     let tail = rows.last().map_or_else(String::new, |r| r.key.clone());
@@ -252,9 +284,7 @@ impl Koko {
             banner: banner.to_string(),
             banner_message,
             machine_name: self.machine_name.clone(),
-            // M4 reads the provider/model from the daemon; the shell
-            // shows the reference default label until then.
-            model_label: "GPT-6.1-Sol".to_string(),
+            model_label: self.model_label(),
             connection: connection.to_string(),
             show_spinner,
             selected_id: self.selected_id.clone().unwrap_or_default(),
@@ -558,6 +588,7 @@ impl Koko {
     fn fold(&mut self, events: Vec<LinkEvent>) -> Vec<String> {
         let mut frames = Vec::new();
         for event in events {
+            frames.extend(self.fold_composer(&event));
             match event {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
@@ -719,6 +750,7 @@ impl Koko {
                         self.connection = ConnectionState::NeedsPairing;
                     }
                 }
+                _ => {}
             }
         }
         frames
@@ -726,6 +758,7 @@ impl Koko {
 
     fn fold_event(&mut self, event: &koko_protocol::model::RawEvent) -> Vec<String> {
         let mut frames = Vec::new();
+        self.fold_composer_event(event);
         // Transcript fold for the open thread.
         if let Some(state) = &mut self.transcript {
             if event.thread_id.as_deref() == Some(state.thread_id.as_str()) {
@@ -837,6 +870,7 @@ impl Koko {
                     koko_core::sidebar::provider_label(&t.provider.kind).to_string()
                 }),
             machine: None,
+            pending: self.pending_sends.for_thread(&state.thread_id).into_iter().cloned().collect(),
         };
         let mut missing = None;
         let rows = build_transcript_rows(state, &ctx)
@@ -1146,7 +1180,7 @@ impl DataSource for Koko {
     }
 
     fn grants(&self) -> &str {
-        "net.fetch http:\nnet.fetch https:\nnet.websocket ws:\nnet.websocket wss:\nsecret.keep daemon-token\nfs.read app:/data\nfs.write app:/data"
+        "net.fetch http:\nnet.fetch https:\nnet.websocket ws:\nnet.websocket wss:\nsecret.keep daemon-token\nfs.read app:/data\nfs.write app:/data\nfs.read doc:/"
     }
 
     fn changes(&mut self, changed: Changed) {
@@ -1185,6 +1219,9 @@ impl DataSource for Koko {
             "transcriptRows" => Ok(Value::list(vec![])),
             "searchResults" => Ok(Value::list(vec![])),
             "continueItems" => Ok(Value::list(vec![])),
+            "composerState" => Ok(self.composer_value()),
+            "completionRows" | "attachmentRows" | "queueRows" | "modelRows"
+            | "permissionRows" | "branchRows" | "quoteRows" | "contextRows" => Ok(Value::list(vec![])),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -1324,10 +1361,9 @@ impl DataSource for Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "sendDraft" => {
-                // M4 creates the thread and sends; until then report
-                // not-sent honestly.
-                let _ = args;
-                Ok(Answer::Now(Reply { ok: false }.to_value()))
+                let frames = self.composer_send(store, false);
+                self.send_frames(store, &frames);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "selectThread" => {
                 let id = arg_str(args, 0);
@@ -1341,6 +1377,8 @@ impl DataSource for Koko {
                     let out = self.link.open_thread(&id);
                     self.send_frames(store, &out.send);
                 }
+                let frames = self.on_surface_changed();
+                self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "newDraft" => {
@@ -1357,6 +1395,8 @@ impl DataSource for Koko {
                 } else {
                     Some(project)
                 };
+                let frames = self.on_surface_changed();
+                self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "toggleDisclosure" => {
@@ -1406,27 +1446,38 @@ impl DataSource for Koko {
             }
             "retryTurn" => {
                 // Resend the failed turn's prompt as a new send.
-                let parts = self.transcript.as_ref().and_then(|state| {
+                let message = self.transcript.as_ref().and_then(|state| {
                     state.blocks.iter().rev().find_map(|b| match b {
-                        Block::User { message, .. } => {
-                            let known: Vec<_> = message
-                                .parts
-                                .iter()
-                                .filter(|p| {
-                                    !matches!(
-                                        p,
-                                        koko_protocol::transcript::ContentPart::Unknown
-                                    )
-                                })
-                                .collect();
-                            serde_json::to_value(&known).ok()
-                        }
+                        Block::User { message, .. } => Some(
+                            koko_protocol::transcript::UserMessage {
+                                parts: message
+                                    .parts
+                                    .iter()
+                                    .filter(|p| {
+                                        !matches!(
+                                            p,
+                                            koko_protocol::transcript::ContentPart::Unknown
+                                        )
+                                    })
+                                    .cloned()
+                                    .collect(),
+                            },
+                        ),
                         _ => None,
                     })
                 });
-                if let (Some(parts), Some(thread_id)) = (parts, self.selected_id.clone()) {
+                if let (Some(message), Some(thread_id)) = (message, self.selected_id.clone()) {
                     if self.link.is_live() {
-                        let out = self.link.send_message(&thread_id, &parts);
+                        let message_id = self.next_id(store);
+                        self.pending_sends.add(koko_core::composer::PendingSend {
+                            thread_id: thread_id.clone(),
+                            message_id: message_id.clone(),
+                            parts: message.parts.clone(),
+                            delivery: koko_core::composer::Delivery::Send,
+                            state: koko_core::composer::PendingState::Sending,
+                            created_ms: exact_data::time::unix_ms(store) as i64,
+                        });
+                        let out = self.link.send_message(&thread_id, &message, &message_id);
                         self.send_frames(store, &out.send);
                     }
                 }
@@ -1442,6 +1493,7 @@ impl DataSource for Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "tick" => {
+                self.last_now_ms = exact_data::time::unix_ms(store) as i64;
                 // Flush paced transcript announces; elapsed labels
                 // re-derive on the announce. The tick carries the
                 // framework clock's UTC offset so row times render in
@@ -1554,7 +1606,49 @@ impl DataSource for Koko {
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
-            _ => Err(DataError::UnknownSource(source.into())),
+            "composerState" => {
+                store.observe_topic(TOPIC);
+                if !self.composer.loaded {
+                    return Ok(Answer::Later(exact_data::storage::request(
+                        "fs.readFile",
+                        json!({ "path": composer::COMPOSER_STATE_PATH }),
+                    )));
+                }
+                Ok(Answer::Now(self.composer_value()))
+            }
+            "completionRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.completion_value()))
+            }
+            "attachmentRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.attachments_value()))
+            }
+            "queueRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.queue_value()))
+            }
+            "modelRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.models_value()))
+            }
+            "permissionRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.permissions_value()))
+            }
+            "contextRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.context_rows_value()))
+            }
+            "branchRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.branches_value()))
+            }
+            "quoteRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.quotes_value()))
+            }
+            _ => self.composer_answer(store, source, args),
         }
     }
 
@@ -1620,7 +1714,7 @@ impl DataSource for Koko {
                 Ok(Answer::Now(value))
             }
             "link" => self.parse_link(store, outcome),
-            _ => Err(DataError::UnknownSource(source.into())),
+            _ => self.composer_parse(store, source, outcome),
         }
     }
 }

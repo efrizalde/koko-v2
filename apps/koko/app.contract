@@ -16,6 +16,12 @@ font "Geist"
 font "Geist Mono"
   400 = "assets/fonts/GeistMono-Regular.ttf"
 
+decoration file color="light-dark(#0160bd, #8cc1f4)" background-color="light-dark(rgba(1, 105, 204, 0.10), rgba(51, 134, 214, 0.16))"
+decoration thread color="light-dark(#526d28, #e0f9aa)" background-color="light-dark(rgba(82, 109, 40, 0.12), rgba(224, 249, 170, 0.14))"
+decoration skill color="light-dark(#7c3aed, #c4b5fd)" background-color="light-dark(rgba(124, 58, 237, 0.10), rgba(196, 181, 253, 0.16))"
+decoration mention color="light-dark(#b45309, #f5b44a)" background-color="light-dark(rgba(217, 119, 6, 0.10), rgba(245, 180, 74, 0.14))"
+decoration attachment color="light-dark(#0160bd, #8cc1f4)" background-color="light-dark(rgba(1, 105, 204, 0.10), rgba(51, 134, 214, 0.16))"
+
 shape ShellState
   phase: string
   banner: string
@@ -95,6 +101,101 @@ shape TranscriptRow
   tone: string
   indent: bool
 
+shape ComposerState
+  restoreText: string
+  restoreCaret: number
+  restoreRev: number
+  attachRev: number
+  placeholder: string
+  sendEnabled: bool
+  sendReason: string
+  sending: bool
+  running: bool
+  canSteer: bool
+  feedback: string
+  decorations: string
+  budgetLine: string
+  completionOpen: bool
+  completionEmpty: string
+  atFilter: string
+  showAtChips: bool
+  modelLabel: string
+  providerKind: string
+  effortLabel: string
+  effortLevels: string
+  effortIndex: number
+  permissionLabel: string
+  permissionMode: string
+  permissionTone: string
+  contextPercent: number
+  contextTone: string
+  hasContext: bool
+  branchLabel: string
+  checkoutLabel: string
+  isDraft: bool
+  queueCount: number
+  workspaceLine: string
+  editingQueue: bool
+
+shape CompletionRow
+  key: string
+  section: string
+  firstInSection: bool
+  title: string
+  detail: string
+  trailing: string
+  icon: string
+  attached: bool
+  index: number
+
+shape AttachmentRow
+  label: string
+  name: string
+  state: string
+  detail: string
+  image: string
+  isImage: bool
+
+shape QueueRow
+  id: string
+  text: string
+  editing: bool
+
+shape QuoteRow
+  key: string
+  preview: string
+
+shape ModelRow
+  key: string
+  section: string
+  firstInSection: bool
+  title: string
+  detail: string
+  selected: bool
+  kind: string
+  providerKind: string
+  modelId: string
+  shortcut: string
+  favorite: bool
+
+shape PermissionRow
+  mode: string
+  label: string
+  detail: string
+  selected: bool
+  disabled: bool
+
+shape BranchRow
+  name: string
+  current: bool
+
+shape ContextRow
+  key: string
+  label: string
+  value: string
+  percent: number
+  hasPercent: bool
+
 routes nav
   home "/"
 
@@ -106,6 +207,15 @@ component Koko
   resource cont = continueItems() as shape ContinueItem[]
   resource trows = transcriptRows() as shape TranscriptRow[]
   resource clock = exactTime() as shape Clock
+  resource composer = composerState() as shape ComposerState
+  resource completion = completionRows() as shape CompletionRow[]
+  resource attachments = attachmentRows() as shape AttachmentRow[]
+  resource queue = queueRows() as shape QueueRow[]
+  resource quotes = quoteRows() as shape QuoteRow[]
+  resource models = modelRows() as shape ModelRow[]
+  resource permissions = permissionRows() as shape PermissionRow[]
+  resource branches = branchRows() as shape BranchRow[]
+  resource contextRows = contextRows() as shape ContextRow[]
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
@@ -121,7 +231,40 @@ component Koko
   mutation retried as shape Reply refreshes trows
   mutation stopped as shape Reply refreshes trows
   mutation ticked as shape Reply
+  mutation composerEdited as shape Reply refreshes composer, completion
+  mutation composerCaretMoved as shape Reply refreshes composer, completion
+  mutation composerPicked as shape Reply refreshes composer, completion, trows
+  mutation composerDismissed as shape Reply refreshes composer, completion
+  mutation composerFilterSet as shape Reply refreshes composer, completion
+  mutation composerSent as shape Reply refreshes composer, completion, trows, rows, shell, queue, attachments
+  mutation sendRetried as shape Reply refreshes trows, composer
+  mutation sendEdited as shape Reply refreshes trows, composer
+  mutation recalled as shape Reply refreshes composer, completion
+  mutation attachmentChanged as shape Reply refreshes composer, attachments
+  mutation quoteRemoved as shape Reply refreshes composer, quotes
+  mutation modelPicked as shape Reply refreshes composer, models, permissions
+  mutation modelSearched as shape Reply refreshes models
+  mutation effortPicked as shape Reply refreshes composer, models
+  mutation permissionPicked as shape Reply refreshes composer, permissions
+  mutation branchPicked as shape Reply refreshes composer, branches
+  mutation queueChanged as shape Reply refreshes queue, composer
+  mutation composerTicked as shape Reply refreshes composer
   state draftText = ""
+  state caretPos = 0
+  state appliedRestoreRev = 0
+  state appliedAttachRev = 0
+  state completionIndex = 0
+  state addMenuOpen = false
+  state permissionOpen = false
+  state modelOpen = false
+  state effortOpen = false
+  state contextOpen = false
+  state branchOpen = false
+  state checkoutOpen = false
+  state steerMode = false
+  state dragOver = false
+  state modelSearchText = ""
+  state reattachLabel = ""
   state transcriptAtTail = true
   state transcriptPinTicks = 0
   state transcriptPinSettled = 0
@@ -142,15 +285,208 @@ component Koko
     every(100, tickTranscript)
   task spinnerGate when shell.phase == "connecting"
     after(400, beat)
+  task composerPulse mount
+    every(500, composerTick)
+  task restoreTask when composer.restoreRev != appliedRestoreRev key=composer.restoreRev
+    after(1, applyRestore)
+  task attachTask when composer.attachRev != appliedAttachRev key=composer.attachRev
+    after(1, applyAttach)
 
   action beat
     send heartbeat = heartbeat()
   action reconnect
     send reconnected = reconnect()
   action sendDraft
-    send drafted = sendDraft(draftText)
-  action editDraft(v: string)
+    send composerSent = composerSend(steerMode)
+  action editDraft(v: string, e: InputEvent)
     draftText = v
+    caretPos = e.selectionStart
+    completionIndex = 0
+    send composerEdited = composerEdit(v, e.selectionStart)
+  action composerCaret(e: InputEvent)
+    caretPos = e.selectionStart
+    send composerCaretMoved = composerCaret(e.selectionStart)
+  action applyRestore
+    draftText = composer.restoreText
+    appliedRestoreRev = composer.restoreRev
+    caretPos = composer.restoreCaret
+    completionIndex = 0
+    setSelectionRange("composer", composer.restoreCaret, composer.restoreCaret)
+    focus("composer")
+  action applyAttach
+    appliedAttachRev = composer.attachRev
+    showOpenFilePicker("attach-input", true)
+  action composerTick
+    send composerTicked = composerTick()
+  action composerKey(k: string, e: KeyboardEvent)
+    if not e.isComposing
+      if k == "Enter" and composer.completionOpen
+        preventDefault()
+        send composerPicked = composerPick(completionIndex)
+      else if k == "Enter" and not e.shiftKey
+        preventDefault()
+        if composer.sendEnabled
+          send composerSent = composerSend(e.metaKey or e.ctrlKey ? true : steerMode)
+      else if k == "Tab" and composer.completionOpen
+        preventDefault()
+        send composerPicked = composerPick(completionIndex)
+      else if k == "Escape"
+        preventDefault()
+        if composer.completionOpen
+          send composerDismissed = composerDismiss()
+        addMenuOpen = false
+        permissionOpen = false
+        modelOpen = false
+        effortOpen = false
+        contextOpen = false
+        branchOpen = false
+        checkoutOpen = false
+      else if k == "ArrowDown" and composer.completionOpen
+        preventDefault()
+        let nextDown = completion.length == 0 ? 0 : (completionIndex + 1 >= completion.length ? 0 : completionIndex + 1)
+        completionIndex = nextDown
+        scrollIntoView(`completion-${nextDown}`, block="nearest")
+      else if k == "ArrowUp" and composer.completionOpen
+        preventDefault()
+        let nextUp = completion.length == 0 ? 0 : (completionIndex <= 0 ? completion.length - 1 : completionIndex - 1)
+        completionIndex = nextUp
+        scrollIntoView(`completion-${nextUp}`, block="nearest")
+      else if e.ctrlKey and k == "n" and composer.completionOpen
+        preventDefault()
+        completionIndex = completion.length == 0 ? 0 : (completionIndex + 1 >= completion.length ? 0 : completionIndex + 1)
+      else if e.ctrlKey and k == "p" and composer.completionOpen
+        preventDefault()
+        completionIndex = completion.length == 0 ? 0 : (completionIndex <= 0 ? completion.length - 1 : completionIndex - 1)
+      else if k == "ArrowUp" and caretPos == 0
+        preventDefault()
+        send recalled = recallPrev()
+      else if k == "ArrowDown" and caretPos >= draftText.length
+        preventDefault()
+        send recalled = recallNext()
+      else if modelOpen and e.ctrlKey
+        if k == "1" or k == "2" or k == "3" or k == "4" or k == "5" or k == "6" or k == "7" or k == "8" or k == "9"
+          preventDefault()
+          pickModelShortcut(k)
+  action pickCompletion(index: number)
+    send composerPicked = composerPick(index)
+  action hoverCompletion(index: number, hovered: bool)
+    completionIndex = index
+  action pickAtFilter(kind: string)
+    completionIndex = 0
+    send composerFilterSet = composerFilter(kind)
+  action toggleAddMenu
+    addMenuOpen = not addMenuOpen
+    permissionOpen = false
+    modelOpen = false
+    effortOpen = false
+    contextOpen = false
+  action addFiles
+    addMenuOpen = false
+    showOpenFilePicker("attach-input", true)
+  action attachPicked(value: string)
+    send attachmentChanged = addAttachment(value, "", 0, "")
+  action attachOnePicked(value: string)
+    send attachmentChanged = reattachAttachment(reattachLabel, value, value, 0, "")
+    reattachLabel = ""
+  action composerPaste(e: ClipboardEvent)
+    if e.files.length > 0
+      preventDefault()
+      send attachmentChanged = addAttachment(e.files.map(f => `${f.path}\t${f.name}\t${f.size}\t${f.type}`).join("\n"), "", 0, "")
+    else if e.text.length >= 32768
+      preventDefault()
+      send attachmentChanged = pasteLarge(e.text)
+  action composerDrop(e: DragEvent)
+    dragOver = false
+    send attachmentChanged = addAttachment(e.files.map(f => `${f.path}\t${f.name}\t${f.size}\t${f.type}`).join("\n"), "", 0, "")
+  action composerDragEnter
+    dragOver = true
+  action composerDragLeave
+    dragOver = false
+  action removeAttachment(label: string)
+    send attachmentChanged = removeAttachment(label)
+  action reattach(label: string)
+    reattachLabel = label
+    showOpenFilePicker("reattach-input", false)
+  action removeQuote(index: number)
+    send quoteRemoved = removeQuote(index)
+  action togglePermission
+    permissionOpen = not permissionOpen
+    addMenuOpen = false
+    modelOpen = false
+    effortOpen = false
+    contextOpen = false
+  action pickPermission(mode: string)
+    permissionOpen = false
+    send permissionPicked = pickPermission(mode)
+  action toggleModel
+    modelOpen = not modelOpen
+    addMenuOpen = false
+    permissionOpen = false
+    contextOpen = false
+  action pickAgent(kind: string)
+    send modelPicked = pickAgent(kind)
+  action pickModel(kind: string, modelId: string)
+    modelOpen = false
+    send modelPicked = pickModel(kind, modelId)
+  action pickModelShortcut(k: string)
+    let n = k == "1" ? 0 : k == "2" ? 1 : k == "3" ? 2 : k == "4" ? 3 : k == "5" ? 4 : k == "6" ? 5 : k == "7" ? 6 : k == "8" ? 7 : 8
+    let pane = models.filter(m => m.kind == "model" or m.kind == "default" or m.kind == "custom")
+    match pane.at(n)
+      case some(m)
+        pickModel(m.providerKind, m.modelId)
+      case none
+        modelOpen = true
+  action editModelSearch(v: string)
+    modelSearchText = v
+    send modelSearched = modelSearch(v)
+  action modelMore
+    send modelSearched = modelMore()
+  action toggleFavorite(kind: string, modelId: string)
+    send modelPicked = toggleFavorite(kind, modelId)
+  action toggleEffort
+    effortOpen = not effortOpen
+    modelOpen = false
+  action pickEffort(level: string)
+    effortOpen = false
+    send effortPicked = pickEffort(level)
+  action toggleContext
+    contextOpen = not contextOpen
+    addMenuOpen = false
+    permissionOpen = false
+    modelOpen = false
+  action toggleSteerMode
+    steerMode = not steerMode
+  action steerNow
+    send composerSent = composerSend(true)
+  action queueNow
+    send composerSent = composerSend(false)
+  action editQueue(id: string)
+    send queueChanged = queueEdit(id)
+  action steerQueue(id: string)
+    send queueChanged = queueSteer(id)
+  action removeQueue(id: string)
+    send queueChanged = queueRemove(id)
+  action cancelQueueEdit
+    send queueChanged = queueCancelEdit()
+  action retrySend(id: string)
+    send sendRetried = retrySend(id)
+  action editSend(id: string)
+    send sendEdited = editSend(id)
+  action toggleBranch
+    branchOpen = not branchOpen
+    checkoutOpen = false
+  action pickBranch(name: string)
+    branchOpen = false
+    send branchPicked = pickBranch(name)
+  action toggleCheckout
+    checkoutOpen = not checkoutOpen
+    branchOpen = false
+  action pickCheckout(worktree: bool)
+    checkoutOpen = false
+    send branchPicked = pickCheckout(worktree)
+  action skipWorkspace
+    send composerTicked = workspaceSkip()
+  derive composerMarks = TextDecorations(value=draftText, spans=composer.decorations == "" ? [] : composer.decorations.split(";").map(s => TextDecorationSpan(name=(match s.split(",").at(2) { case some(n) => n, case none => "file" }), start=(match parseNumber(match s.split(",").at(0) { case some(n) => n, case none => "0" }) { case some(n) => n, case none => 0 }), end=(match parseNumber(match s.split(",").at(1) { case some(n) => n, case none => "0" }) { case some(n) => n, case none => 0 }))))
   action toggleSidebar
     sidebarOpen = not sidebarOpen
   action pickRail(page: string)
@@ -496,6 +832,27 @@ component Koko
                                           text name font-size="12px"
                                   column max-width="80%" background-color="surface.composer" border-radius="12.8px" padding="6px 12px" testId="user-bubble"
                                     text r.text user-select="text" testId="user-text"
+                              else if r.kind == "pendinguser"
+                                column display="flex" flex-direction="column" align-items="flex-end" padding="10px 0 2px 0" opacity=0.7 testId="pending-bubble-wrap"
+                                  if r.detail != ""
+                                    row display="flex" gap=8 padding="0 0 6px 0"
+                                      for name in r.detail.split("\n") key=name
+                                        row height="28px" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
+                                          image "symbol:document"
+                                          text name font-size="12px"
+                                  column max-width="80%" background-color="surface.composer" border-radius="12.8px" padding="6px 12px" testId="pending-bubble"
+                                    text r.text user-select="text" testId="pending-text"
+                              else if r.kind == "sendfailed"
+                                column display="flex" flex-direction="column" align-items="flex-end" padding="2px 0 8px 0" gap=4 testId="send-failed"
+                                  text r.text color="status.red" font-size="12px" text-align="right" testId="send-failed-text"
+                                  row display="flex" gap=6
+                                    button press=retrySend(r.toggle) testId="send-retry" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                      text "Retry" font-size="12px"
+                                    button press=editSend(r.toggle) testId="send-edit" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                      text "Edit" font-size="12px"
+                              else if r.kind == "waiting"
+                                column display="flex" flex-direction="column" align-items="flex-end" padding="2px 0 8px 0"
+                                  text r.text color="text.secondary" font-size="12px" testId="waiting-label"
                               else if r.kind == "system"
                                 row display="flex" align-items="center" gap=8 padding="6px 0"
                                   image "symbol:settings"
@@ -732,70 +1089,606 @@ component Koko
                         button press=toTranscriptTail testId="scroll-to-bottom" aria-label="Scroll to bottom" width="32px" height="32px" border-radius="999px" background-color="surface.composer" border="0.6px solid" border-color="border.hairline"
                           image "symbol:forward-chevron" rotate=90
                     column position="absolute" left="0" right="0" bottom="0" display="flex" flex-direction="column" align-items="center" padding="0 24px 20px 24px"
-                      column width="736px" max-width="100%" box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId="thread-composer"
-                        input value=draftText input=editDraft placeholder=(shell.selectedRunning ? "Ask for follow-up changes" : "Ask anything, @ to mention, $ skills, or / commands") aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" height="40px" box-sizing="border-box" background-color="transparent" border="none"
-                          ::placeholder
-                            color="text.tertiary"
-                        row display="flex" align-items="center" gap=6
-                          button testId="thread-composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
-                            image "symbol:add"
-                          button testId="thread-composer-attach" aria-label="Attach file" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
-                            image "symbol:document"
-                          button testId="thread-composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                      column width="736px" max-width="100%" box-sizing="border-box" position="relative" display="flex" flex-direction="column"
+                        input id="attach-input" display="none" change=attachPicked
+                        input id="reattach-input" display="none" change=attachOnePicked
+                        if queue.length > 0
+                          column margin="0 24px -10px 24px" background-color="surface.popover" border-radius="16px 16px 0 0" border="0.6px solid" border-color="border.hairline" padding="10px 14px 18px 14px" gap=6 testId="queue-tray"
+                            row display="flex" align-items="center" gap=6
+                              image "symbol:timer" color="text.secondary"
+                              text `${composer.queueCount} queued` font-size="13px" testId="queue-count"
+                              column flex=1
+                              image "symbol:forward-chevron" rotate=-90
+                            text "Queued" color="text.secondary" font-size="12px"
+                            for q in queue key=q.id
+                              row display="flex" align-items="center" gap=8 testId=`queue-item-${q.id}`
+                                image "symbol:timer" color="text.secondary"
+                                text q.text line-clamp=1 font-size="13px" testId=`queue-text-${q.id}`
+                                column flex=1
+                                button press=editQueue(q.id) testId=`queue-edit-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Edit" color="text.secondary" font-size="12px"
+                                button press=steerQueue(q.id) testId=`queue-steer-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Steer now" color="text.secondary" font-size="12px"
+                                button press=removeQueue(q.id) testId=`queue-remove-${q.id}` aria-label="Remove queued message" width="24px" height="24px" background-color="transparent" border="none"
+                                  image "symbol:close"
+                        if composer.completionOpen
+                          column position="absolute" left="0" right="0" bottom="calc(100% + 8px)" max-height="352px" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" testId="completion"
+                            if composer.showAtChips
+                              row display="flex" align-items="center" gap=4 padding="2px 4px 6px 4px"
+                                button press=pickAtFilter("all") testId="at-filter-all" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "all" ? "fill.selected" : "transparent")
+                                  text "All" font-size="12px"
+                                button press=pickAtFilter("threads") testId="at-filter-threads" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "threads" ? "fill.selected" : "transparent")
+                                  text "Threads" font-size="12px"
+                                button press=pickAtFilter("files") testId="at-filter-files" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "files" ? "fill.selected" : "transparent")
+                                  text "Files" font-size="12px"
+                                button press=pickAtFilter("plugins") testId="at-filter-plugins" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "plugins" ? "fill.selected" : "transparent")
+                                  text "Plugins" font-size="12px"
+                            scroll max-height="300px"
+                              column display="flex" flex-direction="column"
+                                for item, i in completion key=item.key
+                                  if item.firstInSection
+                                    text item.section color="text.secondary" font-size="12px" padding="6px 8px 2px 8px" testId=`completion-section-${item.section}`
+                                  button id=`completion-${i}` press=pickCompletion(i) hover=hoverCompletion(i) testId=`completion-${i}` tabindex=-1 retainFocus=true min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(i == completionIndex ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                                    column width="16px" height="16px" display="flex" align-items="center" justify-content="center"
+                                      if item.icon == "file"
+                                        image "symbol:document" color="text.secondary"
+                                      else if item.icon == "thread"
+                                        image "symbol:reply" color="text.secondary"
+                                      else if item.icon == "skill"
+                                        image "symbol:sparkles" color="text.secondary"
+                                      else if item.icon == "image"
+                                        image "symbol:photo" color="text.secondary"
+                                      else if item.icon == "attach"
+                                        image "symbol:document" color="text.secondary"
+                                      else if item.icon == "history"
+                                        image "symbol:history" color="text.secondary"
+                                      else if item.icon == "settings"
+                                        image "symbol:settings" color="text.secondary"
+                                      else if item.icon == "chart"
+                                        image "symbol:chart" color="text.secondary"
+                                      else if item.icon == "stop"
+                                        image "symbol:stop" color="text.secondary"
+                                      else if item.icon == "compose"
+                                        image "symbol:compose" color="text.secondary"
+                                      else if item.icon == "archive"
+                                        image "symbol:delete" color="text.secondary"
+                                      else if item.icon == "folder"
+                                        image "symbol:document" color="text.secondary"
+                                      else if item.icon == "branch"
+                                        image "symbol:layers" color="text.secondary"
+                                      else
+                                        image "symbol:layers" color="text.secondary"
+                                    column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                      text item.title line-clamp=1 font-size="13px" testId=`completion-title-${i}`
+                                      if item.detail != ""
+                                        text item.detail line-clamp=1 color="text.secondary" font-size="12px"
+                                    if item.attached
+                                      image "symbol:checkmark" color="accent.controlFg"
+                                    if item.trailing != ""
+                                      text item.trailing line-clamp=1 color="text.tertiary" font-size="12px"
+                            if composer.completionEmpty != ""
+                              text composer.completionEmpty color="text.secondary" font-size="13px" padding="10px 8px" testId="completion-empty"
+                        if addMenuOpen
+                          column position="absolute" left="0" bottom="calc(100% + 8px)" width="260px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="add-menu"
+                            button press=addFiles testId="add-files" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              image "symbol:document"
+                              text "Add files" font-size="13px"
+                            button testId="stash-prompt" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              image "symbol:bookmark"
+                              text "Stash prompt" font-size="13px"
+                              column flex=1
+                              text "Ctrl+Shift+S" color="text.tertiary" font-size="11px"
+                            button testId="stashed-prompts" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              image "symbol:history"
+                              text "Stashed prompts" font-size="13px"
+                        if permissionOpen
+                          column position="absolute" left="80px" bottom="calc(100% + 8px)" width="416px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="permission-menu"
+                            for perm in permissions key=perm.mode
+                              button press=pickPermission(perm.mode) testId=`mode-${perm.mode}` disabled=perm.disabled min-height="44px" border-radius="8px" border="none" padding="6px 8px" background-color="transparent" display="flex" align-items="center" gap=10
+                                column width="20px" height="20px" display="flex" align-items="center" justify-content="center"
+                                  if perm.mode == "supervised"
+                                    image "symbol:person" color=(perm.mode == composer.permissionMode ? "text.primary" : "text.secondary")
+                                  else if perm.mode == "accept-edits"
+                                    image "symbol:compose" color="text.secondary"
+                                  else if perm.mode == "auto"
+                                    image "symbol:checkmark" color="accent.controlFg"
+                                  else
+                                    image "symbol:lock" color="status.warning"
+                                column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                  text perm.label font-size="13px" color=(perm.mode == "full-access" ? "status.warning" : "text.primary")
+                                  text perm.detail color=(perm.mode == "full-access" ? "status.warning" : "text.secondary") font-size="12px"
+                                if perm.selected
+                                  image "symbol:checkmark" color="text.secondary"
+                        if modelOpen
+                          row position="absolute" right="0" bottom="calc(100% + 8px)" width="470px" max-width="100%" height="404px" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" display="flex" flex-direction="row" gap=6 testId="model-picker"
+                            column width="150px" display="flex" flex-direction="column" gap=2
+                              row display="flex" align-items="center" gap=6 padding="4px 8px"
+                                image "symbol:star" color="text.secondary"
+                                text "Favorites" color="text.secondary" font-size="12px"
+                              for m in models key=m.key
+                                if m.kind == "agent"
+                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "accent.control" : "transparent") display="flex" align-items="center" gap=8
+                                    image "symbol:sparkles" color=(m.selected ? "accent.controlText" : "text.secondary")
+                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlText" : "text.primary")
+                            column flex=1 display="flex" flex-direction="column" gap=4
+                              row display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
+                                image "symbol:search" color="text.secondary"
+                                input value=modelSearchText input=editModelSearch placeholder="Search models" aria-label="Search models" testId="model-search" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="transparent" border="none"
+                                  ::placeholder
+                                    color="text.tertiary"
+                              scroll flex=1 min-height=0
+                                column display="flex" flex-direction="column"
+                                  for m, i in models key=m.key
+                                    if m.kind != "agent"
+                                      if m.firstInSection
+                                        text m.section color="text.secondary" font-size="12px" padding="6px 8px 2px 8px"
+                                      if m.kind == "more"
+                                        button press=modelMore testId="model-more" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center"
+                                          text m.title color="accent.controlFg" font-size="13px"
+                                      else if m.kind == "info"
+                                        text m.title color="text.tertiary" font-size="12px" padding="4px 8px"
+                                      else
+                                        row display="flex" align-items="center" gap=4
+                                          button press=pickModel(m.providerKind, m.modelId) testId=`model-${m.key}` flex=1 min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(m.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                                            column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                              text m.title line-clamp=1 font-size="13px"
+                                              if m.detail != ""
+                                                text m.detail line-clamp=1 color="text.secondary" font-size="12px"
+                                            if m.shortcut != ""
+                                              text m.shortcut color="text.tertiary" font-size="11px"
+                                          if m.kind == "model"
+                                            button press=toggleFavorite(m.providerKind, m.modelId) testId=`model-fav-${m.key}` aria-label="Favorite model" width="24px" height="24px" background-color="transparent" border="none"
+                                              image "symbol:star" color=(m.favorite ? "status.warning" : "text.tertiary")
+                              if composer.effortLevels != ""
+                                column gap=4 padding="4px 8px"
+                                  text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center" testId="effort-value"
+                                  row display="flex" align-items="center" gap=4
+                                    for level, li in composer.effortLevels.split(",") key=level
+                                      button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
+                                        column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                        if effortOpen
+                          column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
+                            text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
                             row display="flex" align-items="center" gap=4
-                              text "Ask for approval" font-size="13px"
-                              image "symbol:forward-chevron" rotate=90
-                          column flex=1
-                          button testId="thread-composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
-                            image "symbol:circle" color="text.tertiary"
-                          button testId="thread-composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
-                            row display="flex" align-items="center" gap=4
-                              image "symbol:chart" color="text.secondary"
-                              text "Default" color="text.secondary" font-size="13px"
-                          button testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
-                            row display="flex" align-items="center" gap=4
-                              image "symbol:sparkles" color="#e08a5f"
-                              text shell.selectedProvider font-size="13px" testId="thread-model-label"
-                              image "symbol:forward-chevron" rotate=90
-                          if shell.selectedRunning
-                            button testId="thread-composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
-                              row display="flex" align-items="center" gap=4
-                                text "Queue" color="text.secondary" font-size="13px"
-                                image "symbol:forward-chevron" rotate=90
-                            button press=stopTurn testId="thread-composer-stop" aria-label="Stop" width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
-                              column width="10px" height="10px" border-radius="2px" background-color="accent.controlText"
-                          else
-                            button press=sendDraft testId="thread-composer-send" aria-label="Send" width="28px" height="28px" border-radius="999px" background-color="fill.hover" border="none"
-                              image "symbol:send"
+                              for level, li in composer.effortLevels.split(",") key=level
+                                button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
+                                  column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                        if contextOpen
+                          column position="absolute" right="60px" bottom="calc(100% + 8px)" width="304px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=8 testId="context-popover"
+                            for line in contextRows key=line.key
+                              column gap=4
+                                row display="flex" align-items="center" gap=8
+                                  text line.label font-size="12px"
+                                  column flex=1
+                                  text line.value color="text.secondary" font-size="12px"
+                                  if line.hasPercent
+                                    text `${line.percent}%` color="text.secondary" font-size="12px"
+                                if line.hasPercent
+                                  row height="4px" border-radius="2px" background-color="fill.hover"
+                                    column width=`${line.percent}%` height="4px" border-radius="2px" background-color=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control")
+                        column dragenter=composerDragEnter dragover=composerDragEnter dragleave=composerDragLeave drop=composerDrop box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color=(dragOver ? "accent.control" : "border.hairline") padding="12px 16px 13px 16px" gap=8 testId="thread-composer"
+                            if composer.workspaceLine != ""
+                              row display="flex" align-items="center" gap=8 testId="workspace-progress"
+                                progress
+                                text composer.workspaceLine color="text.secondary" font-size="12px"
+                                column flex=1
+                                button press=skipWorkspace testId="workspace-skip" height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Skip" color="accent.controlFg" font-size="12px"
+                            if composer.editingQueue
+                              row display="flex" align-items="center" gap=8 testId="queue-editing"
+                                text "Editing queued message" color="text.secondary" font-size="12px"
+                                column flex=1
+                                button press=cancelQueueEdit testId="queue-cancel-edit" height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Cancel" color="text.secondary" font-size="12px"
+                            if quotes.length > 0
+                              row display="flex" gap=6
+                                for q, qi in quotes key=q.key
+                                  row height="28px" border-radius="8px" background-color="fill.hover" padding="0 6px 0 8px" display="flex" align-items="center" gap=6 testId=`quote-${qi}`
+                                    text q.preview line-clamp=1 font-size="12px"
+                                    button press=removeQuote(qi) testId=`quote-remove-${qi}` aria-label="Remove quote" width="20px" height="20px" background-color="transparent" border="none"
+                                      image "symbol:close"
+                            if attachments.length > 0
+                              column gap=6
+                                row display="flex" gap=8
+                                  for a in attachments key=a.label
+                                    if a.isImage
+                                      column width="64px" height="64px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") overflow="hidden" position="relative" testId=`attachment-${a.label}`
+                                        if a.image != ""
+                                          image a.image width="64px" height="64px" object-fit="cover"
+                                        else
+                                          column width="64px" height="64px" background-color="surface.code" display="flex" align-items="center" justify-content="center"
+                                            if a.state == "uploading"
+                                              progress
+                                            else
+                                              image "symbol:photo" color="text.tertiary"
+                                        row position="absolute" left="4px" bottom="4px" background-color="surface.popover" border-radius="6px" padding="1px 5px"
+                                          text `@${a.label}` font-size="10px"
+                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" position="absolute" right="2px" top="2px" width="20px" height="20px" border-radius="999px" background-color="surface.popover" border="none" display="flex" align-items="center" justify-content="center"
+                                          image "symbol:close"
+                                    else
+                                      row width="240px" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
+                                        image "symbol:document" color="text.secondary"
+                                        column flex=1 display="flex" flex-direction="column"
+                                          text a.name line-clamp=1 font-size="12px"
+                                          text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
+                                        text `@${a.label}` color="text.tertiary" font-size="11px"
+                                        if a.state == "stale" or a.state == "failed"
+                                          button press=reattach(a.label) testId=`reattach-${a.label}` height="24px" border-radius="6px" background-color="fill.hover" border="none" padding="0 6px"
+                                            text "Re-attach" font-size="11px"
+                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" width="20px" height="20px" background-color="transparent" border="none"
+                                          image "symbol:close"
+                                if composer.budgetLine != ""
+                                  text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                              ::placeholder
+                                color="text.placeholder"
+                              :focus-visible
+                                outline="none"
+                            if dragOver
+                              text "Drop files to attach" color="accent.controlFg" font-size="12px" text-align="center" testId="composer-drop-zone"
+                            if composer.feedback != ""
+                              text composer.feedback color="status.red" font-size="12px" testId="composer-feedback"
+                            row display="flex" align-items="center" gap=6
+                              button press=toggleAddMenu testId="thread-composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
+                                image "symbol:add"
+                              button testId="stash-toggle" aria-label="Stash prompt" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
+                                image "symbol:document"
+                              button press=togglePermission testId="thread-composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color=(permissionOpen ? "fill.selected" : "transparent") border="none"
+                                row display="flex" align-items="center" gap=4
+                                  image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
+                                  text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="thread-composer-permission-label"
+                                  image "symbol:forward-chevron" rotate=90
+                              column flex=1
+                              if composer.hasContext
+                                button press=toggleContext testId="thread-composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
+                                  svg width="16px" height="16px" viewBox="0 0 24 24"
+                                    circle cx=12 cy=12 r=9 fill="none" stroke="border.hairline" stroke-width=2.5
+                                    circle cx=12 cy=12 r=9 fill="none" stroke=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control") stroke-width=2.5 stroke-dasharray=`${composer.contextPercent * 0.565} 56.5` transform="rotate(-90 12 12)"
+                              if composer.effortLevels != ""
+                                button press=toggleEffort testId="thread-composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                                  row display="flex" align-items="flex-end" gap=4
+                                    row display="flex" align-items="flex-end" gap=2
+                                      for level, li in composer.effortLevels.split(",") key=level
+                                        column width="3px" height=`${5 + li * 4}px` border-radius="1px" background-color=(li <= composer.effortIndex ? "accent.control" : "border.hairline")
+                                    text composer.effortLabel color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
+                              button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                                row display="flex" align-items="center" gap=4
+                                  image "symbol:sparkles" color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
+                                  image "symbol:forward-chevron" rotate=90
+                              if composer.running
+                                button press=toggleSteerMode testId="thread-composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                                  row display="flex" align-items="center" gap=4
+                                    text (steerMode ? "Steer" : "Queue") color="text.secondary" font-size="13px"
+                                    image "symbol:forward-chevron" rotate=90
+                                if composer.sendEnabled
+                                  button press=sendDraft testId="thread-composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
+                                    image "symbol:send" color="accent.controlText"
+                                button press=stopTurn testId="thread-composer-stop" aria-label="Stop" width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
+                                  column width="10px" height="10px" border-radius="2px" background-color="accent.controlText"
+                              else
+                                button press=sendDraft testId="thread-composer-send" aria-label="Send" disabled=not composer.sendEnabled width="28px" height="28px" border-radius="999px" background-color=(composer.sendEnabled ? "accent.control" : "fill.hover") border="none" display="flex" align-items="center" justify-content="center"
+                                  if composer.sending
+                                    progress
+                                  else
+                                    image "symbol:send" color=(composer.sendEnabled ? "accent.controlText" : "text.tertiary")
                 else
                   column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="flex-start" padding="187px 0 0 0" gap=10 testId="phase-draft"
                     text "Let's work in" color="text.secondary" font-size="12px" testId="draft-eyebrow"
                     row display="flex" align-items="center" gap=6
                       text shell.draftLabel line-clamp=1 font-size="30px" font-weight=700 testId="draft-headline"
                       image "symbol:forward-chevron" rotate=90
-                    column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="16px 0 0 0"
+                    column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="31px 0 0 0" position="relative"
                       if shell.draftProject
                         row display="flex" align-items="center" gap=6 height="36px" margin="0 24px -10px 24px" padding="0 12px" background-color="surface.frame" border-radius="12px 12px 0 0" testId="checkout-bar"
-                          image "symbol:layers"
-                          text "Checkout" font-size="13px" testId="checkout-label"
-                          image "symbol:forward-chevron" rotate=90
-                      column box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId="composer"
-                      input value=draftText input=editDraft placeholder="Ask anything, @ to mention, $ skills, or / commands" aria-label="Message" testId="composer-input" color="text.primary" width="100%" height="40px" box-sizing="border-box" background-color="transparent" border="none"
-                        ::placeholder
-                          color="text.tertiary"
-                      row display="flex" align-items="center" gap=6
-                        button testId="composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
-                          image "symbol:add"
-                        button testId="composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
-                          text "Ask for approval" font-size="13px"
-                        column flex=1
-                        button testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
-                          row display="flex" align-items="center" gap=4
-                            image "symbol:sparkles"
-                            text (shell.modelLabel + " Low") font-size="13px" testId="model-label"
-                            image "symbol:forward-chevron" rotate=90
-                        button press=sendDraft testId="composer-send" aria-label="Send" width="28px" height="28px" border-radius="999px" background-color="fill.hover" border="none"
-                          image "symbol:send"
+                          button press=toggleCheckout testId="checkout-toggle" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
+                            row display="flex" align-items="center" gap=6
+                              image "symbol:layers"
+                              text composer.checkoutLabel font-size="13px" testId="checkout-label"
+                              image "symbol:forward-chevron" rotate=90
+                          button press=toggleBranch testId="branch-toggle" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
+                            row display="flex" align-items="center" gap=6
+                              image "symbol:layers"
+                              text (composer.branchLabel == "" ? "Branch" : composer.branchLabel) font-size="13px" testId="branch-label"
+                              image "symbol:forward-chevron" rotate=90
+                        if checkoutOpen
+                          column position="absolute" left="24px" top="36px" width="220px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="checkout-menu"
+                            button press=pickCheckout(false) testId="checkout-pick" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              text "Checkout" font-size="13px"
+                            button press=pickCheckout(true) testId="worktree-pick" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              text "Worktree" font-size="13px"
+                        if branchOpen
+                          column position="absolute" left="180px" top="36px" width="280px" max-height="300px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="branch-menu"
+                            scroll max-height="280px"
+                              column display="flex" flex-direction="column"
+                                for b in branches key=b.name
+                                  button press=pickBranch(b.name) testId=`branch-${b.name}` height="30px" border-radius="8px" border="none" padding="0 8px" background-color=(b.current ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                                    text b.name line-clamp=1 font-size="13px"
+                                    if b.current
+                                      image "symbol:checkmark" color="text.secondary"
+                      column width="736px" max-width="100%" box-sizing="border-box" position="relative" display="flex" flex-direction="column"
+                        input id="attach-input" display="none" change=attachPicked
+                        input id="reattach-input" display="none" change=attachOnePicked
+                        if queue.length > 0
+                          column margin="0 24px -10px 24px" background-color="surface.popover" border-radius="16px 16px 0 0" border="0.6px solid" border-color="border.hairline" padding="10px 14px 18px 14px" gap=6 testId="queue-tray"
+                            row display="flex" align-items="center" gap=6
+                              image "symbol:timer" color="text.secondary"
+                              text `${composer.queueCount} queued` font-size="13px" testId="queue-count"
+                              column flex=1
+                              image "symbol:forward-chevron" rotate=-90
+                            text "Queued" color="text.secondary" font-size="12px"
+                            for q in queue key=q.id
+                              row display="flex" align-items="center" gap=8 testId=`queue-item-${q.id}`
+                                image "symbol:timer" color="text.secondary"
+                                text q.text line-clamp=1 font-size="13px" testId=`queue-text-${q.id}`
+                                column flex=1
+                                button press=editQueue(q.id) testId=`queue-edit-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Edit" color="text.secondary" font-size="12px"
+                                button press=steerQueue(q.id) testId=`queue-steer-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Steer now" color="text.secondary" font-size="12px"
+                                button press=removeQueue(q.id) testId=`queue-remove-${q.id}` aria-label="Remove queued message" width="24px" height="24px" background-color="transparent" border="none"
+                                  image "symbol:close"
+                        if composer.completionOpen
+                          column position="absolute" left="0" right="0" bottom="calc(100% + 8px)" max-height="352px" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" testId="completion"
+                            if composer.showAtChips
+                              row display="flex" align-items="center" gap=4 padding="2px 4px 6px 4px"
+                                button press=pickAtFilter("all") testId="at-filter-all" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "all" ? "fill.selected" : "transparent")
+                                  text "All" font-size="12px"
+                                button press=pickAtFilter("threads") testId="at-filter-threads" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "threads" ? "fill.selected" : "transparent")
+                                  text "Threads" font-size="12px"
+                                button press=pickAtFilter("files") testId="at-filter-files" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "files" ? "fill.selected" : "transparent")
+                                  text "Files" font-size="12px"
+                                button press=pickAtFilter("plugins") testId="at-filter-plugins" height="24px" border-radius="999px" border="none" padding="0 10px" background-color=(composer.atFilter == "plugins" ? "fill.selected" : "transparent")
+                                  text "Plugins" font-size="12px"
+                            scroll max-height="300px"
+                              column display="flex" flex-direction="column"
+                                for item, i in completion key=item.key
+                                  if item.firstInSection
+                                    text item.section color="text.secondary" font-size="12px" padding="6px 8px 2px 8px" testId=`completion-section-${item.section}`
+                                  button id=`completion-${i}` press=pickCompletion(i) hover=hoverCompletion(i) testId=`completion-${i}` tabindex=-1 retainFocus=true min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(i == completionIndex ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                                    column width="16px" height="16px" display="flex" align-items="center" justify-content="center"
+                                      if item.icon == "file"
+                                        image "symbol:document" color="text.secondary"
+                                      else if item.icon == "thread"
+                                        image "symbol:reply" color="text.secondary"
+                                      else if item.icon == "skill"
+                                        image "symbol:sparkles" color="text.secondary"
+                                      else if item.icon == "image"
+                                        image "symbol:photo" color="text.secondary"
+                                      else if item.icon == "attach"
+                                        image "symbol:document" color="text.secondary"
+                                      else if item.icon == "history"
+                                        image "symbol:history" color="text.secondary"
+                                      else if item.icon == "settings"
+                                        image "symbol:settings" color="text.secondary"
+                                      else if item.icon == "chart"
+                                        image "symbol:chart" color="text.secondary"
+                                      else if item.icon == "stop"
+                                        image "symbol:stop" color="text.secondary"
+                                      else if item.icon == "compose"
+                                        image "symbol:compose" color="text.secondary"
+                                      else if item.icon == "archive"
+                                        image "symbol:delete" color="text.secondary"
+                                      else if item.icon == "folder"
+                                        image "symbol:document" color="text.secondary"
+                                      else if item.icon == "branch"
+                                        image "symbol:layers" color="text.secondary"
+                                      else
+                                        image "symbol:layers" color="text.secondary"
+                                    column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                      text item.title line-clamp=1 font-size="13px" testId=`completion-title-${i}`
+                                      if item.detail != ""
+                                        text item.detail line-clamp=1 color="text.secondary" font-size="12px"
+                                    if item.attached
+                                      image "symbol:checkmark" color="accent.controlFg"
+                                    if item.trailing != ""
+                                      text item.trailing line-clamp=1 color="text.tertiary" font-size="12px"
+                            if composer.completionEmpty != ""
+                              text composer.completionEmpty color="text.secondary" font-size="13px" padding="10px 8px" testId="completion-empty"
+                        if addMenuOpen
+                          column position="absolute" left="0" bottom="calc(100% + 8px)" width="260px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="add-menu"
+                            button press=addFiles testId="add-files" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              image "symbol:document"
+                              text "Add files" font-size="13px"
+                            button testId="stash-prompt" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              image "symbol:bookmark"
+                              text "Stash prompt" font-size="13px"
+                              column flex=1
+                              text "Ctrl+Shift+S" color="text.tertiary" font-size="11px"
+                            button testId="stashed-prompts" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                              image "symbol:history"
+                              text "Stashed prompts" font-size="13px"
+                        if permissionOpen
+                          column position="absolute" left="80px" bottom="calc(100% + 8px)" width="416px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="permission-menu"
+                            for perm in permissions key=perm.mode
+                              button press=pickPermission(perm.mode) testId=`mode-${perm.mode}` disabled=perm.disabled min-height="44px" border-radius="8px" border="none" padding="6px 8px" background-color="transparent" display="flex" align-items="center" gap=10
+                                column width="20px" height="20px" display="flex" align-items="center" justify-content="center"
+                                  if perm.mode == "supervised"
+                                    image "symbol:person" color=(perm.mode == composer.permissionMode ? "text.primary" : "text.secondary")
+                                  else if perm.mode == "accept-edits"
+                                    image "symbol:compose" color="text.secondary"
+                                  else if perm.mode == "auto"
+                                    image "symbol:checkmark" color="accent.controlFg"
+                                  else
+                                    image "symbol:lock" color="status.warning"
+                                column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                  text perm.label font-size="13px" color=(perm.mode == "full-access" ? "status.warning" : "text.primary")
+                                  text perm.detail color=(perm.mode == "full-access" ? "status.warning" : "text.secondary") font-size="12px"
+                                if perm.selected
+                                  image "symbol:checkmark" color="text.secondary"
+                        if modelOpen
+                          row position="absolute" right="0" bottom="calc(100% + 8px)" width="470px" max-width="100%" height="404px" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" display="flex" flex-direction="row" gap=6 testId="model-picker"
+                            column width="150px" display="flex" flex-direction="column" gap=2
+                              row display="flex" align-items="center" gap=6 padding="4px 8px"
+                                image "symbol:star" color="text.secondary"
+                                text "Favorites" color="text.secondary" font-size="12px"
+                              for m in models key=m.key
+                                if m.kind == "agent"
+                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "accent.control" : "transparent") display="flex" align-items="center" gap=8
+                                    image "symbol:sparkles" color=(m.selected ? "accent.controlText" : "text.secondary")
+                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlText" : "text.primary")
+                            column flex=1 display="flex" flex-direction="column" gap=4
+                              row display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
+                                image "symbol:search" color="text.secondary"
+                                input value=modelSearchText input=editModelSearch placeholder="Search models" aria-label="Search models" testId="model-search" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="transparent" border="none"
+                                  ::placeholder
+                                    color="text.tertiary"
+                              scroll flex=1 min-height=0
+                                column display="flex" flex-direction="column"
+                                  for m, i in models key=m.key
+                                    if m.kind != "agent"
+                                      if m.firstInSection
+                                        text m.section color="text.secondary" font-size="12px" padding="6px 8px 2px 8px"
+                                      if m.kind == "more"
+                                        button press=modelMore testId="model-more" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center"
+                                          text m.title color="accent.controlFg" font-size="13px"
+                                      else if m.kind == "info"
+                                        text m.title color="text.tertiary" font-size="12px" padding="4px 8px"
+                                      else
+                                        row display="flex" align-items="center" gap=4
+                                          button press=pickModel(m.providerKind, m.modelId) testId=`model-${m.key}` flex=1 min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(m.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                                            column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                              text m.title line-clamp=1 font-size="13px"
+                                              if m.detail != ""
+                                                text m.detail line-clamp=1 color="text.secondary" font-size="12px"
+                                            if m.shortcut != ""
+                                              text m.shortcut color="text.tertiary" font-size="11px"
+                                          if m.kind == "model"
+                                            button press=toggleFavorite(m.providerKind, m.modelId) testId=`model-fav-${m.key}` aria-label="Favorite model" width="24px" height="24px" background-color="transparent" border="none"
+                                              image "symbol:star" color=(m.favorite ? "status.warning" : "text.tertiary")
+                              if composer.effortLevels != ""
+                                column gap=4 padding="4px 8px"
+                                  text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center" testId="effort-value"
+                                  row display="flex" align-items="center" gap=4
+                                    for level, li in composer.effortLevels.split(",") key=level
+                                      button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
+                                        column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                        if effortOpen
+                          column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
+                            text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
+                            row display="flex" align-items="center" gap=4
+                              for level, li in composer.effortLevels.split(",") key=level
+                                button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
+                                  column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                        if contextOpen
+                          column position="absolute" right="60px" bottom="calc(100% + 8px)" width="304px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=8 testId="context-popover"
+                            for line in contextRows key=line.key
+                              column gap=4
+                                row display="flex" align-items="center" gap=8
+                                  text line.label font-size="12px"
+                                  column flex=1
+                                  text line.value color="text.secondary" font-size="12px"
+                                  if line.hasPercent
+                                    text `${line.percent}%` color="text.secondary" font-size="12px"
+                                if line.hasPercent
+                                  row height="4px" border-radius="2px" background-color="fill.hover"
+                                    column width=`${line.percent}%` height="4px" border-radius="2px" background-color=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control")
+                        column dragenter=composerDragEnter dragover=composerDragEnter dragleave=composerDragLeave drop=composerDrop box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color=(dragOver ? "accent.control" : "border.hairline") padding="12px 16px 13px 16px" gap=8 testId="composer"
+                            if composer.workspaceLine != ""
+                              row display="flex" align-items="center" gap=8 testId="workspace-progress"
+                                progress
+                                text composer.workspaceLine color="text.secondary" font-size="12px"
+                                column flex=1
+                                button press=skipWorkspace testId="workspace-skip" height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Skip" color="accent.controlFg" font-size="12px"
+                            if composer.editingQueue
+                              row display="flex" align-items="center" gap=8 testId="queue-editing"
+                                text "Editing queued message" color="text.secondary" font-size="12px"
+                                column flex=1
+                                button press=cancelQueueEdit testId="queue-cancel-edit" height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
+                                  text "Cancel" color="text.secondary" font-size="12px"
+                            if quotes.length > 0
+                              row display="flex" gap=6
+                                for q, qi in quotes key=q.key
+                                  row height="28px" border-radius="8px" background-color="fill.hover" padding="0 6px 0 8px" display="flex" align-items="center" gap=6 testId=`quote-${qi}`
+                                    text q.preview line-clamp=1 font-size="12px"
+                                    button press=removeQuote(qi) testId=`quote-remove-${qi}` aria-label="Remove quote" width="20px" height="20px" background-color="transparent" border="none"
+                                      image "symbol:close"
+                            if attachments.length > 0
+                              column gap=6
+                                row display="flex" gap=8
+                                  for a in attachments key=a.label
+                                    if a.isImage
+                                      column width="64px" height="64px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") overflow="hidden" position="relative" testId=`attachment-${a.label}`
+                                        if a.image != ""
+                                          image a.image width="64px" height="64px" object-fit="cover"
+                                        else
+                                          column width="64px" height="64px" background-color="surface.code" display="flex" align-items="center" justify-content="center"
+                                            if a.state == "uploading"
+                                              progress
+                                            else
+                                              image "symbol:photo" color="text.tertiary"
+                                        row position="absolute" left="4px" bottom="4px" background-color="surface.popover" border-radius="6px" padding="1px 5px"
+                                          text `@${a.label}` font-size="10px"
+                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" position="absolute" right="2px" top="2px" width="20px" height="20px" border-radius="999px" background-color="surface.popover" border="none" display="flex" align-items="center" justify-content="center"
+                                          image "symbol:close"
+                                    else
+                                      row width="240px" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
+                                        image "symbol:document" color="text.secondary"
+                                        column flex=1 display="flex" flex-direction="column"
+                                          text a.name line-clamp=1 font-size="12px"
+                                          text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
+                                        text `@${a.label}` color="text.tertiary" font-size="11px"
+                                        if a.state == "stale" or a.state == "failed"
+                                          button press=reattach(a.label) testId=`reattach-${a.label}` height="24px" border-radius="6px" background-color="fill.hover" border="none" padding="0 6px"
+                                            text "Re-attach" font-size="11px"
+                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" width="20px" height="20px" background-color="transparent" border="none"
+                                          image "symbol:close"
+                                if composer.budgetLine != ""
+                                  text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                              ::placeholder
+                                color="text.placeholder"
+                              :focus-visible
+                                outline="none"
+                            if dragOver
+                              text "Drop files to attach" color="accent.controlFg" font-size="12px" text-align="center" testId="composer-drop-zone"
+                            if composer.feedback != ""
+                              text composer.feedback color="status.red" font-size="12px" testId="composer-feedback"
+                            row display="flex" align-items="center" gap=6
+                              button press=toggleAddMenu testId="composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
+                                image "symbol:add"
+                              button testId="stash-toggle" aria-label="Stash prompt" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
+                                image "symbol:document"
+                              button press=togglePermission testId="composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color=(permissionOpen ? "fill.selected" : "transparent") border="none"
+                                row display="flex" align-items="center" gap=4
+                                  image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
+                                  text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="composer-permission-label"
+                                  image "symbol:forward-chevron" rotate=90
+                              column flex=1
+                              if composer.hasContext
+                                button press=toggleContext testId="composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
+                                  svg width="16px" height="16px" viewBox="0 0 24 24"
+                                    circle cx=12 cy=12 r=9 fill="none" stroke="border.hairline" stroke-width=2.5
+                                    circle cx=12 cy=12 r=9 fill="none" stroke=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control") stroke-width=2.5 stroke-dasharray=`${composer.contextPercent * 0.565} 56.5` transform="rotate(-90 12 12)"
+                              if composer.effortLevels != ""
+                                button press=toggleEffort testId="composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                                  row display="flex" align-items="flex-end" gap=4
+                                    row display="flex" align-items="flex-end" gap=2
+                                      for level, li in composer.effortLevels.split(",") key=level
+                                        column width="3px" height=`${5 + li * 4}px` border-radius="1px" background-color=(li <= composer.effortIndex ? "accent.control" : "border.hairline")
+                                    text composer.effortLabel color="text.secondary" font-size="13px" testId="composer-effort-label"
+                              button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                                row display="flex" align-items="center" gap=4
+                                  image "symbol:sparkles" color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  text composer.modelLabel font-size="13px" testId="composer-model-label"
+                                  image "symbol:forward-chevron" rotate=90
+                              if composer.running
+                                button press=toggleSteerMode testId="composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                                  row display="flex" align-items="center" gap=4
+                                    text (steerMode ? "Steer" : "Queue") color="text.secondary" font-size="13px"
+                                    image "symbol:forward-chevron" rotate=90
+                                if composer.sendEnabled
+                                  button press=sendDraft testId="composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
+                                    image "symbol:send" color="accent.controlText"
+                                button press=stopTurn testId="composer-stop" aria-label="Stop" width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
+                                  column width="10px" height="10px" border-radius="2px" background-color="accent.controlText"
+                              else
+                                button press=sendDraft testId="composer-send" aria-label="Send" disabled=not composer.sendEnabled width="28px" height="28px" border-radius="999px" background-color=(composer.sendEnabled ? "accent.control" : "fill.hover") border="none" display="flex" align-items="center" justify-content="center"
+                                  if composer.sending
+                                    progress
+                                  else
+                                    image "symbol:send" color=(composer.sendEnabled ? "accent.controlText" : "text.tertiary")
                     if cont.length > 0
                       column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="11px 0 0 0" testId="continue"
                         text "Continue" color="text.secondary" font-size="12px" testId="continue-label"

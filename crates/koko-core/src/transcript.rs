@@ -428,6 +428,7 @@ impl TranscriptState {
     }
 
     /// Folds one live event. Returns true when state changed.
+    #[allow(clippy::too_many_lines)]
     pub fn apply_event(
         &mut self,
         seq: i64,
@@ -520,10 +521,21 @@ impl TranscriptState {
             TranscriptEvent::WorkspaceReverted { .. }
             | TranscriptEvent::PullRequestLinked { .. }
             | TranscriptEvent::SessionCleared
-            | TranscriptEvent::TurnSettingsChanged { .. } => {
+            | TranscriptEvent::TurnSettingsChanged { .. }
+            | TranscriptEvent::SessionTransitioned { .. }
+            | TranscriptEvent::ContextRotated { .. } => {
                 self.apply_marker_event(&turn, seq, at, event);
             }
-            TranscriptEvent::CheckpointUpdated { .. } | TranscriptEvent::Unknown => {
+            // Composer-side events (queue, command catalog, usage)
+            // fold in the shell's composer state, not the
+            // transcript blocks.
+            TranscriptEvent::MessageQueued { .. }
+            | TranscriptEvent::MessageRemoved { .. }
+            | TranscriptEvent::MessageQueueUpdated { .. }
+            | TranscriptEvent::ProviderCommandsUpdated { .. }
+            | TranscriptEvent::ProviderUsageUpdated { .. }
+            | TranscriptEvent::CheckpointUpdated { .. }
+            | TranscriptEvent::Unknown => {
                 return false;
             }
         }
@@ -807,6 +819,31 @@ impl TranscriptState {
                         provider: crate::sidebar::provider_label(&provider.kind).to_string(),
                         model: model.clone(),
                         effort: effort.clone(),
+                    },
+                });
+            }
+            TranscriptEvent::SessionTransitioned { to, .. } => {
+                self.blocks.push(Block::Marker {
+                    turn_id: turn,
+                    seq,
+                    at: at.to_string(),
+                    kind: MarkerKind::SettingsChanged {
+                        provider: crate::sidebar::provider_label(&to.kind).to_string(),
+                        model: None,
+                        effort: None,
+                    },
+                });
+            }
+            TranscriptEvent::ContextRotated { .. } => {
+                self.blocks.push(Block::Marker {
+                    turn_id: turn,
+                    seq,
+                    at: at.to_string(),
+                    kind: MarkerKind::Rotation {
+                        reason: String::new(),
+                        pending: false,
+                        used_tokens: 0,
+                        window_tokens: None,
                     },
                 });
             }
@@ -1405,7 +1442,7 @@ pub fn user_images(message: &UserMessage) -> Vec<String> {
             ContentPart::Image { media_type, data } => {
                 Some(format!("data:{media_type};base64,{data}"))
             }
-            ContentPart::Media { media } => Some(format!("asset:{}", media.id)),
+            ContentPart::Media { media } => Some(format!("asset:{}", media.hash)),
             _ => None,
         })
         .collect()
@@ -2521,13 +2558,15 @@ pub struct RowContext {
     pub provider_label: String,
     /// Daemon machine name when remote.
     pub machine: Option<String>,
+    /// Optimistic sends for this thread (M4).
+    pub pending: Vec<crate::composer::PendingSend>,
 }
 
 /// Builds the rendered rows for the open thread.
 #[must_use]
 pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRow> {
     let mut rows = Vec::new();
-    if state.blocks.is_empty() {
+    if state.blocks.is_empty() && ctx.pending.is_empty() {
         let mut r = row("empty", "empty".to_string());
         r.text = "Send a message to start the conversation.".to_string();
         rows.push(r);
@@ -2552,6 +2591,7 @@ pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRo
             }
         }
     }
+    pending_rows(ctx, &mut rows);
     // Bottom spacer: the composer floats over the transcript, so
     // the tail needs room to scroll clear of it (reference spacer =
     // composer height + 64px).
@@ -2680,28 +2720,77 @@ fn prompt_rows(group: &TurnGroup, blocks: &[Block], rows: &mut Vec<TranscriptRow
     if let Some(idx) = group.prompt
         && let Block::User { message, .. } = &blocks[idx]
     {
-        if let Some(system) = system_row_text(message) {
-            let mut r = row("system", blocks[idx].id());
-            r.text = system;
-            rows.push(r);
-        } else {
-            for (i, source) in user_images(message).into_iter().enumerate() {
-                let mut img = row("userimage", format!("{}:img{i}", blocks[idx].id()));
-                img.extra = source;
-                img.text = "Loading image…".to_string();
-                rows.push(img);
+        push_user_rows(message, &blocks[idx].id(), "user", rows);
+    }
+}
+
+/// User bubble rows (thumbnails + bubble) for one message.
+fn push_user_rows(
+    message: &koko_protocol::transcript::UserMessage,
+    key: &str,
+    kind: &'static str,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    if let Some(system) = system_row_text(message) {
+        let mut r = row("system", key.to_string());
+        r.text = system;
+        rows.push(r);
+        return;
+    }
+    for (i, source) in user_images(message).into_iter().enumerate() {
+        let mut img = row("userimage", format!("{key}:img{i}"));
+        img.extra = source;
+        img.text = "Loading image…".to_string();
+        rows.push(img);
+    }
+    let mut r = row(kind, key.to_string());
+    r.text = user_text(message);
+    let attachments = user_attachments(message);
+    if !attachments.is_empty() {
+        r.detail = attachments
+            .iter()
+            .map(|(name, _, _)| name.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    rows.push(r);
+}
+
+/// Optimistic pending-send rows after the last turn: the bubble
+/// (dimmed), then the failure line with Retry/Edit or the
+/// waiting label.
+fn pending_rows(ctx: &RowContext, rows: &mut Vec<TranscriptRow>) {
+    for send in &ctx.pending {
+        let message = koko_protocol::transcript::UserMessage {
+            parts: send.parts.clone(),
+        };
+        let key = format!("pending:{}", send.message_id);
+        let before = rows.len();
+        push_user_rows(&message, &key, "pendinguser", rows);
+        for r in &mut rows[before..] {
+            if r.kind == "pendinguser" {
+                r.toggle.clone_from(&send.message_id);
+                r.meta = match &send.state {
+                    crate::composer::PendingState::Sending => "sending".to_string(),
+                    crate::composer::PendingState::Accepted { .. } => "accepted".to_string(),
+                    crate::composer::PendingState::Waiting { .. } => "waiting".to_string(),
+                    crate::composer::PendingState::Failed { .. } => "failed".to_string(),
+                };
             }
-            let mut r = row("user", blocks[idx].id());
-            r.text = user_text(message);
-            let attachments = user_attachments(message);
-            if !attachments.is_empty() {
-                r.detail = attachments
-                    .iter()
-                    .map(|(name, _, _)| name.clone())
-                    .collect::<Vec<_>>()
-                    .join("\n");
+        }
+        match &send.state {
+            crate::composer::PendingState::Failed { .. } => {
+                let mut r = row("sendfailed", format!("sendfailed:{}", send.message_id));
+                r.text = send.failure_line().unwrap_or_default();
+                r.toggle.clone_from(&send.message_id);
+                rows.push(r);
             }
-            rows.push(r);
+            crate::composer::PendingState::Waiting { machine } => {
+                let mut r = row("waiting", format!("waiting:{}", send.message_id));
+                r.text = format!("Waiting for {machine}");
+                rows.push(r);
+            }
+            _ => {}
         }
     }
 }
@@ -3526,7 +3615,7 @@ fn tool_result_rows(
 
 fn image_row(block: &Block, source: &str, media: Option<&MediaRef>) -> TranscriptRow {
     let mut r = row("image", block.id());
-    r.extra = media.map_or_else(|| source.to_string(), |m| format!("asset:{}", m.id));
+    r.extra = media.map_or_else(|| source.to_string(), |m| format!("asset:{}", m.hash));
     r.text = "Loading image…".to_string();
     r
 }
@@ -3945,6 +4034,7 @@ mod tests {
             utc_offset_min: 0,
             provider_label: "Claude Code".to_string(),
             machine: None,
+            pending: Vec::new(),
         };
         let rows = build_rows(&state, &ctx);
         let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
@@ -3991,6 +4081,7 @@ mod tests {
             utc_offset_min: 0,
             provider_label: "Claude Code".to_string(),
             machine: None,
+            pending: Vec::new(),
         };
         state.toggle_disclosure("work:turn1", false);
         let rows = build_rows(&state, &ctx);

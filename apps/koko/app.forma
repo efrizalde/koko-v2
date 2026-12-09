@@ -15,7 +15,7 @@ theme
   text.secondary = light-dark(rgba(21, 21, 21, 0.598), rgba(241, 240, 234, 0.62))
   text.resting = light-dark(rgba(21, 21, 21, 0.9), rgba(241, 240, 234, 0.88))
   text.tertiary = light-dark(rgba(21, 21, 21, 0.398), rgba(241, 240, 234, 0.329))
-  text.placeholder = light-dark(rgba(21, 21, 21, 0.431), rgba(241, 240, 234, 0.446))
+  text.placeholder = light-dark(rgba(21, 21, 21, 0.35), rgba(241, 240, 234, 0.32))
   border.hairline = light-dark(rgba(21, 21, 21, 0.069), rgba(241, 240, 234, 0.072))
   fill.hover = light-dark(rgba(21, 21, 21, 0.04), rgba(241, 240, 234, 0.039))
   fill.selected = light-dark(rgba(21, 21, 21, 0.04), rgba(241, 240, 234, 0.026))

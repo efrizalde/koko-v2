@@ -19,7 +19,7 @@ test "connecting resolves to the draft phase with the populated sidebar"
   clock data
   expect tree has "phase-draft"
   expect text "draft-headline" == "Alpha Service"
-  expect text "model-label" == "GPT-6.1-Sol Low"
+  expect tree has "composer-model-label"
   expect tree has "projects-label"
   expect text "thread-title-01a2583e-0000-7000-8000-000000000001" == "Fix the flaky checkout test"
   expect text "thread-title-01a2583e-0000-7000-8000-000000000101" == "Quick question about lifetimes"
@@ -195,3 +195,83 @@ test "expanding a tool row shows its result"
   clock +2000 real
   clock data
   expect tree has "code-text"
+
+test "sending from the composer produces a real turn"
+  size 1280x820
+  clock data
+  clock +2000 real
+  clock data
+  tap "thread-open-01a2583e-0000-7000-8000-000000000301"
+  clock +3000 real
+  clock data
+  tap "thread-composer-input"
+  type "thread-composer-input" "Say hello from the composer test"
+  type "thread-composer-input" key "Enter"
+  clock +4000 real
+  clock data
+  expect tree has "user-bubble"
+  expect tree missing "send-failed"
+
+test "the @ completion opens and picks a file"
+  size 1280x820
+  clock data
+  clock +2000 real
+  clock data
+  tap "new-chat"
+  clock +1000 real
+  tap "composer-input"
+  type "composer-input" "Look at @"
+  clock +2000 real
+  clock data
+  expect tree has "completion"
+  expect tree has "completion-0"
+
+test "the model and permission pickers open"
+  size 1280x820
+  clock data
+  clock +2000 real
+  clock data
+  tap "new-chat"
+  clock +1000 real
+  tap "composer-model"
+  clock +1500 real
+  clock data
+  expect tree has "model-search"
+  tap "composer-approval"
+  clock +800 real
+  clock data
+  expect tree has "mode-supervised"
+  expect tree has "mode-full-access"
+
+test "a draft survives a reload"
+  size 1280x820
+  clock data
+  clock +2000 real
+  clock data
+  tap "new-chat"
+  clock +1000 real
+  tap "composer-input"
+  type "composer-input" "draft persistence check"
+  clock +1500 real
+  reload
+  clock +2000 real
+  clock data
+  tap "new-chat"
+  clock +1000 real
+  clock data
+  expect state draftText == "draft persistence check"
+
+test "a failed send offers retry and edit"
+  size 1280x820
+  clock data
+  clock +2000 real
+  clock data
+  tap "thread-open-01a2583e-0000-7000-8000-000000000201"
+  clock +2000 real
+  clock data
+  tap "thread-composer-input"
+  type "thread-composer-input" "One more attempt, please."
+  type "thread-composer-input" key "Enter"
+  clock +3000 real
+  clock data
+  expect tree has "failure-card"
