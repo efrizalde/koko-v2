@@ -3185,7 +3185,7 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image "symbol:sparkles" color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                                   text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
                                   image "symbol:forward-chevron" rotate=90
                               if composer.running
@@ -3560,7 +3560,7 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="composer-effort-label"
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image "symbol:sparkles" color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                                   text composer.modelLabel font-size="13px" testId="composer-model-label"
                                   image "symbol:forward-chevron" rotate=90
                               if composer.running
@@ -3624,14 +3624,6 @@ component Koko
                       image "symbol:layers"
                     button press=dockToggle testId="dock-close" aria-label="Close panel" width="26px" height="26px" background-color="transparent" border="none"
                       image "symbol:close"
-                  if dockAddOpen
-                    column position="absolute" right="8px" top="42px" width="220px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="dock-add-menu"
-                      for p in shellDockPanels key=p.id
-                        button press=dockPanel(p.id) testId=`dock-add-${p.id}` height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                          text p.label font-size="13px"
-                          column flex=1
-                          if p.open
-                            image "symbol:checkmark" color="text.secondary"
                   if shellDock.activePanel == "explorer"
                     row display="flex" align-items="center" gap=6 padding="8px" border-bottom="0.6px solid" border-color="border.hairline"
                       image "symbol:search" color="text.secondary"
@@ -3773,6 +3765,14 @@ component Koko
                         text "Folder" color="text.secondary" font-size="12px"
                         column flex=1
                         text shellEnvironment.cwd line-clamp=1 font-family="family.mono" font-size="11px"
+                  if dockAddOpen
+                    column position="absolute" right="8px" top="42px" width="220px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="dock-add-menu"
+                      for p in shellDockPanels key=p.id
+                        button press=dockPanel(p.id) testId=`dock-add-${p.id}` height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
+                          text p.label font-size="13px"
+                          column flex=1
+                          if p.open
+                            image "symbol:checkmark" color="text.secondary"
           if searchOpen
             column position="absolute" inset=0 background-color="surface.scrim" testId="search-backdrop"
             column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px 90px 24px" testId="search-palette-wrap"
