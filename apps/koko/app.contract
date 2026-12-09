@@ -208,8 +208,6 @@ component Koko
       transcriptPinTicks = transcriptPinTicks - 1
       if !transcriptAtTail
         scrollIntoView(`trow-${shell.transcriptTail}`, block="end")
-      else
-        transcriptPinTicks = 0
   action toggleDisclosure(key: string, expanded: bool)
     send toggled = toggleDisclosure(key, expanded)
   action loadOlder
@@ -437,7 +435,7 @@ component Koko
                     text "Koko works in your projects. Add one and your agents can start." color="text.secondary" font-size="12px" max-width="384px" testId="welcome-subcopy"
                 else if shell.phase == "thread"
                   column flex=1 display="flex" flex-direction="column" position="relative" testId="phase-thread"
-                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
+                    list id="transcript" appearance="none" virtualized=true align-content="end" flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
                         for r in trows key=r.key
                           column display="flex" flex-direction="column" align-items="center" padding="0 24px"
                             column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" id=`trow-${r.key}` testId=`trow-${r.key}`
