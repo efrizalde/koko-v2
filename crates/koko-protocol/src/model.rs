@@ -59,15 +59,32 @@ pub struct Problem {
     /// Actionable hint.
     #[serde(default)]
     pub hint: Option<String>,
-    /// Suggested action label.
+    /// Suggested primary action (`{id, label, params?}`).
     #[serde(default)]
-    pub action: Option<String>,
+    pub action: Option<ProblemAction>,
+    /// Suggested secondary action.
+    #[serde(default)]
+    pub secondary: Option<ProblemAction>,
     /// Diagnostic detail (daemon caps it at 4000 bytes).
     #[serde(default)]
     pub detail: Option<String>,
     /// Whether retrying can succeed.
     #[serde(default)]
     pub retryable: bool,
+}
+
+/// One suggested action on a [`Problem`].
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ProblemAction {
+    /// Action id (`install_tool`, `retry`, ...).
+    #[serde(default)]
+    pub id: String,
+    /// Button label.
+    #[serde(default)]
+    pub label: String,
+    /// Action params.
+    #[serde(default)]
+    pub params: Option<Value>,
 }
 
 /// Params of the `event` notification. The event body is a flattened
@@ -129,6 +146,13 @@ pub struct EventsSubscribeParams {
     /// Replay persisted events with `seq > after_seq` before going live.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_seq: Option<i64>,
+    /// `Some(false)` delivers large tool results as omitted markers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_tool_output: Option<bool>,
+    /// When the replay gap is too large, return this snapshot
+    /// instead of replaying (thread subscriptions).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap_snapshot: Option<crate::transcript::ThreadsGetParams>,
 }
 
 /// The daemon-owned project id that holds free chats (threads with no
@@ -387,4 +411,8 @@ pub struct EventsSubscribeResult {
     /// Whether this daemon sends `events.ready` after replay.
     #[serde(default)]
     pub replay_ready: bool,
+    /// Gap snapshot, when `gap_snapshot` was requested and the gap
+    /// was too large to replay.
+    #[serde(default)]
+    pub snapshot: Option<Box<crate::transcript::ThreadsGetResult>>,
 }

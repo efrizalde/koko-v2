@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 koko-client = { path = "../koko-client" }
 koko-protocol = { path = "../koko-protocol" }
+serde_json = "1"

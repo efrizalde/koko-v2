@@ -40,6 +40,47 @@ pub enum LinkEvent {
     },
     /// `threads.search` hits for the latest query.
     SearchResults(Vec<koko_protocol::model::ThreadSearchHit>),
+    /// A `threads.get` snapshot (first page or older page).
+    ThreadSnapshot {
+        /// Thread the snapshot belongs to.
+        thread_id: String,
+        /// The snapshot.
+        snapshot: Box<koko_protocol::transcript::ThreadsGetResult>,
+        /// True for an older-history page (prepend), false for the
+        /// first page (seed).
+        page: bool,
+    },
+    /// A hydrated tool result.
+    ToolOutput {
+        /// Owning thread.
+        thread_id: String,
+        /// Tool call hydrated.
+        tool_call_id: String,
+        /// The result.
+        result: Box<koko_protocol::transcript::ThreadsToolOutputResult>,
+    },
+    /// A turn diff for the edited-files card.
+    TurnDiff {
+        /// Owning thread.
+        thread_id: String,
+        /// Turn diffed.
+        turn_id: String,
+        /// The diff.
+        diff: Box<koko_protocol::transcript::ThreadsDiffResult>,
+    },
+    /// The per-thread subscription is established. `snapshot` is
+    /// present when the daemon answered a large replay gap with a
+    /// gap snapshot instead of replaying.
+    ThreadSubscribed {
+        /// Subscribed thread.
+        thread_id: String,
+        /// Subscription id.
+        subscription_id: String,
+        /// Head seq covered.
+        head_seq: i64,
+        /// Gap snapshot, when returned.
+        snapshot: Option<Box<koko_protocol::transcript::ThreadsGetResult>>,
+    },
     /// Subscription live (replay finished or not required).
     Live {
         /// Subscription id.
@@ -71,7 +112,7 @@ pub struct LinkOutput {
     pub events: Vec<LinkEvent>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Pending {
     Info,
     Projects,
@@ -82,6 +123,21 @@ enum Pending {
     Subscribe,
     Heartbeat,
     Call,
+    GetThread {
+        thread_id: String,
+        page: bool,
+    },
+    ToolOutput {
+        thread_id: String,
+        tool_call_id: String,
+    },
+    TurnDiff {
+        thread_id: String,
+        turn_id: String,
+    },
+    ThreadSubscribe {
+        thread_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +159,7 @@ pub struct Link {
     head_seq: i64,
     last_seq: i64,
     subscription_id: Option<String>,
+    thread_subscription: Option<(String, String)>, // (thread_id, subscription_id)
     /// Daemon info once verified.
     pub info: Option<DaemonInfo>,
 }
@@ -124,6 +181,7 @@ impl Link {
             head_seq: 0,
             last_seq: 0,
             subscription_id: None,
+            thread_subscription: None,
             info: None,
         }
     }
@@ -207,6 +265,186 @@ impl Link {
             if let Ok(params) = serde_json::to_value(params) {
                 self.call(&mut out, Pending::Search, methods::threads::SEARCH, params);
             }
+        }
+        out
+    }
+
+    /// Opens a thread: fetches the first transcript page and starts
+    /// a per-thread subscription (large gaps answer with a gap
+    /// snapshot). Any previous thread subscription is replaced.
+    pub fn open_thread(&mut self, thread_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage != Stage::Live {
+            return out;
+        }
+        self.close_thread_subscription(&mut out);
+        let params = koko_protocol::transcript::ThreadsGetParams {
+            thread_id: thread_id.to_string(),
+            include_tool_output: Some(false),
+            defer_tool_stream: true,
+            page_budget: Some(koko_protocol::transcript::TranscriptPageBudget {
+                turns: 10,
+                max_rows: 500,
+                max_bytes: 1024 * 1024,
+            }),
+            ..Default::default()
+        };
+        if let Ok(value) = serde_json::to_value(&params) {
+            self.call(
+                &mut out,
+                Pending::GetThread {
+                    thread_id: thread_id.to_string(),
+                    page: false,
+                },
+                methods::threads::GET,
+                value,
+            );
+        }
+        let sub = EventsSubscribeParams {
+            thread_id: Some(thread_id.to_string()),
+            after_seq: Some(self.last_seq),
+            include_tool_output: Some(false),
+            gap_snapshot: Some(params),
+        };
+        if let Ok(value) = serde_json::to_value(sub) {
+            self.call(
+                &mut out,
+                Pending::ThreadSubscribe {
+                    thread_id: thread_id.to_string(),
+                },
+                methods::events::SUBSCRIBE,
+                value,
+            );
+        }
+        out
+    }
+
+    /// Closes the per-thread subscription (thread deselected).
+    pub fn close_thread(&mut self) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        self.close_thread_subscription(&mut out);
+        out
+    }
+
+    fn close_thread_subscription(&mut self, out: &mut LinkOutput) {
+        if let Some((_, subscription_id)) = self.thread_subscription.take() {
+            self.call(
+                out,
+                Pending::Call,
+                methods::events::UNSUBSCRIBE,
+                json!({ "subscription_id": subscription_id }),
+            );
+        }
+    }
+
+    /// Fetches the next older transcript page (whole turns, frozen
+    /// at `through_seq`).
+    pub fn load_older(&mut self, thread_id: &str, before_seq: i64, through_seq: i64) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::transcript::ThreadsGetParams {
+                thread_id: thread_id.to_string(),
+                transcript_limit: Some(120),
+                before_seq: Some(before_seq),
+                through_seq: Some(through_seq),
+                include_tool_output: Some(false),
+                defer_tool_stream: true,
+                whole_turns: true,
+                transcript_only: true,
+                ..Default::default()
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::GetThread {
+                        thread_id: thread_id.to_string(),
+                        page: true,
+                    },
+                    methods::threads::GET,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Hydrates one omitted tool result.
+    pub fn tool_output(
+        &mut self,
+        thread_id: &str,
+        tool_call_id: &str,
+        start_seq: Option<i64>,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::transcript::ThreadsToolOutputParams {
+                thread_id: thread_id.to_string(),
+                tool_call_id: tool_call_id.to_string(),
+                start_seq,
+                through_seq: None,
+                include_tool_stream: Some(true),
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::ToolOutput {
+                        thread_id: thread_id.to_string(),
+                        tool_call_id: tool_call_id.to_string(),
+                    },
+                    methods::threads::TOOL_OUTPUT,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Fetches one turn's diff for the edited-files card.
+    pub fn turn_diff(&mut self, thread_id: &str, turn_id: &str, include_patch: bool) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::TurnDiff {
+                    thread_id: thread_id.to_string(),
+                    turn_id: turn_id.to_string(),
+                },
+                methods::threads::DIFF,
+                json!({
+                    "thread_id": thread_id,
+                    "turn_id": turn_id,
+                    "include_patch": include_patch,
+                }),
+            );
+        }
+        out
+    }
+
+    /// Interrupts the thread's running turn.
+    pub fn interrupt(&mut self, thread_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::Call,
+                methods::threads::INTERRUPT,
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        out
+    }
+
+    /// Sends a user message (starts or steers a turn). `parts` is
+    /// the `UserMessage` parts array.
+    pub fn send_message(&mut self, thread_id: &str, parts: Value) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::Call,
+                methods::threads::SEND,
+                json!({ "thread_id": thread_id, "message": { "parts": parts } }),
+            );
         }
         out
     }
@@ -328,6 +566,55 @@ impl Link {
                     }
                 }
             }
+            Pending::GetThread { thread_id, page } => {
+                if let Ok(snapshot) =
+                    serde_json::from_value::<koko_protocol::transcript::ThreadsGetResult>(result)
+                {
+                    out.events.push(LinkEvent::ThreadSnapshot {
+                        thread_id,
+                        snapshot: Box::new(snapshot),
+                        page,
+                    });
+                }
+            }
+            Pending::ToolOutput {
+                thread_id,
+                tool_call_id,
+            } => {
+                if let Ok(result) = serde_json::from_value::<
+                    koko_protocol::transcript::ThreadsToolOutputResult,
+                >(result)
+                {
+                    out.events.push(LinkEvent::ToolOutput {
+                        thread_id,
+                        tool_call_id,
+                        result: Box::new(result),
+                    });
+                }
+            }
+            Pending::TurnDiff { thread_id, turn_id } => {
+                if let Ok(diff) =
+                    serde_json::from_value::<koko_protocol::transcript::ThreadsDiffResult>(result)
+                {
+                    out.events.push(LinkEvent::TurnDiff {
+                        thread_id,
+                        turn_id,
+                        diff: Box::new(diff),
+                    });
+                }
+            }
+            Pending::ThreadSubscribe { thread_id } => {
+                if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result) {
+                    self.thread_subscription =
+                        Some((thread_id.clone(), sub.subscription_id.clone()));
+                    out.events.push(LinkEvent::ThreadSubscribed {
+                        thread_id,
+                        subscription_id: sub.subscription_id,
+                        head_seq: sub.head_seq,
+                        snapshot: sub.snapshot,
+                    });
+                }
+            }
             Pending::Heartbeat | Pending::Call => {}
         }
     }
@@ -366,6 +653,8 @@ impl Link {
             let params = EventsSubscribeParams {
                 thread_id: None,
                 after_seq: Some(self.head_seq),
+                include_tool_output: None,
+                gap_snapshot: None,
             };
             if let Ok(params) = serde_json::to_value(params) {
                 self.call(out, Pending::Subscribe, methods::events::SUBSCRIBE, params);
@@ -385,11 +674,17 @@ impl Link {
             }
             notifications::EVENTS_READY => {
                 if let Ok(ready) = serde_json::from_value::<EventsReady>(params) {
-                    self.stage = Stage::Live;
-                    out.events.push(LinkEvent::Live {
-                        subscription_id: ready.subscription_id,
-                        head_seq: ready.head_seq,
-                    });
+                    let is_thread_sub = self
+                        .thread_subscription
+                        .as_ref()
+                        .is_some_and(|(_, id)| *id == ready.subscription_id);
+                    if !is_thread_sub {
+                        self.stage = Stage::Live;
+                        out.events.push(LinkEvent::Live {
+                            subscription_id: ready.subscription_id,
+                            head_seq: ready.head_seq,
+                        });
+                    }
                 }
             }
             notifications::EVENTS_LAGGED => out.events.push(LinkEvent::Lagged),

@@ -10,3 +10,4 @@
 pub mod shell;
 pub mod sidebar;
 pub mod store;
+pub mod transcript;
