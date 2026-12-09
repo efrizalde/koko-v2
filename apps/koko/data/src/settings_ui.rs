@@ -2510,8 +2510,13 @@ impl SettingsUi {
                     .find(|option| option.value == row.value)
                     .map_or_else(|| row.value.clone(), |option| option.label.clone());
                 self.apply_mixed(row);
-                // The shared mark only shows with a multi-machine view.
-                if !row.mixed && self.network_fields.is_empty() {
+                // The shared mark only shows with a multi-machine
+                // view (a field reported by more than one machine).
+                let multi_machine = self
+                    .network_fields
+                    .iter()
+                    .any(|field| field.values.len() > 1);
+                if !row.mixed && !multi_machine {
                     row.shared_path.clear();
                 }
                 if let Some(status) = self.row_status.get(&row.path) {
@@ -2765,9 +2770,9 @@ impl SettingsUi {
         zoom.step = 0.05;
         zoom.value = zoom_label(prefs.ui_zoom);
         if zoom_index + 1 < ZOOM_STEPS.len()
-            && !zoom_step_fits(ZOOM_STEPS[zoom_index + 1], 1200.0, 800.0)
+            && !zoom_step_fits(ZOOM_STEPS[zoom_index + 1], 1200.0, 1200.0)
         {
-            zoom.status = ZOOM_FIT_LINE.to_string();
+            zoom.description = format!("{}\n{}", zoom.description, ZOOM_FIT_LINE);
         }
         let mut size_rows = vec![zoom];
         if (prefs.ui_zoom - 1.0).abs() > f64::EPSILON {
