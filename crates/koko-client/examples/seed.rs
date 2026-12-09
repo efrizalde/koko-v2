@@ -316,12 +316,7 @@ async fn seed_transcript(transport: &Transport, root: &std::path::Path, project_
         .await;
         wait_turn_settled(transport, &thread_id).await;
     }
-    let snap = call(
-        transport,
-        "threads.get",
-        json!({ "thread_id": thread_id }),
-    )
-    .await;
+    let snap = call(transport, "threads.get", json!({ "thread_id": thread_id })).await;
     let entries = snap["transcript"].as_array().map_or(0, Vec::len);
     println!("transcript entries: {entries}");
 }
@@ -330,12 +325,7 @@ async fn seed_transcript(transport: &Transport, root: &std::path::Path, project_
 /// latest turn settles (or ~30s pass).
 async fn wait_turn_settled(transport: &Transport, thread_id: &str) {
     for _ in 0..60 {
-        let snap = call(
-            transport,
-            "threads.get",
-            json!({ "thread_id": thread_id }),
-        )
-        .await;
+        let snap = call(transport, "threads.get", json!({ "thread_id": thread_id })).await;
         if let Some(approvals) = snap["pending_approvals"].as_array() {
             for approval in approvals {
                 call(
@@ -367,7 +357,7 @@ const TINY_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-const TRANSCRIPT_FIXTURE: &str = r##"{
+const TRANSCRIPT_FIXTURE: &str = r###"{
   "agent": "koko-v2 M3 transcript fixture: thinking, read + command + search + edit tools, then a Markdown answer with code, a diff fence and an image; second turn is a short answer.",
   "initialize": {
     "protocolVersion": 1,
@@ -407,4 +397,4 @@ const TRANSCRIPT_FIXTURE: &str = r##"{
       { "reply": { "stopReason": "end_turn", "usage": { "totalTokens": 90, "inputTokens": 70, "outputTokens": 20 } } }
     ]
   ]
-}"##;
+}"###;

@@ -42,7 +42,7 @@ use koko_core::sidebar::{
     build_rows, GlyphState, SidebarFilter, SidebarInput, SidebarRow, ThreadFilterKind,
 };
 use koko_core::transcript::{
-    build_rows as build_transcript_rows, Block, RowContext, TranscriptState, TurnDiffState,
+    build_rows as build_transcript_rows, Block, RowContext, TranscriptState,
 };
 use koko_protocol::model::{
     ProjectSummary, ThreadActivitySummary, ThreadStatus, ThreadSummary, ThreadsListResult,

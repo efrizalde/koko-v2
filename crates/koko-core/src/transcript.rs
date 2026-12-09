@@ -12,9 +12,9 @@ use std::collections::{HashMap, HashSet};
 
 use koko_protocol::model::Problem;
 use koko_protocol::transcript::{
-    ApprovalDecision, ApprovalRequest, ContentPart, EventOrigin, HtmlVisual, MediaRef,
-    NoticeLevel, PullRequestLink, RuntimeTask, StopReason, ToolCall, TranscriptEntry,
-    TranscriptEvent, Usage, UserMessage,
+    ApprovalDecision, ApprovalRequest, ContentPart, EventOrigin, HtmlVisual, MediaRef, NoticeLevel,
+    PullRequestLink, RuntimeTask, StopReason, ToolCall, TranscriptEntry, TranscriptEvent, Usage,
+    UserMessage,
 };
 use serde_json::Value;
 
@@ -441,7 +441,10 @@ impl TranscriptState {
             .map(str::to_string)
             .unwrap_or_else(|| self.latest_turn_id());
         match event {
-            TranscriptEvent::TurnStarted { message_id, message } => {
+            TranscriptEvent::TurnStarted {
+                message_id,
+                message,
+            } => {
                 self.blocks.push(Block::User {
                     id: message_id.clone(),
                     turn_id: turn,
@@ -450,7 +453,10 @@ impl TranscriptState {
                     message: message.clone(),
                 });
             }
-            TranscriptEvent::MessageSteered { message_id, message } => {
+            TranscriptEvent::MessageSteered {
+                message_id,
+                message,
+            } => {
                 self.blocks.push(Block::User {
                     id: message_id.clone(),
                     turn_id: turn,
@@ -616,9 +622,8 @@ impl TranscriptState {
                         if *output_omitted {
                             *out = None;
                         } else {
-                            let stream_matches = output
-                                .as_str()
-                                .is_some_and(|text| text == stream.as_str());
+                            let stream_matches =
+                                output.as_str().is_some_and(|text| text == stream.as_str());
                             *out = Some(output.clone());
                             if stream_matches {
                                 stream.clear();
@@ -813,9 +818,7 @@ impl TranscriptState {
                     .blocks
                     .iter()
                     .filter_map(|b| match b {
-                        Block::Assistant { id, segment, .. } if id == message_id => {
-                            Some(*segment)
-                        }
+                        Block::Assistant { id, segment, .. } if id == message_id => Some(*segment),
                         _ => None,
                     })
                     .max()
@@ -1080,10 +1083,7 @@ pub fn entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
             problem: problem.clone(),
         },
         TranscriptEntry::RuntimeTask {
-            turn_id,
-            seq,
-            task,
-            ..
+            turn_id, seq, task, ..
         } => Block::RuntimeTask {
             turn_id: turn_id.clone(),
             seq: *seq,
@@ -1256,9 +1256,7 @@ pub fn user_text(message: &UserMessage) -> String {
                 out.push_str(path);
             }
             ContentPart::Mention {
-                name,
-                display_name,
-                ..
+                name, display_name, ..
             } => {
                 out.push('@');
                 out.push_str(display_name.as_deref().unwrap_or(name));
@@ -1754,16 +1752,24 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
     let input = &call.input;
     let is = |set: &[&str]| set.contains(&leaf.as_str());
 
-    if is(&["bash", "shell", "command", "exec", "runcommand", "terminal", "execcommand"])
-        || leaf.contains("bash")
+    if is(&[
+        "bash",
+        "shell",
+        "command",
+        "exec",
+        "runcommand",
+        "terminal",
+        "execcommand",
+    ]) || leaf.contains("bash")
     {
         if let Some(command) = input_string(input, &["command", "cmd"]) {
             return line("command", command, complete);
         }
         return line("command", String::new(), complete);
     }
-    if is(&["read", "readfile", "view", "viewfile", "getfile", "openfile"])
-        || leaf.starts_with("read")
+    if is(&[
+        "read", "readfile", "view", "viewfile", "getfile", "openfile",
+    ]) || leaf.starts_with("read")
     {
         let path = input_string(input, &["file_path", "filePath", "path"]);
         return line("read", compact_path(path), complete);
@@ -1772,8 +1778,14 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         let path = input_string(input, &["file_path", "filePath", "path"]);
         return line("write", compact_path(path), complete);
     }
-    if is(&["edit", "editfile", "updatefile", "applypatch", "patch", "multiedit"])
-        || leaf.starts_with("edit")
+    if is(&[
+        "edit",
+        "editfile",
+        "updatefile",
+        "applypatch",
+        "patch",
+        "multiedit",
+    ]) || leaf.starts_with("edit")
     {
         let paths = changed_paths(input);
         let detail = if paths.is_empty() {
@@ -1783,7 +1795,9 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         };
         return line("edit", detail, complete);
     }
-    if is(&["grep", "search", "find", "glob", "ripgrep", "codesearch"]) || leaf.starts_with("search") {
+    if is(&["grep", "search", "find", "glob", "ripgrep", "codesearch"])
+        || leaf.starts_with("search")
+    {
         let query = input_string(input, &["pattern", "query"]);
         let path = compact_path(input_string(input, &["path", "directory", "cwd"]));
         let detail = match (query, path.is_empty()) {
@@ -2025,10 +2039,7 @@ pub fn failure_card(
                 FailureCard {
                     title: format!("Install {label} to {goal}"),
                     body: format!("{label} isn't installed on {where_}, or Koko can't find it."),
-                    primary: Some((
-                        "install_tool".to_string(),
-                        format!("Install {label}"),
-                    )),
+                    primary: Some(("install_tool".to_string(), format!("Install {label}"))),
                     secondary: Some("Check again".to_string()),
                     detail,
                 }
@@ -2253,11 +2264,8 @@ fn build_turn_rows(
         }
     }
     // Work header + work rows.
-    let has_work = !group.work.is_empty()
-        || group
-            .answer
-            .as_ref()
-            .is_some_and(|a| a.thinking.is_some());
+    let has_work =
+        !group.work.is_empty() || group.answer.as_ref().is_some_and(|a| a.thinking.is_some());
     if group.running {
         let started = crate::sidebar::parse_rfc3339_ms(&group.started_at).unwrap_or(ctx.now_ms);
         let mut r = row("work", format!("work:{}", group.turn_id));
@@ -2307,7 +2315,10 @@ fn build_turn_rows(
         let expanded = state.disclosure(&key, false);
         let mut r = row("work", key.clone());
         r.text = match duration {
-            Some(ms) => format!("Worked for {}", clock_duration(i64::try_from(ms).unwrap_or(0))),
+            Some(ms) => format!(
+                "Worked for {}",
+                clock_duration(i64::try_from(ms).unwrap_or(0))
+            ),
             None => "Worked".to_string(),
         };
         r.toggle = key;
@@ -2373,10 +2384,7 @@ fn build_turn_rows(
                     Some(_) => "retry",
                     None => "",
                 };
-                r.extra = card
-                    .primary
-                    .map(|(_, label)| label)
-                    .unwrap_or_default();
+                r.extra = card.primary.map(|(_, label)| label).unwrap_or_default();
                 r.meta = card.secondary.unwrap_or_default();
                 r.toggle = format!("details:{}", group.turn_id);
                 r.expanded = state.disclosure(&r.toggle, false);
@@ -2434,7 +2442,12 @@ fn thinking_row(
     r
 }
 
-fn work_block_rows(state: &TranscriptState, idx: usize, running: bool, rows: &mut Vec<TranscriptRow>) {
+fn work_block_rows(
+    state: &TranscriptState,
+    idx: usize,
+    running: bool,
+    rows: &mut Vec<TranscriptRow>,
+) {
     let block = &state.blocks[idx];
     match block {
         Block::Assistant {
@@ -2447,7 +2460,12 @@ fn work_block_rows(state: &TranscriptState, idx: usize, running: bool, rows: &mu
         } => {
             if let Some(thinking) = thinking {
                 if !thinking.is_empty() {
-                    rows.push(thinking_row(state, id, thinking, running && !thinking_complete));
+                    rows.push(thinking_row(
+                        state,
+                        id,
+                        thinking,
+                        running && !thinking_complete,
+                    ));
                 }
             }
             if !text.is_empty() {
@@ -2485,15 +2503,20 @@ fn work_block_rows(state: &TranscriptState, idx: usize, running: bool, rows: &mu
             }
             rows.push(r);
             if expanded && has_result {
-                tool_result_rows(call, output.as_ref(), stream, *output_omitted || *stream_omitted, *is_error, rows);
+                tool_result_rows(
+                    call,
+                    output.as_ref(),
+                    stream,
+                    *output_omitted || *stream_omitted,
+                    *is_error,
+                    rows,
+                );
             }
         }
         Block::Image { source, media, .. } => {
             rows.push(image_row(block, source, media.as_ref()));
         }
-        Block::Notice {
-            level, text, ..
-        } => {
+        Block::Notice { level, text, .. } => {
             let mut r = row("notice", block.id());
             r.text = text.clone();
             r.error = *level == NoticeLevel::Error;
@@ -2513,7 +2536,11 @@ fn work_block_rows(state: &TranscriptState, idx: usize, running: bool, rows: &mu
             let mut r = row("approval", block.id());
             r.text = approval_row_text(approval, decision.as_ref(), *auto);
             r.error = matches!(decision, Some(ApprovalDecision::Deny { .. }));
-            r.icon = if decision.is_some() { "check" } else { "pending" };
+            r.icon = if decision.is_some() {
+                "check"
+            } else {
+                "pending"
+            };
             rows.push(r);
         }
         Block::RuntimeTask { task, .. } => {
@@ -2581,10 +2608,7 @@ fn tool_result_rows(
 
 fn image_row(block: &Block, source: &str, media: Option<&MediaRef>) -> TranscriptRow {
     let mut r = row("image", block.id());
-    r.extra = media.map_or_else(
-        || source.to_string(),
-        |m| format!("asset:{}", m.id),
-    );
+    r.extra = media.map_or_else(|| source.to_string(), |m| format!("asset:{}", m.id));
     r.text = "Loading image…".to_string();
     r
 }
@@ -2925,20 +2949,44 @@ mod tests {
             let event = koko_protocol::transcript::decode_event(&kind);
             state.apply_event(seq, Some("turn1"), "2026-12-09T06:00:00Z", &event)
         };
-        assert!(ev(1, json!({"kind": "turn_started", "message_id": "m1",
-            "message": {"parts": [{"type": "text", "text": "go"}]}})));
-        assert!(ev(2, json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "Hel"})));
-        assert!(ev(3, json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "lo"})));
+        assert!(ev(
+            1,
+            json!({"kind": "turn_started", "message_id": "m1",
+            "message": {"parts": [{"type": "text", "text": "go"}]}})
+        ));
+        assert!(ev(
+            2,
+            json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "Hel"})
+        ));
+        assert!(ev(
+            3,
+            json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "lo"})
+        ));
         // Duplicate seq is a no-op.
-        assert!(!ev(3, json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "x"})));
-        assert!(ev(4, json!({"kind": "tool_call_started",
-            "call": {"id": "c1", "name": "Bash", "input": {"command": "ls"}}})));
+        assert!(!ev(
+            3,
+            json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "x"})
+        ));
+        assert!(ev(
+            4,
+            json!({"kind": "tool_call_started",
+            "call": {"id": "c1", "name": "Bash", "input": {"command": "ls"}}})
+        ));
         // Text after a tool opens a new segment.
-        assert!(ev(5, json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": " world"})));
-        assert!(ev(6, json!({"kind": "assistant_message_completed", "message_id": "a1",
-            "text": "Hello world!", "thinking": null})));
-        assert!(ev(7, json!({"kind": "turn_completed", "stop_reason": "completed",
-            "usage": {}, "duration_ms": 1000, "terminal_message_id": "a1"})));
+        assert!(ev(
+            5,
+            json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": " world"})
+        ));
+        assert!(ev(
+            6,
+            json!({"kind": "assistant_message_completed", "message_id": "a1",
+            "text": "Hello world!", "thinking": null})
+        ));
+        assert!(ev(
+            7,
+            json!({"kind": "turn_completed", "stop_reason": "completed",
+            "usage": {}, "duration_ms": 1000, "terminal_message_id": "a1"})
+        ));
         let groups = group_turns(&state.blocks);
         assert_eq!(groups[0].answer.as_ref().unwrap().text, "Hello world!");
     }
