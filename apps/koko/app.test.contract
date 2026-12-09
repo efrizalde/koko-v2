@@ -1,8 +1,7 @@
-// Driver tests for the M1 shell. They run against the real data crate:
-// with a daemon reachable (KOKO_DATA_DIR set, as in local dev) the shell
-// reaches the Draft phase; without one it settles on Unavailable. The
-// assertions below hold in the daemon-backed run; the no-daemon path is
-// covered by the structure test's phase-independent checks.
+// Driver tests for the M1 shell + M2 sidebar. They run against the
+// real data crate and the seeded dev daemon (KOKO_DATA_DIR set, as
+// in local dev; seed via `cargo run -p koko-client --example seed`).
+// Seeded thread ids are fixed UUIDs so rows are addressable.
 
 test "the shell structure renders"
   expect tree has "root"
@@ -14,14 +13,16 @@ test "the shell structure renders"
   expect text "app-name" == "Koko"
   expect text "machine-name" == "This computer"
 
-test "connecting resolves to the draft phase"
+test "connecting resolves to the draft phase with the populated sidebar"
   clock data
   clock +2000 real
   clock data
   expect tree has "phase-draft"
-  expect text "draft-headline" == "Free chat"
+  expect text "draft-headline" == "Alpha Service"
   expect text "model-label" == "GPT-6.1-Sol Low"
-  expect text "no-projects" == "No projects yet"
+  expect tree has "projects-label"
+  expect text "thread-title-01a2583e-0000-7000-8000-000000000001" == "Fix the flaky checkout test"
+  expect text "thread-title-01a2583e-0000-7000-8000-000000000101" == "Quick question about lifetimes"
 
 test "the sidebar toggle collapses and restores the sidebar"
   tap "sidebar-toggle"
@@ -42,3 +43,53 @@ test "typing in the composer updates draft state"
   clock data
   type "composer-input" "hello koko"
   expect state draftText == "hello koko"
+
+test "selecting a thread opens the thread phase"
+  clock data
+  clock +2000 real
+  clock data
+  tap "thread-open-01a2583e-0000-7000-8000-000000000001"
+  clock data
+  expect tree has "phase-thread"
+  expect text "thread-headline" == "Fix the flaky checkout test"
+  tap "new-chat"
+  clock data
+  expect tree has "phase-draft"
+
+test "search palette finds threads by title"
+  clock data
+  clock +2000 real
+  clock data
+  tap "sidebar-search"
+  type "search-input" "latency"
+  clock +2000 real
+  clock data
+  expect text "search-title-01a2583e-0000-7000-8000-000000000003" == "Investigate p99 latency"
+  tap "search-result-01a2583e-0000-7000-8000-000000000003"
+  clock data
+  expect tree has "phase-thread"
+  expect text "thread-headline" == "Investigate p99 latency"
+
+test "the pinned filter shows only pinned threads"
+  clock data
+  clock +2000 real
+  clock data
+  tap "projects-filter"
+  tap "filter-pinned"
+  clock data
+  expect tree has "thread-01a2583e-0000-7000-8000-000000000003"
+  expect tree missing "thread-01a2583e-0000-7000-8000-000000000001"
+  tap "filter-clear"
+  clock data
+  expect tree has "thread-01a2583e-0000-7000-8000-000000000001"
+
+test "recents collapses and expands"
+  clock data
+  clock +2000 real
+  clock data
+  tap "recents"
+  clock data
+  expect tree missing "thread-01a2583e-0000-7000-8000-000000000101"
+  tap "recents"
+  clock data
+  expect tree has "thread-01a2583e-0000-7000-8000-000000000101"
