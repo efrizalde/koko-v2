@@ -249,7 +249,7 @@ pub fn relative_label(updated_at: &str, now_ms: i64) -> String {
     };
     let diff_s = ((now_ms - then_ms) / 1000).max(0);
     if diff_s < 60 {
-        "now".to_string()
+        "Now".to_string()
     } else if diff_s < 3600 {
         format!("{}m", diff_s / 60)
     } else if diff_s < 86_400 {
@@ -963,7 +963,7 @@ mod tests {
     #[test]
     fn relative_labels() {
         let now = parse_rfc3339_ms("2026-12-09T01:30:00Z").unwrap();
-        assert_eq!(relative_label("2026-12-09T01:29:30Z", now), "now");
+        assert_eq!(relative_label("2026-12-09T01:29:30Z", now), "Now");
         assert_eq!(relative_label("2026-12-09T01:00:00Z", now), "30m");
         assert_eq!(relative_label("2026-12-08T23:30:00Z", now), "2h");
         assert_eq!(relative_label("2026-12-06T01:30:00Z", now), "3d");

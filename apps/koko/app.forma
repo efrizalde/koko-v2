@@ -12,6 +12,7 @@ theme
   surface.composer = light-dark(rgba(242, 241, 235, 0.864), #2a2a2a)
   text.primary = light-dark(#151515, #f1f0ea)
   text.secondary = light-dark(rgba(21, 21, 21, 0.598), rgba(241, 240, 234, 0.62))
+  text.resting = light-dark(rgba(21, 21, 21, 0.78), rgba(241, 240, 234, 0.75))
   text.tertiary = light-dark(rgba(21, 21, 21, 0.398), rgba(241, 240, 234, 0.329))
   text.placeholder = light-dark(rgba(21, 21, 21, 0.431), rgba(241, 240, 234, 0.446))
   border.hairline = light-dark(rgba(21, 21, 21, 0.069), rgba(241, 240, 234, 0.072))

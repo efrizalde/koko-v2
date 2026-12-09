@@ -895,8 +895,17 @@ impl DataSource for Koko {
                 Ok(Answer::Now(Value::list(
                     self.search_results
                         .iter()
-                        .map(|hit| {
+                        .enumerate()
+                        .map(|(index, hit)| {
                             let t = &hit.thread;
+                            // The palette's relative formatter is
+                            // lowercase ("now"), unlike Continue's.
+                            let label = koko_core::sidebar::relative_label(&t.updated_at, now_ms);
+                            let time_label = if label == "Now" {
+                                "now".to_string()
+                            } else {
+                                label
+                            };
                             shapes::SearchHit {
                                 id: t.id.clone(),
                                 title: if t.title.is_empty() {
@@ -910,11 +919,9 @@ impl DataSource for Koko {
                                     .find(|p| p.id == t.project_id)
                                     .map_or_else(String::new, |p| p.name.clone()),
                                 provider_kind: t.provider.kind.clone(),
-                                time_label: koko_core::sidebar::relative_label(
-                                    &t.updated_at,
-                                    now_ms,
-                                ),
+                                time_label,
                                 snippet: hit.snippet.clone().unwrap_or_default(),
+                                selected: index == 0,
                             }
                             .to_value()
                         })
