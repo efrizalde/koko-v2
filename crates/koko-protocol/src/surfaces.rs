@@ -452,3 +452,197 @@ pub struct DaemonUpdateStatus {
     #[serde(default)]
     pub updating: bool,
 }
+
+/// Source selector for a `threads.diff` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DiffSource {
+    /// Everything since the thread started.
+    Thread,
+    /// Only one turn.
+    Turn {
+        /// Turn id from `threads.checkpoints`.
+        turn_id: String,
+    },
+    /// Working tree against HEAD.
+    Uncommitted,
+    /// Merge-base of the branch against its base.
+    Branch {
+        /// Explicit base ref, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
+    /// One commit against its parent.
+    Commit {
+        /// Commit hash from `git.log`.
+        commit: String,
+    },
+}
+
+/// `threads.diff` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ThreadsDiffParams {
+    /// Thread whose workspace is diffed.
+    pub thread_id: String,
+    /// Legacy single-turn selector (absent when `source` is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// Scoped diff source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DiffSource>,
+    /// Include unified patch text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_patch: Option<bool>,
+    /// Restrict the patch to one file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// `git.status` result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GitStatus {
+    /// The workspace is a git repository.
+    #[serde(default)]
+    pub is_git: bool,
+    /// Current branch, when on one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Number of dirty working-tree files.
+    #[serde(default)]
+    pub dirty_files: u64,
+    /// Commits ahead of upstream.
+    #[serde(default)]
+    pub ahead: i64,
+    /// Commits behind upstream.
+    #[serde(default)]
+    pub behind: i64,
+    /// Upstream ref, when tracking one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
+    /// Origin URL, when configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    /// Open pull request for the branch, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestDetail>,
+    /// Why git state is unavailable, when it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+    /// Everything else (group-thread repo summaries vary).
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, Value>,
+}
+
+/// One `git.log` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GitLogEntry {
+    /// Full commit hash.
+    #[serde(default)]
+    pub hash: String,
+    /// Author display name.
+    #[serde(default)]
+    pub author: String,
+    /// Commit date (daemon-formatted).
+    #[serde(default)]
+    pub date: String,
+    /// Subject line.
+    #[serde(default)]
+    pub subject: String,
+}
+
+/// `git.log` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct GitLogResult {
+    /// Newest-first commits.
+    #[serde(default)]
+    pub commits: Vec<GitLogEntry>,
+    /// Branch the log was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+/// One per-turn git checkpoint (`threads.checkpoints`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Checkpoint {
+    /// Owning thread id.
+    #[serde(default)]
+    pub thread_id: String,
+    /// Turn id.
+    #[serde(default)]
+    pub turn_id: String,
+    /// Workspace ref before the turn.
+    #[serde(default)]
+    pub before: String,
+    /// Workspace ref after the turn, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// Provider turn id at the checkpoint start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_turn_id: Option<String>,
+    /// Provider turn id at the checkpoint end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_turn_end: Option<String>,
+    /// RFC 3339 creation timestamp.
+    #[serde(default)]
+    pub created_at: String,
+    /// The checkpoint could not capture the whole workspace.
+    #[serde(default)]
+    pub incomplete: bool,
+}
+
+/// `threads.checkpoints` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CheckpointsResult {
+    /// Oldest-first checkpoints.
+    #[serde(default)]
+    pub checkpoints: Vec<Checkpoint>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_source_serializes_by_kind() {
+        let turn = serde_json::to_value(DiffSource::Turn {
+            turn_id: "turn-1".to_string(),
+        })
+        .expect("turn source serializes");
+        assert_eq!(
+            turn,
+            serde_json::json!({"kind": "turn", "turn_id": "turn-1"})
+        );
+
+        let branch = serde_json::to_value(DiffSource::Branch { base: None })
+            .expect("branch source serializes");
+        assert_eq!(branch, serde_json::json!({"kind": "branch"}));
+
+        let commit: DiffSource =
+            serde_json::from_value(serde_json::json!({"kind": "commit", "commit": "abc123"}))
+                .expect("commit source parses");
+        assert_eq!(
+            commit,
+            DiffSource::Commit {
+                commit: "abc123".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn git_status_parses_tolerantly() {
+        let status: GitStatus = serde_json::from_value(serde_json::json!({
+            "is_git": true,
+            "branch": "main",
+            "dirty_files": 2,
+            "ahead": 1,
+            "pull_request": {"number": 7, "title": "Ship it"},
+            "repos": []
+        }))
+        .expect("git status parses");
+        assert!(status.is_git);
+        assert_eq!(status.branch.as_deref(), Some("main"));
+        assert_eq!(status.dirty_files, 2);
+        assert_eq!(status.pull_request.map(|pr| pr.number), Some(7));
+        assert!(status.extra.contains_key("repos"));
+    }
+}

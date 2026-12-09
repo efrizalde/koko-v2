@@ -196,6 +196,8 @@ pub mod threads {
     pub const TOOL_OUTPUT: &str = "threads.tool_output";
     /// Diff of one turn (edited-files card).
     pub const DIFF: &str = "threads.diff";
+    /// Per-turn git checkpoints for the Changes panel.
+    pub const CHECKPOINTS: &str = "threads.checkpoints";
     /// Interrupt the running turn.
     pub const INTERRUPT: &str = "threads.interrupt";
     /// Send a user message to an idle thread (rejected while running).
@@ -303,6 +305,12 @@ pub mod skills {
 pub mod git {
     /// Branch list for the draft checkout chip.
     pub const BRANCHES: &str = "git.branches";
+    /// Working-tree status for the Changes panel.
+    pub const STATUS: &str = "git.status";
+    /// Recent commits for the Changes panel.
+    pub const LOG: &str = "git.log";
+    /// Commit and push the working tree.
+    pub const COMMIT: &str = "git.commit";
 }
 
 /// Event subscription methods.
