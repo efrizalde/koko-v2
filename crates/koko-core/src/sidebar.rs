@@ -750,6 +750,10 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            permission_mode: koko_protocol::composer::PermissionMode::Supervised,
+            cwd: String::new(),
+            worktree: None,
+            provider_session_id: None,
         }
     }
 

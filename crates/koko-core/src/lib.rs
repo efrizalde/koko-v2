@@ -7,6 +7,7 @@
 //! synchronous and deterministic — every transition is unit-testable
 //! without a socket or a clock.
 
+pub mod composer;
 pub mod shell;
 pub mod sidebar;
 pub mod store;
