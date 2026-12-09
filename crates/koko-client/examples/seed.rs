@@ -66,7 +66,10 @@ async fn main() {
 
     let threads: [(usize, &str); 8] = [
         (0, "Fix the flaky checkout test"),
-        (0, "Add retry backoff to the payment webhook handler and cover it with tests"),
+        (
+            0,
+            "Add retry backoff to the payment webhook handler and cover it with tests",
+        ),
         (0, "Investigate p99 latency"),
         (1, "Crash on rotation in the photo picker"),
         (1, "Offline queue for uploads"),
@@ -91,7 +94,10 @@ async fn main() {
     }
 
     // Free chats (no project).
-    for title in ["Quick question about lifetimes", "Brainstorm names for the release"] {
+    for title in [
+        "Quick question about lifetimes",
+        "Brainstorm names for the release",
+    ] {
         let t = call(
             &transport,
             "threads.create",
@@ -121,13 +127,19 @@ async fn main() {
     // Archive the designated old thread.
     if let Some(id) = thread_ids.get(7) {
         let r = call(&transport, "threads.archive", json!({ "thread_id": id })).await;
-        println!("archived {id}: {}", if r.is_null() { "failed" } else { "ok" });
+        println!(
+            "archived {id}: {}",
+            if r.is_null() { "failed" } else { "ok" }
+        );
     }
 
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let list = call(&transport, "threads.list", json!({})).await;
     let count = list["threads"].as_array().map_or(0, Vec::len);
-    println!("threads.list: {count} threads, head_seq={}", list["head_seq"]);
+    println!(
+        "threads.list: {count} threads, head_seq={}",
+        list["head_seq"]
+    );
     if let Some(arr) = list["threads"].as_array() {
         for t in arr {
             println!("  {} | {} | {}", t["status"], t["title"], t["id"]);
