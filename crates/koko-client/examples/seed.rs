@@ -35,6 +35,12 @@ async fn call(t: &Transport, method: &str, params: Value) -> Value {
     }
 }
 
+/// Fixed client-chosen thread ids (UUID v7) so driver tests and
+/// parity drives can address rows deterministically.
+fn tid(n: u32) -> String {
+    format!("01a2583e-0000-7000-8000-{n:012}")
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let data_dir = arg("--data-dir");
@@ -45,6 +51,26 @@ async fn main() {
     println!("daemon: {}", info["version"]);
 
     let provider = json!({ "kind": "claude-code", "instance": "default" });
+    let project_ids = seed_projects(&transport, &root).await;
+    let thread_ids = seed_threads(&transport, &provider, &project_ids).await;
+    seed_free_and_failing(&transport, &provider, &project_ids).await;
+    seed_archive_and_pin(&transport, &thread_ids).await;
+
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let list = call(&transport, "threads.list", json!({})).await;
+    let count = list["threads"].as_array().map_or(0, Vec::len);
+    println!(
+        "threads.list: {count} threads, head_seq={}",
+        list["head_seq"]
+    );
+    if let Some(arr) = list["threads"].as_array() {
+        for t in arr {
+            println!("  {} | {} | {}", t["status"], t["title"], t["id"]);
+        }
+    }
+}
+
+async fn seed_projects(transport: &Transport, root: &std::path::Path) -> Vec<String> {
     let projects = [
         ("alpha", "Alpha Service"),
         ("beta", "Beta Mobile"),
@@ -55,7 +81,7 @@ async fn main() {
         let path = root.join(dir);
         std::fs::create_dir_all(&path).expect("create project dir");
         let p = call(
-            &transport,
+            transport,
             "projects.add",
             json!({ "path": path.to_string_lossy(), "name": name }),
         )
@@ -63,10 +89,14 @@ async fn main() {
         println!("project {name}: {}", p["id"]);
         project_ids.push(p["id"].as_str().unwrap_or_default().to_string());
     }
+    project_ids
+}
 
-    // Fixed client-chosen thread ids (UUID v7) so driver tests and
-    // parity drives can address rows deterministically.
-    let tid = |n: u32| format!("01a2583e-0000-7000-8000-{n:012}");
+async fn seed_threads(
+    transport: &Transport,
+    provider: &Value,
+    project_ids: &[String],
+) -> Vec<String> {
     let threads: [(usize, &str); 8] = [
         (0, "Fix the flaky checkout test"),
         (
@@ -82,22 +112,27 @@ async fn main() {
     ];
     let mut thread_ids = Vec::new();
     for (i, (pi, title)) in threads.iter().enumerate() {
+        let n = u32::try_from(i).expect("seed index") + 1;
         let t = call(
-            &transport,
+            transport,
             "threads.create",
             json!({
                 "project_id": project_ids[*pi],
                 "provider": provider,
                 "title": title,
-                "thread_id": tid(i as u32 + 1),
+                "thread_id": tid(n),
             }),
         )
         .await;
         println!("thread {title}: {} status={}", t["id"], t["status"]);
         thread_ids.push(t["id"].as_str().unwrap_or_default().to_string());
     }
+    thread_ids
+}
 
-    // Free chats (no project).
+/// Free chats plus one thread whose first message fails without a
+/// signed-in provider account (Failed-state row).
+async fn seed_free_and_failing(transport: &Transport, provider: &Value, project_ids: &[String]) {
     for (i, title) in [
         "Quick question about lifetimes",
         "Brainstorm names for the release",
@@ -105,20 +140,18 @@ async fn main() {
     .iter()
     .enumerate()
     {
+        let n = 101 + u32::try_from(i).expect("seed index");
         let t = call(
-            &transport,
+            transport,
             "threads.create",
-            json!({ "provider": provider, "title": title, "thread_id": tid(101 + i as u32) }),
+            json!({ "provider": provider, "title": title, "thread_id": tid(n) }),
         )
         .await;
         println!("free chat {title}: {} status={}", t["id"], t["status"]);
-        thread_ids.push(t["id"].as_str().unwrap_or_default().to_string());
     }
 
-    // One thread with a first message: with no signed-in provider
-    // account the turn fails, giving a Failed-state row.
     let t = call(
-        &transport,
+        transport,
         "threads.create",
         json!({
             "project_id": project_ids[1],
@@ -130,11 +163,11 @@ async fn main() {
     )
     .await;
     println!("failing thread: {} status={}", t["id"], t["status"]);
-    thread_ids.push(t["id"].as_str().unwrap_or_default().to_string());
+}
 
-    // Archive the designated old thread.
+async fn seed_archive_and_pin(transport: &Transport, thread_ids: &[String]) {
     if let Some(id) = thread_ids.get(7) {
-        let r = call(&transport, "threads.archive", json!({ "thread_id": id })).await;
+        let r = call(transport, "threads.archive", json!({ "thread_id": id })).await;
         println!(
             "archived {id}: {}",
             if r.is_null() { "failed" } else { "ok" }
@@ -143,7 +176,7 @@ async fn main() {
 
     // Pin one thread so pinned ordering/glyph/filter states exist.
     let r = call(
-        &transport,
+        transport,
         "threads.update",
         json!({ "thread_id": tid(3), "pinned": true }),
     )
@@ -153,17 +186,4 @@ async fn main() {
         tid(3),
         if r.is_null() { "failed" } else { "ok" }
     );
-
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    let list = call(&transport, "threads.list", json!({})).await;
-    let count = list["threads"].as_array().map_or(0, Vec::len);
-    println!(
-        "threads.list: {count} threads, head_seq={}",
-        list["head_seq"]
-    );
-    if let Some(arr) = list["threads"].as_array() {
-        for t in arr {
-            println!("  {} | {} | {}", t["status"], t["title"], t["id"]);
-        }
-    }
 }

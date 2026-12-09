@@ -120,10 +120,12 @@ pub fn thread_matches_filter(
     filter: &SidebarFilter,
     activity: Option<&ThreadActivitySummary>,
 ) -> bool {
-    if let Some(agent) = &filter.agent {
-        if thread.provider.kind != *agent {
-            return false;
-        }
+    if filter
+        .agent
+        .as_ref()
+        .is_some_and(|agent| thread.provider.kind != *agent)
+    {
+        return false;
     }
     match filter.threads {
         ThreadFilterKind::Pinned => thread.pinned,
@@ -323,7 +325,7 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     }
     // Offset: Z or ±HH:MM.
     match bytes.get(idx) {
-        Some(b'Z') | Some(b'z') | None => Some(ms),
+        Some(b'Z' | b'z') | None => Some(ms),
         Some(sign @ (b'+' | b'-')) => {
             let oh = num(idx + 1, 2)?;
             let om = num(idx + 4, 2)?;
@@ -525,125 +527,146 @@ pub fn build_rows(input: &SidebarInput) -> Vec<SidebarRow> {
         });
     } else {
         for (index, project) in visible_projects.iter().enumerate() {
-            let mut threads = by_project
+            let threads = by_project
                 .get(project.id.as_str())
                 .cloned()
                 .unwrap_or_default();
-            sort_threads(&mut threads);
-            // Coordinator first.
-            if let Some(pos) = threads
-                .iter()
-                .position(|t| t.is_coordinator_of(&project.id))
-            {
-                let coord = threads.remove(pos);
-                threads.insert(0, coord);
-            }
-            let open = filtering || !input.collapsed.contains(&project.id);
-            let glyph = project_glyph(&threads, input.activity);
-            rows.push(SidebarRow::Project {
-                id: project.id.clone(),
-                name: project.name.clone(),
-                first: index == 0,
-                open,
-                active: input.selected_id.is_none()
-                    && input.draft_project_id == Some(project.id.as_str()),
-                glyph,
-            });
-            if !open {
-                continue;
-            }
-
-            let has_coordinator = threads.iter().any(|t| t.is_coordinator_of(&project.id));
-            if !filtering && !has_coordinator {
-                rows.push(SidebarRow::CreateCoordinator {
-                    project_id: project.id.clone(),
-                });
-            }
-            let (recent, older): (Vec<&ThreadSummary>, Vec<&ThreadSummary>) = if filtering {
-                (threads.clone(), Vec::new())
-            } else {
-                threads.iter().copied().partition(|t| t.older_at.is_none())
-            };
-            let show_all = filtering || input.show_all.contains(&project.id);
-            let omitted = input.omitted.get(&project.id).copied().unwrap_or(0);
-            let omitted_in_older = if older.is_empty() { 0 } else { omitted };
-            let omitted_here = omitted - omitted_in_older;
-
-            let visible_recent = if show_all {
-                recent.len()
-            } else {
-                recent.len().min(MAX_PROJECT_THREADS)
-            };
-            for t in recent.iter().take(visible_recent) {
-                rows.push(thread_row(t, input));
-            }
-            if !filtering && (recent.len() > MAX_PROJECT_THREADS || omitted_here > 0) {
-                let expanded = show_all && omitted_here == 0;
-                let count = if show_all && omitted_here > 0 {
-                    omitted_here
-                } else {
-                    (recent.len() - MAX_PROJECT_THREADS.min(recent.len())) as u32 + omitted_here
-                };
-                rows.push(SidebarRow::More {
-                    project_id: project.id.clone(),
-                    count,
-                    expanded,
-                    older: false,
-                });
-            }
-            if !older.is_empty() {
-                let older_open = input.older_open.contains(&project.id);
-                rows.push(SidebarRow::Older {
-                    project_id: project.id.clone(),
-                    open: older_open,
-                });
-                if older_open {
-                    for t in &older {
-                        rows.push(thread_row(t, input));
-                    }
-                    if omitted_in_older > 0 {
-                        rows.push(SidebarRow::More {
-                            project_id: project.id.clone(),
-                            count: omitted_in_older,
-                            expanded: false,
-                            older: true,
-                        });
-                    }
-                }
-            }
-            if threads.is_empty() {
-                rows.push(SidebarRow::NoThreads {
-                    project_id: project.id.clone(),
-                });
-            }
-            if !filtering && input.archived_counts.get(&project.id).copied().unwrap_or(0) > 0 {
-                rows.push(SidebarRow::Archived {
-                    project_id: project.id.clone(),
-                });
-            }
+            project_rows(&mut rows, input, project, threads, index == 0, filtering);
         }
     }
 
     if !free.is_empty() {
-        let open = filtering
-            || !input
-                .collapsed
-                .contains(koko_protocol::model::FREE_CHAT_PROJECT_ID);
-        rows.push(SidebarRow::Recents { open });
-        if open {
-            let mut free_sorted = free;
-            free_sorted.sort_by(|a, b| {
-                b.updated_at
-                    .cmp(&a.updated_at)
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            for t in free_sorted.iter().take(MAX_PROJECT_THREADS) {
-                rows.push(thread_row(t, input));
-            }
-        }
+        recents_rows(&mut rows, input, free, filtering);
     }
 
     rows
+}
+
+/// Rows for one project: header, coordinator affordance, capped
+/// recent threads, Older group, empty/archived rows.
+fn project_rows(
+    rows: &mut Vec<SidebarRow>,
+    input: &SidebarInput,
+    project: &ProjectSummary,
+    mut threads: Vec<&ThreadSummary>,
+    first: bool,
+    filtering: bool,
+) {
+    sort_threads(&mut threads);
+    // Coordinator first.
+    if let Some(pos) = threads
+        .iter()
+        .position(|t| t.is_coordinator_of(&project.id))
+    {
+        let coord = threads.remove(pos);
+        threads.insert(0, coord);
+    }
+    let open = filtering || !input.collapsed.contains(&project.id);
+    rows.push(SidebarRow::Project {
+        id: project.id.clone(),
+        name: project.name.clone(),
+        first,
+        open,
+        active: input.selected_id.is_none() && input.draft_project_id == Some(project.id.as_str()),
+        glyph: project_glyph(&threads, input.activity),
+    });
+    if !open {
+        return;
+    }
+
+    let has_coordinator = threads.iter().any(|t| t.is_coordinator_of(&project.id));
+    if !filtering && !has_coordinator {
+        rows.push(SidebarRow::CreateCoordinator {
+            project_id: project.id.clone(),
+        });
+    }
+    let (recent, older): (Vec<&ThreadSummary>, Vec<&ThreadSummary>) = if filtering {
+        (threads.clone(), Vec::new())
+    } else {
+        threads.iter().copied().partition(|t| t.older_at.is_none())
+    };
+    let show_all = filtering || input.show_all.contains(&project.id);
+    let omitted = input.omitted.get(&project.id).copied().unwrap_or(0);
+    let omitted_in_older = if older.is_empty() { 0 } else { omitted };
+    let omitted_here = omitted - omitted_in_older;
+
+    let visible_recent = if show_all {
+        recent.len()
+    } else {
+        recent.len().min(MAX_PROJECT_THREADS)
+    };
+    for t in recent.iter().take(visible_recent) {
+        rows.push(thread_row(t, input));
+    }
+    if !filtering && (recent.len() > MAX_PROJECT_THREADS || omitted_here > 0) {
+        let expanded = show_all && omitted_here == 0;
+        let count = if show_all && omitted_here > 0 {
+            omitted_here
+        } else {
+            u32::try_from(recent.len() - MAX_PROJECT_THREADS.min(recent.len())).unwrap_or(u32::MAX)
+                + omitted_here
+        };
+        rows.push(SidebarRow::More {
+            project_id: project.id.clone(),
+            count,
+            expanded,
+            older: false,
+        });
+    }
+    if !older.is_empty() {
+        let older_open = input.older_open.contains(&project.id);
+        rows.push(SidebarRow::Older {
+            project_id: project.id.clone(),
+            open: older_open,
+        });
+        if older_open {
+            for t in &older {
+                rows.push(thread_row(t, input));
+            }
+            if omitted_in_older > 0 {
+                rows.push(SidebarRow::More {
+                    project_id: project.id.clone(),
+                    count: omitted_in_older,
+                    expanded: false,
+                    older: true,
+                });
+            }
+        }
+    }
+    if threads.is_empty() {
+        rows.push(SidebarRow::NoThreads {
+            project_id: project.id.clone(),
+        });
+    }
+    if !filtering && input.archived_counts.get(&project.id).copied().unwrap_or(0) > 0 {
+        rows.push(SidebarRow::Archived {
+            project_id: project.id.clone(),
+        });
+    }
+}
+
+/// The Recents section: free chats, most recent first, capped.
+fn recents_rows(
+    rows: &mut Vec<SidebarRow>,
+    input: &SidebarInput,
+    mut free: Vec<&ThreadSummary>,
+    filtering: bool,
+) {
+    let open = filtering
+        || !input
+            .collapsed
+            .contains(koko_protocol::model::FREE_CHAT_PROJECT_ID);
+    rows.push(SidebarRow::Recents { open });
+    if open {
+        free.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        for t in free.iter().take(MAX_PROJECT_THREADS) {
+            rows.push(thread_row(t, input));
+        }
+    }
 }
 
 fn thread_row(t: &ThreadSummary, input: &SidebarInput) -> SidebarRow {
@@ -727,6 +750,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn input<'a>(
         projects: &'a [ProjectSummary],
         threads: &'a [ThreadSummary],
