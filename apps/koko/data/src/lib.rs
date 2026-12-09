@@ -2379,6 +2379,10 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.shell_dock_rows_value()))
             }
+            "shellChanges" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_changes_value()))
+            }
             "shellTerminal" => {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.shell_terminal_value()))
@@ -2581,6 +2585,16 @@ impl DataSource for Koko {
             }
             "secretStoreCancel" => {
                 self.secret_store_cancel();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretManualValue" => {
+                self.secret_manual_value_set(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretManualCancel" => {
+                self.secret_manual_cancel();
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }

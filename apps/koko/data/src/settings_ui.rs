@@ -2142,7 +2142,7 @@ impl Koko {
                             .map(|pending| {
                                 pending
                                     .iter()
-                                    .filter_map(|p| p.as_str().map(&name_of))
+                                    .filter_map(|p| p.as_str().map(name_of))
                                     .collect()
                             })
                             .unwrap_or_default(),

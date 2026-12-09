@@ -1490,7 +1490,7 @@ fn decode_request_event(body: &Value) -> TranscriptEvent {
 }
 
 /// One changed file in a `threads.diff` result.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct DiffFile {
     /// File path relative to the thread cwd.
     #[serde(default)]

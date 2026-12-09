@@ -158,6 +158,10 @@ pub struct RequestsUi {
     pub secret_file: String,
     /// Secret-catch target check outcome.
     pub secret_check: Option<SecretTargetCheck>,
+    /// Manual add-secret strip is open (palette entry).
+    pub manual_secret: bool,
+    /// Manual secret value draft (never logged).
+    pub manual_value: String,
     /// Coordinator proposal card for the active request.
     pub proposal: Option<ProposalCard>,
     /// Visual-answer drafted choice label (empty = none).
@@ -755,6 +759,8 @@ pub struct SecretCatchView {
     pub can_store: bool,
     /// A workspace exists to store into.
     pub has_workspace: bool,
+    /// Manual secret value draft (manual phase only).
+    pub manual_value: String,
 }
 
 impl SecretCatchView {
@@ -772,6 +778,7 @@ impl SecretCatchView {
             Value::str(&self.confirm_label),
             Value::Bool(self.can_store),
             Value::Bool(self.has_workspace),
+            Value::str(&self.manual_value),
         ])
     }
 }
@@ -1724,6 +1731,37 @@ impl Koko {
 
     /// Secret-catch strip value for the shell resource.
     pub fn secret_catch_value(&self) -> Value {
+        if self.requests.manual_secret {
+            let has_workspace = self.composer_project().is_some();
+            let check = self.requests.secret_check.as_ref();
+            return SecretCatchView {
+                visible: true,
+                phase: "manual".to_string(),
+                title: "Add a secret to this workspace".to_string(),
+                line: if has_workspace {
+                    String::new()
+                } else {
+                    koko_core::composer::SECRET_NO_WORKSPACE_LINE.to_string()
+                },
+                name: self.requests.secret_name.clone(),
+                file: self.requests.secret_file.clone(),
+                check_text: check.map_or_else(String::new, |check| {
+                    check.message(&self.requests.secret_file, &self.requests.secret_name)
+                }),
+                confirm_label: check.map_or_else(
+                    || "Store".to_string(),
+                    |check| check.confirm_label().to_string(),
+                ),
+                can_store: has_workspace
+                    && !self.requests.manual_value.trim().is_empty()
+                    && !self.requests.secret_name.trim().is_empty()
+                    && !self.requests.secret_file.trim().is_empty()
+                    && !check.is_some_and(|check| check.blocked()),
+                has_workspace,
+                manual_value: self.requests.manual_value.clone(),
+            }
+            .to_value();
+        }
         let Some(catch) = &self.requests.secret_catch else {
             return SecretCatchView::default().to_value();
         };
@@ -1751,6 +1789,7 @@ impl Koko {
                 && !self.requests.secret_file.trim().is_empty()
                 && !check.is_some_and(|check| check.blocked()),
             has_workspace,
+            manual_value: String::new(),
         }
         .to_value()
     }
@@ -2516,6 +2555,30 @@ impl Koko {
         self.announce();
     }
 
+    /// Opens the manual add-secret strip (palette entry).
+    pub fn secret_manual_open(&mut self) {
+        self.requests.manual_secret = true;
+        self.requests.manual_value.clear();
+        if self.requests.secret_file.is_empty() {
+            self.requests.secret_file = ".env.local".to_string();
+        }
+        self.announce();
+    }
+
+    /// Manual secret value draft.
+    pub fn secret_manual_value_set(&mut self, text: String) {
+        self.requests.manual_value = text;
+        self.announce();
+    }
+
+    /// Closes the manual add-secret strip.
+    pub fn secret_manual_cancel(&mut self) {
+        self.requests.manual_secret = false;
+        self.requests.manual_value.clear();
+        self.requests.secret_check = None;
+        self.announce();
+    }
+
     /// `Store privately` on the secret-catch strip.
     pub fn secret_store_open(&mut self) {
         if let Some(catch) = &mut self.requests.secret_catch {
@@ -2571,17 +2634,25 @@ impl Koko {
     /// carries the outcome; see `requests_on_surface`).
     pub fn secret_confirm(&mut self, store: &Store) -> Vec<String> {
         let _ = store;
-        let Some(catch) = &self.requests.secret_catch else {
-            return Vec::new();
-        };
-        if catch.phase != SecretCatchPhase::Name {
-            return Vec::new();
-        }
         if self.requests.secret_check.is_some_and(|c| c.blocked()) {
             return Vec::new();
         }
         let Some(project) = self.composer_project() else {
             return Vec::new();
+        };
+        let value = if self.requests.manual_secret {
+            if self.requests.manual_value.trim().is_empty() {
+                return Vec::new();
+            }
+            self.requests.manual_value.clone()
+        } else {
+            let Some(catch) = &self.requests.secret_catch else {
+                return Vec::new();
+            };
+            if catch.phase != SecretCatchPhase::Name {
+                return Vec::new();
+            }
+            catch.secret.value.clone()
         };
         self.link
             .surface_call(
@@ -2591,7 +2662,7 @@ impl Koko {
                     "project_id": project,
                     "file": self.requests.secret_file,
                     "name": self.requests.secret_name,
-                    "value": catch.secret.value,
+                    "value": value,
                 }),
             )
             .send
@@ -2621,6 +2692,18 @@ impl Koko {
                 });
             }
             "secrets.store" => {
+                if self.requests.manual_secret {
+                    self.requests.manual_secret = false;
+                    self.requests.manual_value.clear();
+                    self.composer.feedback = koko_core::composer::secret_stored_feedback(
+                        &self.requests.secret_name.clone(),
+                        &self.requests.secret_file.clone(),
+                        result
+                            .get("gitignore_updated")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                    );
+                }
                 if let Some(catch) = self.requests.secret_catch.take() {
                     let name = self.requests.secret_name.clone();
                     let key = self.composer_key();

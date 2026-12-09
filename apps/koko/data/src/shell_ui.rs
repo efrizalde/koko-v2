@@ -64,12 +64,15 @@ use koko_protocol::model::{
 };
 use koko_protocol::requests::ApprovalsRespondParams;
 use koko_protocol::surfaces::{
-    CoordinatorOpenResult, CoordinatorSwitchParams, ProjectsAddParams, ProjectsBrowseResult,
+    Checkpoint, CheckpointsResult, CoordinatorOpenResult, CoordinatorSwitchParams, DiffSource,
+    GitLogEntry, GitLogResult, GitStatus, ProjectsAddParams, ProjectsBrowseResult,
     ProjectsUpdateParams, SavedSession, SessionsListResult, Space, SpacesListResult, TaskSummary,
-    TerminalInfo, TerminalsCreateParams, ThreadsFindParams, ThreadsFindResult, UsageBucket,
-    UsageSummaryResult,
+    TerminalInfo, TerminalsCreateParams, ThreadsDiffParams, ThreadsFindParams, ThreadsFindResult,
+    UsageBucket, UsageSummaryResult,
 };
-use koko_protocol::transcript::{ApprovalDecision, ContentPart, UserMessage};
+use koko_protocol::transcript::{
+    ApprovalDecision, ContentPart, DiffFile, ThreadsDiffResult, UserMessage,
+};
 use serde_json::{json, Value as Json};
 
 use crate::shapes::{self, ContractValue};
@@ -504,12 +507,14 @@ pub struct HandoffUi {
 /// The new-space name entry (project menu → New space…).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewSpaceUi {
-    /// Project to move into the new space.
+    /// Project to move into the new space ("" = none).
     pub project_id: String,
     /// Typed name.
     pub name: String,
     /// A create is in flight.
     pub sending: bool,
+    /// Space being renamed instead of created.
+    pub rename_space_id: Option<String>,
 }
 
 /// `threads.worktree.inspect` result, decoded tolerantly.
@@ -735,6 +740,8 @@ pub struct PaletteRow {
     pub detail: String,
     /// Icon name.
     pub icon: &'static str,
+    /// Shortcut label (`Ctrl N`, `Alt ←`, …; "" = none).
+    pub shortcut: &'static str,
     /// The thread is archived (chip).
     pub archived: bool,
 }
@@ -754,36 +761,83 @@ pub struct PaletteUi {
     pub searching: bool,
 }
 
-/// Suggested palette commands: (id, label, icon).
-pub const PALETTE_COMMANDS: [(&str, &str, &str); 9] = [
-    ("resume-session", "Resume session", "history"),
-    ("new-thread", "New thread", "plus"),
-    ("toggle-dock", "Toggle right sidebar", "sidebar"),
-    ("split-right", "Split right", "split"),
-    ("close-pane", "Close pane", "close"),
-    ("mark-unread", "Mark thread unread", "unread"),
-    ("next-attention", "Next thread needing attention", "bell"),
-    ("add-project", "Add project\u{2026}", "folder-plus"),
-    ("settings", "Settings", "gear"),
+/// Suggested palette commands: (id, label, icon, shortcut).
+pub const PALETTE_COMMANDS: [(&str, &str, &str, &str); 14] = [
+    ("resume-session", "Resume session", "symbol:history", ""),
+    ("new-thread", "New thread", "symbol:compose", "Ctrl N"),
+    (
+        "toggle-dock",
+        "Toggle right sidebar",
+        "symbol:layers",
+        "Ctrl J",
+    ),
+    ("split-right", "Split right", "symbol:layers", "Ctrl \\"),
+    ("go-back", "Go back", "symbol:back", "Alt \u{2190}"),
+    (
+        "mark-unread",
+        "Mark thread unread",
+        "symbol:notifications",
+        "Ctrl Shift U",
+    ),
+    (
+        "next-attention",
+        "Next thread needing attention",
+        "symbol:notifications",
+        "Ctrl Shift A",
+    ),
+    ("rename-space", "Rename space\u{2026}", "symbol:pencil", ""),
+    ("new-space", "New space\u{2026}", "symbol:add", ""),
+    (
+        "rename-project",
+        "Rename project\u{2026}",
+        "symbol:pencil",
+        "",
+    ),
+    (
+        "add-secret",
+        "Add a secret to this workspace",
+        "symbol:lock",
+        "",
+    ),
+    ("add-project", "Add project\u{2026}", "symbol:add", ""),
+    ("close-pane", "Close pane", "symbol:close", ""),
+    ("settings", "Settings", "symbol:settings", ""),
 ];
 
 /// Builds palette rows from local lists plus search hits. Pure:
 /// notes/tasks groups are omitted until the daemon grows those
 /// surfaces in v2 (no `notes.*` / cross-thread task list yet).
 #[must_use]
+/// Palette command gating context.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PaletteContext {
+    /// A thread is selected (mark-unread / rename-project).
+    pub has_selected_thread: bool,
+    /// A previous selection exists (go-back).
+    pub has_prev_thread: bool,
+    /// At least one space exists (rename-space).
+    pub has_space: bool,
+}
+
 pub fn palette_rows_build(
     threads: &[ThreadSummary],
     projects: &[ProjectSummary],
     hits: &[koko_protocol::model::ThreadSearchHit],
     spaces: &[Space],
     query: &str,
-    has_selected_thread: bool,
+    ctx: PaletteContext,
 ) -> Vec<PaletteRow> {
     let needle = query.trim().to_lowercase();
     let matches = |text: &str| needle.is_empty() || text.to_lowercase().contains(&needle);
     let mut rows: Vec<PaletteRow> = Vec::new();
-    for (id, label, icon) in PALETTE_COMMANDS {
-        if id == "mark-unread" && !has_selected_thread {
+    for (id, label, icon, shortcut) in PALETTE_COMMANDS {
+        let gated = match id {
+            "mark-unread" | "rename-project" => !ctx.has_selected_thread,
+            "go-back" => !ctx.has_prev_thread,
+            "rename-space" => !ctx.has_space,
+            _ => false,
+        };
+        if gated {
             continue;
         }
         if matches(label) {
@@ -793,6 +847,7 @@ pub fn palette_rows_build(
                 title: label.to_string(),
                 detail: String::new(),
                 icon,
+                shortcut,
                 archived: false,
             });
         }
@@ -805,7 +860,8 @@ pub fn palette_rows_build(
                 group: "Spaces",
                 title: label,
                 detail: String::new(),
-                icon: "space",
+                icon: "symbol:circle",
+                shortcut: "",
                 archived: false,
             });
         }
@@ -822,7 +878,8 @@ pub fn palette_rows_build(
                 group: "Threads",
                 title: thread_title(thread),
                 detail: project_name_of(projects, &thread.project_id),
-                icon: "thread",
+                icon: "symbol:sparkles",
+                shortcut: "",
                 archived: false,
             });
         }
@@ -840,7 +897,8 @@ pub fn palette_rows_build(
                     .snippet
                     .clone()
                     .unwrap_or_else(|| project_name_of(projects, &hit.thread.project_id)),
-                icon: "thread",
+                icon: "symbol:sparkles",
+                shortcut: "",
                 archived: hit.thread.status == ThreadStatus::Archived,
             });
         }
@@ -851,7 +909,8 @@ pub fn palette_rows_build(
                     group: "Projects",
                     title: project.name.clone(),
                     detail: project.path.clone(),
-                    icon: "folder",
+                    icon: "symbol:document",
+                    shortcut: "",
                     archived: false,
                 });
             }
@@ -1267,6 +1326,18 @@ impl DockUi {
         self.active_panel = panel;
     }
 
+    /// Closes a panel tab (closing the dock when none remain).
+    pub fn close_panel(&mut self, panel: ShellPanel) {
+        self.panels.retain(|open| *open != panel);
+        if self.panels.is_empty() {
+            self.open = false;
+        } else if self.active_panel == panel {
+            if let Some(last) = self.panels.last() {
+                self.active_panel = *last;
+            }
+        }
+    }
+
     /// Saves the live dock state under a thread id.
     pub fn save_thread(&mut self, thread_id: &str) {
         if thread_id.is_empty() {
@@ -1335,6 +1406,356 @@ pub struct DockRow {
     pub action: String,
     /// Control value for setting rows.
     pub value: String,
+}
+
+/// Diff scope of the Changes panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChangesScope {
+    /// Everything since the thread started.
+    #[default]
+    Thread,
+    /// One checkpointed turn.
+    Turn,
+    /// Working tree against HEAD.
+    Uncommitted,
+    /// Branch against its base.
+    Branch,
+    /// One commit against its parent.
+    Commit,
+}
+
+impl ChangesScope {
+    /// Stable scope id for the Contract.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Thread => "thread",
+            Self::Turn => "turn",
+            Self::Uncommitted => "uncommitted",
+            Self::Branch => "branch",
+            Self::Commit => "commit",
+        }
+    }
+
+    /// Parses a scope id.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "thread" => Some(Self::Thread),
+            "turn" => Some(Self::Turn),
+            "uncommitted" => Some(Self::Uncommitted),
+            "branch" => Some(Self::Branch),
+            "commit" => Some(Self::Commit),
+            _ => None,
+        }
+    }
+
+    /// The `threads.diff` source for the current picker state
+    /// (`None` while a turn/commit pick is still missing).
+    #[must_use]
+    pub fn source(self, turn_id: &str, commit: &str) -> Option<DiffSource> {
+        match self {
+            Self::Thread => Some(DiffSource::Thread),
+            Self::Turn => {
+                if turn_id.is_empty() {
+                    None
+                } else {
+                    Some(DiffSource::Turn {
+                        turn_id: turn_id.to_string(),
+                    })
+                }
+            }
+            Self::Uncommitted => Some(DiffSource::Uncommitted),
+            Self::Branch => Some(DiffSource::Branch { base: None }),
+            Self::Commit => {
+                if commit.is_empty() {
+                    None
+                } else {
+                    Some(DiffSource::Commit {
+                        commit: commit.to_string(),
+                    })
+                }
+            }
+        }
+    }
+}
+
+/// Changes (Diff) panel state for the selected thread.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct DockChangesUi {
+    /// Thread the state answers.
+    pub thread_id: String,
+    /// Active diff scope.
+    pub scope: ChangesScope,
+    /// Picked turn (Turn scope).
+    pub turn_id: String,
+    /// Picked commit hash (Commit scope).
+    pub commit: String,
+    /// Last `git.status` result.
+    pub status: Option<GitStatus>,
+    /// Files of the current diff.
+    pub files: Vec<DiffFile>,
+    /// Base ref of the current diff (`from`).
+    pub diff_from: String,
+    /// Turn checkpoints (oldest first).
+    pub checkpoints: Vec<Checkpoint>,
+    /// Recent commits (newest first).
+    pub commits: Vec<GitLogEntry>,
+    /// A diff fetch is in flight.
+    pub loading: bool,
+    /// A diff fetch has answered (success or failure).
+    pub loaded: bool,
+    /// Last `git.status` failure line.
+    pub status_error: String,
+    /// Last diff failure line.
+    pub diff_error: String,
+    /// File whose patch is expanded ("" = none).
+    pub expanded_path: String,
+    /// Expanded patch text.
+    pub patch_text: String,
+    /// Patch state: "", `loading`, `ready`, `binary`, `failed`.
+    pub patch_state: &'static str,
+    /// The expanded patch was truncated by the daemon.
+    pub patch_truncated: bool,
+    /// A `git.commit` is in flight.
+    pub commit_busy: bool,
+    /// A `github.pr.create` is in flight.
+    pub pr_busy: bool,
+}
+
+impl Default for DockChangesUi {
+    fn default() -> Self {
+        Self {
+            thread_id: String::new(),
+            scope: ChangesScope::Thread,
+            turn_id: String::new(),
+            commit: String::new(),
+            status: None,
+            files: Vec::new(),
+            diff_from: String::new(),
+            checkpoints: Vec::new(),
+            commits: Vec::new(),
+            loading: false,
+            loaded: false,
+            status_error: String::new(),
+            diff_error: String::new(),
+            expanded_path: String::new(),
+            patch_text: String::new(),
+            patch_state: "",
+            patch_truncated: false,
+            commit_busy: false,
+            pr_busy: false,
+        }
+    }
+}
+
+impl DockChangesUi {
+    /// Resets per-thread data for a new thread (scope is kept).
+    pub fn reset_for_thread(&mut self, thread_id: &str) {
+        let scope = self.scope;
+        *self = Self {
+            thread_id: thread_id.to_string(),
+            scope,
+            ..Self::default()
+        };
+    }
+
+    /// The current `threads.diff` source, when pickable.
+    #[must_use]
+    pub fn source(&self) -> Option<DiffSource> {
+        self.scope.source(&self.turn_id, &self.commit)
+    }
+
+    /// Caption line under the scope control.
+    #[must_use]
+    pub fn caption(&self) -> String {
+        changes_caption(
+            self.scope,
+            &self.checkpoints,
+            &self.turn_id,
+            &self.diff_from,
+            &self.commits,
+            &self.commit,
+        )
+    }
+
+    /// Centered empty-state copy ("" while files show or a
+    /// fetch/error owns the surface).
+    #[must_use]
+    pub fn empty_text(&self) -> String {
+        if self.loaded && !self.loading && self.files.is_empty() && self.diff_error.is_empty() {
+            changes_empty_text(self.scope, &self.caption())
+        } else {
+            String::new()
+        }
+    }
+
+    /// Visible error line (diff failures win over status ones).
+    #[must_use]
+    pub fn error(&self) -> String {
+        if self.diff_error.is_empty() {
+            self.status_error.clone()
+        } else {
+            self.diff_error.clone()
+        }
+    }
+}
+
+/// Short commit hash (first 7 chars). Pure.
+#[must_use]
+pub fn hash7(hash: &str) -> String {
+    hash.chars().take(7).collect()
+}
+
+/// Caption line for a Changes scope. Pure.
+#[must_use]
+pub fn changes_caption(
+    scope: ChangesScope,
+    checkpoints: &[Checkpoint],
+    turn_id: &str,
+    diff_from: &str,
+    commits: &[GitLogEntry],
+    commit: &str,
+) -> String {
+    match scope {
+        ChangesScope::Thread => {
+            "Thread changes \u{2014} everything since this thread started".to_string()
+        }
+        ChangesScope::Turn => {
+            match checkpoints
+                .iter()
+                .position(|entry| entry.turn_id == turn_id)
+            {
+                Some(index) => format!("Turn {} \u{2014} only what that turn changed", index + 1),
+                None => "One turn \u{2014} only what that turn changed".to_string(),
+            }
+        }
+        ChangesScope::Uncommitted => {
+            "Uncommitted \u{2014} working tree against HEAD, untracked files included".to_string()
+        }
+        ChangesScope::Branch => {
+            let base = diff_from.trim();
+            let base = if base.is_empty() {
+                "the base branch"
+            } else {
+                base
+            };
+            format!("Branch against {base} \u{2014} merge-base to working tree")
+        }
+        ChangesScope::Commit => {
+            if let Some(entry) = commits.iter().find(|entry| entry.hash == commit) {
+                format!(
+                    "{} {} \u{2014} that commit against its parent",
+                    hash7(&entry.hash),
+                    entry.subject
+                )
+            } else if commit.is_empty() {
+                "One commit against its parent".to_string()
+            } else {
+                format!("{} \u{2014} that commit against its parent", hash7(commit))
+            }
+        }
+    }
+}
+
+/// Empty-state copy for a Changes scope. Pure.
+#[must_use]
+pub fn changes_empty_text(scope: ChangesScope, caption: &str) -> String {
+    match scope {
+        ChangesScope::Thread => {
+            "No changes yet. Files the agent edits in this thread show up here with their diff."
+                .to_string()
+        }
+        _ => format!("No changes in this source. {caption}."),
+    }
+}
+
+/// `threads.diff` params for the Changes panel. Pure.
+#[must_use]
+pub fn changes_diff_params(
+    thread_id: &str,
+    source: DiffSource,
+    include_patch: bool,
+    path: Option<&str>,
+) -> Json {
+    let params = ThreadsDiffParams {
+        thread_id: thread_id.to_string(),
+        turn_id: None,
+        source: Some(source),
+        include_patch: Some(include_patch),
+        path: path.map(str::to_string),
+    };
+    serde_json::to_value(&params).unwrap_or(Json::Null)
+}
+
+/// Ahead/behind detail for the branch row (`\u{2191}2 \u{2193}1`). Pure.
+#[must_use]
+pub fn changes_branch_detail(status: &GitStatus) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if status.ahead != 0 {
+        parts.push(format!("\u{2191}{}", status.ahead));
+    }
+    if status.behind != 0 {
+        parts.push(format!("\u{2193}{}", status.behind));
+    }
+    parts.join(" ")
+}
+
+/// Commit message out of a `git.commit` result, tolerating the
+/// plausible result shapes (`{message}`, `{commit:{message}}`,
+/// `{notice: "Committed \u{b7} ..."}`). Pure.
+#[must_use]
+pub fn commit_message_from_json(result: &Json) -> String {
+    fn pick(value: &Json) -> Option<String> {
+        for key in ["message", "commit_message", "summary", "subject", "title"] {
+            if let Some(text) = value.get(key).and_then(Json::as_str) {
+                let text = text.trim();
+                if !text.is_empty() {
+                    return Some(text.to_string());
+                }
+            }
+        }
+        None
+    }
+    if let Some(message) = pick(result) {
+        return message;
+    }
+    if let Some(commit) = result.get("commit") {
+        if let Some(message) = pick(commit) {
+            return message;
+        }
+    }
+    if let Some(notice) = result.get("notice").and_then(Json::as_str) {
+        let notice = notice.trim();
+        if let Some(rest) = notice.strip_prefix("Committed \u{b7} ") {
+            return rest.trim().to_string();
+        }
+        if !notice.is_empty() && notice != "Committed" {
+            return notice.to_string();
+        }
+    }
+    String::new()
+}
+
+/// Pull-request number out of a create/status payload. Pure.
+#[must_use]
+pub fn pr_number_from_json(result: &Json) -> Option<u64> {
+    result
+        .get("number")
+        .and_then(Json::as_u64)
+        .or_else(|| {
+            result
+                .get("pull_request")
+                .and_then(|pr| pr.get("number"))
+                .and_then(Json::as_u64)
+        })
+        .or_else(|| {
+            result
+                .get("pr")
+                .and_then(|pr| pr.get("number"))
+                .and_then(Json::as_u64)
+        })
 }
 
 /// One terminal in the dock.
@@ -1577,6 +1998,8 @@ pub struct ShellUi {
     pub archived_selected: Option<ThreadSummary>,
     /// Command palette state.
     pub palette: PaletteUi,
+    /// Previously selected thread (`Go back` target).
+    pub prev_selected_id: Option<String>,
     /// Draft purpose (thread vs coordinator) + picked project.
     pub draft: CoordinatorDraft,
     /// A `coordinator.open` in flight.
@@ -1601,6 +2024,8 @@ pub struct ShellUi {
     pub tasks_thread: String,
     /// A tasks fetch is in flight.
     pub tasks_loading: bool,
+    /// Changes (Diff) panel state.
+    pub changes: DockChangesUi,
     /// Explorer search results.
     pub explorer_files: Vec<String>,
     /// Explorer query the results answer.
@@ -1669,6 +2094,7 @@ impl Default for ShellUi {
             },
             archived_selected: None,
             palette: PaletteUi::default(),
+            prev_selected_id: None,
             draft: CoordinatorDraft {
                 purpose: DraftPurpose::Thread,
                 project_id: None,
@@ -1681,6 +2107,7 @@ impl Default for ShellUi {
             coord_error: String::new(),
             sessions: SessionsUi::default(),
             dock: DockUi::default(),
+            changes: DockChangesUi::default(),
             terminals: Vec::new(),
             tasks: Vec::new(),
             tasks_thread: String::new(),
@@ -2215,6 +2642,10 @@ pub struct PaletteRowView {
     pub archived: bool,
     /// Highlighted row.
     pub selected: bool,
+    /// Shortcut label ("" = none).
+    pub shortcut: String,
+    /// Group header row (not selectable).
+    pub header: bool,
 }
 
 impl PaletteRowView {
@@ -2230,6 +2661,8 @@ impl PaletteRowView {
             text(&self.icon),
             flag(self.archived),
             flag(self.selected),
+            text(&self.shortcut),
+            flag(self.header),
         ])
     }
 }
@@ -2553,6 +2986,93 @@ impl DockRowView {
             num(self.depth),
             text(&self.action),
             text(&self.value),
+        ])
+    }
+}
+
+/// Proposed Contract shape `ChangesState`.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ChangesView {
+    /// Active scope id.
+    pub scope: String,
+    /// Caption line under the scope control.
+    pub caption: String,
+    /// Centered empty-state copy ("" = hidden).
+    pub empty_text: String,
+    /// A diff fetch is in flight.
+    pub loading: bool,
+    /// Visible error line ("" = none).
+    pub error: String,
+    /// Selected thread's project name.
+    pub project_name: String,
+    /// `Local`, `Worktree`, or the remote machine name.
+    pub running_in: String,
+    /// Current branch.
+    pub branch: String,
+    /// Ahead/behind detail ("" = in sync).
+    pub branch_detail: String,
+    /// Dirty-file count for the commit badge.
+    pub commit_count: f64,
+    /// The commit row can fire.
+    pub commit_enabled: bool,
+    /// The workspace is a git repository.
+    pub is_git: bool,
+    /// Why git state is unavailable ("" = none).
+    pub issue: String,
+    /// `#n title` of the branch PR ("" = none).
+    pub pr_label: String,
+    /// Branch PR number (0 = none).
+    pub pr_number: f64,
+    /// Picked turn id ("" = none).
+    pub turn_id: String,
+    /// Picked commit hash ("" = none).
+    pub commit: String,
+    /// File whose patch is expanded ("" = none).
+    pub expanded_path: String,
+    /// Expanded patch text.
+    pub patch_text: String,
+    /// Patch state: "", `loading`, `ready`, `binary`, `failed`.
+    pub patch_state: String,
+    /// The expanded patch was truncated.
+    pub patch_truncated: bool,
+    /// Changed-file count of the current diff.
+    pub file_count: f64,
+    /// A `git.commit` is in flight.
+    pub commit_busy: bool,
+    /// A `github.pr.create` is in flight.
+    pub pr_busy: bool,
+}
+
+impl ChangesView {
+    /// The Contract record.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        Value::record(vec![
+            text(&self.scope),
+            text(&self.caption),
+            text(&self.empty_text),
+            flag(self.loading),
+            text(&self.error),
+            text(&self.project_name),
+            text(&self.running_in),
+            text(&self.branch),
+            text(&self.branch_detail),
+            num(self.commit_count),
+            flag(self.commit_enabled),
+            flag(self.is_git),
+            text(&self.issue),
+            text(&self.pr_label),
+            num(self.pr_number),
+            text(&self.turn_id),
+            text(&self.commit),
+            text(&self.expanded_path),
+            text(&self.patch_text),
+            text(&self.patch_state),
+            flag(self.patch_truncated),
+            num(self.file_count),
+            flag(self.commit_busy),
+            flag(self.pr_busy),
         ])
     }
 }
@@ -2960,6 +3480,8 @@ pub struct ShellView {
     pub new_space_name: String,
     /// A space create is in flight.
     pub new_space_sending: bool,
+    /// The entry renames an existing space.
+    pub new_space_rename: bool,
 }
 
 impl ShellView {
@@ -2979,6 +3501,7 @@ impl ShellView {
             flag(self.new_space_open),
             text(&self.new_space_name),
             flag(self.new_space_sending),
+            flag(self.new_space_rename),
         ])
     }
 }
@@ -3029,6 +3552,7 @@ impl Koko {
         let mut frames = Vec::new();
         if let Some(previous) = self.selected_id.clone() {
             if previous != thread_id {
+                self.shell.prev_selected_id = Some(previous.clone());
                 self.shell.dock.save_thread(&previous);
             }
         }
@@ -3061,6 +3585,12 @@ impl Koko {
                 thread_id: thread_id.to_string(),
                 ..FindUi::default()
             };
+        }
+        if self.shell.changes.thread_id != thread_id {
+            self.shell.changes.reset_for_thread(thread_id);
+        }
+        if self.shell.dock.open && self.shell.dock.active_panel == ShellPanel::Changes {
+            frames.extend(self.shell_changes_refresh());
         }
         if self.link.is_live() {
             frames.extend(self.link.open_thread(thread_id).send);
@@ -3217,11 +3747,18 @@ impl Koko {
     /// calls this from its event fold (after `upsert_thread`).
     #[allow(clippy::too_many_lines)]
     pub fn shell_on_event(&mut self, store: &Store, event: &RawEvent) -> Vec<String> {
-        let frames = Vec::new();
+        let mut frames = Vec::new();
         let Some(thread_id) = event.thread_id.clone() else {
             return frames;
         };
         let kind = event.kind.as_deref().unwrap_or_default();
+        if matches!(kind, "turn_completed" | "turn_failed")
+            && self.selected_id.as_deref() == Some(thread_id.as_str())
+            && self.shell.dock.open
+            && self.shell.dock.active_panel == ShellPanel::Changes
+        {
+            frames.extend(self.shell_changes_refresh());
+        }
         let dedupe = format!("{thread_id}:{}:{kind}", event.seq);
         match kind {
             "turn_completed" => {
@@ -4012,6 +4549,7 @@ impl Koko {
                                 project_id: id,
                                 name: String::new(),
                                 sending: false,
+                                rename_space_id: None,
                             });
                         }
                     }
@@ -4589,7 +5127,11 @@ impl Koko {
             &self.shell.palette.hits,
             &self.shell.spaces,
             &self.shell.palette.query,
-            self.selected_id.is_some(),
+            PaletteContext {
+                has_selected_thread: self.selected_id.is_some(),
+                has_prev_thread: self.shell.prev_selected_id.is_some(),
+                has_space: !self.shell.spaces.is_empty(),
+            },
         )
     }
 
@@ -4635,6 +5177,40 @@ impl Koko {
             }
             "split-right" => frames.extend(self.shell_split_pane("right")),
             "close-pane" => frames.extend(self.shell_close_pane()),
+            "go-back" => {
+                if let Some(previous) = self.shell.prev_selected_id.clone() {
+                    frames.extend(self.shell_select_thread(&previous));
+                }
+            }
+            "new-space" => self.shell_new_space_open(String::new(), None),
+            "rename-space" => {
+                let space = self
+                    .shell
+                    .active_space
+                    .as_ref()
+                    .and_then(|id| self.shell.spaces.iter().find(|s| &s.id == id))
+                    .or_else(|| self.shell.spaces.first());
+                if let Some(space) = space {
+                    let rename = (space.id.clone(), space.name.clone());
+                    self.shell_new_space_open(String::new(), Some(rename));
+                }
+            }
+            "rename-project" => {
+                if let Some(thread) = self.selected_thread().cloned() {
+                    let name = self
+                        .projects
+                        .iter()
+                        .find(|project| project.id == thread.project_id)
+                        .map(|project| project.name.clone())
+                        .unwrap_or_default();
+                    self.shell.rename = Some(RenameState {
+                        kind: "project",
+                        id: thread.project_id.clone(),
+                        text: name,
+                    });
+                }
+            }
+            "add-secret" => self.secret_manual_open(),
             "mark-unread" => {
                 if let Some(id) = self.selected_id.clone() {
                     self.shell_mark_unread(&id);
@@ -5047,6 +5623,9 @@ impl Koko {
             ShellPanel::Project => {
                 frames.extend(self.shell_refresh_spaces());
             }
+            ShellPanel::Changes => {
+                frames.extend(self.shell_changes_refresh());
+            }
             _ => {}
         }
         frames
@@ -5097,6 +5676,211 @@ impl Koko {
                 "explorer.search",
                 "files.search",
                 json!({ "project_id": project_id, "query": self.shell.explorer_query, "limit": 50 }),
+            )
+            .send
+    }
+
+    /// Refreshes the Changes panel: git status, checkpoints,
+    /// recent commits, and the scoped diff.
+    pub fn shell_changes_refresh(&mut self) -> Vec<String> {
+        let Some(thread_id) = self.selected_id.clone() else {
+            return Vec::new();
+        };
+        if self.shell.changes.thread_id != thread_id {
+            self.shell.changes.reset_for_thread(&thread_id);
+        }
+        self.shell.changes.loading = true;
+        let mut frames = Vec::new();
+        frames.extend(
+            self.link
+                .surface_call(
+                    "dock.gitstatus",
+                    methods::git::STATUS,
+                    json!({ "thread_id": thread_id }),
+                )
+                .send,
+        );
+        frames.extend(
+            self.link
+                .surface_call(
+                    "dock.checkpoints",
+                    methods::threads::CHECKPOINTS,
+                    json!({ "thread_id": thread_id }),
+                )
+                .send,
+        );
+        frames.extend(
+            self.link
+                .surface_call(
+                    "dock.gitlog",
+                    methods::git::LOG,
+                    json!({ "thread_id": thread_id, "limit": 30 }),
+                )
+                .send,
+        );
+        frames.extend(self.shell_changes_fetch_diff());
+        frames
+    }
+
+    /// Fetches the scoped diff (file list, no patches).
+    pub fn shell_changes_fetch_diff(&mut self) -> Vec<String> {
+        let Some(thread_id) = self.selected_id.clone() else {
+            return Vec::new();
+        };
+        let Some(source) = self.shell.changes.source() else {
+            // Turn/Commit scope without a pick yet: the
+            // checkpoints/log answer triggers the diff. When
+            // they already answered empty, settle on the
+            // empty state instead of spinning.
+            if !self.shell.changes.checkpoints.is_empty()
+                || !self.shell.changes.commits.is_empty()
+                || self.shell.changes.loaded
+            {
+                self.shell.changes.loading = false;
+                self.shell.changes.loaded = true;
+            }
+            return Vec::new();
+        };
+        self.shell.changes.loading = true;
+        self.shell.changes.diff_error.clear();
+        self.link
+            .surface_call(
+                "dock.diff",
+                methods::threads::DIFF,
+                changes_diff_params(&thread_id, source, false, None),
+            )
+            .send
+    }
+
+    /// Fetches one file's patch for the current scope.
+    pub fn shell_changes_fetch_patch(&mut self, path: &str) -> Vec<String> {
+        let Some(thread_id) = self.selected_id.clone() else {
+            return Vec::new();
+        };
+        let Some(source) = self.shell.changes.source() else {
+            self.shell.changes.patch_state = "failed";
+            return Vec::new();
+        };
+        self.shell.changes.patch_state = "loading";
+        self.shell.changes.patch_text.clear();
+        self.shell.changes.patch_truncated = false;
+        self.link
+            .surface_call(
+                "dock.patch",
+                methods::threads::DIFF,
+                changes_diff_params(&thread_id, source, true, Some(path)),
+            )
+            .send
+    }
+
+    /// Switches the Changes scope and refetches.
+    pub fn shell_changes_scope(&mut self, scope_id: &str) -> Vec<String> {
+        let Some(scope) = ChangesScope::from_id(scope_id) else {
+            return Vec::new();
+        };
+        self.shell.changes.scope = scope;
+        self.shell.changes.expanded_path.clear();
+        self.shell.changes.patch_text.clear();
+        self.shell.changes.patch_state = "";
+        self.shell.changes.patch_truncated = false;
+        self.shell_changes_refresh()
+    }
+
+    /// Picks a checkpoint turn (Turn scope).
+    pub fn shell_changes_pick_turn(&mut self, turn_id: &str) -> Vec<String> {
+        self.shell.changes.turn_id = turn_id.to_string();
+        self.shell.changes.expanded_path.clear();
+        self.shell.changes.patch_state = "";
+        self.shell_changes_fetch_diff()
+    }
+
+    /// Picks a commit (Commit scope).
+    pub fn shell_changes_pick_commit(&mut self, commit: &str) -> Vec<String> {
+        self.shell.changes.commit = commit.to_string();
+        self.shell.changes.expanded_path.clear();
+        self.shell.changes.patch_state = "";
+        self.shell_changes_fetch_diff()
+    }
+
+    /// Expands/collapses one file's inline patch.
+    pub fn shell_changes_file(&mut self, path: &str) -> Vec<String> {
+        if self.shell.changes.expanded_path == path {
+            self.shell.changes.expanded_path.clear();
+            self.shell.changes.patch_text.clear();
+            self.shell.changes.patch_state = "";
+            self.shell.changes.patch_truncated = false;
+            return Vec::new();
+        }
+        self.shell.changes.expanded_path = path.to_string();
+        let binary = self
+            .shell
+            .changes
+            .files
+            .iter()
+            .any(|file| file.path == path && file.binary);
+        if binary {
+            self.shell.changes.patch_state = "binary";
+            self.shell.changes.patch_text.clear();
+            self.shell.changes.patch_truncated = false;
+            return Vec::new();
+        }
+        self.shell_changes_fetch_patch(path)
+    }
+
+    /// Commits and pushes the working tree (`git.commit`).
+    pub fn shell_changes_commit(&mut self) -> Vec<String> {
+        let Some(thread_id) = self.selected_id.clone() else {
+            return Vec::new();
+        };
+        let ready = self
+            .shell
+            .changes
+            .status
+            .as_ref()
+            .is_some_and(|status| status.is_git && status.dirty_files > 0);
+        if !ready || self.shell.changes.commit_busy {
+            return Vec::new();
+        }
+        self.shell.changes.commit_busy = true;
+        self.link
+            .surface_call(
+                "dock.commit",
+                methods::git::COMMIT,
+                json!({ "thread_id": thread_id }),
+            )
+            .send
+    }
+
+    /// Opens the branch PR tab, or creates the PR when none
+    /// exists yet (`github.pr.create`).
+    pub fn shell_changes_pr(&mut self) -> Vec<String> {
+        let Some(thread_id) = self.selected_id.clone() else {
+            return Vec::new();
+        };
+        if let Some(number) = self
+            .shell
+            .changes
+            .status
+            .as_ref()
+            .and_then(|status| status.pull_request.as_ref())
+            .map(|pr| pr.number)
+            .filter(|number| *number > 0)
+        {
+            return self.shell_dock_open_tab(
+                TabKind::Pr,
+                format!("PR #{number}"),
+                number.to_string(),
+            );
+        }
+        if self.shell.changes.pr_busy {
+            return Vec::new();
+        }
+        self.shell.changes.pr_busy = true;
+        self.link
+            .surface_call(
+                "github.pr.create",
+                methods::github::PR_CREATE,
+                json!({ "thread_id": thread_id }),
             )
             .send
     }
@@ -5427,8 +6211,21 @@ impl Koko {
             .send
     }
 
+    /// Opens the space name entry (create or rename).
+    pub fn shell_new_space_open(&mut self, project_id: String, rename: Option<(String, String)>) {
+        self.shell.new_space = Some(NewSpaceUi {
+            project_id,
+            name: rename
+                .as_ref()
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default(),
+            sending: false,
+            rename_space_id: rename.map(|(id, _)| id),
+        });
+    }
+
     /// Commits the new-space entry: creates the space, then
-    /// moves the project into it.
+    /// moves the project into it; a rename updates in place.
     pub fn shell_new_space_commit(&mut self) -> Vec<String> {
         let Some(entry) = &mut self.shell.new_space else {
             return Vec::new();
@@ -5438,6 +6235,16 @@ impl Koko {
             return Vec::new();
         }
         entry.sending = true;
+        if let Some(space_id) = entry.rename_space_id.clone() {
+            return self
+                .link
+                .surface_call(
+                    "spaces.update",
+                    "spaces.update",
+                    json!({ "space_id": space_id, "name": name }),
+                )
+                .send;
+        }
         self.link
             .surface_call(
                 "spaces.create",
@@ -5777,14 +6584,20 @@ impl Koko {
                 if let Some(entry) = self.shell.new_space.take() {
                     frames.extend(self.shell_refresh_spaces());
                     if let Some(space) = created {
-                        frames.extend(self.shell_move_project_space(
-                            store,
-                            &entry.project_id,
-                            Some(space.id),
-                            true,
-                        ));
+                        if !entry.project_id.is_empty() {
+                            frames.extend(self.shell_move_project_space(
+                                store,
+                                &entry.project_id,
+                                Some(space.id),
+                                true,
+                            ));
+                        }
                     }
                 }
+            }
+            "spaces.update" => {
+                self.shell.new_space = None;
+                frames.extend(self.shell_refresh_spaces());
             }
             "worktree.inspect" | "worktree.remove" => {
                 if let Some(worktree) = &mut self.shell.worktree {
@@ -5892,6 +6705,7 @@ impl Koko {
                 self.shell.usage.limits = result.clone();
             }
             "github.pr.create" => {
+                self.shell.changes.pr_busy = false;
                 let (title, body) = LocalCommand::PullRequest
                     .completion_toast()
                     .unwrap_or(("Pull request opened", "It is linked in the transcript."));
@@ -5904,7 +6718,7 @@ impl Koko {
                     ToastAction::None,
                     Some(DEFAULT_TOAST_TTL_MS),
                 );
-                if let Some(number) = result.get("number").and_then(Json::as_u64) {
+                if let Some(number) = pr_number_from_json(result) {
                     let key = dock_tab_open(
                         &mut self.shell.dock.tabs,
                         DockTab::new(
@@ -5917,6 +6731,168 @@ impl Koko {
                     self.shell.dock.active_tab = key;
                     self.shell.dock.open = true;
                 }
+                if self.shell.dock.open && self.shell.dock.active_panel == ShellPanel::Changes {
+                    frames.extend(self.shell_changes_refresh());
+                }
+            }
+            "dock.gitstatus" => {
+                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                    match serde_json::from_value::<GitStatus>(result.clone()) {
+                        Ok(status) => {
+                            self.shell.changes.status = Some(status);
+                            self.shell.changes.status_error.clear();
+                        }
+                        Err(_) => {
+                            self.shell.changes.status_error =
+                                "Unable to load git status.".to_string();
+                        }
+                    }
+                }
+            }
+            "dock.checkpoints" => {
+                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                    if let Ok(found) = serde_json::from_value::<CheckpointsResult>(result.clone()) {
+                        self.shell.changes.checkpoints = found.checkpoints;
+                        let known = self
+                            .shell
+                            .changes
+                            .checkpoints
+                            .iter()
+                            .any(|entry| entry.turn_id == self.shell.changes.turn_id);
+                        if !known {
+                            self.shell.changes.turn_id = self
+                                .shell
+                                .changes
+                                .checkpoints
+                                .last()
+                                .map(|entry| entry.turn_id.clone())
+                                .unwrap_or_default();
+                        }
+                        if self.shell.changes.scope == ChangesScope::Turn {
+                            if self.shell.changes.turn_id.is_empty() {
+                                self.shell.changes.loading = false;
+                                self.shell.changes.loaded = true;
+                            } else {
+                                frames.extend(self.shell_changes_fetch_diff());
+                            }
+                        }
+                    }
+                }
+            }
+            "dock.gitlog" => {
+                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                    if let Ok(found) = serde_json::from_value::<GitLogResult>(result.clone()) {
+                        self.shell.changes.commits = found.commits;
+                        let known = self
+                            .shell
+                            .changes
+                            .commits
+                            .iter()
+                            .any(|entry| entry.hash == self.shell.changes.commit);
+                        if !known {
+                            self.shell.changes.commit = self
+                                .shell
+                                .changes
+                                .commits
+                                .first()
+                                .map(|entry| entry.hash.clone())
+                                .unwrap_or_default();
+                        }
+                        if self.shell.changes.scope == ChangesScope::Commit {
+                            if self.shell.changes.commit.is_empty() {
+                                self.shell.changes.loading = false;
+                                self.shell.changes.loaded = true;
+                            } else {
+                                frames.extend(self.shell_changes_fetch_diff());
+                            }
+                        }
+                    }
+                }
+            }
+            "dock.diff" => {
+                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                    self.shell.changes.loading = false;
+                    self.shell.changes.loaded = true;
+                    match serde_json::from_value::<ThreadsDiffResult>(result.clone()) {
+                        Ok(diff) => {
+                            self.shell.changes.diff_error.clear();
+                            self.shell.changes.diff_from = if diff.from.is_empty() {
+                                result
+                                    .get("base")
+                                    .and_then(Json::as_str)
+                                    .unwrap_or_default()
+                                    .to_string()
+                            } else {
+                                diff.from.clone()
+                            };
+                            self.shell.changes.files = diff.files;
+                            let expanded = self.shell.changes.expanded_path.clone();
+                            if !expanded.is_empty() {
+                                if self
+                                    .shell
+                                    .changes
+                                    .files
+                                    .iter()
+                                    .any(|file| file.path == expanded)
+                                {
+                                    frames.extend(self.shell_changes_fetch_patch(&expanded));
+                                } else {
+                                    self.shell.changes.expanded_path.clear();
+                                    self.shell.changes.patch_state = "";
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            self.shell.changes.diff_error = "Unable to load changes.".to_string();
+                        }
+                    }
+                }
+            }
+            "dock.patch" => {
+                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                    match serde_json::from_value::<ThreadsDiffResult>(result.clone()) {
+                        Ok(diff) => {
+                            let expanded = self.shell.changes.expanded_path.clone();
+                            let binary = diff
+                                .files
+                                .iter()
+                                .any(|file| file.path == expanded && file.binary);
+                            self.shell.changes.patch_truncated = diff.patch_truncated;
+                            if binary {
+                                self.shell.changes.patch_state = "binary";
+                                self.shell.changes.patch_text.clear();
+                            } else if diff.patch.is_empty() {
+                                self.shell.changes.patch_state = "failed";
+                                self.shell.changes.patch_text.clear();
+                            } else {
+                                self.shell.changes.patch_state = "ready";
+                                self.shell.changes.patch_text = diff.patch;
+                            }
+                        }
+                        Err(_) => {
+                            self.shell.changes.patch_state = "failed";
+                            self.shell.changes.patch_text.clear();
+                        }
+                    }
+                }
+            }
+            "dock.commit" => {
+                self.shell.changes.commit_busy = false;
+                let message = commit_message_from_json(result);
+                self.shell_push_toast(
+                    store,
+                    ToastKind::Notice,
+                    "Committed".to_string(),
+                    if message.is_empty() {
+                        "Your changes are committed.".to_string()
+                    } else {
+                        message
+                    },
+                    self.selected_id.clone(),
+                    ToastAction::None,
+                    Some(DEFAULT_TOAST_TTL_MS),
+                );
+                frames.extend(self.shell_changes_refresh());
             }
             "explorer.search" => {
                 self.shell.explorer_loading = false;
@@ -6028,7 +7004,7 @@ impl Koko {
                 self.shell.add_project.loading = false;
                 self.shell.add_project.error = message.to_string();
             }
-            "spaces.create" => {
+            "spaces.create" | "spaces.update" => {
                 if let Some(entry) = &mut self.shell.new_space {
                     entry.sending = false;
                 }
@@ -6042,6 +7018,43 @@ impl Koko {
             }
             "explorer.search" => {
                 self.shell.explorer_loading = false;
+            }
+            "dock.gitstatus" => {
+                self.shell.changes.status_error = message.to_string();
+            }
+            "dock.diff" => {
+                self.shell.changes.loading = false;
+                self.shell.changes.loaded = true;
+                self.shell.changes.diff_error = message.to_string();
+            }
+            "dock.checkpoints" => {
+                if self.shell.changes.scope == ChangesScope::Turn {
+                    self.shell.changes.loading = false;
+                    self.shell.changes.loaded = true;
+                    self.shell.changes.diff_error = message.to_string();
+                }
+            }
+            "dock.gitlog" => {
+                if self.shell.changes.scope == ChangesScope::Commit {
+                    self.shell.changes.loading = false;
+                    self.shell.changes.loaded = true;
+                    self.shell.changes.diff_error = message.to_string();
+                }
+            }
+            "dock.patch" => {
+                self.shell.changes.patch_state = "failed";
+                self.shell.changes.patch_text.clear();
+            }
+            "dock.commit" => {
+                self.shell.changes.commit_busy = false;
+                self.shell.changes.status_error = format!("Unable to commit: {message}");
+            }
+            "github.pr.create" => {
+                if self.shell.changes.pr_busy {
+                    self.shell.changes.pr_busy = false;
+                    self.shell.changes.status_error =
+                        format!("Unable to open pull request: {message}");
+                }
             }
             "threads.release" => {
                 self.shell.pending_release = false;
@@ -6181,28 +7194,52 @@ impl Koko {
                 }
             }
             ShellPanel::Changes => {
-                if let Some(state) = &self.transcript {
-                    let mut files: Vec<&koko_protocol::transcript::DiffFile> = Vec::new();
-                    for diff in state.diffs.values() {
-                        if let Some(diff) = &diff.diff {
-                            files.extend(diff.files.iter());
+                let changes = &self.shell.changes;
+                match changes.scope {
+                    ChangesScope::Turn => {
+                        for (index, entry) in changes.checkpoints.iter().enumerate() {
+                            rows.push(DockRow {
+                                id: entry.turn_id.clone(),
+                                test_id: format!("changes-turn-{}", entry.turn_id),
+                                title: format!("Turn {}", index + 1),
+                                detail: entry.created_at.clone(),
+                                badge: String::new(),
+                                kind: "turn",
+                                depth: 0,
+                                action: "pick-turn".to_string(),
+                                value: entry.turn_id.clone(),
+                            });
                         }
                     }
-                    files.sort_by(|a, b| a.path.cmp(&b.path));
-                    files.dedup_by(|a, b| a.path == b.path);
-                    for file in files {
-                        rows.push(DockRow {
-                            id: file.path.clone(),
-                            test_id: format!("dock-change-{}", file.path),
-                            title: file.path.clone(),
-                            detail: format!("+{} -{}", file.additions, file.deletions),
-                            badge: file.status.clone(),
-                            kind: "file",
-                            depth: 0,
-                            action: "review".to_string(),
-                            value: String::new(),
-                        });
+                    ChangesScope::Commit => {
+                        for entry in &changes.commits {
+                            rows.push(DockRow {
+                                id: entry.hash.clone(),
+                                test_id: format!("changes-commit-{}", hash7(&entry.hash)),
+                                title: format!("{} {}", hash7(&entry.hash), entry.subject),
+                                detail: format!("{} \u{b7} {}", entry.author, entry.date),
+                                badge: String::new(),
+                                kind: "commit",
+                                depth: 0,
+                                action: "pick-commit".to_string(),
+                                value: entry.hash.clone(),
+                            });
+                        }
                     }
+                    _ => {}
+                }
+                for file in &changes.files {
+                    rows.push(DockRow {
+                        id: file.path.clone(),
+                        test_id: format!("dock-change-{}", file.path),
+                        title: file.path.clone(),
+                        detail: format!("+{} \u{2212}{}", file.additions, file.deletions),
+                        badge: file.status.clone(),
+                        kind: "file",
+                        depth: 0,
+                        action: "file".to_string(),
+                        value: file.path.clone(),
+                    });
                 }
             }
             ShellPanel::Explorer => {
@@ -6473,6 +7510,15 @@ impl Koko {
                     row_id.to_string(),
                     row_id.to_string(),
                 ));
+            }
+            (ShellPanel::Changes, "pick-turn") => {
+                frames.extend(self.shell_changes_pick_turn(value));
+            }
+            (ShellPanel::Changes, "pick-commit") => {
+                frames.extend(self.shell_changes_pick_commit(value));
+            }
+            (ShellPanel::Changes, "file") => {
+                frames.extend(self.shell_changes_file(value));
             }
             (ShellPanel::Explorer, "open") => {
                 frames.extend(self.shell_dock_open_tab(
@@ -6928,25 +7974,40 @@ impl Koko {
     /// Resource `paletteRows`.
     #[must_use]
     pub fn shell_palette_rows_value(&self) -> Value {
-        Value::list(
-            self.shell_palette_rows()
-                .iter()
-                .enumerate()
-                .map(|(index, row)| {
+        let mut views: Vec<Value> = Vec::new();
+        let mut last_group = "";
+        for (index, row) in self.shell_palette_rows().iter().enumerate() {
+            if row.group != last_group {
+                last_group = row.group;
+                views.push(
                     PaletteRowView {
-                        id: row.id.clone(),
-                        test_id: format!("palette-item-{}", row.id),
+                        id: format!("header:{}", row.group),
+                        test_id: format!("palette-group-{}", row.group),
                         group: row.group.to_string(),
-                        title: row.title.clone(),
-                        detail: row.detail.clone(),
-                        icon: row.icon.to_string(),
-                        archived: row.archived,
-                        selected: index == self.shell.palette.selected,
+                        title: row.group.to_string(),
+                        header: true,
+                        ..PaletteRowView::default()
                     }
-                    .to_value()
-                })
-                .collect(),
-        )
+                    .to_value(),
+                );
+            }
+            views.push(
+                PaletteRowView {
+                    id: row.id.clone(),
+                    test_id: format!("palette-item-{}", row.id),
+                    group: row.group.to_string(),
+                    title: row.title.clone(),
+                    detail: row.detail.clone(),
+                    icon: row.icon.to_string(),
+                    archived: row.archived,
+                    selected: index == self.shell.palette.selected,
+                    shortcut: row.shortcut.to_string(),
+                    header: false,
+                }
+                .to_value(),
+            );
+        }
+        Value::list(views)
     }
 
     /// Resource `coordinatorState`.
@@ -7237,6 +8298,83 @@ impl Koko {
                 })
                 .collect(),
         )
+    }
+
+    /// Resource `shellChanges` (Changes panel header state).
+    #[must_use]
+    pub fn shell_changes_value(&self) -> Value {
+        let changes = &self.shell.changes;
+        let thread = self.selected_thread();
+        let status = changes.status.as_ref();
+        let is_git = status.is_some_and(|status| status.is_git);
+        let (pr_number, pr_label) = match status.and_then(|status| status.pull_request.as_ref()) {
+            Some(pr) if pr.number > 0 => (
+                pr.number,
+                format!("#{} {}", pr.number, pr.title).trim().to_string(),
+            ),
+            _ => (0, String::new()),
+        };
+        let running_in = if thread.is_some_and(|thread| thread.worktree.is_some())
+            || self.composer.use_worktree
+        {
+            "Worktree".to_string()
+        } else if let Some(machine_id) = &self.shell.machine_filter {
+            self.shell
+                .machines
+                .iter()
+                .find(|machine| &machine.id == machine_id)
+                .map(|machine| machine.name.clone())
+                .unwrap_or_else(|| "Local".to_string())
+        } else {
+            "Local".to_string()
+        };
+        ChangesView {
+            scope: changes.scope.id().to_string(),
+            caption: changes.caption(),
+            empty_text: changes.empty_text(),
+            loading: changes.loading,
+            error: changes.error(),
+            project_name: thread
+                .map(|thread| project_name_of(&self.projects, &thread.project_id))
+                .unwrap_or_default(),
+            running_in,
+            branch: status
+                .and_then(|status| status.branch.clone())
+                .filter(|branch| !branch.is_empty())
+                .unwrap_or_else(|| self.composer.branch_current.clone()),
+            branch_detail: status.map_or_else(String::new, changes_branch_detail),
+            commit_count: u64_f64(status.map_or(0, |status| status.dirty_files)),
+            commit_enabled: is_git
+                && status.is_some_and(|status| status.dirty_files > 0)
+                && !changes.commit_busy,
+            is_git,
+            issue: if is_git {
+                String::new()
+            } else {
+                status
+                    .and_then(|status| status.issue.clone())
+                    .filter(|issue| !issue.is_empty())
+                    .unwrap_or_else(|| {
+                        if status.is_some() {
+                            "Not a git repository".to_string()
+                        } else {
+                            String::new()
+                        }
+                    })
+            },
+            pr_label,
+            pr_number: u64_f64(pr_number),
+            turn_id: changes.turn_id.clone(),
+            commit: changes.commit.clone(),
+            expanded_path: changes.expanded_path.clone(),
+            patch_text: changes.patch_text.clone(),
+            patch_state: changes.patch_state.to_string(),
+            patch_truncated: changes.patch_truncated,
+            file_count: usize_f64(changes.files.len()),
+            commit_busy: changes.commit_busy,
+            pr_busy: changes.pr_busy,
+        }
+        .to_value()
     }
 
     /// Resource `terminalState`.
@@ -7575,6 +8713,11 @@ impl Koko {
                 .new_space
                 .as_ref()
                 .is_some_and(|entry| entry.sending),
+            new_space_rename: self
+                .shell
+                .new_space
+                .as_ref()
+                .is_some_and(|entry| entry.rename_space_id.is_some()),
             caught_up_text: if self.filter.attention && self.shell_attention_items().is_empty() {
                 "You\u{2019}re all caught up. No threads need attention.".to_string()
             } else {
@@ -7991,6 +9134,20 @@ impl Koko {
                     &arg_str(args, 2),
                 ));
             }
+            "dockPanelClose" => {
+                if let Some(panel) = ShellPanel::from_id(&arg_str(args, 0)) {
+                    self.shell.dock.close_panel(panel);
+                    self.shell.persist_dirty = true;
+                }
+            }
+            "changesScope" => frames.extend(self.shell_changes_scope(&arg_str(args, 0))),
+            "changesCommit" => frames.extend(self.shell_changes_commit()),
+            "changesPrCreate" => frames.extend(self.shell_changes_pr()),
+            "changesPickTurn" => frames.extend(self.shell_changes_pick_turn(&arg_str(args, 0))),
+            "changesPickCommit" => {
+                frames.extend(self.shell_changes_pick_commit(&arg_str(args, 0)));
+            }
+            "changesFile" => frames.extend(self.shell_changes_file(&arg_str(args, 0))),
             "dockOpenTab" => {
                 if let Some(kind) = TabKind::from_id(&arg_str(args, 0)) {
                     frames.extend(self.shell_dock_open_tab(
@@ -8288,10 +9445,16 @@ mod tests {
             is_git: true,
             space_id: None,
         }];
-        let rows = palette_rows_build(&[], &projects, &[], &[], "", true);
+        let full = PaletteContext {
+            has_selected_thread: true,
+            has_prev_thread: true,
+            has_space: true,
+        };
+        let rows = palette_rows_build(&[], &projects, &[], &[], "", full);
         assert!(rows.iter().any(|row| row.id == "cmd:resume-session"));
         assert!(rows.iter().any(|row| row.id == "cmd:mark-unread"));
-        let rows = palette_rows_build(&[], &projects, &[], &[], "alp", false);
+        assert!(rows.iter().any(|row| row.id == "cmd:go-back"));
+        let rows = palette_rows_build(&[], &projects, &[], &[], "alp", PaletteContext::default());
         assert!(rows.iter().any(|row| row.id == "project:p1"));
         assert!(!rows.iter().any(|row| row.id == "cmd:mark-unread"));
     }
@@ -8512,6 +9675,137 @@ mod tests {
         assert_eq!(machines.len(), 2);
         assert_eq!(machines[1].status_detail, "Offline");
         assert!(machines_from_json(&json!({}), "x").is_empty());
+    }
+
+    #[test]
+    fn changes_captions_and_empty_texts() {
+        let checkpoints = vec![
+            Checkpoint {
+                turn_id: "t1".to_string(),
+                ..Checkpoint::default()
+            },
+            Checkpoint {
+                turn_id: "t2".to_string(),
+                ..Checkpoint::default()
+            },
+        ];
+        let commits = vec![GitLogEntry {
+            hash: "0123456789abcdef".to_string(),
+            subject: "Fix the thing".to_string(),
+            ..GitLogEntry::default()
+        }];
+        assert_eq!(
+            changes_caption(ChangesScope::Thread, &[], "", "", &[], ""),
+            "Thread changes \u{2014} everything since this thread started"
+        );
+        assert_eq!(
+            changes_caption(ChangesScope::Turn, &checkpoints, "t2", "", &[], ""),
+            "Turn 2 \u{2014} only what that turn changed"
+        );
+        assert_eq!(
+            changes_caption(ChangesScope::Turn, &checkpoints, "missing", "", &[], ""),
+            "One turn \u{2014} only what that turn changed"
+        );
+        assert_eq!(
+            changes_caption(ChangesScope::Uncommitted, &[], "", "", &[], ""),
+            "Uncommitted \u{2014} working tree against HEAD, untracked files included"
+        );
+        assert_eq!(
+            changes_caption(ChangesScope::Branch, &[], "", "main", &[], ""),
+            "Branch against main \u{2014} merge-base to working tree"
+        );
+        assert_eq!(
+            changes_caption(ChangesScope::Branch, &[], "", "", &[], ""),
+            "Branch against the base branch \u{2014} merge-base to working tree"
+        );
+        assert_eq!(
+            changes_caption(
+                ChangesScope::Commit,
+                &[],
+                "",
+                "",
+                &commits,
+                "0123456789abcdef"
+            ),
+            "0123456 Fix the thing \u{2014} that commit against its parent"
+        );
+        assert_eq!(
+            changes_caption(ChangesScope::Commit, &[], "", "", &[], ""),
+            "One commit against its parent"
+        );
+        assert_eq!(
+            changes_empty_text(ChangesScope::Thread, "ignored"),
+            "No changes yet. Files the agent edits in this thread show up here with their diff."
+        );
+        assert_eq!(
+            changes_empty_text(ChangesScope::Uncommitted, "Uncommitted \u{2014} x"),
+            "No changes in this source. Uncommitted \u{2014} x."
+        );
+    }
+
+    #[test]
+    fn changes_sources_and_params() {
+        assert_eq!(
+            ChangesScope::Thread.source("", ""),
+            Some(DiffSource::Thread)
+        );
+        assert_eq!(ChangesScope::Turn.source("", ""), None);
+        assert_eq!(
+            ChangesScope::Turn.source("t9", ""),
+            Some(DiffSource::Turn {
+                turn_id: "t9".to_string()
+            })
+        );
+        assert_eq!(ChangesScope::Commit.source("", ""), None);
+        let params = changes_diff_params(
+            "thread-1",
+            DiffSource::Commit {
+                commit: "abc123".to_string(),
+            },
+            true,
+            Some("src/lib.rs"),
+        );
+        assert_eq!(
+            params,
+            json!({
+                "thread_id": "thread-1",
+                "source": {"kind": "commit", "commit": "abc123"},
+                "include_patch": true,
+                "path": "src/lib.rs",
+            })
+        );
+        let list_params = changes_diff_params("thread-1", DiffSource::Uncommitted, false, None);
+        assert_eq!(list_params["source"], json!({"kind": "uncommitted"}));
+        assert!(list_params.get("path").is_none());
+        assert!(list_params.get("turn_id").is_none());
+    }
+
+    #[test]
+    fn commit_message_and_branch_detail_parse_tolerantly() {
+        assert_eq!(
+            commit_message_from_json(&json!({"message": "Ship it"})),
+            "Ship it"
+        );
+        assert_eq!(
+            commit_message_from_json(&json!({"commit": {"message": "Nested"}})),
+            "Nested"
+        );
+        assert_eq!(
+            commit_message_from_json(&json!({"notice": "Committed \u{b7} From notice"})),
+            "From notice"
+        );
+        assert_eq!(commit_message_from_json(&json!({})), "");
+        let status = GitStatus {
+            ahead: 2,
+            behind: 1,
+            ..GitStatus::default()
+        };
+        assert_eq!(changes_branch_detail(&status), "\u{2191}2 \u{2193}1");
+        assert_eq!(changes_branch_detail(&GitStatus::default()), "");
+        assert_eq!(
+            pr_number_from_json(&json!({"pull_request": {"number": 42}})),
+            Some(42)
+        );
     }
 
     #[test]
