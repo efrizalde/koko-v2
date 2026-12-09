@@ -172,7 +172,7 @@ test "expanding a tool row shows its result"
   clock data
   tap "work-fold"
   clock data
-  tap "tool-toggle-tool:bash-1"
+  tap "tool-tool:bash-1"
   clock +2000 real
   clock data
   expect tree has "code-text"
