@@ -1,8 +1,10 @@
 # Milestones
 
 Work proceeds one surface at a time. Each milestone ends with a parity
-report (side-by-side screenshots, performance numbers, known gaps) and a
-review before the next milestone starts.
+report (side-by-side screenshots, performance numbers, known gaps).
+Per the owner's 2026-12-09 direction, milestones run back-to-back
+without a review gate between them; results and breakthrough
+screenshots are reported as they land.
 
 1. **M1 — App shell + window materials + theme system.** Repo scaffold,
    framework pin, Rust protocol client skeleton connected to a local
