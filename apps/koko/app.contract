@@ -199,6 +199,8 @@ component Koko
     sidebarWidth = sidebarWidth + dx < 208 ? 208 : sidebarWidth + dx > 480 ? 480 : sidebarWidth + dx
   action tickTranscript
     send ticked = tick()
+    let m = scrollMetrics("transcript")
+    transcriptAtTail = match m { case some(v) => v.scrollTop + v.clientHeight >= v.scrollHeight - 4, case none => true }
   action toggleDisclosure(key: string, expanded: bool)
     send toggled = toggleDisclosure(key, expanded)
   action loadOlder
@@ -426,11 +428,13 @@ component Koko
                     text "Koko works in your projects. Add one and your agents can start." color="text.secondary" font-size="12px" max-width="384px" testId="welcome-subcopy"
                 else if shell.phase == "thread"
                   column flex=1 display="flex" flex-direction="column" position="relative" testId="phase-thread"
-                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail padding="0 0 196px 0" testId="transcript-list"
+                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
                         for r in trows key=r.key
                           column display="flex" flex-direction="column" align-items="center" padding="0 24px"
                             column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" id=`trow-${r.key}` testId=`trow-${r.key}`
-                              if r.kind == "date"
+                              if r.kind == "spacer"
+                                column height="196px"
+                              else if r.kind == "date"
                                 row display="flex" align-items="center" gap=12 padding="16px 0" testId="date-sep"
                                   column flex=1 height="1px" background-color="border.hairline"
                                   text r.text color="text.secondary" font-size="11px" font-weight=500 testId="date-label"
@@ -536,7 +540,7 @@ component Koko
                                       text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" testId="tool-verb"
                                       text r.detail line-clamp=1 color=(r.error ? "status.red" : "text.tertiary") font-family="family.mono" font-size="12px" testId="tool-detail"
                               else if r.kind == "code"
-                                column background-color="surface.code" border-radius="8px" border="0.6px solid" border-color="border.hairline" margin="6px 0" testId="code-block"
+                                column background-color="surface.code" border-radius="10px" border="0.6px solid" border-color="border.hairline" margin="6px 0" testId="code-block"
                                   row display="flex" align-items="center" padding="4px 6px 4px 10px" height="28px"
                                     text r.extra color="text.secondary" font-family="family.mono" font-size="11px" testId="code-lang"
                                     column flex=1
@@ -559,7 +563,7 @@ component Koko
                                 row display="flex" align-items="stretch" border-bottom="0.6px solid" border-color="border.hairline" testId="table-row"
                                   for cell in r.text.split("\t") key=cell
                                     column flex=1 padding="6px 10px 6px 0"
-                                      text cell markup="markdown" font-size="13px" font-weight=(r.extra == "header" ? 600 : 400)
+                                      text cell markup="markdown" font-size="14px" font-weight=(r.extra == "header" ? 600 : 400)
                               else if r.kind == "prose"
                                 text r.text markup="markdown" padding="4px 0" user-select="text" testId="prose"
                               else if r.kind == "image"
@@ -669,7 +673,7 @@ component Koko
                                   text r.text color="text.secondary" font-size="12px"
                                   text r.meta color="text.tertiary" font-size="12px"
                     if trows.length > 12
-                      column position="absolute" left="72px" top="120px" display="flex" flex-direction="column" gap=7 testId="message-rail"
+                      column position="absolute" left="24px" top="120px" display="flex" flex-direction="column" gap=7 testId="message-rail"
                         for r in trows key=r.key
                           if r.kind == "user"
                             column width=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "18px" : "12px") height="2px" border-radius="1px" background-color=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "text.secondary" : "border.hairline")

@@ -2475,6 +2475,10 @@ pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRo
             }
         }
     }
+    // Bottom spacer: the composer floats over the transcript, so
+    // the tail needs room to scroll clear of it (reference spacer =
+    // composer height + 64px).
+    rows.push(row("spacer", "spacer".to_string()));
     // Code rows carry their wrap disclosure (default: no wrap, the
     // block scrolls horizontally like the reference).
     for r in &mut rows {
@@ -3334,7 +3338,7 @@ mod tests {
         };
         let rows = build_rows(&state, &ctx);
         let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, ["date", "user", "work", "prose", "footer"]);
+        assert_eq!(kinds, ["date", "user", "work", "prose", "footer", "spacer"]);
         assert_eq!(rows[2].text, "Worked for 4s");
         assert_eq!(rows[0].text, "Today · Wednesday, Dec 9, 2026");
     }
