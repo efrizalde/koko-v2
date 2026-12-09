@@ -69,6 +69,8 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
     let sub_params = serde_json::to_value(EventsSubscribeParams {
         thread_id: None,
         after_seq: Some(head_seq),
+        include_tool_output: None,
+        gap_snapshot: None,
     })
     .map_err(|e| ClientError::Protocol(e.into()))?;
     let sub_value = transport.call(events::SUBSCRIBE, sub_params).await?;

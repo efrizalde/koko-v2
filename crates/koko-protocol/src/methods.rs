@@ -36,6 +36,16 @@ pub mod threads {
     pub const GET: &str = "threads.get";
     /// Full-text thread search.
     pub const SEARCH: &str = "threads.search";
+    /// Hydrate one omitted tool result.
+    pub const TOOL_OUTPUT: &str = "threads.tool_output";
+    /// Diff of one turn (edited-files card).
+    pub const DIFF: &str = "threads.diff";
+    /// Interrupt the running turn.
+    pub const INTERRUPT: &str = "threads.interrupt";
+    /// Send a user message (starts or steers a turn).
+    pub const SEND: &str = "threads.send";
+    /// Revert the working tree to before a turn.
+    pub const REVERT: &str = "threads.revert";
 }
 
 /// Event subscription methods.

@@ -228,8 +228,9 @@ fn order_project_refs<'a>(
 }
 
 /// Sidebar thread ordering: pinned first, then most recently updated
-/// (RFC 3339 UTC strings sort lexicographically), id as tiebreak for
-/// stability.
+/// (RFC 3339 UTC strings sort lexicographically), last-event seq as
+/// tiebreak, id last for stability. Matches the reference client's
+/// ordering against the daemon's thread list.
 pub fn sort_threads(threads: &mut [&ThreadSummary]) {
     threads.sort_by(|a, b| {
         b.pinned
