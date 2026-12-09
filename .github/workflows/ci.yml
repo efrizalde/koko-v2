@@ -51,9 +51,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - uses: oven-sh/setup-bun@v2
       - name: Fetch framework at the pin
         run: |
@@ -85,7 +87,7 @@ jobs:
       - name: Conventional Commits
         run: |
           bad=0
-          for sha in $(git rev-list origin/${{ github.base_ref }}..HEAD); do
+          for sha in $(git rev-list --no-merges origin/${{ github.base_ref }}..HEAD); do
             subject=$(git log -1 --format=%s "$sha")
             if ! echo "$subject" | grep -qE '^(feat|fix|perf|refactor|test|docs|ci|build|chore|style)(\([a-z0-9-]+\))?!?: .{1,72}$'; then
               echo "Non-conventional commit subject: $subject"

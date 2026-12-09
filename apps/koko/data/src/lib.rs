@@ -1,20 +1,34 @@
 //! The shell's data source: owns the daemon link through Exact's
-//! host-run two-way socket (ADR 0003).
+//! host-run two-way socket (ADR 0003) and folds daemon state into
+//! shell + sidebar view state (M2).
 //!
-//! Flow: the `shellState` resource answers `Later` with a ticket fetch
+//! Flow: the `link` resource answers `Later` with a ticket fetch
 //! (`POST /session` with the stored bearer token — kokod's existing
 //! header-less auth), then `Later` with the socket itself. `parse` is
 //! the frame mapper: it feeds every frame to [`koko_client::link::Link`]
 //! (the same pure state machine the tokio transport drives), sends the
-//! frames the link emits, folds events into shell state, and wakes the
-//! list resources through the `daemon` topic. Reconnects mint a fresh
+//! frames the link emits, folds events into state, and wakes the view
+//! resources through the `daemon` topic. Reconnects mint a fresh
 //! ticket after jittered backoff; a `heartbeat` mutation (driven by a
 //! Contract `every` timer) probes `daemon.info` every 20s.
 //!
-//! Credentials: M1 resolves the local endpoint from the daemon data
-//! dir files / env (desktop dev path). The paired-device token in the
+//! Sidebar state: thread/project lists fold from `threads.list`
+//! (initial replace, then incremental `since_seq` refreshes) and from
+//! `thread_created` / `thread_updated` / `thread_archived` events
+//! (full-thread payloads). Activity-affecting events trigger an
+//! incremental list refresh so glyphs and counts stay exact. Row
+//! derivation lives in `koko_core::sidebar`; this crate only maps it
+//! to Contract shapes. Sidebar UI state (collapsed projects, row
+//! caps, Older groups, project order, filter) persists to app
+//! storage (`app:/data/sidebar.json`); selection and search are
+//! session state.
+//!
+//! Credentials: resolves the local endpoint from the daemon data dir
+//! files / env (desktop dev path). The paired-device token in the
 //! platform secret store lands with the settings milestone; tickets
 //! are single-use and never logged.
+
+use std::collections::{HashMap, HashSet};
 
 use exact_runner::{
     Answer, Changed, DataError, DataSource, Outcome, Request, Socket, Store, Value,
@@ -24,16 +38,24 @@ use koko_client::connection::ConnectionState;
 use koko_client::discovery::{resolve, Endpoint};
 use koko_client::link::{Link, LinkEvent};
 use koko_core::shell::{banner, phase, Banner, ShellInputs, ShellPhase};
-use koko_protocol::model::{ProjectSummary, ThreadSummary};
+use koko_core::sidebar::{
+    build_rows, GlyphState, SidebarFilter, SidebarInput, SidebarRow, ThreadFilterKind,
+};
+use koko_protocol::model::{
+    ProjectSummary, ThreadActivitySummary, ThreadStatus, ThreadSummary, ThreadsListResult,
+};
+use serde_json::json;
 
 #[allow(dead_code, clippy::all)]
 mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }
-use shapes::{ContractValue, LinkState, ProjectRow, Reply, ShellState, ThreadRow};
+use shapes::{ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape};
 
-/// Topic the list resources observe; announced when daemon data changes.
+/// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";
+/// App-storage file holding persisted sidebar UI state.
+const SIDEBAR_STATE_PATH: &str = "app:/data/sidebar.json";
 
 /// The shell's data source.
 pub struct Koko {
@@ -44,6 +66,11 @@ pub struct Koko {
     connection: ConnectionState,
     projects: Vec<ProjectSummary>,
     threads: Vec<ThreadSummary>,
+    activity: HashMap<String, ThreadActivitySummary>,
+    archived_counts: HashMap<String, u32>,
+    omitted: HashMap<String, u32>,
+    list_head: i64,
+    refresh_in_flight: bool,
     lists_loaded: bool,
     ever_connected: bool,
     failure: Option<String>,
@@ -52,6 +79,20 @@ pub struct Koko {
     backoff: Backoff,
     attempt_started_ms: f64,
     machine_name: String,
+    // Sidebar UI state.
+    selected_id: Option<String>,
+    draft_project_id: Option<String>,
+    /// The user picked a draft target or thread; stop defaulting.
+    draft_chosen: bool,
+    collapsed: HashSet<String>,
+    show_all: HashSet<String>,
+    older_open: HashSet<String>,
+    project_order: Vec<String>,
+    filter: SidebarFilter,
+    search: String,
+    search_results: Vec<koko_protocol::model::ThreadSearchHit>,
+    unread: HashSet<String>,
+    ui_loaded: bool,
 }
 
 impl Default for Koko {
@@ -64,6 +105,11 @@ impl Default for Koko {
             connection: ConnectionState::Disconnected,
             projects: Vec::new(),
             threads: Vec::new(),
+            activity: HashMap::new(),
+            archived_counts: HashMap::new(),
+            omitted: HashMap::new(),
+            list_head: 0,
+            refresh_in_flight: false,
             lists_loaded: false,
             ever_connected: false,
             failure: None,
@@ -72,6 +118,18 @@ impl Default for Koko {
             backoff: Backoff::new(),
             attempt_started_ms: 0.0,
             machine_name: "This computer".to_string(),
+            selected_id: None,
+            draft_project_id: None,
+            draft_chosen: false,
+            collapsed: HashSet::new(),
+            show_all: HashSet::new(),
+            older_open: HashSet::new(),
+            project_order: Vec::new(),
+            filter: SidebarFilter::default(),
+            search: String::new(),
+            search_results: Vec::new(),
+            unread: HashSet::new(),
+            ui_loaded: false,
         }
     }
 }
@@ -80,9 +138,13 @@ impl Koko {
     fn shell_inputs(&self, store: &Store) -> ShellInputs {
         ShellInputs {
             lists_loaded: self.lists_loaded,
-            project_count: self.projects.len(),
+            project_count: self
+                .projects
+                .iter()
+                .filter(|p| !koko_protocol::model::is_free_chat_project(&p.id))
+                .count(),
             thread_count: self.threads.len(),
-            selected_thread: None,
+            selected_thread: self.selected_id.clone(),
             // The onboarding surface lands in M5; until then the shell
             // behaves as post-onboarding (Draft), matching the
             // reference steady-state captures.
@@ -91,6 +153,11 @@ impl Koko {
             connecting_for_ms: (exact_data::time::monotonic_ms(store) - self.attempt_started_ms)
                 .max(0.0) as u64,
         }
+    }
+
+    fn selected_thread(&self) -> Option<&ThreadSummary> {
+        let id = self.selected_id.as_deref()?;
+        self.threads.iter().find(|t| t.id == id)
     }
 
     fn shell_value(&self, store: &Store) -> Value {
@@ -118,18 +185,122 @@ impl Koko {
             ConnectionState::Backoff { .. } => "backoff",
             _ => "connecting",
         };
+        let draft_label = self
+            .draft_project_id
+            .as_deref()
+            .and_then(|id| self.projects.iter().find(|p| p.id == id))
+            .map_or_else(|| "Free chat".to_string(), |p| p.name.clone());
+        let draft_project = self
+            .draft_project_id
+            .as_deref()
+            .is_some_and(|id| self.projects.iter().any(|p| p.id == id));
         ShellState {
             phase: phase.to_string(),
             banner: banner.to_string(),
             banner_message,
             machine_name: self.machine_name.clone(),
-            // M4 reads the provider/model from the daemon; M1 shows the
-            // reference default label.
+            // M4 reads the provider/model from the daemon; the shell
+            // shows the reference default label until then.
             model_label: "GPT-6.1-Sol".to_string(),
             connection: connection.to_string(),
             show_spinner,
+            selected_id: self.selected_id.clone().unwrap_or_default(),
+            selected_title: self
+                .selected_thread()
+                .map_or_else(String::new, |t| t.title.clone()),
+            selected_provider: self.selected_thread().map_or_else(String::new, |t| {
+                koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+            }),
+            draft_label,
+            draft_project,
+            filter_summary: koko_core::sidebar::filter_summary(&self.filter),
+            agents: self.agent_kinds().join(","),
         }
         .to_value()
+    }
+
+    /// The draft page's Continue list: the draft target's most
+    /// recent threads (free chats for a free-chat draft), top 3.
+    fn continue_value(&self, store: &Store) -> Value {
+        let now_ms = exact_data::time::unix_ms(store) as i64;
+        let target = self.draft_project_id.as_deref();
+        let mut threads: Vec<&koko_protocol::model::ThreadSummary> = self
+            .threads
+            .iter()
+            .filter(|t| {
+                t.status != koko_protocol::model::ThreadStatus::Archived
+                    && !t.is_child()
+                    && match target {
+                        Some(id) => t.project_id == id,
+                        None => koko_protocol::model::is_free_chat_project(&t.project_id),
+                    }
+            })
+            .collect();
+        threads.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.last_seq.cmp(&a.last_seq))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Value::list(
+            threads
+                .iter()
+                .take(3)
+                .map(|t| {
+                    shapes::ContinueItem {
+                        id: t.id.clone(),
+                        title: if t.title.is_empty() {
+                            "Untitled".to_string()
+                        } else {
+                            t.title.clone()
+                        },
+                        provider_kind: t.provider.kind.clone(),
+                        time_label: koko_core::sidebar::relative_label(&t.updated_at, now_ms),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn agent_kinds(&self) -> Vec<String> {
+        let mut kinds: Vec<String> = self
+            .threads
+            .iter()
+            .map(|t| t.provider.kind.clone())
+            .filter(|k| !k.is_empty())
+            .collect();
+        if let Some(agent) = &self.filter.agent {
+            kinds.push(agent.clone());
+        }
+        kinds.sort();
+        kinds.dedup();
+        kinds.sort_by(|a, b| {
+            koko_core::sidebar::provider_label(a).cmp(koko_core::sidebar::provider_label(b))
+        });
+        kinds
+    }
+
+    fn rows_value(&self) -> Value {
+        let input = SidebarInput {
+            projects: &self.projects,
+            threads: &self.threads,
+            activity: &self.activity,
+            selected_id: self.selected_id.as_deref(),
+            draft_project_id: self.draft_project_id.as_deref(),
+            collapsed: &self.collapsed,
+            show_all: &self.show_all,
+            older_open: &self.older_open,
+            project_order: &self.project_order,
+            filter: &self.filter,
+            // Search is the command palette, not a sidebar filter.
+            search: "",
+            unread: &self.unread,
+            archived_counts: &self.archived_counts,
+            omitted: &self.omitted,
+            space_name: None,
+        };
+        Value::list(build_rows(&input).iter().map(row_shape).collect())
     }
 
     fn link_value(&self) -> Value {
@@ -212,7 +383,117 @@ impl Koko {
         }
     }
 
-    fn fold(&mut self, events: Vec<LinkEvent>) {
+    fn apply_list(&mut self, list: &ThreadsListResult, incremental: bool) {
+        if incremental {
+            for t in &list.threads {
+                self.upsert_thread(t.clone(), false);
+            }
+            // Activity: replace for returned threads, clear when absent.
+            let returned: HashSet<&str> = list.threads.iter().map(|t| t.id.as_str()).collect();
+            for a in &list.activity {
+                self.activity.insert(a.thread_id.clone(), a.clone());
+            }
+            for id in returned {
+                if !list.activity.iter().any(|a| a.thread_id == id) {
+                    self.activity.remove(id);
+                }
+            }
+        } else {
+            self.threads = list.threads.clone();
+            self.activity = list
+                .activity
+                .iter()
+                .map(|a| (a.thread_id.clone(), a.clone()))
+                .collect();
+        }
+        self.archived_counts = list
+            .archived
+            .iter()
+            .map(|c| (c.project_id.clone(), c.count))
+            .collect();
+        self.omitted = list
+            .omitted
+            .iter()
+            .map(|c| (c.project_id.clone(), c.count))
+            .collect();
+        if let Some(head) = list.head_seq {
+            self.list_head = head;
+        }
+        self.lists_loaded = true;
+    }
+
+    /// Inserts or replaces a thread. Event payloads never carry
+    /// `latest_reply_preview`; keep the listed one when the incoming
+    /// copy lacks it. Returns frames to send (project refresh when
+    /// the thread names an unknown project).
+    fn upsert_thread(&mut self, mut thread: ThreadSummary, from_event: bool) -> Vec<String> {
+        let mut frames = Vec::new();
+        if thread.status == ThreadStatus::Archived {
+            self.remove_thread(&thread.id);
+            return frames;
+        }
+        if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+            let was_busy = matches!(
+                existing.status,
+                ThreadStatus::Running | ThreadStatus::AwaitingApproval
+            );
+            if thread.latest_reply_preview.is_none() {
+                thread.latest_reply_preview = existing.latest_reply_preview.clone();
+            }
+            let now_settled = matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed);
+            *existing = thread.clone();
+            if from_event
+                && was_busy
+                && now_settled
+                && self.selected_id.as_deref() != Some(thread.id.as_str())
+            {
+                self.unread.insert(thread.id.clone());
+            }
+        } else {
+            self.threads.push(thread.clone());
+        }
+        if !koko_protocol::model::is_free_chat_project(&thread.project_id)
+            && !self.projects.iter().any(|p| p.id == thread.project_id)
+        {
+            frames.extend(self.link.refresh_projects().send);
+        }
+        frames
+    }
+
+    fn remove_thread(&mut self, id: &str) {
+        self.threads.retain(|t| t.id != id);
+        self.activity.remove(id);
+        self.unread.remove(id);
+        if self.selected_id.as_deref() == Some(id) {
+            self.selected_id = None;
+        }
+    }
+
+    /// Until the user picks a thread or draft target, the Draft
+    /// surface targets the first project (the reference steady
+    /// state); with no projects it is a free chat.
+    fn default_draft_target(&mut self) {
+        if self.draft_chosen || self.selected_id.is_some() {
+            return;
+        }
+        self.draft_project_id =
+            koko_core::sidebar::order_projects(&self.projects, &self.project_order)
+                .into_iter()
+                .find(|p| !koko_protocol::model::is_free_chat_project(&p.id))
+                .map(|p| p.id.clone());
+    }
+
+    fn request_refresh(&mut self) -> Vec<String> {
+        if self.refresh_in_flight || !self.link.is_live() {
+            return Vec::new();
+        }
+        self.refresh_in_flight = true;
+        self.link.refresh_threads(Some(self.list_head)).send
+    }
+
+    /// Folds link events; returns extra frames to send (refreshes).
+    fn fold(&mut self, events: Vec<LinkEvent>) -> Vec<String> {
+        let mut frames = Vec::new();
         for event in events {
             match event {
                 LinkEvent::Info(info) => {
@@ -230,11 +511,20 @@ impl Koko {
                 }
                 LinkEvent::Projects(projects) => {
                     self.projects = projects;
+                    self.default_draft_target();
                     self.announce();
                 }
-                LinkEvent::Threads { threads, .. } => {
-                    self.threads = threads;
-                    self.lists_loaded = true;
+                LinkEvent::Threads { list } => {
+                    self.apply_list(&list, false);
+                    self.announce();
+                }
+                LinkEvent::ThreadsRefreshed { list } => {
+                    self.refresh_in_flight = false;
+                    self.apply_list(&list, true);
+                    self.announce();
+                }
+                LinkEvent::SearchResults(hits) => {
+                    self.search_results = hits;
                     self.announce();
                 }
                 LinkEvent::Live { .. } => {
@@ -242,10 +532,10 @@ impl Koko {
                     self.ever_connected = true;
                     self.failure = None;
                     self.backoff.reset();
+                    self.announce();
                 }
-                LinkEvent::Event(_) => {
-                    // M1 shell has no transcript yet; thread-list
-                    // invalidation on events lands with M2.
+                LinkEvent::Event(ev) => {
+                    frames.extend(self.fold_event(&ev.event));
                 }
                 LinkEvent::Lagged => {
                     // Resubscribe by restarting the link on the same
@@ -254,6 +544,7 @@ impl Koko {
                     self.reconnect_now = true;
                 }
                 LinkEvent::Failed { message, fatal } => {
+                    self.refresh_in_flight = false;
                     self.failure = Some(message);
                     if fatal {
                         self.fatal = true;
@@ -262,7 +553,241 @@ impl Koko {
                 }
             }
         }
+        frames
     }
+
+    fn fold_event(&mut self, event: &koko_protocol::model::RawEvent) -> Vec<String> {
+        let kind = event.kind.as_deref().unwrap_or_default();
+        match kind {
+            "thread_created" | "thread_updated" => {
+                let mut frames = Vec::new();
+                if let Some(thread) = event.thread_payload() {
+                    frames.extend(self.upsert_thread(thread, true));
+                }
+                self.announce();
+                frames
+            }
+            "thread_archived" => {
+                if let Some(id) = &event.thread_id {
+                    self.remove_thread(id);
+                }
+                self.announce();
+                // Counts change with archiving; refresh for exactness.
+                self.request_refresh()
+            }
+            // Activity, pending requests, and reply previews move with
+            // these; an incremental list read keeps glyphs exact.
+            "runtime_task_updated"
+            | "turn_started"
+            | "turn_completed"
+            | "turn_failed"
+            | "request_created"
+            | "request_resolved"
+            | "message_queued"
+            | "message_removed"
+            | "message_queue_updated" => self.request_refresh(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn ui_state_json(&self) -> String {
+        json!({
+            "collapsed": self.collapsed.iter().collect::<Vec<_>>(),
+            "showAll": self.show_all.iter().collect::<Vec<_>>(),
+            "olderOpen": self.older_open.iter().collect::<Vec<_>>(),
+            "order": self.project_order,
+            "filterKind": match self.filter.threads {
+                ThreadFilterKind::All => "all",
+                ThreadFilterKind::Pinned => "pinned",
+                ThreadFilterKind::Working => "working",
+            },
+            "agent": self.filter.agent,
+        })
+        .to_string()
+    }
+
+    fn load_ui_state(&mut self, text: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        let set = |key: &str| -> HashSet<String> {
+            v.get(key)
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        self.collapsed = set("collapsed");
+        self.show_all = set("showAll");
+        self.older_open = set("olderOpen");
+        self.project_order = v
+            .get("order")
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.filter.threads = match v.get("filterKind").and_then(|k| k.as_str()) {
+            Some("pinned") => ThreadFilterKind::Pinned,
+            Some("working") => ThreadFilterKind::Working,
+            _ => ThreadFilterKind::All,
+        };
+        self.filter.agent = v.get("agent").and_then(|a| a.as_str()).map(str::to_string);
+    }
+
+    fn persist_ui(&self) -> Answer {
+        Answer::Later(exact_data::storage::request(
+            "fs.atomicWriteFile",
+            json!({ "path": SIDEBAR_STATE_PATH, "text": self.ui_state_json() }),
+        ))
+    }
+
+    fn toggle(set: &mut HashSet<String>, id: &str) {
+        if !set.remove(id) {
+            set.insert(id.to_string());
+        }
+    }
+}
+
+fn glyph_name(g: GlyphState) -> &'static str {
+    match g {
+        GlyphState::Pending => "pending",
+        GlyphState::Working => "working",
+        GlyphState::Failed => "failed",
+        GlyphState::Monitoring => "monitoring",
+        GlyphState::Unread => "unread",
+        GlyphState::Pinned => "pinned",
+        GlyphState::None => "none",
+    }
+}
+
+fn row_shape(row: &SidebarRow) -> Value {
+    let mut shape = RowShape {
+        kind: String::new(),
+        key: String::new(),
+        id: String::new(),
+        project_id: String::new(),
+        title: String::new(),
+        provider_kind: String::new(),
+        glyph: "none".to_string(),
+        badge: String::new(),
+        selected: false,
+        pinned: false,
+        open: false,
+        first: false,
+        active: false,
+        count: 0.0,
+        expanded: false,
+        older: false,
+        clear_filter: false,
+    };
+    match row {
+        SidebarRow::Label { space_name } => {
+            shape.kind = "label".to_string();
+            shape.key = "__projects".to_string();
+            shape.title = space_name.clone().unwrap_or_else(|| "Projects".to_string());
+        }
+        SidebarRow::Message { text, clear_filter } => {
+            shape.kind = "message".to_string();
+            shape.key = "__message".to_string();
+            shape.title = text.clone();
+            shape.clear_filter = *clear_filter;
+        }
+        SidebarRow::Project {
+            id,
+            name,
+            first,
+            open,
+            active,
+            glyph,
+        } => {
+            shape.kind = "project".to_string();
+            shape.key = id.clone();
+            shape.id = id.clone();
+            shape.project_id = id.clone();
+            shape.title = name.clone();
+            shape.first = *first;
+            shape.open = *open;
+            shape.active = *active;
+            shape.glyph = glyph_name(*glyph).to_string();
+        }
+        SidebarRow::Thread {
+            id,
+            project_id,
+            title,
+            provider_kind,
+            glyph,
+            badge,
+            selected,
+            pinned,
+        } => {
+            shape.kind = "thread".to_string();
+            shape.key = id.clone();
+            shape.id = id.clone();
+            shape.project_id = project_id.clone();
+            shape.title = title.clone();
+            shape.provider_kind = provider_kind.clone();
+            shape.glyph = glyph_name(*glyph).to_string();
+            shape.badge = badge.unwrap_or_default().to_string();
+            shape.selected = *selected;
+            shape.pinned = *pinned;
+        }
+        SidebarRow::More {
+            project_id,
+            count,
+            expanded,
+            older,
+        } => {
+            shape.kind = "more".to_string();
+            shape.key = format!(
+                "{project_id}:{}",
+                if *older { "older-more" } else { "more" }
+            );
+            shape.project_id = project_id.clone();
+            shape.count = f64::from(*count);
+            shape.expanded = *expanded;
+            shape.older = *older;
+        }
+        SidebarRow::Older { project_id, open } => {
+            shape.kind = "older".to_string();
+            shape.key = format!("{project_id}:older");
+            shape.project_id = project_id.clone();
+            shape.open = *open;
+        }
+        SidebarRow::Archived { project_id } => {
+            shape.kind = "archived".to_string();
+            shape.key = format!("{project_id}:archived");
+            shape.project_id = project_id.clone();
+        }
+        SidebarRow::NoThreads { project_id } => {
+            shape.kind = "nothreads".to_string();
+            shape.key = format!("{project_id}:empty");
+            shape.project_id = project_id.clone();
+        }
+        SidebarRow::CreateCoordinator { project_id } => {
+            shape.kind = "coordinator".to_string();
+            shape.key = format!("{project_id}:coordinator");
+            shape.project_id = project_id.clone();
+            shape.title = "Create coordinator".to_string();
+        }
+        SidebarRow::Recents { open } => {
+            shape.kind = "recents".to_string();
+            shape.key = "__recents".to_string();
+            shape.open = *open;
+        }
+    }
+    shape.to_value()
+}
+
+fn arg_str(args: &[Value], index: usize) -> String {
+    args.get(index)
+        .map(|v| v.text().to_string())
+        .unwrap_or_default()
 }
 
 impl DataSource for Koko {
@@ -271,7 +796,7 @@ impl DataSource for Koko {
     }
 
     fn grants(&self) -> &str {
-        "net.fetch http:\nnet.fetch https:\nnet.websocket ws:\nnet.websocket wss:\nsecret.keep daemon-token"
+        "net.fetch http:\nnet.fetch https:\nnet.websocket ws:\nnet.websocket wss:\nsecret.keep daemon-token\nfs.read app:/data\nfs.write app:/data"
     }
 
     fn changes(&mut self, changed: Changed) {
@@ -289,14 +814,22 @@ impl DataSource for Koko {
                 model_label: "GPT-6.1-Sol".to_string(),
                 connection: "connecting".to_string(),
                 show_spinner: false,
+                selected_id: String::new(),
+                selected_title: String::new(),
+                selected_provider: String::new(),
+                draft_label: "Free chat".to_string(),
+                draft_project: false,
+                filter_summary: String::new(),
+                agents: String::new(),
             }
             .to_value()),
             "link" => Ok(LinkState {
                 connection: "connecting".to_string(),
             }
             .to_value()),
-            "projects" => Ok(Value::list(vec![])),
-            "threads" => Ok(Value::list(vec![])),
+            "sidebarRows" => Ok(Value::list(vec![])),
+            "searchResults" => Ok(Value::list(vec![])),
+            "continueItems" => Ok(Value::list(vec![])),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -338,31 +871,57 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.shell_value(store)))
             }
-            "projects" => {
+            "sidebarRows" => {
                 store.observe_topic(TOPIC);
-                Ok(Answer::Now(Value::list(
-                    self.projects
-                        .iter()
-                        .map(|p| {
-                            ProjectRow {
-                                id: p.id.clone(),
-                                name: p.name.clone(),
-                            }
-                            .to_value()
-                        })
-                        .collect(),
-                )))
+                if !self.ui_loaded {
+                    // First ask loads persisted sidebar state; the
+                    // parse returns the rows with it applied. Storage
+                    // absent (build, storeless drive) reads as
+                    // nothing kept.
+                    return Ok(Answer::Later(exact_data::storage::request(
+                        "fs.readFile",
+                        json!({ "path": SIDEBAR_STATE_PATH }),
+                    )));
+                }
+                Ok(Answer::Now(self.rows_value()))
             }
-            "threads" => {
+            "continueItems" => {
                 store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.continue_value(store)))
+            }
+            "searchResults" => {
+                store.observe_topic(TOPIC);
+                let now_ms = exact_data::time::unix_ms(store) as i64;
                 Ok(Answer::Now(Value::list(
-                    self.threads
+                    self.search_results
                         .iter()
-                        .map(|t| {
-                            ThreadRow {
+                        .enumerate()
+                        .map(|(index, hit)| {
+                            let t = &hit.thread;
+                            // The palette's relative formatter is
+                            // lowercase ("now"), unlike Continue's.
+                            let label = koko_core::sidebar::relative_label(&t.updated_at, now_ms);
+                            let time_label = if label == "Now" {
+                                "now".to_string()
+                            } else {
+                                label
+                            };
+                            shapes::SearchHit {
                                 id: t.id.clone(),
-                                title: t.title.clone(),
-                                state: t.status.clone(),
+                                title: if t.title.is_empty() {
+                                    "Untitled".to_string()
+                                } else {
+                                    t.title.clone()
+                                },
+                                project_name: self
+                                    .projects
+                                    .iter()
+                                    .find(|p| p.id == t.project_id)
+                                    .map_or_else(String::new, |p| p.name.clone()),
+                                provider_kind: t.provider.kind.clone(),
+                                time_label,
+                                snippet: hit.snippet.clone().unwrap_or_default(),
+                                selected: index == 0,
                             }
                             .to_value()
                         })
@@ -393,10 +952,108 @@ impl DataSource for Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "sendDraft" => {
-                // M4 creates the thread and sends; M1 has no composer
-                // behavior yet, so report not-sent honestly.
+                // M4 creates the thread and sends; until then report
+                // not-sent honestly.
                 let _ = args;
                 Ok(Answer::Now(Reply { ok: false }.to_value()))
+            }
+            "selectThread" => {
+                let id = arg_str(args, 0);
+                self.unread.remove(&id);
+                self.selected_id = Some(id);
+                self.draft_project_id = None;
+                self.draft_chosen = true;
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "newDraft" => {
+                let project = arg_str(args, 0);
+                self.selected_id = None;
+                self.draft_chosen = true;
+                self.draft_project_id = if project.is_empty() {
+                    None
+                } else {
+                    Some(project)
+                };
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "toggleProject" => {
+                let id = arg_str(args, 0);
+                Self::toggle(&mut self.collapsed, &id);
+                Ok(self.persist_ui())
+            }
+            "toggleMore" => {
+                let id = arg_str(args, 0);
+                Self::toggle(&mut self.show_all, &id);
+                Ok(self.persist_ui())
+            }
+            "toggleOlder" => {
+                let id = arg_str(args, 0);
+                Self::toggle(&mut self.older_open, &id);
+                Ok(self.persist_ui())
+            }
+            "moveProject" => {
+                // args: project id, direction (-1 up / +1 down).
+                let id = arg_str(args, 0);
+                let dir = match args.get(1) {
+                    Some(Value::Number(n)) => *n as i64,
+                    _ => 0,
+                };
+                let mut order: Vec<String> =
+                    koko_core::sidebar::order_projects(&self.projects, &self.project_order)
+                        .iter()
+                        .map(|p| p.id.clone())
+                        .collect();
+                if let Some(pos) = order.iter().position(|p| p == &id) {
+                    let target = (pos as i64 + dir).clamp(0, order.len() as i64 - 1) as usize;
+                    let moved = order.remove(pos);
+                    order.insert(target, moved);
+                    self.project_order = order;
+                }
+                Ok(self.persist_ui())
+            }
+            "setFilter" => {
+                // args: kind ("all"|"pinned"|"working"), agent ("" = none).
+                self.filter.threads = match arg_str(args, 0).as_str() {
+                    "pinned" => ThreadFilterKind::Pinned,
+                    "working" => ThreadFilterKind::Working,
+                    _ => ThreadFilterKind::All,
+                };
+                let agent = arg_str(args, 1);
+                self.filter.agent = if agent.is_empty() { None } else { Some(agent) };
+                Ok(self.persist_ui())
+            }
+            "setSearch" => {
+                self.search = arg_str(args, 0);
+                if self.search.trim().is_empty() {
+                    self.search_results.clear();
+                } else if self.link.is_live() {
+                    let out = self.link.search_threads(&self.search);
+                    self.send_frames(store, &out.send);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "pinThread" => {
+                // args: thread id, pinned ("true"/"false" via bool arg).
+                let id = arg_str(args, 0);
+                let pinned = matches!(args.get(1), Some(Value::Bool(true)));
+                if self.link.is_live() {
+                    let out = self.link.call_raw(
+                        "threads.update",
+                        json!({ "thread_id": id, "pinned": pinned }),
+                    );
+                    self.send_frames(store, &out.send);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "archiveThread" => {
+                let id = arg_str(args, 0);
+                if self.link.is_live() {
+                    let out = self
+                        .link
+                        .call_raw("threads.archive", json!({ "thread_id": id }));
+                    self.send_frames(store, &out.send);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             _ => Err(DataError::UnknownSource(source.into())),
         }
@@ -409,9 +1066,36 @@ impl DataSource for Koko {
         _args: &[Value],
         outcome: Outcome,
     ) -> Result<Answer, DataError> {
-        if source != "link" {
-            return Err(DataError::UnknownSource(source.into()));
+        match source {
+            "sidebarRows" => {
+                // The persisted-state read. No storage here (build,
+                // storeless drive): nothing kept.
+                self.ui_loaded = true;
+                if let Ok(result) = exact_data::storage::response(outcome) {
+                    if let Some(b64) = result.get("base64").and_then(|b| b.as_str()) {
+                        if let Ok(bytes) = base64_decode(b64) {
+                            if let Ok(text) = String::from_utf8(bytes) {
+                                self.load_ui_state(&text);
+                            }
+                        }
+                    }
+                }
+                Ok(Answer::Now(self.rows_value()))
+            }
+            "toggleProject" | "toggleMore" | "toggleOlder" | "moveProject" | "setFilter" => {
+                // Persist write landed (or storage is absent; the
+                // in-memory state stands either way).
+                let _ = exact_data::storage::response(outcome);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "link" => self.parse_link(store, outcome),
+            _ => Err(DataError::UnknownSource(source.into())),
         }
+    }
+}
+
+impl Koko {
+    fn parse_link(&mut self, store: &mut Store, outcome: Outcome) -> Result<Answer, DataError> {
         match outcome {
             Outcome::Response(resp) => {
                 // The ticket exchange.
@@ -449,14 +1133,16 @@ impl DataSource for Koko {
             Outcome::Message(msg) if msg.event == "open" => {
                 self.socket = store.socket();
                 self.link = Link::new();
+                self.refresh_in_flight = false;
                 let out = self.link.on_open();
                 self.send_frames(store, &out.send);
                 Ok(Answer::Now(self.link_value()))
             }
             Outcome::Message(msg) => {
                 let out = self.link.on_frame(&msg.data);
-                self.fold(out.events);
+                let extra = self.fold(out.events);
                 self.send_frames(store, &out.send);
+                self.send_frames(store, &extra);
                 if self.reconnect_now {
                     self.reconnect_now = false;
                     if let Some(socket) = self.socket.take() {
@@ -467,6 +1153,7 @@ impl DataSource for Koko {
             }
             Outcome::Closed { .. } | Outcome::Failed { .. } => {
                 self.socket = None;
+                self.refresh_in_flight = false;
                 if self.fatal {
                     return Ok(Answer::Now(self.link_value()));
                 }
@@ -475,4 +1162,46 @@ impl DataSource for Koko {
             other => Err(DataError::Unavailable(other.summary())),
         }
     }
+}
+
+/// Minimal standard base64 decoder for storage read replies (the
+/// payload is our own small JSON file).
+fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
+    fn val(c: u8) -> Result<u32, ()> {
+        match c {
+            b'A'..=b'Z' => Ok(u32::from(c - b'A')),
+            b'a'..=b'z' => Ok(u32::from(c - b'a') + 26),
+            b'0'..=b'9' => Ok(u32::from(c - b'0') + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(()),
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        if chunk.len() < 2 {
+            return Err(());
+        }
+        let mut acc: u32 = 0;
+        let mut pad = 0;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc <<= 6;
+            if c == b'=' {
+                pad += 1;
+            } else {
+                acc |= val(c)?;
+            }
+            let _ = i;
+        }
+        acc <<= 6 * (4 - chunk.len());
+        out.push((acc >> 16) as u8);
+        if chunk.len() > 2 && pad < 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if chunk.len() > 3 && pad < 1 {
+            out.push(acc as u8);
+        }
+    }
+    Ok(out)
 }

@@ -1,9 +1,11 @@
-// Koko shell (Milestone 1): window chrome, nav rail, workspace card with
-// the thread sidebar, and the Draft content surface. All state comes from
-// the Rust data crate; presentation is stated explicitly to match the
-// reference design 1:1 (see parity/shell/LOG.md). Colours are forma
-// tokens (app.forma); geometry is the reference shell's: 46px titlebar,
-// 52px rail, 256px sidebar, 12px card inset 8px right/bottom.
+// Koko shell (Milestones 1-2): window chrome, nav rail, workspace
+// card with the thread sidebar (M2: projects, thread rows, search,
+// filter, resize), and the Draft content surface. All state comes
+// from the Rust data crate; presentation is stated explicitly to
+// match the reference design 1:1 (see parity/). Colours are forma
+// tokens (app.forma); geometry is the reference shell's: 46px
+// titlebar, 52px rail, sidebar 208-480px (256 default), 12px card
+// inset 8px right/bottom, 28px rows with 6px list inset.
 
 font "Geist"
   400 = "assets/fonts/Geist-Regular.ttf"
@@ -22,18 +24,50 @@ shape ShellState
   modelLabel: string
   connection: string
   showSpinner: bool
+  selectedId: string
+  selectedTitle: string
+  selectedProvider: string
+  draftLabel: string
+  draftProject: bool
+  filterSummary: string
+  agents: string
 
 shape LinkState
   connection: string
 
-shape ProjectRow
+shape SidebarRow
+  kind: string
+  key: string
   id: string
-  name: string
+  projectId: string
+  title: string
+  providerKind: string
+  glyph: string
+  badge: string
+  selected: bool
+  pinned: bool
+  open: bool
+  first: bool
+  active: bool
+  count: number
+  expanded: bool
+  older: bool
+  clearFilter: bool
 
-shape ThreadRow
+shape ContinueItem
   id: string
   title: string
-  state: string
+  providerKind: string
+  timeLabel: string
+
+shape SearchHit
+  id: string
+  title: string
+  projectName: string
+  providerKind: string
+  timeLabel: string
+  snippet: string
+  selected: bool
 
 shape Reply
   ok: bool
@@ -44,14 +78,29 @@ routes nav
 component Koko
   resource link = link() as shape LinkState
   resource shell = shellState() as shape ShellState
-  resource projects = projects() as shape ProjectRow[]
-  resource threads = threads() as shape ThreadRow[]
+  resource rows = sidebarRows() as shape SidebarRow[]
+  resource hits = searchResults() as shape SearchHit[]
+  resource cont = continueItems() as shape ContinueItem[]
   mutation reconnected as shape Reply refreshes link
-  mutation drafted as shape Reply refreshes threads
+  mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
+  mutation selected as shape Reply refreshes shell, rows
+  mutation draftedTo as shape Reply refreshes shell, rows
+  mutation uiToggled as shape Reply refreshes rows
+  mutation filtered as shape Reply refreshes rows, shell
+  mutation searched as shape Reply refreshes hits
+  mutation pinnedSet as shape Reply refreshes rows
+  mutation archivedSet as shape Reply refreshes rows, shell
   state draftText = ""
   state sidebarOpen = true
   state railPage = "home"
+  state sidebarWidth = 256 persist
+  state hoveredRow = ""
+  state searchOpen = false
+  state searchText = ""
+  state filterOpen = false
+  state filterKind = "all"
+  state filterAgent = ""
 
   task pulse mount
     every(20000, beat)
@@ -70,6 +119,57 @@ component Koko
     sidebarOpen = not sidebarOpen
   action pickRail(page: string)
     railPage = page
+  action selectThread(id: string)
+    send selected = selectThread(id)
+  action newDraft(projectId: string)
+    send draftedTo = newDraft(projectId)
+  action toggleProject(id: string)
+    send uiToggled = toggleProject(id)
+  action pressProject(id: string, active: bool)
+    if active
+      toggleProject(id)
+    else
+      newDraft(id)
+  action toggleMore(id: string)
+    send uiToggled = toggleMore(id)
+  action toggleOlder(id: string)
+    send uiToggled = toggleOlder(id)
+  action toggleRecents
+    send uiToggled = toggleProject("00000000-0000-0000-0000-000000000001")
+  action rowHover(id: string, hovered: bool)
+    hoveredRow = hovered ? id : ""
+  action pinThread(id: string, pinned: bool)
+    send pinnedSet = pinThread(id, pinned)
+  action archiveThread(id: string)
+    send archivedSet = archiveThread(id)
+  action openSearch
+    searchOpen = true
+  action closeSearch
+    searchOpen = false
+    searchText = ""
+    send searched = setSearch("")
+  action editSearch(v: string)
+    searchText = v
+    send searched = setSearch(v)
+  action pickSearchResult(id: string)
+    searchOpen = false
+    searchText = ""
+    send searched = setSearch("")
+    selectThread(id)
+  action toggleFilter
+    filterOpen = not filterOpen
+  action pickFilterKind(kind: string)
+    filterKind = kind
+    send filtered = setFilter(kind, filterAgent)
+  action pickFilterAgent(agent: string)
+    filterAgent = agent
+    send filtered = setFilter(filterKind, agent)
+  action clearFilter
+    filterKind = "all"
+    filterAgent = ""
+    send filtered = setFilter("all", "")
+  action resizeSidebar(dx: number, dy: number)
+    sidebarWidth = sidebarWidth + dx < 208 ? 208 : sidebarWidth + dx > 480 ? 480 : sidebarWidth + dx
 
   view
     main testId="root" navigationKey=`${top(nav).id}` width="100%" height="100%"
@@ -84,7 +184,20 @@ component Koko
             button testId="nav-forward" aria-label="Forward" width="28px" height="28px" background-color="transparent" border="none"
               image "symbol:forward-chevron"
             column width="1px" height="20px" background-color="border.hairline" margin="0 6px"
+            if shell.phase == "thread"
+              column width=(sidebarOpen ? `${sidebarWidth - 41}px` : "20px")
+              image "symbol:sparkles" color="#e08a5f"
+              text shell.selectedTitle font-weight=600 testId="thread-headline"
             column flex=1
+            if shell.phase == "thread"
+              button testId="thread-handoff" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
+                row display="flex" align-items="center" gap=6
+                  image "symbol:send"
+                  text "Hand off" font-size="13px"
+              button testId="thread-more" aria-label="More actions" width="28px" height="28px" background-color="transparent" border="none"
+                text "…" font-size="16px"
+              button testId="thread-panel" aria-label="Toggle panel" width="28px" height="28px" background-color="transparent" border="none"
+                image "symbol:layers"
             button testId="panel-toggle" aria-label="Toggle panel" width="28px" height="28px" background-color="transparent" border="none"
               image "symbol:document"
           // Body: rail + workspace card.
@@ -109,55 +222,141 @@ component Koko
             // Workspace card.
             row flex=1 min-width=0 margin="1px 9px 9px 1px" border-radius="12px" border="0.6px solid" border-color="edge.card" overflow="hidden" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
               if sidebarOpen
-                column width="256px" box-sizing="border-box" background-color="surface.sidebar" display="flex" flex-direction="column" padding="8px" gap=2 testId="sidebar"
-                  row display="flex" align-items="center" gap=4 height="28px"
+                column width=`${sidebarWidth}px` min-width="208px" box-sizing="border-box" background-color="surface.sidebar" display="flex" flex-direction="column" padding="8px 6px" gap=4 testId="sidebar"
+                  row display="flex" align-items="center" gap=4 height="32px"
                     svg width="16px" height="16px" viewBox="0 0 120 120" testId="logo-mark"
                       path d="M28 27V93 M28 60L60 27 M28 60L60 93 M60 27V93 M60 60L92 27 M60 60L92 93" fill="none" stroke="text.primary" stroke-width=9 stroke-linecap="round" stroke-linejoin="round"
                     text "Koko" font-weight=700 font-size="15px" testId="app-name"
                     image "symbol:forward-chevron" rotate=90
                     column flex=1
-                    button testId="sidebar-search" aria-label="Search" width="28px" height="28px" background-color="transparent" border="none"
+                    button press=openSearch testId="sidebar-search" aria-label="Search" width="28px" height="28px" background-color="transparent" border="none"
                       image "symbol:search"
                     button testId="sidebar-bell" aria-label="Notifications" width="28px" height="28px" background-color="transparent" border="none"
                       image "symbol:notifications"
                   row display="flex" align-items="center" gap=8 height="28px" padding="0 6px"
                     image "symbol:smartphone"
-                    text shell.machineName testId="machine-name"
+                    text shell.machineName line-clamp=1 testId="machine-name"
                     column flex=1
                     column width="6px" height="6px" border-radius="999px" background-color=(shell.connection == "ready" ? "status.green" : "text.tertiary") testId="machine-dot"
                     image "symbol:forward-chevron" rotate=90
-                  button testId="new-chat" height="28px" border-radius="8px" background-color="fill.selected" border="none" display="flex" align-items="center" gap=8 padding="0 8px"
+                  button press=newDraft("") testId="new-chat" height="28px" margin="10px 0 0 0" border-radius="8px" background-color=(shell.phase == "draft" && shell.draftLabel == "Free chat" ? "fill.selected" : "transparent") border="none" display="flex" align-items="center" gap=8 padding="0 8px"
                     image "symbol:compose"
                     text "New chat"
                   button testId="resume-session" height="28px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0 8px"
                     image "symbol:timer"
                     text "Resume session"
-                  row display="flex" align-items="center" height="28px" padding="0 6px" margin="8px 0 0 0"
-                    text "Projects" color="text.secondary" font-size="12px"
-                    column flex=1
-                    button testId="projects-filter" aria-label="Filter projects" width="24px" height="24px" background-color="transparent" border="none"
-                      image "symbol:layers"
-                    button testId="projects-add" aria-label="Add project" width="24px" height="24px" background-color="transparent" border="none"
-                      image "symbol:add"
-                  if projects.length == 0
-                    column gap=6 padding="2px 6px"
-                      text "No projects yet" testId="no-projects"
-                      button testId="add-project" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px" align-self="flex-start"
-                        text "Add project" font-size="12px"
-                  else
-                    for p in projects key=p.id
-                      row height="28px" display="flex" align-items="center" padding="0 8px" border-radius="8px"
-                        text p.name
-                  row display="flex" align-items="center" height="28px" padding="0 6px" margin="8px 0 0 0"
-                    text "Recents" color="text.secondary" font-size="12px"
-                    image "symbol:forward-chevron" rotate=90
-                  list id="threads" appearance="none" flex=1 min-height=0 testId="thread-list"
+                  // Thread panel: one virtualized row list.
+                  list id="sidebar-rows" appearance="none" flex=1 min-height=0 testId="sidebar-list"
                     section
-                      for t in threads key=t.id
-                        row height="28px" display="flex" align-items="center" padding="0 8px"
-                          text t.title testId=`thread-${t.id}`
+                      for r in rows key=r.key
+                        if r.kind == "label"
+                          row display="flex" align-items="center" height="28px" padding="0 6px" margin="8px 0 0 0" testId="projects-label"
+                            text r.title color="text.secondary" font-size="12px"
+                            if shell.filterSummary != ""
+                              text shell.filterSummary color="accent.controlFg" font-size="12px" testId="filter-summary"
+                            column flex=1
+                            button press=toggleFilter testId="projects-filter" aria-label="Filter threads" width="24px" height="24px" background-color="transparent" border="none"
+                              image "symbol:layers"
+                            button testId="projects-add" aria-label="Add project" width="24px" height="24px" background-color="transparent" border="none"
+                              image "symbol:add"
+                          if filterOpen
+                            column background-color="surface.popover" border-radius="10px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 margin="0 6px 6px 6px" testId="filter-panel"
+                              button press=pickFilterKind("all") testId="filter-all" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(filterKind == "all" ? "fill.selected" : "transparent") display="flex" align-items="center"
+                                text "All threads" font-size="12px"
+                              button press=pickFilterKind("pinned") testId="filter-pinned" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(filterKind == "pinned" ? "fill.selected" : "transparent") display="flex" align-items="center"
+                                text "Pinned" font-size="12px"
+                              button press=pickFilterKind("working") testId="filter-working" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(filterKind == "working" ? "fill.selected" : "transparent") display="flex" align-items="center"
+                                text "Working" font-size="12px"
+                              if shell.agents != ""
+                                for agent in shell.agents.split(",") key=agent
+                                  button press=pickFilterAgent(agent) testId=`filter-agent-${agent}` height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(filterAgent == agent ? "fill.selected" : "transparent") display="flex" align-items="center"
+                                    text agent font-size="12px"
+                              button press=clearFilter testId="filter-clear" height="24px" border-radius="6px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center"
+                                text "Clear filter" font-size="12px" color="accent.controlFg"
+                        else if r.kind == "message"
+                          column gap=6 padding="2px 6px" testId="sidebar-message"
+                            if r.title == "No projects yet. Add a folder to see its threads here."
+                              text "No projects yet" testId="no-projects"
+                              button testId="add-project" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px" align-self="flex-start"
+                                text "Add project" font-size="12px"
+                            else
+                              text r.title color="text.secondary" font-size="12px"
+                              if r.clearFilter
+                                button press=clearFilter testId="message-clear-filter" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px" align-self="flex-start"
+                                  text "Clear filter" font-size="12px"
+                        else if r.kind == "project"
+                          row height="28px" margin=(r.first ? "0" : "12px 0 0 0") padding="0 6px" display="flex" align-items="center" gap=8 border-radius="8px" background-color=(r.active ? "fill.selected" : "transparent") testId=`project-${r.id}` hover=rowHover(r.key)
+                            button press=toggleProject(r.id) testId=`project-toggle-${r.id}` aria-label=(r.open ? "Collapse" : "Expand") width="16px" height="16px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
+                              if hoveredRow == r.key
+                                image "symbol:forward-chevron" rotate=(r.open ? 90 : 0)
+                              else
+                                image "symbol:document"
+                            button press=pressProject(r.id, r.active) testId=`project-name-${r.id}` flex=1 height="28px" background-color="transparent" border="none" display="flex" align-items="center" padding="0"
+                              text r.title line-clamp=1 testId=`project-title-${r.id}`
+                            if !r.open && r.glyph != "none" && hoveredRow != r.key
+                              column width="15px" height="15px" display="flex" align-items="center" justify-content="center" testId=`project-glyph-${r.id}`
+                                if r.glyph == "pending"
+                                  column width="6px" height="6px" border-radius="999px" background-color="status.warning"
+                                else if r.glyph == "working"
+                                  progress
+                                else
+                                  image "symbol:timer"
+                            button press=newDraft(r.id) testId=`project-new-${r.id}` aria-label="New thread" width="20px" height="24px" background-color="transparent" border="none"
+                              image "symbol:compose"
+                        else if r.kind == "thread"
+                          row height="28px" margin="2px 0 0 0" padding="0 6px 0 8px" display="flex" align-items="center" gap=8 border-radius="8px" background-color=(r.selected ? "fill.selected" : hoveredRow == r.key ? "fill.hover" : "transparent") testId=`thread-${r.id}` hover=rowHover(r.key)
+                            column width="12px" height="12px" display="flex" align-items="center" justify-content="center" testId=`thread-mark-${r.id}`
+                              image "symbol:sparkles" color=(r.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                            button press=selectThread(r.id) testId=`thread-open-${r.id}` flex=1 height="28px" background-color="transparent" border="none" display="flex" align-items="center" gap=6 padding="0"
+                              text r.title line-clamp=1 color=(r.selected ? "text.primary" : "text.resting") testId=`thread-title-${r.id}`
+                              if r.badge != ""
+                                text r.badge color="status.warning" font-size="10px" font-weight=500 testId=`thread-badge-${r.id}`
+                            if hoveredRow == r.key
+                              button press=pinThread(r.id, !r.pinned) testId=`pin-${r.id}` aria-label=(r.pinned ? "Unpin" : "Pin") width="24px" height="24px" background-color="transparent" border="none"
+                                image "symbol:bookmark"
+                              button press=archiveThread(r.id) testId=`archive-${r.id}` aria-label="Archive" width="24px" height="24px" background-color="transparent" border="none"
+                                image "symbol:delete"
+                            else
+                              column width="15px" height="15px" display="flex" align-items="center" justify-content="center" testId=`thread-glyph-${r.id}`
+                                if r.glyph == "pending"
+                                  column width="6px" height="6px" border-radius="999px" background-color="status.warning"
+                                else if r.glyph == "working"
+                                  progress
+                                else if r.glyph == "failed"
+                                  column width="6px" height="6px" border-radius="999px" background-color="status.red"
+                                else if r.glyph == "monitoring"
+                                  image "symbol:timer"
+                                else if r.glyph == "unread"
+                                  column width="6px" height="6px" border-radius="999px" background-color="accent.brand"
+                                else if r.glyph == "pinned"
+                                  image "symbol:bookmark"
+                        else if r.kind == "coordinator"
+                          button press=newDraft(r.projectId) testId=`create-coordinator-${r.projectId}` height="28px" margin="2px 0 0 0" padding="0 8px 0 32px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8
+                            image "symbol:person"
+                            text "Create coordinator"
+                        else if r.kind == "more"
+                          row margin="2px 0 0 0" padding="0 6px"
+                            button press=toggleMore(r.projectId) testId=`more-${r.projectId}` height="24px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" margin="0 0 0 24px"
+                              text (r.expanded ? "Show less" : `Show ${r.count} more`) font-size="12px" color="text.secondary"
+                        else if r.kind == "older"
+                          button press=toggleOlder(r.projectId) testId=`older-${r.projectId}` height="28px" margin="2px 0 0 0" padding="0 8px 0 32px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8
+                            image "symbol:forward-chevron" rotate=(r.open ? 90 : 0)
+                            text "Older" color="text.tertiary"
+                        else if r.kind == "archived"
+                          button testId=`archived-${r.projectId}` height="28px" margin="2px 0 0 0" padding="0 8px 0 32px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8
+                            image "symbol:delete"
+                            text "Archived" color="text.tertiary"
+                        else if r.kind == "nothreads"
+                          row margin="2px 0 0 0" padding="4px 8px 4px 32px" display="flex" align-items="center"
+                            text "No threads yet" color="text.tertiary"
+                        else if r.kind == "recents"
+                          button press=toggleRecents testId="recents" height="28px" margin="15px 0 0 0" padding="0 8px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=4
+                            text "Recents" color="text.tertiary"
+                            image "symbol:forward-chevron" rotate=(r.open ? 90 : 0)
+                // Sidebar resize handle.
+                column width="6px" pan=resizeSidebar testId="sidebar-resize" aria-label="Resize sidebar"
               // Content.
-              column flex=1 min-width=0 position="relative" display="flex" flex-direction="column" testId="content"
+              column flex=1 min-width="416px" position="relative" display="flex" flex-direction="column" testId="content"
                 if shell.phase == "connecting"
                   column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=12 testId="phase-connecting"
                     svg width="40px" height="40px" viewBox="0 0 120 120"
@@ -178,14 +377,44 @@ component Koko
                       path d="M28 27V93 M28 60L60 27 M28 60L60 93 M60 27V93 M60 60L92 27 M60 60L92 93" fill="none" stroke="text.secondary" stroke-width=9 stroke-linecap="round" stroke-linejoin="round"
                     text "Add a project to begin" font-size="30px" font-weight=700 testId="welcome-headline"
                     text "Koko works in your projects. Add one and your agents can start." color="text.secondary" font-size="12px" max-width="384px" testId="welcome-subcopy"
+                else if shell.phase == "thread"
+                  column flex=1 display="flex" flex-direction="column" testId="phase-thread"
+                    column flex=1 display="flex" align-items="center" justify-content="flex-start" padding="24px 0 0 0"
+                      text "Send a message to start the conversation." color="text.tertiary" font-size="13px" testId="thread-empty"
+                    column display="flex" flex-direction="column" align-items="center" padding="0 24px 20px 24px"
+                      column width="736px" max-width="100%" box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId="thread-composer"
+                        input value=draftText input=editDraft placeholder="Ask anything, @ to mention, $ skills, or / commands" aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" height="40px" box-sizing="border-box" background-color="transparent" border="none"
+                          ::placeholder
+                            color="text.tertiary"
+                        row display="flex" align-items="center" gap=6
+                          button testId="thread-composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
+                            image "symbol:add"
+                          button testId="thread-composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                            text "Ask for approval" font-size="13px"
+                          column flex=1
+                          button testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                            row display="flex" align-items="center" gap=4
+                              image "symbol:sparkles" color="#e08a5f"
+                              text shell.selectedProvider font-size="13px" testId="thread-model-label"
+                              image "symbol:forward-chevron" rotate=90
+                          button press=sendDraft testId="thread-composer-send" aria-label="Send" width="28px" height="28px" border-radius="999px" background-color="fill.hover" border="none"
+                            image "symbol:send"
                 else
-                  column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="flex-start" padding="208px 0 0 0" gap=10 testId="phase-draft"
+                  column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="flex-start" padding="187px 0 0 0" gap=10 testId="phase-draft"
                     text "Let's work in" color="text.secondary" font-size="12px" testId="draft-eyebrow"
                     row display="flex" align-items="center" gap=6
-                      text "Free chat" font-size="30px" font-weight=700 testId="draft-headline"
+                      text shell.draftLabel line-clamp=1 font-size="30px" font-weight=700 testId="draft-headline"
                       image "symbol:forward-chevron" rotate=90
-                    column width="736px" max-width="calc(100% - 48px)" box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 margin="10px 0 0 0" testId="composer"
-                      input value=draftText input=editDraft placeholder="Ask anything, @ to mention, $ skills, or / commands" aria-label="Message" testId="composer-input" width="100%" height="40px" box-sizing="border-box" background-color="transparent" border="none"
+                    column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="16px 0 0 0"
+                      if shell.draftProject
+                        row display="flex" align-items="center" gap=6 height="36px" margin="0 24px -10px 24px" padding="0 12px" background-color="surface.frame" border-radius="12px 12px 0 0" testId="checkout-bar"
+                          image "symbol:layers"
+                          text "Checkout" font-size="13px" testId="checkout-label"
+                          image "symbol:forward-chevron" rotate=90
+                      column box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId="composer"
+                      input value=draftText input=editDraft placeholder="Ask anything, @ to mention, $ skills, or / commands" aria-label="Message" testId="composer-input" color="text.primary" width="100%" height="40px" box-sizing="border-box" background-color="transparent" border="none"
+                        ::placeholder
+                          color="text.tertiary"
                       row display="flex" align-items="center" gap=6
                         button testId="composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
                           image "symbol:add"
@@ -194,10 +423,19 @@ component Koko
                         column flex=1
                         button testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                           row display="flex" align-items="center" gap=4
+                            image "symbol:sparkles"
                             text (shell.modelLabel + " Low") font-size="13px" testId="model-label"
                             image "symbol:forward-chevron" rotate=90
                         button press=sendDraft testId="composer-send" aria-label="Send" width="28px" height="28px" border-radius="999px" background-color="fill.hover" border="none"
                           image "symbol:send"
+                    if cont.length > 0
+                      column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="11px 0 0 0" testId="continue"
+                        text "Continue" color="text.secondary" font-size="12px" testId="continue-label"
+                        for c in cont key=c.id
+                          button press=selectThread(c.id) testId=`continue-${c.id}` height="28px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0 4px" margin="6px 0 0 0"
+                            image "symbol:sparkles" color=(c.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                            text c.title line-clamp=1 width="320px" testId=`continue-title-${c.id}`
+                            text c.timeLabel color="text.tertiary" font-size="12px"
                 if shell.banner != "hidden"
                   row position="absolute" top="56px" left=0 right=0 display="flex" justify-content="center" testId="connection-banner-wrap"
                     row max-width="576px" background-color="surface.popover" border-radius="10px" padding="8px 12px" gap=12 display="flex" align-items="center" testId="connection-banner"
@@ -209,3 +447,25 @@ component Koko
                         text shell.bannerMessage font-size="13px" testId="banner-text"
                         button press=reconnect testId="banner-reconnect" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px"
                           text "Reconnect" font-size="12px"
+          if searchOpen
+            column position="absolute" inset=0 background-color="surface.scrim" testId="search-backdrop"
+            column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px 90px 24px" testId="search-palette-wrap"
+              column width="672px" max-width="100%" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=4 testId="search-palette"
+                row display="flex" align-items="center" gap=8 height="42px" padding="0 8px"
+                  image "symbol:search"
+                  input value=searchText input=editSearch placeholder="Search threads" aria-label="Search threads" testId="search-input" color="text.primary" flex=1 height="42px" box-sizing="border-box" background-color="transparent" border="none"
+                    ::placeholder
+                      color="text.tertiary"
+                  button press=closeSearch testId="search-close" aria-label="Close search" width="24px" height="24px" background-color="transparent" border="none"
+                    image "symbol:close"
+                if hits.length > 0
+                  text "Threads" color="text.secondary" font-size="12px" padding="4px 8px 0 8px" testId="search-section"
+                  for h in hits key=h.id
+                    button press=pickSearchResult(h.id) testId=`search-result-${h.id}` height="36px" border-radius="8px" background-color=(h.selected ? "fill.hover" : "transparent") border="none" display="flex" align-items="center" gap=8 padding="0 8px"
+                      image "symbol:sparkles" color=(h.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                      text h.title line-clamp=1 testId=`search-title-${h.id}`
+                      column flex=1
+                      text h.projectName color="text.secondary" font-size="12px"
+                      text h.timeLabel color="text.tertiary" font-size="12px"
+                else if searchText != ""
+                  text "No matches. Try a thread title or a project name." color="text.secondary" padding="36px 8px" text-align="center" testId="search-empty"

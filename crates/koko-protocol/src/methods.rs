@@ -34,6 +34,8 @@ pub mod threads {
     pub const LIST: &str = "threads.list";
     /// Thread snapshot with transcript projection.
     pub const GET: &str = "threads.get";
+    /// Full-text thread search.
+    pub const SEARCH: &str = "threads.search";
 }
 
 /// Event subscription methods.
