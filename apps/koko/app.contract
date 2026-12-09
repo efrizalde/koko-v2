@@ -72,6 +72,19 @@ shape SearchHit
 shape Reply
   ok: bool
 
+shape TranscriptRow
+  kind: string
+  key: string
+  text: string
+  detail: string
+  meta: string
+  toggle: string
+  expanded: bool
+  live: bool
+  error: bool
+  icon: string
+  extra: string
+
 routes nav
   home "/"
 
@@ -81,16 +94,22 @@ component Koko
   resource rows = sidebarRows() as shape SidebarRow[]
   resource hits = searchResults() as shape SearchHit[]
   resource cont = continueItems() as shape ContinueItem[]
+  resource trows = transcriptRows() as shape TranscriptRow[]
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
-  mutation selected as shape Reply refreshes shell, rows
-  mutation draftedTo as shape Reply refreshes shell, rows
+  mutation selected as shape Reply refreshes shell, rows, trows
+  mutation draftedTo as shape Reply refreshes shell, rows, trows
   mutation uiToggled as shape Reply refreshes rows
   mutation filtered as shape Reply refreshes rows, shell
   mutation searched as shape Reply refreshes hits
   mutation pinnedSet as shape Reply refreshes rows
   mutation archivedSet as shape Reply refreshes rows, shell
+  mutation toggled as shape Reply refreshes trows
+  mutation olderLoaded as shape Reply refreshes trows
+  mutation retried as shape Reply refreshes trows
+  mutation stopped as shape Reply refreshes trows
+  mutation ticked as shape Reply refreshes trows
   state draftText = ""
   state sidebarOpen = true
   state railPage = "home"
@@ -104,6 +123,8 @@ component Koko
 
   task pulse mount
     every(20000, beat)
+  task transcriptTick when shell.phase == "thread"
+    every(100, tickTranscript)
   task spinnerGate when shell.phase == "connecting"
     after(400, beat)
 
@@ -170,6 +191,18 @@ component Koko
     send filtered = setFilter("all", "")
   action resizeSidebar(dx: number, dy: number)
     sidebarWidth = sidebarWidth + dx < 208 ? 208 : sidebarWidth + dx > 480 ? 480 : sidebarWidth + dx
+  action tickTranscript
+    send ticked = tick()
+  action toggleDisclosure(key: string, expanded: bool)
+    send toggled = toggleDisclosure(key, expanded)
+  action loadOlder
+    send olderLoaded = loadOlder()
+  action retryTurn
+    send retried = retryTurn()
+  action stopTurn
+    send stopped = stopTurn()
+  action copyRow(text: string)
+    copyText(text)
 
   view
     main testId="root" navigationKey=`${top(nav).id}` width="100%" height="100%"
@@ -379,8 +412,190 @@ component Koko
                     text "Koko works in your projects. Add one and your agents can start." color="text.secondary" font-size="12px" max-width="384px" testId="welcome-subcopy"
                 else if shell.phase == "thread"
                   column flex=1 display="flex" flex-direction="column" testId="phase-thread"
-                    column flex=1 display="flex" align-items="center" justify-content="flex-start" padding="24px 0 0 0"
-                      text "Send a message to start the conversation." color="text.tertiary" font-size="13px" testId="thread-empty"
+                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=loadOlder testId="transcript-list"
+                        for r in trows key=r.key
+                          column display="flex" flex-direction="column" align-items="center" padding="0 24px"
+                            column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" testId=`trow-${r.key}`
+                              if r.kind == "date"
+                                row display="flex" align-items="center" gap=12 padding="16px 0" testId="date-sep"
+                                  column flex=1 height="1px" background-color="border.hairline"
+                                  text r.text color="text.secondary" font-size="11px" font-weight=500 testId="date-label"
+                                  column flex=1 height="1px" background-color="border.hairline"
+                              else if r.kind == "empty"
+                                column display="flex" align-items="center" padding="24px 0 0 0"
+                                  text r.text color="text.tertiary" font-size="13px" testId="thread-empty"
+                              else if r.kind == "user"
+                                column display="flex" flex-direction="column" align-items="flex-end" padding="10px 0 2px 0" testId="user-bubble-wrap"
+                                  if r.detail != ""
+                                    row display="flex" gap=8 padding="0 0 6px 0"
+                                      for name in r.detail.split("\n") key=name
+                                        row height="28px" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
+                                          image "symbol:document"
+                                          text name font-size="12px"
+                                  column max-width="80%" background-color="surface.composer" border-radius="13px" padding="8px 12px" testId="user-bubble"
+                                    text r.text user-select="text" testId="user-text"
+                              else if r.kind == "system"
+                                row display="flex" align-items="center" gap=8 padding="6px 0"
+                                  image "symbol:settings"
+                                  text r.text color="text.secondary" font-size="12px"
+                              else if r.kind == "work"
+                                if r.live
+                                  row display="flex" align-items="center" gap=8 padding="10px 0 4px 0" testId="work-live"
+                                    progress
+                                    text r.text color="text.secondary" font-size="13px" testId="work-label"
+                                else
+                                  button press=toggleDisclosure(r.toggle, r.expanded) testId="work-fold" height="28px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0" margin="6px 0 0 0"
+                                    image "symbol:layers"
+                                    text r.text color="text.secondary" font-size="13px" testId="work-label"
+                                    image "symbol:forward-chevron" rotate=(r.expanded ? 90 : 0)
+                              else if r.kind == "silence"
+                                row display="flex" align-items="center" gap=10 padding="8px 0" testId="silence"
+                                  text r.text color="text.secondary" font-size="13px"
+                                  button press=stopTurn testId="silence-stop" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                    text "Stop" font-size="12px"
+                              else if r.kind == "thinking"
+                                column display="flex" flex-direction="column" padding="4px 0"
+                                  if r.live
+                                    row display="flex" align-items="center" gap=8 testId="thinking-live"
+                                      progress
+                                      text r.text color="text.secondary" font-size="13px"
+                                  else
+                                    button press=toggleDisclosure(r.toggle, r.expanded) testId="thinking-toggle" height="26px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0"
+                                      image "symbol:sparkles"
+                                      text r.text color="text.secondary" font-size="13px"
+                                      image "symbol:forward-chevron" rotate=(r.expanded ? 90 : 0)
+                                  if r.expanded && r.detail != ""
+                                    text r.detail color="text.secondary" font-size="13px" padding="4px 0 4px 28px" user-select="text" testId="thinking-text"
+                              else if r.kind == "tool"
+                                column display="flex" flex-direction="column" padding="2px 0"
+                                  row display="flex" align-items="center" gap=8 testId=`tool-${r.key}`
+                                    if r.live
+                                      progress
+                                    else if r.icon == "read"
+                                      image "symbol:document"
+                                    else if r.icon == "edit" || r.icon == "write"
+                                      image "symbol:compose"
+                                    else if r.icon == "search"
+                                      image "symbol:search"
+                                    else if r.icon == "delegate"
+                                      image "symbol:person"
+                                    else if r.icon == "plan"
+                                      image "symbol:checkmark"
+                                    else if r.icon == "image"
+                                      image "symbol:sparkles"
+                                    else
+                                      image "symbol:layers"
+                                    text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" testId="tool-verb"
+                                    text r.detail line-clamp=1 color=(r.error ? "status.red" : "text.tertiary") font-family="family.mono" font-size="12px" testId="tool-detail"
+                                    if r.toggle != ""
+                                      button press=toggleDisclosure(r.toggle, r.expanded) testId=`tool-toggle-${r.key}` aria-label="Toggle result" width="24px" height="24px" background-color="transparent" border="none"
+                                        image "symbol:forward-chevron" rotate=(r.expanded ? 90 : 0)
+                              else if r.kind == "code"
+                                column background-color="surface.code" border-radius="8px" border="0.6px solid" border-color="border.hairline" margin="6px 0" testId="code-block"
+                                  row display="flex" align-items="center" padding="4px 6px 4px 10px" height="28px"
+                                    text r.extra color="text.secondary" font-family="family.mono" font-size="11px" testId="code-lang"
+                                    column flex=1
+                                    button press=copyRow(r.text) testId="code-copy" aria-label="Copy code" width="24px" height="24px" background-color="transparent" border="none"
+                                      image "symbol:document"
+                                  text r.text font-family="family.mono" font-size="12px" padding="2px 10px 8px 10px" user-select="text" testId="code-text"
+                              else if r.kind == "diff"
+                                column background-color="surface.code" border-radius="8px 8px 0 0" border="0.6px solid" border-color="border.hairline" margin="6px 0 0 0" testId="diff-block"
+                                  row display="flex" align-items="center" padding="4px 6px 4px 10px" height="28px"
+                                    text (r.extra == "" ? "diff" : r.extra) color="text.secondary" font-family="family.mono" font-size="11px"
+                                    column flex=1
+                                    button press=copyRow(r.text) testId="diff-copy" aria-label="Copy diff" width="24px" height="24px" background-color="transparent" border="none"
+                                      image "symbol:document"
+                              else if r.kind == "diffrun"
+                                text r.text font-family="family.mono" font-size="12px" padding="0 10px" background-color=(r.extra == "added" ? "diff.addedBg" : r.extra == "removed" ? "diff.removedBg" : "surface.code") color=(r.extra == "added" ? "status.green" : r.extra == "removed" ? "status.red" : r.extra == "hunk" ? "text.tertiary" : "text.primary") user-select="text" testId="diff-run"
+                              else if r.kind == "prose"
+                                text r.text markup="markdown" padding="4px 0" user-select="text" testId="prose"
+                              else if r.kind == "image"
+                                column margin="6px 0" testId="image-card"
+                                  if r.icon == "ready"
+                                    image r.extra width="280px" border-radius="12px" testId="image-img"
+                                  else if r.icon == "error"
+                                    column width="280px" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=6 testId="image-error"
+                                      text r.detail color="text.secondary" font-size="12px"
+                                  else
+                                    column width="280px" height="120px" border-radius="12px" background-color="surface.code" display="flex" align-items="center" justify-content="center"
+                                      text "Loading image…" color="text.tertiary" font-size="12px"
+                              else if r.kind == "notice"
+                                row display="flex" align-items="flex-start" gap=8 padding="6px 0" testId="notice"
+                                  image "symbol:notifications" color=(r.error ? "status.red" : "text.secondary")
+                                  text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" user-select="text"
+                              else if r.kind == "approval"
+                                row display="flex" align-items="center" gap=8 padding="4px 0" testId="approval-row"
+                                  if r.icon == "check"
+                                    image "symbol:checkmark" color="status.green"
+                                  else
+                                    progress
+                                  text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px"
+                              else if r.kind == "task"
+                                row display="flex" align-items="center" gap=8 padding="4px 0" testId="task-row"
+                                  if r.live
+                                    progress
+                                  else
+                                    image "symbol:timer"
+                                  text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" line-clamp=1
+                                  text r.detail color="text.tertiary" font-size="12px" line-clamp=1
+                              else if r.kind == "failure"
+                                column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=8 margin="10px 0" testId="failure-card"
+                                  text r.text font-weight=600 font-size="15px" testId="failure-title"
+                                  text r.detail color="text.secondary" font-size="13px" testId="failure-body"
+                                  row display="flex" align-items="center" gap=8
+                                    if r.icon == "install"
+                                      button testId="failure-primary" height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                                        text r.extra color="accent.controlText" font-size="13px" font-weight=600
+                                    else if r.icon == "retry"
+                                      button press=retryTurn testId="failure-primary" height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                                        text r.extra color="accent.controlText" font-size="13px" font-weight=600
+                                    if r.meta != ""
+                                      button press=retryTurn testId="failure-secondary" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                                        text r.meta font-size="13px"
+                                    button press=toggleDisclosure(r.toggle, r.expanded) testId="failure-details" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
+                                      row display="flex" align-items="center" gap=4
+                                        text "Show details" color="text.secondary" font-size="13px"
+                                        image "symbol:forward-chevron" rotate=(r.expanded ? 90 : 0)
+                              else if r.kind == "stopped"
+                                text r.text color="text.tertiary" font-size="13px" padding="6px 0" testId="stopped"
+                              else if r.kind == "files"
+                                column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px 14px" gap=4 margin="8px 0 0 0" testId="files-card"
+                                  button press=toggleDisclosure(r.toggle, r.expanded) testId="files-toggle" height="26px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0"
+                                    image "symbol:document"
+                                    text r.text font-size="13px" font-weight=600
+                                    text r.meta color="text.secondary" font-family="family.mono" font-size="12px"
+                                    image "symbol:forward-chevron" rotate=(r.expanded ? 90 : 0)
+                                  if r.extra != ""
+                                    text r.extra color="text.secondary" font-size="12px"
+                              else if r.kind == "file"
+                                row display="flex" align-items="center" gap=8 height="24px" padding="0 14px" background-color="surface.panel" testId="file-row"
+                                  text r.text line-clamp=1 font-family="family.mono" font-size="12px"
+                                  column flex=1
+                                  text r.detail color="status.green" font-family="family.mono" font-size="12px"
+                                  text r.extra color="status.red" font-family="family.mono" font-size="12px"
+                              else if r.kind == "footer"
+                                row display="flex" align-items="center" gap=8 padding="6px 0 14px 0" testId="turn-footer"
+                                  button press=copyRow(r.text) testId="footer-copy" aria-label="Copy answer" width="24px" height="24px" background-color="transparent" border="none"
+                                    image "symbol:document"
+                                  text r.meta color="text.tertiary" font-size="12px" testId="footer-time"
+                              else if r.kind == "divider"
+                                row display="flex" align-items="center" gap=12 padding="12px 0" testId="divider"
+                                  column flex=1 height="1px" background-color="border.hairline"
+                                  text r.text color="text.tertiary" font-size="11px"
+                                  column flex=1 height="1px" background-color="border.hairline"
+                              else if r.kind == "pr"
+                                row display="flex" align-items="center" gap=8 padding="6px 0" testId="pr-row"
+                                  image "symbol:layers"
+                                  text r.text font-size="13px"
+                                  text r.meta color="text.tertiary" font-size="12px"
+                              else if r.kind == "visual"
+                                row display="flex" align-items="center" gap=8 padding="6px 0" testId="visual-row"
+                                  image "symbol:chart"
+                                  text r.text color="text.secondary" font-size="13px"
+                              else
+                                row display="flex" align-items="center" gap=8 padding="6px 0" testId="marker-row"
+                                  text r.text color="text.secondary" font-size="12px"
+                                  text r.meta color="text.tertiary" font-size="12px"
                     column display="flex" flex-direction="column" align-items="center" padding="0 24px 20px 24px"
                       column width="736px" max-width="100%" box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId="thread-composer"
                         input value=draftText input=editDraft placeholder="Ask anything, @ to mention, $ skills, or / commands" aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" height="40px" box-sizing="border-box" background-color="transparent" border="none"

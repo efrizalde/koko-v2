@@ -123,3 +123,56 @@ test "sidebar at maximum width"
   screenshot "/home/hatch/workspace/koko-v2-work/parity-staging/sidebar/new/sidebar-max-dark-1280x820.png"
   prefer color-scheme light
   screenshot "/home/hatch/workspace/koko-v2-work/parity-staging/sidebar/new/sidebar-max-light-1280x820.png"
+
+test "an empty thread shows the empty transcript state"
+  clock data
+  clock +2000 real
+  clock data
+  tap "thread-open-01a2583e-0000-7000-8000-000000000001"
+  clock +2000 real
+  clock data
+  expect tree has "transcript-list"
+  expect text "thread-empty" == "Send a message to start the conversation."
+
+test "the failing thread shows its failure card"
+  clock data
+  clock +2000 real
+  clock data
+  tap "thread-open-01a2583e-0000-7000-8000-000000000201"
+  clock +2000 real
+  clock data
+  expect tree has "failure-card"
+  expect text "failure-title" == "Install Claude Code to send your message"
+  expect tree has "date-sep"
+  expect tree has "user-bubble"
+
+test "the rich transcript renders work, answer and code"
+  clock data
+  clock +2000 real
+  clock data
+  tap "thread-open-01a2583e-0000-7000-8000-000000000301"
+  clock +3000 real
+  clock data
+  expect tree has "work-fold"
+  expect tree has "work-label"
+  expect tree has "code-block"
+  expect tree has "diff-block"
+  expect tree has "turn-footer"
+  tap "work-fold"
+  clock data
+  expect tree has "thinking-toggle"
+  expect tree has "tool-tool:read-1"
+
+test "expanding a tool row shows its result"
+  clock data
+  clock +2000 real
+  clock data
+  tap "thread-open-01a2583e-0000-7000-8000-000000000301"
+  clock +3000 real
+  clock data
+  tap "work-fold"
+  clock data
+  tap "tool-toggle-tool:bash-1"
+  clock +2000 real
+  clock data
+  expect tree has "code-text"

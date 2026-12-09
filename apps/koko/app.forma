@@ -29,3 +29,7 @@ theme
   status.green = light-dark(#00a240, #40c977)
   status.red = light-dark(#ba2623, #fa423e)
   status.warning = light-dark(#d97706, #f5b44a)
+  surface.code = light-dark(#ecebe5, #1c1c1c)
+  diff.addedBg = light-dark(rgba(0, 162, 64, 0.12), rgba(64, 201, 119, 0.16))
+  diff.removedBg = light-dark(rgba(186, 38, 35, 0.12), rgba(250, 66, 62, 0.16))
+  accent.controlText = light-dark(#ffffff, #ffffff)

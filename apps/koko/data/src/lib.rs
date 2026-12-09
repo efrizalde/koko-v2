@@ -41,6 +41,9 @@ use koko_core::shell::{banner, phase, Banner, ShellInputs, ShellPhase};
 use koko_core::sidebar::{
     build_rows, GlyphState, SidebarFilter, SidebarInput, SidebarRow, ThreadFilterKind,
 };
+use koko_core::transcript::{
+    build_rows as build_transcript_rows, Block, RowContext, TranscriptState, TurnDiffState,
+};
 use koko_protocol::model::{
     ProjectSummary, ThreadActivitySummary, ThreadStatus, ThreadSummary, ThreadsListResult,
 };
@@ -50,7 +53,9 @@ use serde_json::json;
 mod shapes {
     include!(concat!(env!("OUT_DIR"), "/shapes.rs"));
 }
-use shapes::{ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape};
+use shapes::{
+    ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
+};
 
 /// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";
@@ -93,6 +98,15 @@ pub struct Koko {
     search_results: Vec<koko_protocol::model::ThreadSearchHit>,
     unread: HashSet<String>,
     ui_loaded: bool,
+    // Transcript state (M3).
+    transcript: Option<TranscriptState>,
+    /// Image cache: source key → data URL or `error:{status}`.
+    image_cache: HashMap<String, String>,
+    /// Image fetch currently in flight (source key).
+    image_in_flight: Option<String>,
+    /// A transcript announce is pending the next tick (66ms pacing).
+    transcript_dirty: bool,
+    last_transcript_announce_ms: f64,
 }
 
 impl Default for Koko {
@@ -130,6 +144,11 @@ impl Default for Koko {
             search_results: Vec::new(),
             unread: HashSet::new(),
             ui_loaded: false,
+            transcript: None,
+            image_cache: HashMap::new(),
+            image_in_flight: None,
+            transcript_dirty: false,
+            last_transcript_announce_ms: 0.0,
         }
     }
 }
@@ -527,11 +546,84 @@ impl Koko {
                     self.search_results = hits;
                     self.announce();
                 }
+                LinkEvent::ThreadSnapshot {
+                    thread_id,
+                    snapshot,
+                    page,
+                } => {
+                    if self.selected_id.as_deref() == Some(thread_id.as_str()) {
+                        if let Some(state) = &mut self.transcript {
+                            if page {
+                                state.prepend_page(&snapshot);
+                            } else {
+                                state.seed(&snapshot);
+                            }
+                        }
+                        frames.extend(self.request_missing_diffs());
+                        self.announce();
+                    }
+                }
+                LinkEvent::ThreadSubscribed { snapshot, .. } => {
+                    if let Some(snapshot) = snapshot {
+                        if let Some(state) = &mut self.transcript {
+                            state.seed(&snapshot);
+                        }
+                        frames.extend(self.request_missing_diffs());
+                        self.announce();
+                    }
+                }
+                LinkEvent::ToolOutput {
+                    tool_call_id,
+                    result,
+                    ..
+                } => {
+                    if let Some(state) = &mut self.transcript {
+                        state.hydrating.remove(&tool_call_id);
+                        for block in &mut state.blocks {
+                            if let Block::Tool {
+                                call,
+                                output,
+                                stream,
+                                output_omitted,
+                                stream_omitted,
+                                is_error,
+                                ..
+                            } = block
+                            {
+                                if call.id == tool_call_id {
+                                    *output = Some(result.output.clone());
+                                    *output_omitted = false;
+                                    *stream_omitted = result.stream_omitted;
+                                    *is_error = result.is_error;
+                                    if let Some(s) = &result.stream {
+                                        *stream = s.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.announce();
+                }
+                LinkEvent::TurnDiff { turn_id, diff, .. } => {
+                    if let Some(state) = &mut self.transcript {
+                        let entry = state.diffs.entry(turn_id).or_default();
+                        entry.diff = Some(*diff);
+                    }
+                    self.announce();
+                }
                 LinkEvent::Live { .. } => {
                     self.connection = ConnectionState::Ready;
                     self.ever_connected = true;
                     self.failure = None;
                     self.backoff.reset();
+                    // Reopen the selected thread on a fresh session.
+                    if let Some(id) = self.selected_id.clone() {
+                        if self.transcript.is_none() {
+                            self.transcript = Some(TranscriptState::new(&id));
+                        }
+                        let out = self.link.open_thread(&id);
+                        frames.extend(out.send);
+                    }
                     self.announce();
                 }
                 LinkEvent::Event(ev) => {
@@ -545,6 +637,12 @@ impl Koko {
                 }
                 LinkEvent::Failed { message, fatal } => {
                     self.refresh_in_flight = false;
+                    if let Some(state) = &mut self.transcript {
+                        if let Some(cursor) = state.page_in_flight.take() {
+                            state.page_failed = Some(cursor);
+                        }
+                        state.hydrating.clear();
+                    }
                     self.failure = Some(message);
                     if fatal {
                         self.fatal = true;
@@ -557,10 +655,36 @@ impl Koko {
     }
 
     fn fold_event(&mut self, event: &koko_protocol::model::RawEvent) -> Vec<String> {
+        let mut frames = Vec::new();
+        // Transcript fold for the open thread.
+        if let Some(state) = &mut self.transcript {
+            if event.thread_id.as_deref() == Some(state.thread_id.as_str()) {
+                let decoded = koko_protocol::transcript::decode_event(&event.body);
+                let turn_id = event
+                    .body
+                    .get("turn_id")
+                    .and_then(serde_json::Value::as_str);
+                let changed = state.apply_event(
+                    event.seq,
+                    turn_id,
+                    event.at.as_deref().unwrap_or_default(),
+                    &decoded,
+                );
+                if changed {
+                    self.transcript_dirty = true;
+                    match &decoded {
+                        koko_protocol::transcript::TranscriptEvent::TurnCompleted { .. }
+                        | koko_protocol::transcript::TranscriptEvent::TurnFailed { .. } => {
+                            frames.extend(self.request_missing_diffs());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         let kind = event.kind.as_deref().unwrap_or_default();
         match kind {
             "thread_created" | "thread_updated" => {
-                let mut frames = Vec::new();
                 if let Some(thread) = event.thread_payload() {
                     frames.extend(self.upsert_thread(thread, true));
                 }
@@ -573,7 +697,8 @@ impl Koko {
                 }
                 self.announce();
                 // Counts change with archiving; refresh for exactness.
-                self.request_refresh()
+                frames.extend(self.request_refresh());
+                frames
             }
             // Activity, pending requests, and reply previews move with
             // these; an incremental list read keeps glyphs exact.
@@ -585,9 +710,154 @@ impl Koko {
             | "request_resolved"
             | "message_queued"
             | "message_removed"
-            | "message_queue_updated" => self.request_refresh(),
-            _ => Vec::new(),
+            | "message_queue_updated" => {
+                frames.extend(self.request_refresh());
+                frames
+            }
+            _ => frames,
         }
+    }
+
+    /// Requests turn diffs for settled turns that lack one
+    /// (newest first, bounded).
+    fn request_missing_diffs(&mut self) -> Vec<String> {
+        let mut frames = Vec::new();
+        let Some(state) = &mut self.transcript else {
+            return frames;
+        };
+        let thread_id = state.thread_id.clone();
+        let mut turns: Vec<String> = state
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::TurnEnd { turn_id, .. } => Some(turn_id.clone()),
+                _ => None,
+            })
+            .collect();
+        turns.reverse();
+        let mut requested = 0;
+        for turn_id in turns {
+            if requested >= 10 {
+                break;
+            }
+            let entry = state.diffs.entry(turn_id.clone()).or_default();
+            if !entry.requested {
+                entry.requested = true;
+                requested += 1;
+                let out = self.link.turn_diff(&thread_id, &turn_id, false);
+                frames.extend(out.send);
+            }
+        }
+        frames
+    }
+
+    /// Transcript rows for the shell, with image sources resolved
+    /// through the cache (`extra` becomes a data URL or error
+    /// marker). Returns the first unfetched image key, if any.
+    fn transcript_value(&self, store: &Store) -> (Value, Option<String>) {
+        let Some(state) = &self.transcript else {
+            return (Value::list(vec![]), None);
+        };
+        let ctx = RowContext {
+            now_ms: exact_data::time::unix_ms(store) as i64,
+            provider_label: self
+                .selected_thread()
+                .map_or_else(String::new, |t| {
+                    koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+                }),
+            machine: None,
+        };
+        let mut missing = None;
+        let rows = build_transcript_rows(state, &ctx)
+            .into_iter()
+            .map(|r| {
+                let mut extra = r.extra.clone();
+                let mut icon = r.icon.to_string();
+                let mut detail = r.detail.clone();
+                if r.kind == "image" {
+                    match self.resolve_image(&extra) {
+                        Some(resolved) => {
+                            if let Some(status) = resolved.strip_prefix("error:") {
+                                icon = "error".to_string();
+                                detail = match status {
+                                    "404" => "Image not found. Retry once the agent has saved it."
+                                        .to_string(),
+                                    "413" => "Image is over 50 MB.".to_string(),
+                                    "415" => "Unsupported image format.".to_string(),
+                                    "401" | "403" => {
+                                        "This computer's access was revoked. Pair it again."
+                                            .to_string()
+                                    }
+                                    _ => "Couldn't load this image.".to_string(),
+                                };
+                                extra = String::new();
+                            } else {
+                                icon = "ready".to_string();
+                                extra = resolved;
+                            }
+                        }
+                        None => {
+                            if missing.is_none() {
+                                missing = Some(extra.clone());
+                            }
+                            icon = "loading".to_string();
+                            extra = String::new();
+                        }
+                    }
+                }
+                TranscriptRow {
+                    kind: r.kind.to_string(),
+                    key: r.key,
+                    text: r.text,
+                    detail,
+                    meta: r.meta,
+                    toggle: r.toggle,
+                    expanded: r.expanded,
+                    live: r.live,
+                    error: r.error,
+                    icon,
+                    extra,
+                }
+                .to_value()
+            })
+            .collect();
+        (Value::list(rows), missing)
+    }
+
+    /// Resolves an image source to a data URL / passthrough URL /
+    /// error marker; `None` means a fetch is needed.
+    fn resolve_image(&self, source: &str) -> Option<String> {
+        if source.starts_with("data:") || source.starts_with("http://") || source.starts_with("https://") {
+            return Some(source.to_string());
+        }
+        self.image_cache.get(source).cloned()
+    }
+
+    /// Builds the daemon HTTP request for an image source key
+    /// (`asset:{id}` or a thread-file path).
+    fn image_request(&mut self, source: &str) -> Option<Request> {
+        let endpoint = self.endpoint().ok()?;
+        let token = endpoint.token.clone();
+        let base = endpoint
+            .ws_url
+            .replacen("ws://", "http://", 1)
+            .replacen("wss://", "https://", 1)
+            .trim_end_matches("/ws")
+            .to_string();
+        let url = if let Some(asset) = source.strip_prefix("asset:") {
+            format!("{base}/assets/{asset}")
+        } else {
+            let thread_id = self.transcript.as_ref()?.thread_id.clone();
+            format!(
+                "{base}/threads/{thread_id}/image?path={}",
+                url_encode(source)
+            )
+        };
+        Some(
+            Request::get(&url)
+                .header("Authorization", &format!("Bearer {token}"))
+                .timeout(30_000),
+        )
     }
 
     fn ui_state_json(&self) -> String {
@@ -828,6 +1098,7 @@ impl DataSource for Koko {
             }
             .to_value()),
             "sidebarRows" => Ok(Value::list(vec![])),
+            "transcriptRows" => Ok(Value::list(vec![])),
             "searchResults" => Ok(Value::list(vec![])),
             "continueItems" => Ok(Value::list(vec![])),
             _ => Err(DataError::UnknownSource(source.into())),
@@ -884,6 +1155,23 @@ impl DataSource for Koko {
                     )));
                 }
                 Ok(Answer::Now(self.rows_value()))
+            }
+            "transcriptRows" => {
+                store.observe_topic(TOPIC);
+                let (value, missing) = self.transcript_value(store);
+                // Fetch one missing image at a time; parse stores it
+                // and re-answers, fetching the next.
+                if let Some(source) = missing {
+                    if self.image_in_flight.is_none() {
+                        if let Some(request) = self.image_request(&source) {
+                            self.image_in_flight = Some(source);
+                            return Ok(Answer::Later(request));
+                        }
+                        self.image_cache
+                            .insert(source, "error:0".to_string());
+                    }
+                }
+                Ok(Answer::Now(value))
             }
             "continueItems" => {
                 store.observe_topic(TOPIC);
@@ -960,20 +1248,124 @@ impl DataSource for Koko {
             "selectThread" => {
                 let id = arg_str(args, 0);
                 self.unread.remove(&id);
-                self.selected_id = Some(id);
+                self.selected_id = Some(id.clone());
                 self.draft_project_id = None;
                 self.draft_chosen = true;
+                self.transcript = Some(TranscriptState::new(&id));
+                self.transcript_dirty = false;
+                if self.link.is_live() {
+                    let out = self.link.open_thread(&id);
+                    self.send_frames(store, &out.send);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "newDraft" => {
                 let project = arg_str(args, 0);
                 self.selected_id = None;
                 self.draft_chosen = true;
+                self.transcript = None;
+                if self.link.is_live() {
+                    let out = self.link.close_thread();
+                    self.send_frames(store, &out.send);
+                }
                 self.draft_project_id = if project.is_empty() {
                     None
                 } else {
                     Some(project)
                 };
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "toggleDisclosure" => {
+                // args: disclosure key, current expanded state.
+                let key = arg_str(args, 0);
+                let expanded = matches!(args.get(1), Some(Value::Bool(true)));
+                if let Some(state) = &mut self.transcript {
+                    state.disclosures.insert(key.clone(), !expanded);
+                    // Expanding a tool row hydrates an omitted result.
+                    if !expanded {
+                        if let Some(tool_id) = key.strip_prefix("tool:") {
+                            let needs = state.blocks.iter().any(|b| match b {
+                                Block::Tool {
+                                    call,
+                                    output_omitted,
+                                    stream_omitted,
+                                    ..
+                                } => {
+                                    call.id == tool_id && (*output_omitted || *stream_omitted)
+                                }
+                                _ => false,
+                            });
+                            if needs && state.hydrating.insert(tool_id.to_string()) {
+                                let thread_id = state.thread_id.clone();
+                                let out = self.link.tool_output(&thread_id, tool_id, None);
+                                self.send_frames(store, &out.send);
+                            }
+                        }
+                    }
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "loadOlder" => {
+                if let Some(state) = &mut self.transcript {
+                    if let Some(before) = state.next_before_seq {
+                        if state.page_in_flight.is_none() {
+                            state.page_in_flight = Some(before);
+                            state.page_failed = None;
+                            let thread_id = state.thread_id.clone();
+                            let through = state.through_seq;
+                            let out = self.link.load_older(&thread_id, before, through);
+                            self.send_frames(store, &out.send);
+                        }
+                    }
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "retryTurn" => {
+                // Resend the failed turn's prompt as a new send.
+                let parts = self.transcript.as_ref().and_then(|state| {
+                    state.blocks.iter().rev().find_map(|b| match b {
+                        Block::User { message, .. } => {
+                            let known: Vec<_> = message
+                                .parts
+                                .iter()
+                                .filter(|p| {
+                                    !matches!(
+                                        p,
+                                        koko_protocol::transcript::ContentPart::Unknown
+                                    )
+                                })
+                                .collect();
+                            serde_json::to_value(&known).ok()
+                        }
+                        _ => None,
+                    })
+                });
+                if let (Some(parts), Some(thread_id)) = (parts, self.selected_id.clone()) {
+                    if self.link.is_live() {
+                        let out = self.link.send_message(&thread_id, parts);
+                        self.send_frames(store, &out.send);
+                    }
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "stopTurn" => {
+                if let Some(thread_id) = self.selected_id.clone() {
+                    if self.link.is_live() {
+                        let out = self.link.interrupt(&thread_id);
+                        self.send_frames(store, &out.send);
+                    }
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "tick" => {
+                // Flush paced transcript announces; elapsed labels
+                // re-derive on the announce.
+                let now = exact_data::time::monotonic_ms(store);
+                if self.transcript_dirty && now - self.last_transcript_announce_ms >= 66.0 {
+                    self.transcript_dirty = false;
+                    self.last_transcript_announce_ms = now;
+                    self.announce();
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "toggleProject" => {
@@ -1088,6 +1480,38 @@ impl DataSource for Koko {
                 let _ = exact_data::storage::response(outcome);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
+            "transcriptRows" => {
+                // An image fetch landed.
+                if let Some(source) = self.image_in_flight.take() {
+                    let resolved = match outcome {
+                        Outcome::Response(resp) if resp.status == 200 => {
+                            if resp.body.len() > 8 * 1024 * 1024 {
+                                "error:413".to_string()
+                            } else {
+                                format!(
+                                    "data:{};base64,{}",
+                                    image_media_type(&resp.body),
+                                    base64_encode(&resp.body)
+                                )
+                            }
+                        }
+                        Outcome::Response(resp) => format!("error:{}", resp.status),
+                        _ => "error:0".to_string(),
+                    };
+                    self.image_cache.insert(source, resolved);
+                }
+                let (value, missing) = self.transcript_value(store);
+                if let Some(next) = missing {
+                    if let Some(request) = self.image_request(&next) {
+                        self.image_in_flight = Some(next);
+                        return Ok(Answer::Later(request));
+                    }
+                    self.image_cache.insert(next, "error:0".to_string());
+                    let (value, _) = self.transcript_value(store);
+                    return Ok(Answer::Now(value));
+                }
+                Ok(Answer::Now(value))
+            }
             "link" => self.parse_link(store, outcome),
             _ => Err(DataError::UnknownSource(source.into())),
         }
@@ -1162,6 +1586,58 @@ impl Koko {
             other => Err(DataError::Unavailable(other.summary())),
         }
     }
+}
+
+/// Percent-encodes a query value (path segments keep `/` readable
+/// for the daemon's path handling; only reserved bytes encode).
+fn url_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Sniffs an image media type from magic bytes.
+fn image_media_type(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
+/// Standard base64 encoder (image data URLs).
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(((b[1] & 15) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(b[2] & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 /// Minimal standard base64 decoder for storage read replies (the

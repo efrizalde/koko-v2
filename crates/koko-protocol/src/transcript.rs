@@ -155,7 +155,7 @@ impl EventOrigin {
 }
 
 /// A user prompt: ordered content parts.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UserMessage {
     /// The parts.
     #[serde(default)]
@@ -163,7 +163,7 @@ pub struct UserMessage {
 }
 
 /// One part of a user message.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
     /// Plain text.
@@ -281,7 +281,7 @@ pub enum ContentPart {
 }
 
 /// Content-addressed media bytes stored outside the event log.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MediaRef {
     /// Asset id (sha256).
     #[serde(default)]

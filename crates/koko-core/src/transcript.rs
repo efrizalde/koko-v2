@@ -2368,15 +2368,20 @@ fn build_turn_rows(
                 let mut r = row("failure", format!("failure:{}", group.turn_id));
                 r.text = card.title;
                 r.detail = card.body;
+                r.icon = match card.primary.as_ref().map(|(id, _)| id.as_str()) {
+                    Some("install_tool") => "install",
+                    Some(_) => "retry",
+                    None => "",
+                };
                 r.extra = card
                     .primary
-                    .map(|(id, label)| format!("{id}\u{1f}{label}"))
+                    .map(|(_, label)| label)
                     .unwrap_or_default();
                 r.meta = card.secondary.unwrap_or_default();
                 r.toggle = format!("details:{}", group.turn_id);
                 r.expanded = state.disclosure(&r.toggle, false);
-                if r.expanded {
-                    r.detail = format!("{}\n\u{1f}{}", r.detail, card.detail);
+                if r.expanded && !card.detail.is_empty() {
+                    r.detail = format!("{}\n\n{}", r.detail, card.detail);
                 }
                 r.error = true;
                 rows.push(r);
@@ -2389,7 +2394,7 @@ fn build_turn_rows(
             if let Some(diff_state) = state.diffs.get(&group.turn_id) {
                 if let Some(diff) = &diff_state.diff {
                     if !diff.files.is_empty() {
-                        rows.push(files_row(state, group, diff));
+                        files_row(state, group, diff, rows);
                     }
                 }
             }
@@ -2397,6 +2402,9 @@ fn build_turn_rows(
             if group.answer.is_some() || error.is_some() {
                 let mut r = row("footer", format!("footer:{}", group.turn_id));
                 r.meta = clock_time(at);
+                if let Some(answer) = &group.answer {
+                    r.text = answer.text.clone();
+                }
                 rows.push(r);
             }
         }
@@ -2477,13 +2485,7 @@ fn work_block_rows(state: &TranscriptState, idx: usize, running: bool, rows: &mu
             }
             rows.push(r);
             if expanded && has_result {
-                rows.push(tool_result_row(
-                    call,
-                    output.as_ref(),
-                    stream,
-                    *output_omitted || *stream_omitted,
-                    *is_error,
-                ));
+                tool_result_rows(call, output.as_ref(), stream, *output_omitted || *stream_omitted, *is_error, rows);
             }
         }
         Block::Image { source, media, .. } => {
@@ -2539,19 +2541,21 @@ fn work_block_rows(state: &TranscriptState, idx: usize, running: bool, rows: &mu
     }
 }
 
-fn tool_result_row(
+fn tool_result_rows(
     call: &ToolCall,
     output: Option<&Value>,
     stream: &str,
     omitted: bool,
     is_error: bool,
-) -> TranscriptRow {
+    rows: &mut Vec<TranscriptRow>,
+) {
     let mut r = row("result", format!("result:{}", call.id));
     r.error = is_error;
     if omitted && output.is_none() && stream.is_empty() {
         r.text = "Loading the saved result.".to_string();
         r.live = true;
-        return r;
+        rows.push(r);
+        return;
     }
     let text = match output {
         Some(value) => tool_output_text(value),
@@ -2559,13 +2563,20 @@ fn tool_result_row(
     };
     if looks_like_patch(&text) {
         r.kind = "diff";
-        r.text = text;
-        return r;
+        r.text = text.clone();
+        rows.push(r);
+        for (j, run) in split_diff_runs(&text).into_iter().enumerate() {
+            let mut rr = row("diffrun", format!("result:{}r{j}", call.id));
+            rr.extra = run.kind.to_string();
+            rr.text = run.text;
+            rows.push(rr);
+        }
+        return;
     }
     r.kind = "code";
     r.extra = tool_result_language(call);
     r.text = text;
-    r
+    rows.push(r);
 }
 
 fn image_row(block: &Block, source: &str, media: Option<&MediaRef>) -> TranscriptRow {
@@ -2590,8 +2601,14 @@ fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
                 if lang == "diff" || lang == "patch" {
                     let mut r = row("diff", format!("{key_prefix}:c{i}"));
                     r.extra = lang;
-                    r.text = code;
+                    r.text = code.clone();
                     rows.push(r);
+                    for (j, run) in split_diff_runs(&code).into_iter().enumerate() {
+                        let mut rr = row("diffrun", format!("{key_prefix}:c{i}r{j}"));
+                        rr.extra = run.kind.to_string();
+                        rr.text = run.text;
+                        rows.push(rr);
+                    }
                 } else {
                     let mut r = row("code", format!("{key_prefix}:c{i}"));
                     r.extra = lang;
@@ -2613,7 +2630,8 @@ fn files_row(
     state: &TranscriptState,
     group: &TurnGroup,
     diff: &koko_protocol::transcript::ThreadsDiffResult,
-) -> TranscriptRow {
+    rows: &mut Vec<TranscriptRow>,
+) {
     let key = format!("files:{}", group.turn_id);
     let expanded = state.disclosure(&key, true);
     let mut r = row("files", key.clone());
@@ -2625,19 +2643,20 @@ fn files_row(
     r.meta = format!("+{} −{}", diff.total_additions(), diff.total_deletions());
     r.toggle = key;
     r.expanded = expanded;
+    if diff.files.len() > 5 && expanded {
+        r.extra = format!("Show all {} files", diff.files.len());
+    }
+    rows.push(r);
     if expanded {
-        r.detail = diff
-            .files
-            .iter()
-            .take(5)
-            .map(|f| format!("{}\u{1f}+{}\u{1f}−{}", f.path, f.additions, f.deletions))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if diff.files.len() > 5 {
-            r.extra = format!("Show all {} files", diff.files.len());
+        for (i, f) in diff.files.iter().take(5).enumerate() {
+            let mut fr = row("file", format!("file:{}:{i}", group.turn_id));
+            fr.text = f.path.clone();
+            fr.meta = format!("+{} −{}", f.additions, f.deletions);
+            fr.detail = format!("+{}", f.additions);
+            fr.extra = format!("−{}", f.deletions);
+            rows.push(fr);
         }
     }
-    r
 }
 
 fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
