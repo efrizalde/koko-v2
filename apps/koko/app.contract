@@ -203,11 +203,15 @@ component Koko
   action tickTranscript
     send ticked = tick()
     let m = scrollMetrics("transcript")
-    transcriptAtTail = match m { case some(v) => v.scrollTop + v.clientHeight >= v.scrollHeight - 4, case none => true }
+    match m
+      case some(v)
+        if v.scrollHeight > v.clientHeight + 50
+          transcriptAtTail = v.scrollTop + v.clientHeight >= v.scrollHeight - 4
+      case none
+        transcriptAtTail = true
     if transcriptPinTicks > 0
       transcriptPinTicks = transcriptPinTicks - 1
-      if !transcriptAtTail
-        scrollIntoView(`trow-${shell.transcriptTail}`, block="end")
+      scrollIntoView(`trow-${shell.transcriptTail}`, block="end")
   action toggleDisclosure(key: string, expanded: bool)
     send toggled = toggleDisclosure(key, expanded)
   action loadOlder
