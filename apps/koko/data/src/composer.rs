@@ -10,14 +10,14 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use exact_runner::{Answer, DataError, Outcome, Request, Store, Value};
 use koko_core::composer::{
-    AtFilter, CommandContext, CompletionAction, CompletionItem, ComposerDraft, ComposerTarget,
-    Delivery, DraftAttachment, DraftRefs, LARGE_PASTE_BYTES, LocalCommand, MentionRef, PendingSend,
-    PendingState, QueueState, SendGateInputs, ThreadRef, Trigger, TriggerKind, UsageProjection,
     agent_command_skills, assemble_parts, can_compact, can_steer, clamp_permission_mode,
     command_items, default_model, delivery_for, detect_trigger, draft_from_parts, effort_label,
     effort_options, find_model, insert_token, mention_items, mention_token, next_attachment_label,
     permission_mode_label, preserved_effort, recall_history, remove_token, send_gate, skill_items,
-    thread_token, token_ranges_utf16, utf16_len,
+    thread_token, token_ranges_utf16, utf16_len, AtFilter, CommandContext, CompletionAction,
+    CompletionItem, ComposerDraft, ComposerTarget, Delivery, DraftAttachment, DraftRefs,
+    LocalCommand, MentionRef, PendingSend, PendingState, QueueState, SendGateInputs, ThreadRef,
+    Trigger, TriggerKind, UsageProjection, LARGE_PASTE_BYTES,
 };
 use koko_protocol::composer::{
     BranchInfo, PermissionMode, ProviderCommand, ProviderStatus, QueuedMessage, SessionTarget,
@@ -28,7 +28,7 @@ use koko_protocol::transcript::{ContentPart, UserMessage};
 use serde_json::json;
 
 use crate::shapes::{self, ContractValue};
-use crate::{Koko, arg_f64, arg_str};
+use crate::{arg_f64, arg_str, Koko};
 
 /// App-storage file holding persisted drafts + picker memory.
 pub const COMPOSER_STATE_PATH: &str = "app:/data/composer.json";
@@ -62,6 +62,35 @@ pub struct CreatePending {
     pub message_id: String,
     /// Parts sent (restores the draft on failure).
     pub parts: Vec<ContentPart>,
+}
+
+/// Current time as an ISO 8601 UTC string (stash timestamps).
+fn iso_now(store: &Store) -> String {
+    let ms = exact_data::time::unix_ms(store) as i64;
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let day_secs = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        day_secs / 3600,
+        (day_secs % 3600) / 60,
+        day_secs % 60
+    )
+}
+
+/// Gregorian calendar date for a day count since 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 /// All composer-side state.
@@ -159,13 +188,19 @@ pub struct ComposerUi {
     pub recall_saved: String,
     /// Worktree seeding progress line.
     pub workspace_line: String,
+    /// Stashed prompts (persisted).
+    pub stash: koko_core::composer::PromptStash,
+    /// The stash list is open.
+    pub stash_open: bool,
 }
 
 impl Koko {
     /// Surface key for drafts: `thread:{id}` / `project:{id}` /
     /// `project:free`.
     pub fn composer_key(&self) -> String {
-        if let Some(id) = &self.selected_id {
+        if let Some(key) = self.shell_coordinator_draft_key() {
+            key
+        } else if let Some(id) = &self.selected_id {
             format!("thread:{id}")
         } else if let Some(project) = &self.draft_project_id {
             format!("project:{project}")
@@ -305,17 +340,15 @@ impl Koko {
         match trigger.kind {
             TriggerKind::Mention => {
                 if let Some(project_id) = &project {
-                    if self.composer.files_query != trigger.query || !self.composer.files_loading {
-                        if self.composer.files_query != trigger.query {
-                            self.composer.files_query = trigger.query.clone();
-                            self.composer.files_loading = true;
-                            let out = self.link.files_search(
-                                project_id,
-                                &trigger.query,
-                                self.selected_id.as_deref(),
-                            );
-                            frames.extend(out.send);
-                        }
+                    if self.composer.files_query != trigger.query {
+                        self.composer.files_query = trigger.query.clone();
+                        self.composer.files_loading = true;
+                        let out = self.link.files_search(
+                            project_id,
+                            &trigger.query,
+                            self.selected_id.as_deref(),
+                        );
+                        frames.extend(out.send);
                     }
                     if trigger.query.is_empty() {
                         self.composer.mention_threads = self.recent_candidates();
@@ -521,7 +554,7 @@ impl Koko {
                     .any(|s| matches!(s.state, PendingState::Sending))
             });
         send_gate(SendGateInputs {
-            secret_pending: false,
+            secret_pending: self.requests_secret_pending(),
             connected: self.link.is_live(),
             read_only: false,
             sending,
@@ -543,6 +576,12 @@ impl Koko {
 
     /// Placeholder for the active surface.
     fn placeholder(&self) -> String {
+        if let Some(placeholder) = self.requests_placeholder() {
+            return placeholder.to_string();
+        }
+        if self.shell_coordinator_draft_key().is_some() {
+            return "Describe the outcome, constraints, and what success looks like".to_string();
+        }
         if let Some(thread) = self.selected_thread() {
             if self.transcript.as_ref().is_some_and(|s| {
                 s.blocks.iter().any(|b| match b {
@@ -789,8 +828,89 @@ impl Koko {
             queue_count: self.composer.queue.items.len() as f64,
             workspace_line: self.composer.workspace_line.clone(),
             editing_queue: self.composer.queue.editing.is_some(),
+            stash_open: self.composer.stash_open,
+            stash_count: self.composer.stash.len() as f64,
+            stash_label: koko_core::composer::stash_list_label(self.composer.stash.len()),
         }
         .to_value()
+    }
+
+    /// Stash rows resource value (newest first).
+    pub fn stash_rows_value(&self) -> Value {
+        Value::list(
+            self.composer
+                .stash
+                .list()
+                .iter()
+                .map(|entry| {
+                    shapes::StashRow {
+                        id: entry.id.clone(),
+                        preview: entry.preview(),
+                        at: entry.at.clone(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    /// Stashes the active draft and clears the composer.
+    pub fn stash_prompt(&mut self, store: &mut Store) {
+        let key = self.composer_key();
+        let draft = self.draft().cloned().unwrap_or_default();
+        if draft.is_empty() {
+            self.composer.feedback = koko_core::composer::stash_empty_feedback("Ctrl+Shift+S");
+            return;
+        }
+        let refs = self.refs();
+        let id = self.next_id(store);
+        let at = iso_now(store);
+        match self.composer.stash.stash_draft(
+            id,
+            at,
+            &draft,
+            &refs,
+            self.selected_id.clone(),
+            String::new(),
+        ) {
+            Ok((cleared, cleared_refs)) => {
+                self.composer.drafts.insert(key.clone(), cleared);
+                self.composer.refs.insert(key, cleared_refs);
+                self.composer.feedback = koko_core::composer::STASHED_FEEDBACK.to_string();
+                self.composer.persist_dirty = true;
+                self.restore_from_draft();
+            }
+            Err(error) => {
+                self.composer.feedback = error.to_string();
+            }
+        }
+    }
+
+    /// Restores one stash entry into the active composer.
+    pub fn stash_restore(&mut self, store: &mut Store, id: &str) {
+        let key = self.composer_key();
+        let current = self.draft().cloned().unwrap_or_default();
+        let current_refs = self.refs();
+        let context = koko_core::composer::StashRestoreContext {
+            thread_id: self.selected_id.clone(),
+            machine: String::new(),
+            auto_id: self.next_id(store),
+            at: iso_now(store),
+        };
+        if let Some((draft, refs, _)) =
+            self.composer
+                .stash
+                .restore(id, &current, &current_refs, context)
+        {
+            self.composer.drafts.insert(key.clone(), draft);
+            self.composer.refs.insert(key, refs);
+            self.composer.feedback = koko_core::composer::STASH_RESTORED_FEEDBACK.to_string();
+            self.composer.persist_dirty = true;
+            if self.composer.stash.is_empty() {
+                self.composer.stash_open = false;
+            }
+            self.restore_from_draft();
+        }
     }
 
     /// Completion rows resource value.
@@ -1290,75 +1410,7 @@ impl Koko {
 
     /// Runs a local `/` command handler.
     fn run_local_command(&mut self, store: &mut Store, cmd: LocalCommand) -> Vec<String> {
-        let mut frames = Vec::new();
-        let thread_id = self.selected_id.clone();
-        match cmd {
-            LocalCommand::Stop => {
-                if let Some(id) = thread_id {
-                    frames.extend(self.link.interrupt(&id).send);
-                }
-            }
-            LocalCommand::Compact => {
-                if let Some(id) = thread_id {
-                    frames.extend(self.link.compact(&id).send);
-                }
-            }
-            LocalCommand::Clear => {
-                if let Some(id) = thread_id {
-                    frames.extend(self.link.session_clear(&id).send);
-                }
-            }
-            LocalCommand::Attach => {
-                self.composer.attach_rev += 1;
-            }
-            LocalCommand::New => {
-                let project = self.composer_project();
-                self.selected_id = None;
-                self.draft_chosen = true;
-                self.transcript = None;
-                self.draft_project_id = project;
-                frames.extend(self.link.close_thread().send);
-                frames.extend(self.on_surface_changed());
-            }
-            LocalCommand::Archive => {
-                if let Some(id) = thread_id {
-                    frames.extend(
-                        self.link
-                            .call_raw("threads.archive", json!({ "thread_id": id }))
-                            .send,
-                    );
-                    self.selected_id = None;
-                    self.transcript = None;
-                    frames.extend(self.link.close_thread().send);
-                    frames.extend(self.on_surface_changed());
-                }
-            }
-            LocalCommand::Reconnect => {
-                self.reconnect_now = true;
-                self.fatal = false;
-                self.failure = None;
-                if let Some(socket) = self.socket.take() {
-                    let _ = socket.close(store, 1000, "reconnect");
-                } else {
-                    self.endpoint = None;
-                }
-            }
-            LocalCommand::Resume
-            | LocalCommand::Sessions
-            | LocalCommand::Activity
-            | LocalCommand::Agents
-            | LocalCommand::Terminal
-            | LocalCommand::Changes
-            | LocalCommand::Files
-            | LocalCommand::Environment
-            | LocalCommand::PullRequest
-            | LocalCommand::Settings
-            | LocalCommand::Usage => {
-                self.composer.feedback =
-                    "That surface isn't available in this build yet.".to_string();
-            }
-        }
-        frames
+        self.shell_run_local_command(store, cmd)
     }
 
     /// Surface switch bookkeeping: restore draft, load target,
@@ -1413,6 +1465,16 @@ impl Koko {
         self.composer.feedback.clear();
         let key = self.composer_key();
         let draft = self.draft().cloned().unwrap_or_default();
+        if self.shell_coordinator_draft_key().is_some() {
+            let image_only = draft.text.trim().is_empty() && !draft.attachments.is_empty();
+            match self.shell_coordinator_send(store, &draft.text, image_only) {
+                Ok(frames) => return frames,
+                Err(reason) => {
+                    self.composer.feedback = reason;
+                    return frames;
+                }
+            }
+        }
         let refs = self.refs();
         let parts = assemble_parts(&draft, &refs, &self.all_skills());
         let message = UserMessage {
@@ -2212,13 +2274,14 @@ impl Koko {
                 }
                 self.composer.provider_commands = snapshot.provider_commands.clone();
             }
-            LinkEvent::ThreadSubscribed { snapshot, .. } => {
-                if let Some(snapshot) = snapshot {
-                    if let Some(usage) = &snapshot.provider_usage {
-                        self.composer.usage.seed(usage);
-                    }
-                    self.composer.provider_commands = snapshot.provider_commands.clone();
+            LinkEvent::ThreadSubscribed {
+                snapshot: Some(snapshot),
+                ..
+            } => {
+                if let Some(usage) = &snapshot.provider_usage {
+                    self.composer.usage.seed(usage);
                 }
+                self.composer.provider_commands = snapshot.provider_commands.clone();
             }
             _ => {}
         }
@@ -2326,8 +2389,39 @@ impl Koko {
                 )
             })
             .collect();
+        let stash: Vec<serde_json::Value> = self
+            .composer
+            .stash
+            .entries()
+            .iter()
+            .map(|entry| {
+                json!({
+                    "id": entry.id,
+                    "at": entry.at,
+                    "text": entry.text,
+                    "threadId": entry.thread_id,
+                    "attachments": entry.attachments.iter().map(|a| json!({
+                        "label": a.label,
+                        "assetId": a.asset_id,
+                        "name": a.name,
+                        "mediaType": a.media_type,
+                        "size": a.size,
+                        "localPath": a.local_path,
+                    })).collect::<Vec<_>>(),
+                    "quotes": entry.quotes.iter().map(|q| json!({
+                        "id": q.id,
+                        "text": q.text,
+                        "comment": q.comment,
+                        "sourceThreadId": q.source_thread_id,
+                        "sourceSeq": q.source_seq,
+                        "truncated": q.truncated,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
         json!({
             "drafts": drafts,
+            "stash": stash,
             "favorites": self.composer.favorites,
             "recents": self.composer.recents,
             "draftTarget": {
@@ -2416,6 +2510,72 @@ impl Koko {
                 })
                 .unwrap_or_default()
         };
+        if let Some(entries) = v.get("stash").and_then(|s| s.as_array()) {
+            let mut loaded = Vec::new();
+            for e in entries {
+                let mut attachments = Vec::new();
+                if let Some(items) = e.get("attachments").and_then(|a| a.as_array()) {
+                    for a in items {
+                        attachments.push(DraftAttachment {
+                            label: str_field(a, "label"),
+                            asset_id: a
+                                .get("assetId")
+                                .and_then(|x| x.as_str())
+                                .map(str::to_string),
+                            name: str_field(a, "name"),
+                            media_type: str_field(a, "mediaType"),
+                            size: a
+                                .get("size")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0),
+                            state: if a.get("assetId").and_then(|x| x.as_str()).is_some() {
+                                koko_core::composer::AttachmentState::Ready
+                            } else {
+                                koko_core::composer::AttachmentState::Stale
+                            },
+                            local_path: a
+                                .get("localPath")
+                                .and_then(|x| x.as_str())
+                                .map(str::to_string),
+                            content_hash: String::new(),
+                        });
+                    }
+                }
+                let mut quotes = Vec::new();
+                if let Some(items) = e.get("quotes").and_then(|q| q.as_array()) {
+                    for q in items {
+                        quotes.push(koko_core::composer::QuoteChip {
+                            id: str_field(q, "id"),
+                            text: str_field(q, "text"),
+                            truncated: q
+                                .get("truncated")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false),
+                            source_thread_id: str_field(q, "sourceThreadId"),
+                            source_seq: q
+                                .get("sourceSeq")
+                                .and_then(serde_json::Value::as_i64)
+                                .unwrap_or(0),
+                            comment: str_field(q, "comment"),
+                        });
+                    }
+                }
+                loaded.push(koko_core::composer::StashEntry {
+                    id: str_field(e, "id"),
+                    at: str_field(e, "at"),
+                    text: str_field(e, "text"),
+                    attachments,
+                    quotes,
+                    refs: DraftRefs::default(),
+                    thread_id: e
+                        .get("threadId")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                    machine: String::new(),
+                });
+            }
+            self.composer.stash = koko_core::composer::PromptStash::new(loaded);
+        }
         self.composer.favorites = list("favorites");
         self.composer.recents = list("recents");
         if let Some(target) = v.get("draftTarget") {
@@ -2464,11 +2624,50 @@ impl Koko {
     ) -> Result<Answer, DataError> {
         let ok = || Ok(Answer::Now(crate::shapes::Reply { ok: true }.to_value()));
         match source {
+            "stashToggle" => {
+                if self.composer.stash.is_empty() {
+                    self.composer.feedback =
+                        koko_core::composer::stash_empty_feedback("Ctrl+Shift+S");
+                } else {
+                    self.composer.stash_open = !self.composer.stash_open;
+                }
+                ok()
+            }
+            "stashPrompt" => {
+                self.stash_prompt(store);
+                ok()
+            }
+            "stashRestore" => {
+                let id = arg_str(args, 0).to_string();
+                self.stash_restore(store, &id);
+                ok()
+            }
+            "stashDelete" => {
+                let id = arg_str(args, 0);
+                if self.composer.stash.remove(&id) {
+                    self.composer.persist_dirty = true;
+                    if self.composer.stash.is_empty() {
+                        self.composer.stash_open = false;
+                    }
+                }
+                ok()
+            }
+            "stashClose" => {
+                self.composer.stash_open = false;
+                ok()
+            }
             "composerEdit" => {
                 let text = arg_str(args, 0);
                 let caret = arg_f64(args, 1) as usize;
                 let key = self.composer_key();
-                self.composer.drafts.entry(key).or_default().text = text;
+                let previous = self
+                    .composer
+                    .drafts
+                    .get(&key)
+                    .map_or_else(String::new, |draft| draft.text.clone());
+                self.composer.drafts.entry(key).or_default().text = text.clone();
+                self.secret_scan_text(&previous, &text);
+                self.requests_note_typing(exact_data::time::unix_ms(store) as i64);
                 self.composer.caret = caret;
                 self.composer.recall_index = None;
                 self.composer.persist_dirty = true;

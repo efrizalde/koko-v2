@@ -35,15 +35,15 @@ use exact_runner::{
 };
 use koko_client::backoff::Backoff;
 use koko_client::connection::ConnectionState;
-use koko_client::discovery::{Endpoint, resolve};
+use koko_client::discovery::{resolve, Endpoint};
 use koko_client::link::{Link, LinkEvent};
-use koko_core::shell::{Banner, ShellInputs, ShellPhase, banner, phase};
+use koko_core::shell::{banner, phase, Banner, ShellInputs, ShellPhase};
 use koko_core::sidebar::{
-    GlyphState, SidebarFilter, SidebarInput, SidebarRow, SidebarSignals, ThreadFilterKind,
-    build_rows,
+    build_rows, GlyphState, SidebarFilter, SidebarInput, SidebarRow, SidebarSignals,
+    ThreadFilterKind,
 };
 use koko_core::transcript::{
-    Block, RowContext, TranscriptState, build_rows as build_transcript_rows,
+    build_rows as build_transcript_rows, Block, RowContext, TranscriptState,
 };
 use koko_protocol::model::{
     ProjectSummary, ThreadActivitySummary, ThreadStatus, ThreadSummary, ThreadsListResult,
@@ -56,6 +56,10 @@ mod shapes {
 }
 
 mod composer;
+mod onboarding_ui;
+mod requests;
+mod settings_ui;
+mod shell_ui;
 use shapes::{ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow};
 
 /// Topic the view resources observe; announced when daemon data changes.
@@ -124,6 +128,22 @@ pub struct Koko {
     pending_sends: koko_core::composer::PendingSends,
     /// Composer state (M4).
     composer: composer::ComposerUi,
+    /// Request-stack state (M5).
+    requests: requests::RequestsUi,
+    /// Sticky request toasts awaiting the shell toast queue (M5).
+    request_toasts: Vec<requests::RequestToast>,
+    /// Shell surfaces state (M5).
+    shell: shell_ui::ShellUi,
+    /// Settings page state (M5).
+    settings: settings_ui::SettingsUi,
+    /// Onboarding state (M5).
+    onboarding: onboarding_ui::OnboardingUi,
+    /// Fetched PR details by number (M5).
+    pr_details: std::collections::HashMap<u64, koko_protocol::surfaces::PullRequestDetail>,
+    /// PR numbers with a detail fetch in flight or done.
+    pr_requested: std::collections::HashSet<u64>,
+    /// Visual frame URLs by visual id (M5).
+    visual_urls: std::collections::HashMap<String, String>,
     /// Last unix-ms reading (for folds without a store).
     last_now_ms: i64,
 }
@@ -176,6 +196,14 @@ impl Default for Koko {
             id_counter: 0,
             pending_sends: koko_core::composer::PendingSends::default(),
             composer: composer::ComposerUi::default(),
+            requests: requests::RequestsUi::default(),
+            request_toasts: Vec::new(),
+            shell: shell_ui::ShellUi::default(),
+            settings: settings_ui::SettingsUi::default(),
+            onboarding: onboarding_ui::OnboardingUi::default(),
+            pr_details: std::collections::HashMap::new(),
+            pr_requested: std::collections::HashSet::new(),
+            visual_urls: std::collections::HashMap::new(),
             last_now_ms: 0,
         }
     }
@@ -204,7 +232,12 @@ impl Koko {
 
     fn selected_thread(&self) -> Option<&ThreadSummary> {
         let id = self.selected_id.as_deref()?;
-        self.threads.iter().find(|t| t.id == id)
+        self.threads.iter().find(|t| t.id == id).or_else(|| {
+            self.shell
+                .archived_selected
+                .as_ref()
+                .filter(|thread| thread.id == id)
+        })
     }
 
     /// Next client-generated UUIDv7 (time + counter-mixed entropy;
@@ -631,7 +664,7 @@ impl Koko {
     }
 
     /// Folds link events; returns extra frames to send (refreshes).
-    fn fold(&mut self, events: Vec<LinkEvent>) -> Vec<String> {
+    fn fold(&mut self, store: &mut Store, events: Vec<LinkEvent>) -> Vec<String> {
         let mut frames = Vec::new();
         for event in events {
             frames.extend(self.fold_composer(&event));
@@ -681,17 +714,29 @@ impl Koko {
                             }
                         }
                         frames.extend(self.request_missing_diffs());
+                        frames.extend(self.request_pr_details());
+                        let toasts = self.requests_sync();
+                        let _ = toasts; // shell event toasts cover arrivals
+                        if page {
+                            frames.extend(self.shell_on_transcript_page());
+                        } else {
+                            frames.extend(self.requests_refresh());
+                        }
                         self.announce();
                     }
                 }
-                LinkEvent::ThreadSubscribed { snapshot, .. } => {
-                    if let Some(snapshot) = snapshot {
-                        if let Some(state) = &mut self.transcript {
-                            state.seed(&snapshot);
-                        }
-                        frames.extend(self.request_missing_diffs());
-                        self.announce();
+                LinkEvent::ThreadSubscribed {
+                    snapshot: Some(snapshot),
+                    ..
+                } => {
+                    if let Some(state) = &mut self.transcript {
+                        state.seed(&snapshot);
                     }
+                    frames.extend(self.request_missing_diffs());
+                    let toasts = self.requests_sync();
+                    let _ = toasts; // shell event toasts cover arrivals
+                    frames.extend(self.requests_refresh());
+                    self.announce();
                 }
                 LinkEvent::ToolOutput {
                     tool_call_id,
@@ -727,6 +772,24 @@ impl Koko {
                 }
                 LinkEvent::TurnDiff { turn_id, diff, .. } => {
                     if let Some(state) = &mut self.transcript {
+                        if !diff.patch.is_empty() {
+                            for (path, text) in split_patch_files(&diff.patch) {
+                                state.patches.insert(
+                                    format!("{turn_id}:{path}"),
+                                    koko_core::transcript::PatchState::Loaded(text),
+                                );
+                            }
+                            for file in &diff.files {
+                                if file.binary {
+                                    state.patches.insert(
+                                        format!("{turn_id}:{}", file.path),
+                                        koko_core::transcript::PatchState::Loaded(
+                                            "Binary file".to_string(),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
                         let entry = state.diffs.entry(turn_id).or_default();
                         entry.diff = Some(*diff);
                     }
@@ -736,6 +799,14 @@ impl Koko {
                     // Silent: no card, no banner (reference behaviour).
                     // `requested` stays set so the turn is not refetched.
                     if let Some(state) = &mut self.transcript {
+                        let prefix = format!("{turn_id}:");
+                        for (patch_key, patch_state) in &mut state.patches {
+                            if patch_key.starts_with(&prefix)
+                                && *patch_state == koko_core::transcript::PatchState::Loading
+                            {
+                                *patch_state = koko_core::transcript::PatchState::Failed;
+                            }
+                        }
                         let entry = state.diffs.entry(turn_id).or_default();
                         entry.requested = true;
                         entry.diff = None;
@@ -758,6 +829,96 @@ impl Koko {
                         self.failure = Some(message);
                     }
                 }
+                LinkEvent::RequestAnswered { approval_id } => {
+                    self.requests_on_answered(&approval_id);
+                    let toasts = self.requests_sync();
+                    let _ = toasts; // shell event toasts cover arrivals
+                    self.announce();
+                }
+                LinkEvent::RequestFailed {
+                    approval_id,
+                    message,
+                } => {
+                    self.requests_on_failed(&approval_id, &message);
+                    self.announce();
+                }
+                LinkEvent::RequestProgress { progress } => {
+                    self.requests_on_progress(*progress);
+                    self.announce();
+                }
+                LinkEvent::ApprovalsListed { approvals } => {
+                    self.requests_on_listed(approvals);
+                    let toasts = self.requests_sync();
+                    let _ = toasts; // shell event toasts cover arrivals
+                    self.announce();
+                }
+                LinkEvent::Surface { tag, result } => {
+                    if let Some(number) = tag
+                        .strip_prefix("pr.detail:")
+                        .and_then(|n| n.parse::<u64>().ok())
+                    {
+                        if let Ok(detail) = serde_json::from_value::<
+                            koko_protocol::surfaces::PullRequestDetail,
+                        >(result.clone())
+                        {
+                            self.pr_details.insert(number, detail);
+                        }
+                        self.announce();
+                    } else if let Some(visual_id) = tag.strip_prefix("visual.frame:") {
+                        if let Ok(frame) = serde_json::from_value::<
+                            koko_protocol::surfaces::VisualFrameResult,
+                        >(result.clone())
+                        {
+                            if let Ok(endpoint) = self.endpoint() {
+                                let base = endpoint
+                                    .ws_url
+                                    .replacen("ws://", "http://", 1)
+                                    .replacen("wss://", "https://", 1)
+                                    .trim_end_matches("/ws")
+                                    .to_string();
+                                let url = if frame.url.starts_with("http") {
+                                    frame.url.clone()
+                                } else if !frame.url.is_empty() {
+                                    format!("{base}{}", frame.url)
+                                } else {
+                                    format!("{base}/visual-frame/{}", frame.ticket)
+                                };
+                                self.visual_urls.insert(visual_id.to_string(), url);
+                            }
+                        }
+                        self.announce();
+                    } else if tag.starts_with("secrets.") {
+                        self.requests_on_surface(&tag, &result);
+                    } else if tag.starts_with("settings.") {
+                        self.settings_surface_event(store, &tag, &result);
+                    } else if tag.starts_with("onboarding.") {
+                        self.onboarding_surface_event(store, &tag, &result);
+                    } else {
+                        frames.extend(self.shell_on_surface(store, &tag, &result));
+                    }
+                    self.announce();
+                }
+                LinkEvent::SurfaceFailed { tag, message } => {
+                    if tag.starts_with("secrets.") {
+                        self.requests_on_surface_failed(&tag, &message);
+                    } else if tag.starts_with("settings.") {
+                        self.settings_surface_failed(store, &tag, &message);
+                    } else if tag.starts_with("onboarding.") {
+                        self.onboarding_surface_failed(&tag, &message);
+                    } else {
+                        frames.extend(self.shell_on_surface_failed(&tag, &message));
+                    }
+                    self.announce();
+                }
+                LinkEvent::SettingsChanged { settings } => {
+                    self.settings_changed_event(&settings);
+                    self.shell_on_settings_changed(&settings);
+                    self.announce();
+                }
+                LinkEvent::TerminalOutput { terminal_id, text } => {
+                    self.shell_on_terminal_output(&terminal_id, &text);
+                    self.announce();
+                }
                 LinkEvent::Live { .. } => {
                     self.connection = ConnectionState::Ready;
                     self.ever_connected = true;
@@ -771,10 +932,13 @@ impl Koko {
                         let out = self.link.open_thread(&id);
                         frames.extend(out.send);
                     }
+                    frames.extend(self.shell_on_connected());
+                    self.onboarding_refresh_gate(store);
                     self.announce();
                 }
                 LinkEvent::Event(ev) => {
                     frames.extend(self.fold_event(&ev.event));
+                    frames.extend(self.shell_on_event(store, &ev.event));
                 }
                 LinkEvent::Lagged => {
                     // Resubscribe by restarting the link on the same
@@ -821,10 +985,13 @@ impl Koko {
                 );
                 if changed {
                     self.transcript_dirty = true;
+                    let toasts = self.requests_sync();
+                    let _ = toasts; // shell event toasts cover arrivals
                     match &decoded {
                         koko_protocol::transcript::TranscriptEvent::TurnCompleted { .. }
                         | koko_protocol::transcript::TranscriptEvent::TurnFailed { .. } => {
                             frames.extend(self.request_missing_diffs());
+                            frames.extend(self.request_pr_details());
                         }
                         _ => {}
                     }
@@ -900,6 +1067,43 @@ impl Koko {
         frames
     }
 
+    /// Fetches `github.pr.detail` for PR markers lacking one.
+    fn request_pr_details(&mut self) -> Vec<String> {
+        let mut frames = Vec::new();
+        let Some(state) = &self.transcript else {
+            return frames;
+        };
+        let project_id = self
+            .selected_thread()
+            .map(|thread| thread.project_id.clone())
+            .unwrap_or_default();
+        let mut numbers: Vec<u64> = Vec::new();
+        for block in &state.blocks {
+            if let Block::Marker {
+                kind: koko_core::transcript::MarkerKind::PullRequest { link },
+                ..
+            } = block
+            {
+                if !self.pr_requested.contains(&link.number) {
+                    numbers.push(link.number);
+                }
+            }
+        }
+        for number in numbers {
+            self.pr_requested.insert(number);
+            frames.extend(
+                self.link
+                    .surface_call(
+                        &format!("pr.detail:{number}"),
+                        koko_protocol::methods::github::PR_DETAIL,
+                        json!({ "project_id": project_id, "number": number }),
+                    )
+                    .send,
+            );
+        }
+        frames
+    }
+
     /// Transcript rows for the shell, with image sources resolved
     /// through the cache (`extra` becomes a data URL or error
     /// marker). Returns the first unfetched image key, if any.
@@ -963,6 +1167,29 @@ impl Koko {
                         }
                     }
                 }
+                let r = if r.kind == "pr" {
+                    match r
+                        .action_params
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|number| self.pr_details.get(&number))
+                    {
+                        Some(detail) => {
+                            let mut detail_row =
+                                koko_core::transcript::pull_request_detail_row(detail);
+                            detail_row.key = r.key.clone();
+                            detail_row
+                        }
+                        None => r,
+                    }
+                } else {
+                    r
+                };
+                if r.kind == "visual" {
+                    if let Some(url) = self.visual_urls.get(&r.action_params) {
+                        extra = url.clone();
+                    }
+                }
                 TranscriptRow {
                     kind: r.kind.to_string(),
                     key: r.key,
@@ -977,6 +1204,15 @@ impl Koko {
                     extra,
                     tone: r.tone.to_string(),
                     indent: r.indent,
+                    action_id: r.action_id,
+                    action_params: r.action_params,
+                    secondary_id: r.secondary_id,
+                    detail_text: r.detail_text,
+                    hover_only: r.hover_only,
+                    can_copy: r.can_copy,
+                    can_save: r.can_save,
+                    clamped: r.clamped,
+                    depth: r.depth as f64,
                 }
                 .to_value()
             })
@@ -1035,6 +1271,10 @@ impl Koko {
                 ThreadFilterKind::Working => "working",
             },
             "agent": self.filter.agent,
+            "shell": self.shell_state_json(),
+            "attentionDismissals": self.attention_dismissals,
+            "childrenExpanded": self.children_expanded,
+            "dismissedChildren": self.dismissed_children.iter().collect::<Vec<_>>(),
         })
         .to_string()
     }
@@ -1071,6 +1311,22 @@ impl Koko {
             _ => ThreadFilterKind::All,
         };
         self.filter.agent = v.get("agent").and_then(|a| a.as_str()).map(str::to_string);
+        if let Some(shell) = v.get("shell") {
+            self.shell_load_state(shell);
+        }
+        if let Some(map) = v.get("attentionDismissals").and_then(|m| m.as_object()) {
+            self.attention_dismissals = map
+                .iter()
+                .filter_map(|(id, seq)| seq.as_i64().map(|seq| (id.clone(), seq)))
+                .collect();
+        }
+        if let Some(map) = v.get("childrenExpanded").and_then(|m| m.as_object()) {
+            self.children_expanded = map
+                .iter()
+                .filter_map(|(id, open)| open.as_bool().map(|open| (id.clone(), open)))
+                .collect();
+        }
+        self.dismissed_children = set("dismissedChildren");
     }
 
     fn persist_ui(&self) -> Answer {
@@ -1099,6 +1355,35 @@ fn glyph_name(g: GlyphState) -> &'static str {
     }
 }
 
+/// Splits a unified diff into per-file sections keyed by the
+/// `b/` path of each `diff --git` header.
+fn split_patch_files(patch: &str) -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut current: Option<(String, String)> = None;
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(done) = current.take() {
+                files.push(done);
+            }
+            let path = rest
+                .split(" b/")
+                .nth(1)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            current = Some((path, String::new()));
+        }
+        if let Some((_, text)) = &mut current {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if let Some(done) = current.take() {
+        files.push(done);
+    }
+    files
+}
+
 fn row_shape(row: &SidebarRow) -> Value {
     let mut shape = RowShape {
         kind: String::new(),
@@ -1118,6 +1403,11 @@ fn row_shape(row: &SidebarRow) -> Value {
         expanded: false,
         older: false,
         clear_filter: false,
+        depth: 0.0,
+        attention: String::new(),
+        draft: false,
+        phase: String::new(),
+        leaving: false,
     };
     match row {
         SidebarRow::Label { space_name } => {
@@ -1138,6 +1428,7 @@ fn row_shape(row: &SidebarRow) -> Value {
             open,
             active,
             glyph,
+            has_draft,
             ..
         } => {
             shape.kind = "project".to_string();
@@ -1149,6 +1440,7 @@ fn row_shape(row: &SidebarRow) -> Value {
             shape.open = *open;
             shape.active = *active;
             shape.glyph = glyph_name(*glyph).to_string();
+            shape.draft = *has_draft;
         }
         SidebarRow::Thread {
             id,
@@ -1159,7 +1451,9 @@ fn row_shape(row: &SidebarRow) -> Value {
             badge,
             selected,
             pinned,
+            attention,
             older,
+            indent_depth,
             child_count,
             children_open,
             ..
@@ -1177,6 +1471,13 @@ fn row_shape(row: &SidebarRow) -> Value {
             shape.older = *older;
             shape.count = *child_count as f64;
             shape.expanded = *children_open;
+            shape.depth = *indent_depth as f64;
+            shape.attention = match attention {
+                Some(koko_core::sidebar::AttentionKind::Blocked) => "blocked".to_string(),
+                Some(koko_core::sidebar::AttentionKind::Failed) => "failed".to_string(),
+                Some(koko_core::sidebar::AttentionKind::Done) => "done".to_string(),
+                None => String::new(),
+            };
         }
         SidebarRow::Child {
             id,
@@ -1186,6 +1487,9 @@ fn row_shape(row: &SidebarRow) -> Value {
             glyph,
             badge,
             selected,
+            phase_word,
+            leaving,
+            indent_depth,
             child_count,
             children_open,
             ..
@@ -1201,6 +1505,9 @@ fn row_shape(row: &SidebarRow) -> Value {
             shape.selected = *selected;
             shape.count = *child_count as f64;
             shape.expanded = *children_open;
+            shape.depth = *indent_depth as f64;
+            shape.phase = phase_word.to_string();
+            shape.leaving = *leaving;
         }
         SidebarRow::More {
             project_id,
@@ -1309,7 +1616,7 @@ impl DataSource for Koko {
             "continueItems" => Ok(Value::list(vec![])),
             "composerState" => Ok(self.composer_value()),
             "completionRows" | "attachmentRows" | "queueRows" | "modelRows" | "permissionRows"
-            | "branchRows" | "quoteRows" | "contextRows" => Ok(Value::list(vec![])),
+            | "branchRows" | "quoteRows" | "contextRows" | "stashRows" => Ok(Value::list(vec![])),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -1454,35 +1761,21 @@ impl DataSource for Koko {
             }
             "selectThread" => {
                 let id = arg_str(args, 0);
-                self.unread.remove(&id);
-                self.selected_id = Some(id.clone());
-                self.draft_project_id = None;
-                self.draft_chosen = true;
-                self.transcript = Some(TranscriptState::new(&id));
-                self.transcript_dirty = false;
-                if self.link.is_live() {
-                    let out = self.link.open_thread(&id);
-                    self.send_frames(store, &out.send);
-                }
-                let frames = self.on_surface_changed();
+                let mut frames = self.shell_select_thread(&id);
+                frames.extend(self.requests_refresh());
                 self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "newDraft" => {
                 let project = arg_str(args, 0);
-                self.selected_id = None;
-                self.draft_chosen = true;
-                self.transcript = None;
-                if self.link.is_live() {
-                    let out = self.link.close_thread();
-                    self.send_frames(store, &out.send);
-                }
-                self.draft_project_id = if project.is_empty() {
-                    None
-                } else {
-                    Some(project)
-                };
-                let frames = self.on_surface_changed();
+                let frames = self.shell_open_draft(
+                    if project.is_empty() {
+                        None
+                    } else {
+                        Some(project)
+                    },
+                    koko_core::coordinator::DraftPurpose::Thread,
+                );
                 self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -1490,8 +1783,25 @@ impl DataSource for Koko {
                 // args: disclosure key, current expanded state.
                 let key = arg_str(args, 0);
                 let expanded = matches!(args.get(1), Some(Value::Bool(true)));
+                let mut fetch_patch: Option<(String, String)> = None;
+                let mut fetch_tool: Option<(String, String)> = None;
                 if let Some(state) = &mut self.transcript {
                     state.disclosures.insert(key.clone(), !expanded);
+                    // Expanding a file patch fetches the turn patch once.
+                    if !expanded {
+                        if let Some(rest) = key.strip_prefix("patch:") {
+                            if let Some((turn_id, path)) = rest.split_once(':') {
+                                let patch_key = format!("{turn_id}:{path}");
+                                if let std::collections::hash_map::Entry::Vacant(entry) =
+                                    state.patches.entry(patch_key)
+                                {
+                                    entry.insert(koko_core::transcript::PatchState::Loading);
+                                    fetch_patch =
+                                        Some((state.thread_id.clone(), turn_id.to_string()));
+                                }
+                            }
+                        }
+                    }
                     // Expanding a tool row hydrates an omitted result.
                     if !expanded {
                         if let Some(tool_id) = key.strip_prefix("tool:") {
@@ -1505,12 +1815,18 @@ impl DataSource for Koko {
                                 _ => false,
                             });
                             if needs && state.hydrating.insert(tool_id.to_string()) {
-                                let thread_id = state.thread_id.clone();
-                                let out = self.link.tool_output(&thread_id, tool_id, None);
-                                self.send_frames(store, &out.send);
+                                fetch_tool = Some((state.thread_id.clone(), tool_id.to_string()));
                             }
                         }
                     }
+                }
+                if let Some((thread_id, turn_id)) = fetch_patch {
+                    let out = self.link.turn_diff(&thread_id, &turn_id, true);
+                    self.send_frames(store, &out.send);
+                }
+                if let Some((thread_id, tool_id)) = fetch_tool {
+                    let out = self.link.tool_output(&thread_id, &tool_id, None);
+                    self.send_frames(store, &out.send);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -1576,8 +1892,155 @@ impl DataSource for Koko {
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
+            "transcriptAction" => {
+                // args: action id, action params, row key.
+                let action = arg_str(args, 0);
+                let params = arg_str(args, 1);
+                let key = arg_str(args, 2);
+                let mut frames: Vec<String> = Vec::new();
+                match action.as_str() {
+                    "retry-earlier" => {
+                        if let Some(state) = &mut self.transcript {
+                            if let Some(before) = state.next_before_seq {
+                                if state.page_in_flight.is_none() {
+                                    state.note_page_started(before);
+                                    let thread_id = state.thread_id.clone();
+                                    let through = state.through_seq;
+                                    let out = self.link.load_older(&thread_id, before, through);
+                                    frames.extend(out.send);
+                                }
+                            }
+                        }
+                    }
+                    "files-show-all" => {
+                        if let Some(turn_id) = key.strip_prefix("files:") {
+                            let all_key = format!("files-all:{turn_id}");
+                            if let Some(state) = &mut self.transcript {
+                                let current = state.disclosure(&all_key, false);
+                                state.disclosures.insert(all_key, !current);
+                            }
+                        }
+                    }
+                    "undo" => {
+                        if let (Some(thread_id), Some(turn_id)) = (
+                            self.selected_id.clone(),
+                            key.strip_prefix("files:").map(str::to_string),
+                        ) {
+                            frames.extend(self.link.revert(&thread_id, &turn_id).send);
+                        }
+                    }
+                    "review" => {
+                        let turn_id = key.strip_prefix("files:").unwrap_or_default().to_string();
+                        frames.extend(self.shell_dock_open_tab(
+                            shell_ui::TabKind::Diff,
+                            "Changes".to_string(),
+                            turn_id,
+                        ));
+                    }
+                    "pr-detail" => {
+                        let number = params.clone();
+                        frames.extend(self.shell_dock_open_tab(
+                            shell_ui::TabKind::Pr,
+                            format!("#{number}"),
+                            number,
+                        ));
+                        frames.extend(self.request_pr_details());
+                    }
+                    "merge" => {
+                        if let (Some(thread), Ok(number)) =
+                            (self.selected_thread(), params.parse::<u64>())
+                        {
+                            self.shell.confirm = Some(shell_ui::Confirm::MergePr {
+                                project_id: thread.project_id.clone(),
+                                number,
+                            });
+                        }
+                    }
+                    "open-browser" => {
+                        if let Some(thread_id) = self.selected_id.clone() {
+                            frames.extend(
+                                self.link
+                                    .surface_call(
+                                        &format!("visual.frame:{params}"),
+                                        koko_protocol::methods::threads::VISUALS_FRAME,
+                                        json!({ "thread_id": thread_id, "visual_id": params }),
+                                    )
+                                    .send,
+                            );
+                        }
+                    }
+                    "save-note" => {
+                        frames.extend(self.shell_dock_choose_panel(shell_ui::ShellPanel::Notes));
+                    }
+                    "install_tool" | "update_agent" => {
+                        self.settings_open(store, "agents", "acp-agents");
+                    }
+                    "sign_in" | "use_another_account" => {
+                        self.settings_open(store, "accounts", "");
+                    }
+                    "open_settings" => self.settings_open(store, "general", ""),
+                    "open_machines" => self.settings_open(store, "machines", ""),
+                    "update" | "report-problem" => self.settings_open(store, "about", ""),
+                    "retry" => {
+                        let message = self.transcript.as_ref().and_then(|state| {
+                            state.blocks.iter().rev().find_map(|b| match b {
+                                Block::User { message, .. } => {
+                                    Some(koko_protocol::transcript::UserMessage {
+                                        parts: message
+                                            .parts
+                                            .iter()
+                                            .filter(|p| {
+                                                !matches!(
+                                                    p,
+                                                    koko_protocol::transcript::ContentPart::Unknown
+                                                )
+                                            })
+                                            .cloned()
+                                            .collect(),
+                                    })
+                                }
+                                _ => None,
+                            })
+                        });
+                        if let (Some(message), Some(thread_id)) =
+                            (message, self.selected_id.clone())
+                        {
+                            if self.link.is_live() {
+                                let message_id = self.next_id(store);
+                                self.pending_sends.add(koko_core::composer::PendingSend {
+                                    thread_id: thread_id.clone(),
+                                    message_id: message_id.clone(),
+                                    parts: message.parts.clone(),
+                                    delivery: koko_core::composer::Delivery::Send,
+                                    state: koko_core::composer::PendingState::Sending,
+                                    created_ms: exact_data::time::unix_ms(store) as i64,
+                                });
+                                frames.extend(
+                                    self.link
+                                        .send_message(&thread_id, &message, &message_id)
+                                        .send,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
             "tick" => {
                 self.last_now_ms = exact_data::time::unix_ms(store) as i64;
+                if self.shell_tick(store) {
+                    self.announce();
+                }
+                self.onboarding_tick(store);
+                // OS notices have no platform poster yet; the
+                // in-app toast is the fallback.
+                let _ = self.shell_take_os_notice();
+                if let Some(request) = self.settings_tick(store) {
+                    return Ok(Answer::Later(request));
+                }
                 // Flush paced transcript announces; elapsed labels
                 // re-derive on the announce. The tick carries the
                 // framework clock's UTC offset so row times render in
@@ -1732,7 +2195,496 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.quotes_value()))
             }
-            _ => self.composer_answer(store, source, args),
+            "stashRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.stash_rows_value()))
+            }
+            "shellBell" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_bell_value()))
+            }
+            "shellToasts" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_toasts_value()))
+            }
+            "shellMenu" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_menu_value()))
+            }
+            "shellMenuRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_menu_rows_value()))
+            }
+            "shellRename" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_rename_value()))
+            }
+            "shellConfirm" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_confirm_value()))
+            }
+            "shellHandoff" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_handoff_value()))
+            }
+            "shellHandoffRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_handoff_rows_value()))
+            }
+            "shellWorktree" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_worktree_value()))
+            }
+            "shellArchivedBar" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_archived_bar_value()))
+            }
+            "shellArchived" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_archived_value()))
+            }
+            "shellArchivedRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_archived_rows_value()))
+            }
+            "shellPalette" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_palette_value()))
+            }
+            "shellPaletteRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_palette_rows_value()))
+            }
+            "shellCoordinator" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_coordinator_value()))
+            }
+            "shellSessions" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_sessions_value()))
+            }
+            "shellSessionRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_session_rows_value()))
+            }
+            "shellSessionAgents" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_session_agent_rows_value()))
+            }
+            "shellSessionProjects" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_session_project_rows_value()))
+            }
+            "shellDock" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_dock_value()))
+            }
+            "shellDockPanels" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_dock_panels_value()))
+            }
+            "shellDockTabs" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_dock_tabs_value()))
+            }
+            "shellDockRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_dock_rows_value()))
+            }
+            "shellTerminal" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_terminal_value()))
+            }
+            "shellTerminalRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_terminal_rows_value()))
+            }
+            "shellUsage" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_usage_value()))
+            }
+            "shellUsageRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_usage_rows_value()))
+            }
+            "shellUsageLimits" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_usage_limit_rows_value()))
+            }
+            "shellFind" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_find_value()))
+            }
+            "shellMachine" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_machine_value()))
+            }
+            "shellEnvironment" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_environment_value()))
+            }
+            "shellFork" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_fork_value()))
+            }
+            "shellSpaces" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_spaces_value()))
+            }
+            "shellShell" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.shell_shell_value()))
+            }
+            "requestStack" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.requests_stack_value()))
+            }
+            "requestCard" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.requests_card_value()))
+            }
+            "requestToasts" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(Value::list(
+                    self.request_toasts
+                        .iter()
+                        .map(requests::RequestToast::to_value)
+                        .collect(),
+                )))
+            }
+            "secretCatch" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.secret_catch_value()))
+            }
+            "requestKey" => {
+                let frames = self.requests_key(store, &arg_str(args, 0));
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestChoose" => {
+                let frames = self.requests_choose(store, arg_f64(args, 0) as usize);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestPrimary" => {
+                let frames = self.requests_primary(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestSecondary" => {
+                let frames = self.requests_secondary(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestDeclineOpen" => {
+                self.requests_decline_open();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestDeclineNote" => {
+                self.requests_decline_note(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestDeclineSubmit" => {
+                let frames = self.requests_decline_submit(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestDeclineCancel" => {
+                self.requests_decline_cancel();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestToggleWell" => {
+                self.requests_toggle_well();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestOpen" => {
+                self.requests_open();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "requestToggleCollapsed" => {
+                self.requests_toggle_collapsed();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "questionCustom" => {
+                self.question_custom(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "questionNext" => {
+                let frames = self.question_next(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "questionBack" => {
+                self.question_back();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "questionEditStep" => {
+                self.question_edit_step(arg_f64(args, 0) as usize);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "questionHold" => {
+                let frames = self.question_hold(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "asyncCustom" => {
+                self.async_custom(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "asyncNext" => {
+                let frames = self.async_next(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "asyncBack" => {
+                self.async_back();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretValue" => {
+                self.secret_value(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretToggleReveal" => {
+                self.secret_toggle_reveal();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretSubmit" => {
+                let frames = self.secret_submit(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretKeep" => {
+                self.secret_keep();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretStoreOpen" => {
+                self.secret_store_open();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretStoreCancel" => {
+                self.secret_store_cancel();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretName" => {
+                self.secret_name(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretFile" => {
+                let frames = self.secret_file(store, arg_str(args, 0));
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "secretConfirm" => {
+                let frames = self.secret_confirm(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "loginCode" => {
+                self.login_code(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "loginSubmitCode" => {
+                let frames = self.login_submit_code(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "proposalToggle" => {
+                self.proposal_toggle(&arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "proposalBrief" => {
+                self.proposal_brief(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "proposalAccept" => {
+                let frames = self.proposal_accept(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "proposalDecline" => {
+                let frames = self.proposal_decline(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "visualSend" => {
+                let frames = self.visual_send(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "visualSkip" => {
+                let frames = self.visual_skip(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "visualReply" => {
+                let frames = self.visual_reply(store, &arg_str(args, 0));
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "recordChangeAnswer" => {
+                let frames = self.record_change_answer(
+                    store,
+                    &arg_str(args, 0),
+                    &arg_str(args, 1),
+                    &arg_str(args, 2),
+                );
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "recordReplyInChat" => {
+                let frames = self.record_reply_in_chat(store, &arg_str(args, 0), &arg_str(args, 1));
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "settingsFire" => {
+                // args: action, action arg, text, number, flag.
+                let action = arg_str(args, 0);
+                let arg = arg_str(args, 1);
+                let text = arg_str(args, 2);
+                let number = arg_f64(args, 3);
+                let flag = matches!(args.get(4), Some(Value::Bool(true)));
+                let fire_args: Vec<Value> = match action.as_str() {
+                    "settingsEdit" => vec![Value::str(&arg), Value::str(&text)],
+                    "settingsToggle" => vec![Value::str(&arg), Value::Bool(flag)],
+                    "settingsNumber" | "settingsMixedUse" => {
+                        vec![Value::str(&arg), Value::Number(number)]
+                    }
+                    "settingsLocal" => vec![
+                        Value::str(&arg),
+                        Value::str(&text),
+                        Value::Number(number),
+                        Value::Bool(flag),
+                    ],
+                    // Handlers that read the switch value at args[0].
+                    "accountAddAdvanced"
+                    | "accountAddMakeDefault"
+                    | "pairingElevated"
+                    | "exposureToggle"
+                    | "machinesEnabled"
+                    | "machinesFollowUpdates"
+                    | "machinesKeepReachable"
+                    | "machineRemoveStolen"
+                    | "accountLoginFinish" => {
+                        vec![Value::Bool(flag), Value::str(&text), Value::Number(number)]
+                    }
+                    // Handlers that read (id, switch) at args[0..2].
+                    "accountSuggest" => vec![Value::str(&arg), Value::Bool(flag)],
+                    // Select rows whose handler reads a number at args[0].
+                    "pairingExpiry" => {
+                        vec![Value::Number(text.parse().unwrap_or(number))]
+                    }
+                    _ => vec![
+                        Value::str(if arg.is_empty() { &text } else { &arg }),
+                        Value::str(&text),
+                        Value::Number(number),
+                        Value::Bool(flag),
+                    ],
+                };
+                self.settings_answer(store, &action, &fire_args)
+            }
+            "requestToastDismiss" => {
+                let key = arg_str(args, 0);
+                self.request_toasts.retain(|toast| toast.key != key);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            _ => {
+                const ONBOARDING: &[&str] = &[
+                    "onboarding",
+                    "agentsContinue",
+                    "agent",
+                    "projectsMode",
+                    "projectToggle",
+                    "projectsRescan",
+                    "projectsChooseFolder",
+                    "projectsPrimary",
+                    "projectsFreeChat",
+                    "skipped",
+                    "prefs",
+                    "addProject",
+                    "welcome",
+                ];
+                const SETTINGS: &[&str] = &[
+                    "settings",
+                    "account",
+                    "acp",
+                    "pairing",
+                    "token",
+                    "exposure",
+                    "storage",
+                    "daemonUpdate",
+                    "harness",
+                    "outbox",
+                    "integrations",
+                    "skills",
+                    "plugins",
+                    "projectsSelect",
+                    "computer",
+                    "antigravity",
+                    "notificationAccess",
+                    "appUpdate",
+                    "cli",
+                    "machines",
+                    "machinePause",
+                    "machineRename",
+                    "machineRemove",
+                    "machineDoctor",
+                    "machineShowCode",
+                    "machineJoin",
+                    "machineAddFound",
+                    "machineMergeFound",
+                ];
+                if (source == "onboardingTerminalClose" && self.onboarding.terminal.is_some())
+                    || ONBOARDING.iter().any(|prefix| source.starts_with(prefix))
+                {
+                    self.onboarding_answer(store, source, args)
+                } else if let Some(result) = self.shell_answer(store, source, args) {
+                    result
+                } else if SETTINGS.iter().any(|prefix| source.starts_with(prefix)) {
+                    self.settings_answer(store, source, args)
+                } else {
+                    self.composer_answer(store, source, args)
+                }
+            }
         }
     }
 
@@ -1743,6 +2695,22 @@ impl DataSource for Koko {
         _args: &[Value],
         outcome: Outcome,
     ) -> Result<Answer, DataError> {
+        if source == "tick" {
+            if let Some(answer) = self.settings_parse("settingsPersist", outcome) {
+                return Ok(answer);
+            }
+            return Ok(Answer::Now(Reply { ok: true }.to_value()));
+        }
+        if source.starts_with("settings") || source.starts_with("onboarding") {
+            match self.settings_parse(source, outcome) {
+                Some(Answer::Later(request)) => return Ok(Answer::Later(request)),
+                Some(_) if source.starts_with("onboarding") => {
+                    return Ok(Answer::Now(self.onboarding_state_view().to_value()));
+                }
+                Some(answer) => return Ok(answer),
+                None => return Ok(Answer::Now(Reply { ok: true }.to_value())),
+            }
+        }
         match source {
             "sidebarRows" => {
                 // The persisted-state read. No storage here (build,
@@ -1849,7 +2817,7 @@ impl Koko {
             }
             Outcome::Message(msg) => {
                 let out = self.link.on_frame(&msg.data);
-                let extra = self.fold(out.events);
+                let extra = self.fold(store, out.events);
                 self.send_frames(store, &out.send);
                 self.send_frames(store, &extra);
                 if self.reconnect_now {
