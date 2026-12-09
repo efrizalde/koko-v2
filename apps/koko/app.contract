@@ -124,6 +124,8 @@ component Koko
   state draftText = ""
   state transcriptAtTail = true
   state transcriptPinTicks = 0
+  state transcriptPinSettled = 0
+  state transcriptTailConfirmed = false
   state sidebarOpen = true
   state railPage = "home"
   state sidebarWidth = 256 persist
@@ -155,6 +157,7 @@ component Koko
     railPage = page
   action selectThread(id: string)
     transcriptPinTicks = 30
+    transcriptPinSettled = 0
     transcriptAtTail = true
     send selected = selectThread(id)
   action newDraft(projectId: string)
@@ -209,21 +212,31 @@ component Koko
   action tickTranscript
     send ticked = tick(clock.utcOffset)
     let m = scrollMetrics("transcript")
+    transcriptTailConfirmed = false
     match m
       case some(v)
         if v.scrollHeight > v.clientHeight + 50
           transcriptAtTail = v.scrollTop + v.clientHeight >= v.scrollHeight - 4
+          transcriptTailConfirmed = transcriptAtTail
       case none
         transcriptAtTail = true
     if transcriptPinTicks > 0
       transcriptPinTicks = transcriptPinTicks - 1
-      scrollIntoView("transcript", shell.transcriptTail, block="end")
+      if transcriptTailConfirmed
+        transcriptPinSettled = transcriptPinSettled + 1
+      else
+        transcriptPinSettled = 0
+      if transcriptPinSettled >= 3
+        transcriptPinTicks = 0
+      else
+        scrollIntoView("transcript", shell.transcriptTail, block="end")
   action toggleDisclosure(key: string, expanded: bool)
     send toggled = toggleDisclosure(key, expanded)
   action loadOlder
     send olderLoaded = loadOlder()
   action transcriptReachStart
     transcriptAtTail = false
+    transcriptPinTicks = 0
     loadOlder()
   action markTranscriptTail
     transcriptAtTail = true
