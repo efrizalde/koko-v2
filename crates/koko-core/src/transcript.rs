@@ -2440,6 +2440,8 @@ fn row(kind: &'static str, key: String) -> TranscriptRow {
 pub struct RowContext {
     /// Now, unix ms.
     pub now_ms: i64,
+    /// Local UTC offset in minutes (from the framework clock).
+    pub utc_offset_min: i64,
     /// Provider label of the open thread ("Claude Code").
     pub provider_label: String,
     /// Daemon machine name when remote.
@@ -2460,10 +2462,10 @@ pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRo
     let mut last_day: Option<String> = None;
     for group in &groups {
         // Date separator when the turn's day changes.
-        let day = day_key(&group.started_at);
+        let day = day_key(&group.started_at, ctx.utc_offset_min);
         if !day.is_empty() && last_day.as_deref() != Some(day.as_str()) {
             let mut r = row("date", format!("date:{day}"));
-            r.text = date_label(&group.started_at, ctx.now_ms);
+            r.text = date_label(&group.started_at, ctx.now_ms, ctx.utc_offset_min);
             rows.push(r);
             last_day = Some(day);
         }
@@ -2714,7 +2716,7 @@ fn settlement_rows(
         // turn with no answer gets no footer in the reference).
         if group.answer.is_some() {
             let mut r = row("footer", format!("footer:{}", group.turn_id));
-            r.meta = clock_time(at);
+            r.meta = clock_time(at, ctx.utc_offset_min);
             if let Some(answer) = &group.answer {
                 r.text.clone_from(&answer.text);
             }
@@ -3194,18 +3196,24 @@ pub fn approval_row_text(
 
 /// Day key (YYYY-MM-DD) of an RFC 3339 timestamp.
 #[must_use]
-pub fn day_key(at: &str) -> String {
-    at.get(..10).unwrap_or_default().to_string()
+pub fn day_key(at: &str, utc_offset_min: i64) -> String {
+    let Some(ms) = crate::sidebar::parse_rfc3339_ms(at) else {
+        return String::new();
+    };
+    let days = (ms + utc_offset_min * 60_000).div_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// Date separator label: "Today · Wednesday, Dec 9, 2026".
 #[must_use]
-pub fn date_label(at: &str, now_ms: i64) -> String {
+pub fn date_label(at: &str, now_ms: i64, utc_offset_min: i64) -> String {
     let Some(ms) = crate::sidebar::parse_rfc3339_ms(at) else {
         return String::new();
     };
-    let days = ms.div_euclid(86_400_000);
-    let now_days = now_ms.div_euclid(86_400_000);
+    let shift = utc_offset_min * 60_000;
+    let days = (ms + shift).div_euclid(86_400_000);
+    let now_days = (now_ms + shift).div_euclid(86_400_000);
     let (year, month, day) = civil_from_days(days);
     let weekday = weekday_name(days);
     let month_name = month_name(month);
@@ -3217,18 +3225,18 @@ pub fn date_label(at: &str, now_ms: i64) -> String {
     }
 }
 
-/// Clock time "14:32" from an RFC 3339 timestamp.
+/// Clock time "2:32 PM" from an RFC 3339 timestamp, at the local offset.
 #[must_use]
-pub fn clock_time(at: &str) -> String {
-    let Some(hhmm) = at.get(11..16) else {
+pub fn clock_time(at: &str, utc_offset_min: i64) -> String {
+    let Some(ms) = crate::sidebar::parse_rfc3339_ms(at) else {
         return String::new();
     };
-    let Ok(hour) = hhmm[..2].parse::<u32>() else {
-        return hhmm.to_string();
-    };
+    let local = (ms + utc_offset_min * 60_000).rem_euclid(86_400_000);
+    let hour = local / 3_600_000;
+    let minute = (local % 3_600_000) / 60_000;
     let suffix = if hour < 12 { "AM" } else { "PM" };
     let hour12 = (hour + 11) % 12 + 1;
-    format!("{hour12}:{} {suffix}", &hhmm[3..5])
+    format!("{hour12}:{minute:02} {suffix}")
 }
 
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
@@ -3334,6 +3342,7 @@ mod tests {
 
         let ctx = RowContext {
             now_ms: crate::sidebar::parse_rfc3339_ms("2026-12-09T06:05:00Z").unwrap(),
+            utc_offset_min: 0,
             provider_label: "Claude Code".to_string(),
             machine: None,
         };
@@ -3416,8 +3425,10 @@ mod tests {
         assert_eq!(rows[1].extra, "header");
         assert_eq!(rows[1].text, "A\tB");
         assert_eq!(rows[2].text, "`x`\t1");
-        assert_eq!(clock_time("2026-12-08T03:00:00Z"), "3:00 AM");
-        assert_eq!(clock_time("2026-12-08T15:04:00Z"), "3:04 PM");
+        assert_eq!(clock_time("2026-12-08T03:00:00Z", 0), "3:00 AM");
+        assert_eq!(clock_time("2026-12-08T15:04:00Z", 0), "3:04 PM");
+        assert_eq!(clock_time("2026-12-09T02:13:00Z", 420), "9:13 AM");
+        assert_eq!(day_key("2026-12-08T20:30:00Z", 420), "2026-12-09");
     }
 
     #[test]

@@ -76,6 +76,10 @@ shape SearchHit
 shape Reply
   ok: bool
 
+shape Clock
+  epochAtZero: number
+  utcOffset: number
+
 shape TranscriptRow
   kind: string
   key: string
@@ -100,6 +104,7 @@ component Koko
   resource hits = searchResults() as shape SearchHit[]
   resource cont = continueItems() as shape ContinueItem[]
   resource trows = transcriptRows() as shape TranscriptRow[]
+  resource clock = exactTime() as shape Clock
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
@@ -201,7 +206,7 @@ component Koko
   action resizeSidebar(dx: number, dy: number)
     sidebarWidth = sidebarWidth + dx < 208 ? 208 : sidebarWidth + dx > 480 ? 480 : sidebarWidth + dx
   action tickTranscript
-    send ticked = tick()
+    send ticked = tick(clock.utcOffset)
     let m = scrollMetrics("transcript")
     match m
       case some(v)

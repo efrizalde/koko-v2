@@ -107,6 +107,8 @@ pub struct Koko {
     /// A transcript announce is pending the next tick (66ms pacing).
     transcript_dirty: bool,
     last_transcript_announce_ms: f64,
+    /// Local UTC offset in minutes, from the framework clock.
+    utc_offset_min: i64,
 }
 
 impl Default for Koko {
@@ -149,6 +151,7 @@ impl Default for Koko {
             image_in_flight: None,
             transcript_dirty: false,
             last_transcript_announce_ms: 0.0,
+            utc_offset_min: 0,
         }
     }
 }
@@ -220,6 +223,8 @@ impl Koko {
                 Some(state) => {
                     let ctx = RowContext {
                         now_ms: exact_data::time::unix_ms(store) as i64,
+            utc_offset_min: self.utc_offset_min,
+                        utc_offset_min: self.utc_offset_min,
                         provider_label: self.selected_thread().map_or_else(String::new, |t| {
                             koko_core::sidebar::provider_label(&t.provider.kind).to_string()
                         }),
@@ -1098,6 +1103,13 @@ fn arg_str(args: &[Value], index: usize) -> String {
         .unwrap_or_default()
 }
 
+fn arg_f64(args: &[Value], index: usize) -> f64 {
+    match args.get(index) {
+        Some(Value::Number(n)) => *n,
+        _ => 0.0,
+    }
+}
+
 impl DataSource for Koko {
     fn app_id(&self) -> &str {
         "day.efri.koko"
@@ -1401,7 +1413,14 @@ impl DataSource for Koko {
             }
             "tick" => {
                 // Flush paced transcript announces; elapsed labels
-                // re-derive on the announce.
+                // re-derive on the announce. The tick carries the
+                // framework clock's UTC offset so row times render in
+                // local time; an offset change re-renders the rows.
+                let offset = arg_f64(args, 0) as i64;
+                if offset != self.utc_offset_min {
+                    self.utc_offset_min = offset;
+                    self.transcript_dirty = true;
+                }
                 let now = exact_data::time::monotonic_ms(store);
                 if self.transcript_dirty && now - self.last_transcript_announce_ms >= 66.0 {
                     self.transcript_dirty = false;
