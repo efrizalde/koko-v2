@@ -1853,6 +1853,28 @@ fn changed_paths(input: &Value) -> Vec<String> {
 /// Derives a tool row's activity line (common kinds; long-tail
 /// names humanize).
 #[must_use]
+/// A titled call ("Read tests/checkout.rs", ACP-style) as a line:
+/// the leading verb names the kind, the rest is the detail.
+fn title_line(title: Option<String>, complete: bool) -> Option<ToolLine> {
+    let title = title?;
+    let (word, rest) = title.split_once(char::is_whitespace)?;
+    let kind = match word.to_lowercase().as_str() {
+        "reading" | "read" => "read",
+        "searching" | "searched" => "search",
+        "listing" | "listed" => "list",
+        "running" | "ran" => "command",
+        "editing" | "edited" => "edit",
+        "writing" | "wrote" => "write",
+        "fetching" | "fetched" => "fetch",
+        "delegating" | "delegated" => "delegate",
+        "viewing" | "viewed" => "image",
+        _ => return None,
+    };
+    Some(line(kind, rest.trim().to_string(), complete))
+}
+
+/// Provider-agnostic, tense-aware activity for a tool call.
+#[must_use]
 pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
     let name = &call.name;
     let leaf = leaf_name(name);
@@ -1864,6 +1886,7 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         "shell",
         "command",
         "exec",
+        "execute",
         "runcommand",
         "terminal",
         "execcommand",
@@ -1872,14 +1895,45 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         if let Some(command) = input_string(input, &["command", "cmd"]) {
             return line("command", command, complete);
         }
-        return line("command", String::new(), complete);
+        if let Some(titled) = title_line(input_string(input, &["title"]), complete) {
+            return titled;
+        }
+        let target = input_string(input, &["title"]).map(|t| {
+            let stripped = ["run", "execute", "command", "terminal"]
+                .iter()
+                .find_map(|prefix| {
+                    t.to_lowercase().starts_with(prefix).then(|| {
+                        t[prefix.len()..]
+                            .trim_start_matches([':', '-', ' '])
+                            .to_string()
+                    })
+                })
+                .unwrap_or(t);
+            stripped.trim().to_string()
+        });
+        return line(
+            "command",
+            target
+                .filter(|t| normalized(t) != "terminal")
+                .unwrap_or_default(),
+            complete,
+        );
     }
     if is(&[
         "read", "readfile", "view", "viewfile", "getfile", "openfile",
     ]) || leaf.starts_with("read")
     {
         let path = input_string(input, &["file_path", "filePath", "path"]);
-        return line("read", compact_path(path), complete);
+        let detail = compact_path(path);
+        if !detail.is_empty() {
+            return line("read", detail, complete);
+        }
+        let titled = title_line(input_string(input, &["title"]), complete);
+        return line(
+            "read",
+            titled.map_or_else(String::new, |t| t.detail),
+            complete,
+        );
     }
     if is(&["write", "writefile", "createfile", "create"]) {
         let path = input_string(input, &["file_path", "filePath", "path"]);
@@ -1896,7 +1950,13 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
     {
         let paths = changed_paths(input);
         let detail = if paths.is_empty() {
-            compact_path(input_string(input, &["file_path", "filePath", "path"]))
+            let direct = compact_path(input_string(input, &["file_path", "filePath", "path"]));
+            if direct.is_empty() {
+                title_line(input_string(input, &["title"]), complete)
+                    .map_or_else(String::new, |t| t.detail)
+            } else {
+                direct
+            }
         } else {
             paths.join(", ")
         };
@@ -1930,7 +1990,18 @@ fn search_tool_line(leaf: &str, input: &Value, complete: bool) -> Option<ToolLin
             (Some(q), false) => format!("for {q} in {path}"),
             (Some(q), true) => format!("for {q}"),
             (None, false) => format!("in {path}"),
-            (None, true) => String::new(),
+            (None, true) => input_string(input, &["title"])
+                .map(|t| {
+                    t.split_once(char::is_whitespace)
+                        .filter(|(w, _)| {
+                            matches!(
+                                w.to_lowercase().as_str(),
+                                "search" | "searching" | "searched" | "find"
+                            )
+                        })
+                        .map_or_else(|| t.clone(), |(_, rest)| rest.trim().to_string())
+                })
+                .unwrap_or_default(),
         };
         return Some(line("search", detail, complete));
     }

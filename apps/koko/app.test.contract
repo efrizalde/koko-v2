@@ -167,6 +167,9 @@ test "the rich transcript renders work, answer and code"
   clock +500 real
   tap "work-fold"
   clock data
+  expect tree has "work-run-label"
+  tap "Ran 1 command · read 1 file · searched 1 time"
+  clock data
   expect tree has "thinking-toggle"
   expect tree has "tool-tool:read-1"
 
@@ -185,6 +188,8 @@ test "expanding a tool row shows its result"
   tap "transcript-list" drag 0 600
   clock +500 real
   tap "work-fold"
+  clock data
+  tap "Ran 1 command · read 1 file · searched 1 time"
   clock data
   tap "tool-tool:bash-1"
   clock +2000 real
