@@ -396,9 +396,10 @@ fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -
             .to_string()
         }),
         "opencode" => Some(format!("Always allow every {} request", request.tool_name)),
-        // Generic ACP degrades allow-always to once without a
-        // session grant; hide the row rather than over-promise.
-        "acp" => None,
+        // Generic ACP: the reference card offers the session row
+        // with the generic scope; persistence stays provider-owned
+        // (the daemon degrades to once without a session grant).
+        "acp" => Some("Allow this for this session".to_string()),
         "cursor" => Some("Always allow this request".to_string()),
         _ => Some("Allow for this session".to_string()),
     }
@@ -908,12 +909,13 @@ mod tests {
     }
 
     #[test]
-    fn acp_hides_session_row() {
+    fn acp_shows_generic_session_row() {
         let card = approval_card(
             &request("execute", serde_json::json!({"command": "ls"})),
             "acp",
         );
-        assert_eq!(card.options.len(), 2);
+        assert_eq!(card.options.len(), 3);
+        assert_eq!(card.options[1].label, "Allow this for this session");
     }
 
     #[test]
