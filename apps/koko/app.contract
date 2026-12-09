@@ -320,6 +320,7 @@ shape SecretCatchView
   confirmLabel: string
   canStore: bool
   hasWorkspace: bool
+  manualValue: string
 
 shape BellState
   dot: string
@@ -441,6 +442,8 @@ shape PaletteRow
   icon: string
   archived: bool
   selected: bool
+  shortcut: string
+  header: bool
 
 shape CoordinatorState
   purpose: string
@@ -527,6 +530,32 @@ shape DockContentRow
   depth: number
   action: string
   value: string
+
+shape ChangesState
+  scope: string
+  caption: string
+  emptyText: string
+  loading: bool
+  error: string
+  projectName: string
+  runningIn: string
+  branch: string
+  branchDetail: string
+  commitCount: number
+  commitEnabled: bool
+  isGit: bool
+  issue: string
+  prLabel: string
+  prNumber: number
+  turnId: string
+  commit: string
+  expandedPath: string
+  patchText: string
+  patchState: string
+  patchTruncated: bool
+  fileCount: number
+  commitBusy: bool
+  prBusy: bool
 
 shape TerminalState
   activeId: string
@@ -626,6 +655,7 @@ shape ShellViewState
   newSpaceOpen: bool
   newSpaceName: string
   newSpaceSending: bool
+  newSpaceRename: bool
 
 shape SettingsOption
   value: string
@@ -899,6 +929,7 @@ component Koko
   resource shellDockPanels = shellDockPanels() as shape DockPanelRow[]
   resource shellDockTabs = shellDockTabs() as shape DockTabRow[]
   resource shellDockRows = shellDockRows() as shape DockContentRow[]
+  resource shellChanges = shellChanges() as shape ChangesState
   resource shellTerminal = shellTerminal() as shape TerminalState
   resource shellTerminalRows = shellTerminalRows() as shape TerminalRow[]
   resource shellUsage = shellUsage() as shape UsageState
@@ -958,10 +989,10 @@ component Koko
   mutation queueChanged as shape Reply refreshes queue, composer
   mutation composerTicked as shape Reply refreshes composer
   mutation requestChanged as shape Reply refreshes requestStack, requestCard, requestToasts, secretCatch, composer, trows
-  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue
+  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue
   mutation settingsChanged as shape Reply refreshes settingsState, settingsTabs, settingsSections, settingsToasts, shell, composer, shellShell
   mutation onboardingChanged as shape Reply refreshes onboardingState, onboardingTiles, onboardingProjects, onboardingChips, onboardingPrefs, onboardingSkipped, onboardingToasts, welcomeState, addProjectState, shell, rows, composer, settingsState, settingsSections
-  mutation transcriptActioned as shape Reply refreshes trows, shellDock, shellDockTabs, shellDockRows, shellConfirm, shellToasts, composer
+  mutation transcriptActioned as shape Reply refreshes trows, shellDock, shellDockTabs, shellDockRows, shellChanges, shellConfirm, shellToasts, composer
   state draftText = ""
   state caretPos = 0
   state appliedRestoreRev = 0
@@ -997,6 +1028,7 @@ component Koko
   state appliedJumpRev = 0
   state appliedAnchor = ""
   state selectOpen = ""
+  state dockAddOpen = false
 
   task pulse mount
     every(20000, beat)
@@ -1123,6 +1155,10 @@ component Koko
     send requestChanged = secretFile(v)
   action secretConfirm
     send requestChanged = secretConfirm()
+  action secretManualValue(v: string)
+    send requestChanged = secretManualValue(v)
+  action secretManualCancel
+    send requestChanged = secretManualCancel()
   action loginCode(v: string)
     send requestChanged = loginCode(v)
   action loginSubmitCode
@@ -1265,7 +1301,18 @@ component Koko
   action dockToggle
     send shellChanged = dockToggle()
   action dockPanel(panel: string)
+    dockAddOpen = false
     send shellChanged = dockPanel(panel)
+  action dockAddToggle
+    dockAddOpen = not dockAddOpen
+  action dockPanelClose(panel: string)
+    send shellChanged = dockPanelClose(panel)
+  action changesScope(scope: string)
+    send shellChanged = changesScope(scope)
+  action changesCommit
+    send shellChanged = changesCommit()
+  action changesPrCreate
+    send shellChanged = changesPrCreate()
   action dockTab(key: string)
     send shellChanged = dockTab(key)
   action dockTabClose(key: string)
@@ -1583,6 +1630,18 @@ component Koko
     else if (e.metaKey or e.ctrlKey) and k == "k"
       preventDefault()
       send shellChanged = paletteOpen()
+    else if (e.metaKey or e.ctrlKey) and k == "n"
+      preventDefault()
+      send shellChanged = palettePick("cmd:new-thread")
+    else if (e.metaKey or e.ctrlKey) and k == "j"
+      preventDefault()
+      send shellChanged = palettePick("cmd:toggle-dock")
+    else if (e.metaKey or e.ctrlKey) and k == "\\"
+      preventDefault()
+      send shellChanged = palettePick("cmd:split-right")
+    else if e.altKey and k == "ArrowLeft"
+      preventDefault()
+      send shellChanged = palettePick("cmd:go-back")
     else if e.ctrlKey and k == "1"
       preventDefault()
       send shellChanged = spacePickIndex(0)
@@ -3006,7 +3065,20 @@ component Koko
                           column box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="status.warning" padding="10px 12px" gap=6 margin="0 0 8px 0" testId="secret-catch"
                             text secretCatch.title font-size="13px" font-weight=600
                             text secretCatch.line color="text.secondary" font-size="12px"
-                            if secretCatch.phase == "detected"
+                            if secretCatch.phase == "manual"
+                              input value=secretCatch.manualValue input=secretManualValue type="password" placeholder="Secret value" aria-label="Secret value" testId="secret-manual-value" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                              row display="flex" align-items="center" gap=8
+                                input value=secretCatch.name input=secretName placeholder="NAME" aria-label="Variable name" testId="secret-name" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                                input value=secretCatch.file input=secretFile placeholder=".env.local" aria-label="Target file" testId="secret-file" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                              if secretCatch.checkText != ""
+                                text secretCatch.checkText color="text.secondary" font-size="12px" testId="secret-check"
+                              row display="flex" align-items="center" gap=8
+                                button press=secretManualCancel testId="secret-manual-cancel" height="28px" border-radius="999px" background-color="transparent" border="none" padding="0 12px"
+                                  text "Cancel" color="text.secondary" font-size="12px"
+                                column flex=1
+                                button press=secretConfirm testId="secret-confirm" disabled=not secretCatch.canStore height="28px" border-radius="999px" background-color=(secretCatch.canStore ? "accent.control" : "fill.hover") border="none" padding="0 12px"
+                                  text secretCatch.confirmLabel color=(secretCatch.canStore ? "accent.controlText" : "text.tertiary") font-size="12px"
+                            else if secretCatch.phase == "detected"
                               row display="flex" align-items="center" gap=8
                                 button press=secretKeep testId="secret-keep" height="28px" border-radius="999px" background-color="transparent" border="0.6px solid" border-color="border.hairline" padding="0 12px"
                                   text "Keep as text" font-size="12px"
@@ -3368,7 +3440,20 @@ component Koko
                           column box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="status.warning" padding="10px 12px" gap=6 margin="0 0 8px 0" testId="secret-catch"
                             text secretCatch.title font-size="13px" font-weight=600
                             text secretCatch.line color="text.secondary" font-size="12px"
-                            if secretCatch.phase == "detected"
+                            if secretCatch.phase == "manual"
+                              input value=secretCatch.manualValue input=secretManualValue type="password" placeholder="Secret value" aria-label="Secret value" testId="secret-manual-value" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                              row display="flex" align-items="center" gap=8
+                                input value=secretCatch.name input=secretName placeholder="NAME" aria-label="Variable name" testId="secret-name" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                                input value=secretCatch.file input=secretFile placeholder=".env.local" aria-label="Target file" testId="secret-file" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                              if secretCatch.checkText != ""
+                                text secretCatch.checkText color="text.secondary" font-size="12px" testId="secret-check"
+                              row display="flex" align-items="center" gap=8
+                                button press=secretManualCancel testId="secret-manual-cancel" height="28px" border-radius="999px" background-color="transparent" border="none" padding="0 12px"
+                                  text "Cancel" color="text.secondary" font-size="12px"
+                                column flex=1
+                                button press=secretConfirm testId="secret-confirm" disabled=not secretCatch.canStore height="28px" border-radius="999px" background-color=(secretCatch.canStore ? "accent.control" : "fill.hover") border="none" padding="0 12px"
+                                  text secretCatch.confirmLabel color=(secretCatch.canStore ? "accent.controlText" : "text.tertiary") font-size="12px"
+                            else if secretCatch.phase == "detected"
                               row display="flex" align-items="center" gap=8
                                 button press=secretKeep testId="secret-keep" height="28px" border-radius="999px" background-color="transparent" border="0.6px solid" border-color="border.hairline" padding="0 12px"
                                   text "Keep as text" font-size="12px"
@@ -3515,25 +3600,38 @@ component Koko
                           text "Reconnect" font-size="12px"
               if shellDock.open
                 column width="6px" pan=dockResizePan testId="dock-resize" aria-label="Resize panel"
-                column width=`${shellDock.width}px` min-width="416px" max-width="1600px" box-sizing="border-box" background-color="surface.sidebar" border-left="0.6px solid" border-color="border.hairline" display="flex" flex-direction="column" testId="dock"
-                  row display="flex" align-items="center" gap=2 padding="6px 8px" border-bottom="0.6px solid" border-color="border.hairline" testId="dock-panels"
+                column position="relative" width=`${shellDock.width}px` min-width="416px" max-width="1600px" box-sizing="border-box" background-color="surface.sidebar" border-left="0.6px solid" border-color="border.hairline" display="flex" flex-direction="column" testId="dock"
+                  row display="flex" align-items="center" gap=2 padding="6px 8px" border-bottom="0.6px solid" border-color="border.hairline" testId="dock-tabs"
                     for p in shellDockPanels key=p.id
-                      button press=dockPanel(p.id) testId=`dock-panel-${p.id}` height="26px" border-radius="7px" border="none" padding="0 8px" background-color=(p.active ? "fill.selected" : "transparent")
-                        text p.label font-size="12px" color=(p.active ? "text.primary" : "text.secondary")
-                    column flex=1
-                    button press=envToggle testId="dock-env" aria-label="Environment" width="26px" height="26px" background-color=(shellDock.environmentOpen ? "fill.selected" : "transparent") border="none" border-radius="7px"
-                      image "symbol:layers"
-                    button press=dockToggle testId="dock-close" aria-label="Close panel" width="26px" height="26px" background-color="transparent" border="none"
-                      image "symbol:close"
-                  if shellDockTabs.length > 0
-                    row display="flex" align-items="center" gap=2 padding="4px 8px" border-bottom="0.6px solid" border-color="border.hairline" testId="dock-tabs"
-                      for t in shellDockTabs key=t.key
+                      if p.open
+                        row display="flex" align-items="center" gap=2
+                          button press=dockPanel(p.id) testId=`dock-tab-panel-${p.id}` height="26px" border-radius="7px" border="none" padding="0 8px" background-color=(p.active ? "fill.selected" : "transparent")
+                            text p.label line-clamp=1 font-size="12px" color=(p.active ? "text.primary" : "text.secondary")
+                          button press=dockPanelClose(p.id) testId=`dock-panel-close-${p.id}` aria-label="Close panel" width="20px" height="20px" background-color="transparent" border="none"
+                            image "symbol:close"
+                    for t in shellDockTabs key=t.key
+                      if t.kind != "chat"
                         row display="flex" align-items="center" gap=2
                           button press=dockTab(t.key) testId=t.testId height="26px" border-radius="7px" border="none" padding="0 8px" background-color=(t.active ? "fill.selected" : "transparent")
                             text t.title line-clamp=1 font-size="12px"
                           if t.closable
                             button press=dockTabClose(t.key) testId=`dock-tab-close-${t.key}` aria-label="Close tab" width="20px" height="20px" background-color="transparent" border="none"
                               image "symbol:close"
+                    button press=dockAddToggle testId="dock-add" aria-label="Open panel" width="26px" height="26px" background-color=(dockAddOpen ? "fill.selected" : "transparent") border="none" border-radius="7px"
+                      image "symbol:add"
+                    column flex=1
+                    button press=envToggle testId="dock-env" aria-label="Environment" width="26px" height="26px" background-color=(shellDock.environmentOpen ? "fill.selected" : "transparent") border="none" border-radius="7px"
+                      image "symbol:layers"
+                    button press=dockToggle testId="dock-close" aria-label="Close panel" width="26px" height="26px" background-color="transparent" border="none"
+                      image "symbol:close"
+                  if dockAddOpen
+                    column position="absolute" right="8px" top="42px" width="220px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="dock-add-menu"
+                      for p in shellDockPanels key=p.id
+                        button press=dockPanel(p.id) testId=`dock-add-${p.id}` height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
+                          text p.label font-size="13px"
+                          column flex=1
+                          if p.open
+                            image "symbol:checkmark" color="text.secondary"
                   if shellDock.activePanel == "explorer"
                     row display="flex" align-items="center" gap=6 padding="8px" border-bottom="0.6px solid" border-color="border.hairline"
                       image "symbol:search" color="text.secondary"
@@ -3561,20 +3659,88 @@ component Koko
                         button press=terminalSend testId="terminal-send" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                           text "Run" font-size="12px"
                   else
-                    scroll flex=1 min-height=0 testId="dock-scroll"
-                      column display="flex" flex-direction="column" padding="6px"
-                        if shellDockRows.length == 0
-                          text shellDock.emptyText color="text.tertiary" font-size="13px" padding="16px 8px" testId="dock-empty"
-                        for d in shellDockRows key=d.id
-                          button press=dockContentAction(d.id, d.action, d.value) testId=d.testId min-height="30px" border-radius="8px" background-color="transparent" border="none" padding=`4px 8px 4px ${8 + d.depth * 16}px` display="flex" align-items="center" gap=8
-                            column flex=1 display="flex" flex-direction="column" align-items="flex-start"
-                              text d.title line-clamp=1 font-size="13px"
-                              if d.detail != ""
-                                text d.detail line-clamp=1 color="text.secondary" font-size="12px"
-                            if d.badge != ""
-                              text d.badge color="text.tertiary" font-size="11px"
-                            if d.value != ""
-                              text d.value color="text.secondary" font-size="12px"
+                    column flex=1 min-height=0 display="flex" flex-direction="column"
+                      if shellDock.activePanel == "changes"
+                        column padding="10px 12px" gap=8 border-bottom="0.6px solid" border-color="border.hairline" testId="changes-header"
+                          text "Environment" font-size="12px" font-weight=600 color="text.secondary"
+                          row display="flex" align-items="center" gap=8
+                            image "symbol:open-app" color="text.secondary"
+                            text shellChanges.projectName line-clamp=1 font-size="13px"
+                            column flex=1
+                            text shellChanges.runningIn color="text.secondary" font-size="12px" testId="changes-running-in"
+                          if shellChanges.isGit
+                            row display="flex" align-items="center" gap=8
+                              image "symbol:layers" color="text.secondary"
+                              text shellChanges.branch line-clamp=1 font-family="family.mono" font-size="12px" testId="changes-branch"
+                              column flex=1
+                              if shellChanges.branchDetail != ""
+                                text shellChanges.branchDetail color="text.secondary" font-size="12px"
+                            button press=changesCommit testId="changes-commit" disabled=not shellChanges.commitEnabled height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
+                              image "symbol:send" color="text.secondary"
+                              text "Commit and push" font-size="13px"
+                              column flex=1
+                              if shellChanges.commitBusy
+                                progress
+                              else if shellChanges.commitCount > 0
+                                column min-width="20px" height="18px" border-radius="999px" background-color="fill.hover" display="flex" align-items="center" justify-content="center" padding="0 6px"
+                                  text `${shellChanges.commitCount}` font-size="11px" color="text.secondary"
+                          else if shellChanges.issue != ""
+                            text shellChanges.issue color="text.secondary" font-size="12px" testId="changes-issue"
+                          text "Pull request" font-size="12px" font-weight=600 color="text.secondary"
+                          button press=changesPrCreate testId="changes-pr" disabled=shellChanges.prBusy height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
+                            image "symbol:layers" color="text.secondary"
+                            text (shellChanges.prNumber > 0 ? shellChanges.prLabel : "Create pull request") line-clamp=1 font-size="13px"
+                            column flex=1
+                            if shellChanges.prBusy
+                              progress
+                          row display="flex" align-items="center" gap=2 padding="2px" border-radius="9px" background-color="fill.hover" testId="changes-scopes"
+                            button press=changesScope("thread") testId="changes-scope-thread" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "thread" ? "fill.selected" : "transparent")
+                              text "Thread" font-size="12px" color=(shellChanges.scope == "thread" ? "text.primary" : "text.secondary")
+                            button press=changesScope("turn") testId="changes-scope-turn" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "turn" ? "fill.selected" : "transparent")
+                              text "Turn" font-size="12px" color=(shellChanges.scope == "turn" ? "text.primary" : "text.secondary")
+                            button press=changesScope("uncommitted") testId="changes-scope-uncommitted" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "uncommitted" ? "fill.selected" : "transparent")
+                              text "Uncommitted" font-size="12px" color=(shellChanges.scope == "uncommitted" ? "text.primary" : "text.secondary")
+                            button press=changesScope("branch") testId="changes-scope-branch" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "branch" ? "fill.selected" : "transparent")
+                              text "Branch" font-size="12px" color=(shellChanges.scope == "branch" ? "text.primary" : "text.secondary")
+                            button press=changesScope("commit") testId="changes-scope-commit" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "commit" ? "fill.selected" : "transparent")
+                              text "Commit" font-size="12px" color=(shellChanges.scope == "commit" ? "text.primary" : "text.secondary")
+                          text shellChanges.caption color="text.secondary" font-size="12px" testId="changes-caption"
+                          if shellChanges.loading
+                            row display="flex" align-items="center" gap=8
+                              progress
+                              text "Loading changes…" color="text.secondary" font-size="12px"
+                          if shellChanges.error != ""
+                            text shellChanges.error color="status.red" font-size="12px" testId="changes-error"
+                      scroll flex=1 min-height=0 testId="dock-scroll"
+                        column display="flex" flex-direction="column" padding="6px"
+                          if shellDockRows.length == 0
+                            text shellDock.emptyText color="text.tertiary" font-size="13px" padding="16px 8px" testId="dock-empty"
+                          for d in shellDockRows key=d.id
+                            button press=dockContentAction(d.id, d.action, d.value) testId=d.testId min-height="30px" border-radius="8px" background-color=((d.kind == "turn" and d.value == shellChanges.turnId) or (d.kind == "commit" and d.value == shellChanges.commit) ? "fill.selected" : "transparent") border="none" padding=`4px 8px 4px ${8 + d.depth * 16}px` display="flex" align-items="center" gap=8
+                              column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                text d.title line-clamp=1 font-size="13px"
+                                if d.detail != ""
+                                  text d.detail line-clamp=1 color="text.secondary" font-size="12px"
+                              if d.badge != ""
+                                text d.badge color="text.tertiary" font-size="11px"
+                              if d.value != "" and d.kind != "turn" and d.kind != "commit" and d.kind != "file"
+                                text d.value color="text.secondary" font-size="12px"
+                            if d.kind == "file" and shellChanges.expandedPath == d.value
+                              column margin="0 8px 8px 8px" background-color="surface.content" border-radius="8px" border="0.6px solid" border-color="border.hairline" padding="8px" gap=6 testId="changes-patch"
+                                if shellChanges.patchState == "loading"
+                                  text "Loading changes…" color="text.secondary" font-size="12px"
+                                else if shellChanges.patchState == "binary"
+                                  text "Binary file" color="text.secondary" font-size="12px"
+                                else if shellChanges.patchState == "failed"
+                                  text "Unable to load this file's changes." color="text.secondary" font-size="12px"
+                                else
+                                  scroll max-height="300px"
+                                    text shellChanges.patchText font-family="family.mono" font-size="11px" white-space="pre" user-select="text"
+                                if shellChanges.patchTruncated
+                                  text "The patch was truncated." color="text.secondary" font-size="12px"
+                          if shellDock.activePanel == "changes" and shellChanges.emptyText != ""
+                            column flex=1 display="flex" align-items="center" justify-content="center" padding="24px 16px"
+                              text shellChanges.emptyText color="text.tertiary" font-size="13px" testId="changes-empty"
                   if shellDock.environmentOpen
                     column position="absolute" right="16px" top="56px" width="320px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=6 testId="environment-popover"
                       text "Environment" font-size="13px" font-weight=600
@@ -3765,13 +3931,13 @@ component Koko
             column position="absolute" inset=0 background-color="surface.scrim" testId="new-space-backdrop"
             column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px"
               column width="400px" max-width="100%" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="18px" gap=10 testId="new-space-dialog"
-                text "New space" font-size="16px" font-weight=700
+                text (shellShell.newSpaceRename ? "Rename space" : "New space") font-size="16px" font-weight=700
                 input value=shellShell.newSpaceName input=newSpaceEdit placeholder="Space name" aria-label="Space name" testId="new-space-name" color="text.primary" height="34px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                 row display="flex" align-items="center" justify-content="flex-end" gap=8
                   button press=newSpaceCancel testId="new-space-cancel" height="30px" border-radius="999px" background-color="transparent" border="0.6px solid" border-color="border.hairline" padding="0 14px"
                     text "Cancel" font-size="13px"
                   button press=newSpaceCommit testId="new-space-create" disabled=shellShell.newSpaceName == "" or shellShell.newSpaceSending height="30px" border-radius="999px" background-color="accent.control" border="none" padding="0 14px"
-                    text "Create space" color="accent.controlText" font-size="13px"
+                    text (shellShell.newSpaceRename ? "Rename" : "Create space") color="accent.controlText" font-size="13px"
           if shellArchived.open
             column position="absolute" inset=0 background-color="surface.scrim" testId="archived-backdrop"
             column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px"
@@ -3836,14 +4002,22 @@ component Koko
                     if shellPaletteRows.length == 0
                       text shellPalette.emptyText color="text.secondary" font-size="13px" padding="20px 8px" text-align="center" testId="palette-empty"
                     for p in shellPaletteRows key=p.id
-                      button press=palettePick(p.id) testId=p.testId min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(p.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
-                        column flex=1 display="flex" flex-direction="column" align-items="flex-start"
-                          text p.title line-clamp=1 font-size="13px"
-                          if p.detail != ""
-                            text p.detail line-clamp=1 color="text.secondary" font-size="11px"
-                        text p.group color="text.tertiary" font-size="11px"
-                        if p.archived
-                          text "Archived" color="text.tertiary" font-size="11px"
+                      if p.header
+                        text p.title color="text.tertiary" font-size="11px" padding="8px 8px 2px 8px" testId=p.testId
+                      else
+                        button press=palettePick(p.id) testId=p.testId min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(p.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                          image p.icon aria-hidden=true
+                          column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                            text p.title line-clamp=1 font-size="13px"
+                            if p.detail != ""
+                              text p.detail line-clamp=1 color="text.secondary" font-size="11px"
+                          if p.archived
+                            text "Archived" color="text.tertiary" font-size="11px"
+                          if p.shortcut != ""
+                            row display="flex" align-items="center" gap=3
+                              for k in p.shortcut.split(" ") key=k
+                                column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                  text k font-family="family.mono" font-size="11px" color="text.secondary"
           if shellSessions.open
             column position="absolute" inset=0 background-color="surface.scrim" testId="sessions-backdrop"
             column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px"
