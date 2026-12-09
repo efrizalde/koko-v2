@@ -111,6 +111,10 @@ pub struct Koko {
     last_elapsed_announce_ms: f64,
     /// Local UTC offset in minutes, from the framework clock.
     utc_offset_min: i64,
+    /// Monotonic counter mixed into generated client ids (M4).
+    id_counter: u64,
+    /// Optimistic sends awaiting real events (M4).
+    pending_sends: koko_core::composer::PendingSends,
 }
 
 impl Default for Koko {
@@ -155,6 +159,8 @@ impl Default for Koko {
             last_transcript_announce_ms: 0.0,
             last_elapsed_announce_ms: 0.0,
             utc_offset_min: 0,
+            id_counter: 0,
+            pending_sends: koko_core::composer::PendingSends::default(),
         }
     }
 }
@@ -183,6 +189,23 @@ impl Koko {
     fn selected_thread(&self) -> Option<&ThreadSummary> {
         let id = self.selected_id.as_deref()?;
         self.threads.iter().find(|t| t.id == id)
+    }
+
+    /// Next client-generated UUIDv7 (time + counter-mixed entropy;
+    /// ids only need local uniqueness + daemon idempotence).
+    fn next_id(&mut self, store: &Store) -> String {
+        self.id_counter = self.id_counter.wrapping_add(1);
+        let now_ms = exact_data::time::unix_ms(store) as u64;
+        let mono = exact_data::time::monotonic_ms(store) as u64;
+        let mut seed = now_ms ^ mono.rotate_left(17) ^ self.id_counter.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut bytes = [0u8; 10];
+        for chunk in bytes.chunks_mut(8) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            chunk.copy_from_slice(&seed.to_le_bytes()[..chunk.len()]);
+        }
+        koko_core::composer::uuid_v7(now_ms, bytes)
     }
 
     fn shell_value(&self, store: &Store) -> Value {
@@ -231,6 +254,7 @@ impl Koko {
                             koko_core::sidebar::provider_label(&t.provider.kind).to_string()
                         }),
                         machine: None,
+                        pending: self.pending_sends.for_thread(&state.thread_id),
                     };
                     let rows = build_transcript_rows(state, &ctx);
                     let tail = rows.last().map_or_else(String::new, |r| r.key.clone());
@@ -837,6 +861,7 @@ impl Koko {
                     koko_core::sidebar::provider_label(&t.provider.kind).to_string()
                 }),
             machine: None,
+            pending: self.pending_sends.for_thread(&state.thread_id),
         };
         let mut missing = None;
         let rows = build_transcript_rows(state, &ctx)
@@ -1406,27 +1431,37 @@ impl DataSource for Koko {
             }
             "retryTurn" => {
                 // Resend the failed turn's prompt as a new send.
-                let parts = self.transcript.as_ref().and_then(|state| {
+                let message = self.transcript.as_ref().and_then(|state| {
                     state.blocks.iter().rev().find_map(|b| match b {
-                        Block::User { message, .. } => {
-                            let known: Vec<_> = message
-                                .parts
-                                .iter()
-                                .filter(|p| {
-                                    !matches!(
-                                        p,
-                                        koko_protocol::transcript::ContentPart::Unknown
-                                    )
-                                })
-                                .collect();
-                            serde_json::to_value(&known).ok()
-                        }
+                        Block::User { message, .. } => Some(
+                            koko_protocol::transcript::UserMessage {
+                                parts: message
+                                    .parts
+                                    .iter()
+                                    .filter(|p| {
+                                        !matches!(
+                                            p,
+                                            koko_protocol::transcript::ContentPart::Unknown
+                                        )
+                                    })
+                                    .cloned()
+                                    .collect(),
+                            },
+                        ),
                         _ => None,
                     })
                 });
-                if let (Some(parts), Some(thread_id)) = (parts, self.selected_id.clone()) {
+                if let (Some(message), Some(thread_id)) = (message, self.selected_id.clone()) {
                     if self.link.is_live() {
-                        let out = self.link.send_message(&thread_id, &parts);
+                        let message_id = self.next_id(store);
+                        self.pending_sends.add(koko_core::composer::PendingSend {
+                            thread_id: thread_id.clone(),
+                            message_id: message_id.clone(),
+                            parts: message.parts.clone(),
+                            delivery: koko_core::composer::Delivery::Send,
+                            state: koko_core::composer::PendingState::Sending,
+                        });
+                        let out = self.link.send_message(&thread_id, &message, &message_id);
                         self.send_frames(store, &out.send);
                     }
                 }
