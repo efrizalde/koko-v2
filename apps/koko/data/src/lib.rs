@@ -223,7 +223,6 @@ impl Koko {
                 Some(state) => {
                     let ctx = RowContext {
                         now_ms: exact_data::time::unix_ms(store) as i64,
-            utc_offset_min: self.utc_offset_min,
                         utc_offset_min: self.utc_offset_min,
                         provider_label: self.selected_thread().map_or_else(String::new, |t| {
                             koko_core::sidebar::provider_label(&t.provider.kind).to_string()
@@ -802,6 +801,7 @@ impl Koko {
         };
         let ctx = RowContext {
             now_ms: exact_data::time::unix_ms(store) as i64,
+            utc_offset_min: self.utc_offset_min,
             provider_label: self
                 .selected_thread()
                 .map_or_else(String::new, |t| {
