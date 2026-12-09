@@ -93,6 +93,7 @@ shape TranscriptRow
   icon: string
   extra: string
   tone: string
+  indent: bool
 
 routes nav
   home "/"
@@ -447,7 +448,7 @@ component Koko
                     list id="transcript" appearance="none" virtualized=true align-content="end" flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
                         for r in trows key=r.key
                           column display="flex" flex-direction="column" align-items="center" padding="0 24px"
-                            column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" id=`trow-${r.key}` testId=`trow-${r.key}`
+                            column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" padding-left=(r.indent ? "22px" : "0px") id=`trow-${r.key}` testId=`trow-${r.key}`
                               if r.kind == "spacer"
                                 column height="196px"
                               else if r.kind == "date"
@@ -512,12 +513,26 @@ component Koko
                                       image "symbol:forward-chevron" rotate=(r.expanded ? 90 : 0)
                                   if r.expanded && r.detail != ""
                                     text r.detail color="text.secondary" font-size="13px" padding="4px 0 4px 28px" user-select="text" testId="thinking-text"
+                              else if r.kind == "run"
+                                button press=toggleDisclosure(r.toggle, r.expanded) testId=`work-run-${r.key}` height="26px" background-color="transparent" border="none" display="flex" align-items="center" gap=6 padding="0"
+                                  column width="16px" height="16px" display="flex" align-items="center" justify-content="center"
+                                    image "symbol:forward-chevron" rotate=(r.expanded ? 90 : 0)
+                                  if r.text != ""
+                                    text r.text color="text.secondary" font-size="13px" testId="work-run-label"
+                                  if r.detail != ""
+                                    text "·" color="text.tertiary" font-size="13px"
+                                    text r.detail color="text.secondary" font-size="13px" testId="work-run-live"
+                                  if r.meta != ""
+                                    text "·" color="text.tertiary" font-size="13px"
+                                    text r.meta color="status.red" font-size="13px" testId="work-run-failed"
                               else if r.kind == "tool"
                                 column display="flex" flex-direction="column"
                                   if r.toggle != ""
                                     button press=toggleDisclosure(r.toggle, r.expanded) testId=`tool-${r.key}` height="24px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0"
                                       if r.live
                                         progress
+                                      else if r.icon == "alert"
+                                        image "symbol:alert" color="status.red"
                                       else if r.icon == "read"
                                         image "symbol:document"
                                       else if r.icon == "edit" || r.icon == "write"
@@ -539,6 +554,8 @@ component Koko
                                     row display="flex" align-items="center" gap=8 height="24px" testId=`tool-${r.key}`
                                       if r.live
                                         progress
+                                      else if r.icon == "alert"
+                                        image "symbol:alert" color="status.red"
                                       else if r.icon == "read"
                                         image "symbol:document"
                                       else if r.icon == "edit" || r.icon == "write"

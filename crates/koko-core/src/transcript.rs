@@ -2388,6 +2388,7 @@ pub fn clock_duration(ms: i64) -> String {
 /// One rendered transcript row (shaped for the shell by the data
 /// crate).
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)] // a view row: flags are its API
 pub struct TranscriptRow {
     /// Row kind (`date`, `user`, `work`, `thinking`, `tool`,
     /// `prose`, `code`, `image`, `notice`, `approval`, `task`,
@@ -2416,6 +2417,8 @@ pub struct TranscriptRow {
     pub extra: String,
     /// Failure-card tone (`info`/`warning`/`neutral`/`danger`).
     pub tone: &'static str,
+    /// Member of an expanded work run (indented under its summary).
+    pub indent: bool,
 }
 
 fn row(kind: &'static str, key: String) -> TranscriptRow {
@@ -2432,6 +2435,7 @@ fn row(kind: &'static str, key: String) -> TranscriptRow {
         icon: "",
         extra: String::new(),
         tone: "",
+        indent: false,
     }
 }
 
@@ -2525,27 +2529,7 @@ fn build_turn_rows(
         r.expanded = expanded;
         rows.push(r);
         if expanded {
-            // Answer reasoning renders at the message's first
-            // position inside the work list.
-            let mut inserted_reasoning = false;
-            for &idx in &group.work {
-                if !inserted_reasoning
-                    && let Some(answer) = &group.answer
-                    && idx > answer.first_index
-                {
-                    if let Some(thinking) = &answer.thinking {
-                        rows.push(thinking_row(state, &answer.message_id, thinking, false));
-                    }
-                    inserted_reasoning = true;
-                }
-                work_block_rows(state, idx, false, rows);
-            }
-            if !inserted_reasoning
-                && let Some(answer) = &group.answer
-                && let Some(thinking) = &answer.thinking
-            {
-                rows.push(thinking_row(state, &answer.message_id, thinking, false));
-            }
+            emit_work_chunks(state, group, false, rows);
         }
     }
     // Answer.
@@ -2616,9 +2600,7 @@ fn running_rows(
         t.live = true;
         rows.push(t);
     }
-    for &idx in &group.work {
-        work_block_rows(state, idx, true, rows);
-    }
+    emit_work_chunks(state, group, true, rows);
 }
 
 /// Renders the turn prompt (or its system row).
@@ -2844,6 +2826,544 @@ fn work_block_rows(
     }
 }
 
+/// One piece of a turn's work area: a block, or one half of an
+/// assistant block (reasoning joins a run; narration stands alone).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum WorkMember {
+    Block(usize),
+    AssistantThinking(usize),
+    AssistantText(usize),
+    AnswerThinking,
+}
+
+enum WorkChunk {
+    Single(WorkMember),
+    Run(Vec<WorkMember>),
+}
+
+fn member_id(state: &TranscriptState, group: &TurnGroup, member: WorkMember) -> String {
+    match member {
+        WorkMember::Block(idx)
+        | WorkMember::AssistantThinking(idx)
+        | WorkMember::AssistantText(idx) => state.blocks[idx].id(),
+        WorkMember::AnswerThinking => group
+            .answer
+            .as_ref()
+            .map_or_else(String::new, |a| a.message_id.clone()),
+    }
+}
+
+/// The turn's work members in order, with answer reasoning at the
+/// answer message's first position.
+fn work_members(state: &TranscriptState, group: &TurnGroup) -> Vec<WorkMember> {
+    let mut members = Vec::new();
+    let mut inserted_reasoning = false;
+    for &idx in &group.work {
+        if !inserted_reasoning
+            && let Some(answer) = &group.answer
+            && answer.thinking.is_some()
+            && idx > answer.first_index
+        {
+            members.push(WorkMember::AnswerThinking);
+            inserted_reasoning = true;
+        }
+        match &state.blocks[idx] {
+            Block::Assistant { text, thinking, .. } if !text.is_empty() => {
+                if thinking.as_ref().is_some_and(|t| !t.is_empty()) {
+                    members.push(WorkMember::AssistantThinking(idx));
+                }
+                members.push(WorkMember::AssistantText(idx));
+            }
+            _ => members.push(WorkMember::Block(idx)),
+        }
+    }
+    if !inserted_reasoning
+        && let Some(answer) = &group.answer
+        && answer.thinking.is_some()
+    {
+        members.push(WorkMember::AnswerThinking);
+    }
+    members
+}
+
+/// A member that keeps its own row between runs: narration, approvals,
+/// notices, images, visuals, mid-turn messages, delegations.
+fn member_stands_alone(state: &TranscriptState, member: WorkMember) -> bool {
+    match member {
+        WorkMember::AssistantText(_) => true,
+        WorkMember::AssistantThinking(_) | WorkMember::AnswerThinking => false,
+        WorkMember::Block(idx) => match &state.blocks[idx] {
+            Block::Tool { call, complete, .. } => tool_line(call, *complete).kind == "delegate",
+            Block::RuntimeTask { .. } => false,
+            Block::Assistant { text, .. } => !text.is_empty(),
+            _ => true,
+        },
+    }
+}
+
+fn chunk_members(state: &TranscriptState, members: Vec<WorkMember>) -> Vec<WorkChunk> {
+    let mut chunks = Vec::new();
+    let mut run: Vec<WorkMember> = Vec::new();
+    for member in members {
+        if member_stands_alone(state, member) {
+            if !run.is_empty() {
+                chunks.push(WorkChunk::Run(std::mem::take(&mut run)));
+            }
+            chunks.push(WorkChunk::Single(member));
+        } else {
+            run.push(member);
+        }
+    }
+    if !run.is_empty() {
+        chunks.push(WorkChunk::Run(run));
+    }
+    chunks
+}
+
+fn emit_member(
+    state: &TranscriptState,
+    group: &TurnGroup,
+    member: WorkMember,
+    running: bool,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    match member {
+        WorkMember::Block(idx) => work_block_rows(state, idx, running, rows),
+        WorkMember::AssistantThinking(idx) => {
+            if let Block::Assistant {
+                id,
+                text,
+                thinking,
+                thinking_complete,
+                ..
+            } = &state.blocks[idx]
+                && let Some(thinking) = thinking
+                && !thinking.is_empty()
+            {
+                rows.push(thinking_row(
+                    state,
+                    id,
+                    thinking,
+                    running && !thinking_complete && text.is_empty(),
+                ));
+            }
+        }
+        WorkMember::AssistantText(idx) => {
+            if let Block::Assistant { text, complete, .. } = &state.blocks[idx]
+                && !text.is_empty()
+            {
+                if running && !complete {
+                    markdown_rows(&format!("{text}|"), &state.blocks[idx].id(), rows);
+                } else {
+                    markdown_rows(text, &state.blocks[idx].id(), rows);
+                }
+            }
+        }
+        WorkMember::AnswerThinking => {
+            if let Some(answer) = &group.answer
+                && let Some(thinking) = &answer.thinking
+            {
+                rows.push(thinking_row(state, &answer.message_id, thinking, false));
+            }
+        }
+    }
+}
+
+/// Emits the turn's work area: runs folded into summary rows,
+/// standalone members as their own rows.
+fn emit_work_chunks(
+    state: &TranscriptState,
+    group: &TurnGroup,
+    running: bool,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    let chunks = chunk_members(state, work_members(state, group));
+    let last = chunks.len().saturating_sub(1);
+    for (i, chunk) in chunks.into_iter().enumerate() {
+        match chunk {
+            WorkChunk::Single(member) => emit_member(state, group, member, running, rows),
+            WorkChunk::Run(members) => {
+                let waiting = running && i == last;
+                let (label, live, failed) = run_summary(state, &members, running, waiting);
+                let key = format!("group:{}", member_id(state, group, members[0]));
+                let expanded = state.disclosure(&key, false);
+                let mut r = row("run", key.clone());
+                r.text = label;
+                r.detail = live;
+                r.meta = failed;
+                r.toggle = key;
+                r.expanded = expanded;
+                r.live = running && !r.detail.is_empty();
+                rows.push(r);
+                if expanded {
+                    let start = rows.len();
+                    for member in members {
+                        emit_member(state, group, member, running, rows);
+                    }
+                    for r in &mut rows[start..] {
+                        r.indent = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn basename(path: &str) -> String {
+    path.trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        let kept: String = text.chars().take(max - 1).collect();
+        format!("{}…", kept.trim_end())
+    } else {
+        text.to_string()
+    }
+}
+
+/// Files a read/edit call acted on, for distinct counting.
+fn summary_file_keys(call: &ToolCall, detail: &str) -> Vec<String> {
+    if let Some(changes) = call.input.get("changes").and_then(Value::as_array) {
+        let paths: Vec<String> = changes
+            .iter()
+            .filter_map(|c| input_string(c, &["path", "file_path", "filePath"]))
+            .collect();
+        if !paths.is_empty() {
+            return paths;
+        }
+    }
+    if let Some(direct) = input_string(&call.input, &["file_path", "filePath", "path"]) {
+        return vec![direct];
+    }
+    let detail = detail.trim();
+    if detail.is_empty() || detail == "a file" {
+        return Vec::new();
+    }
+    detail
+        .split(", ")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// "Read reserve.ts", "Ran bun test", "Searched for chunkWork": a
+/// call's action with its target, or `None` when it names none.
+fn action_string(call: &ToolCall, complete: bool) -> Option<String> {
+    let tl = tool_line(call, complete);
+    match tl.kind {
+        "read" | "edit" | "write" => {
+            let keys = summary_file_keys(call, &tl.detail);
+            let first = keys.first()?;
+            let more = if keys.len() > 1 {
+                format!(" and {} more", keys.len() - 1)
+            } else {
+                String::new()
+            };
+            Some(format!("{} {}{}", tl.verb, basename(first), more))
+        }
+        "command" | "search" => {
+            if tl.detail.is_empty() {
+                None
+            } else {
+                Some(format!("{} {}", tl.verb, cut(&tl.detail, 48)))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn live_action(call: &ToolCall) -> String {
+    if let Some(named) = action_string(call, false) {
+        return named;
+    }
+    let tl = tool_line(call, false);
+    if tl.detail.is_empty() {
+        tl.verb
+    } else {
+        format!("{} {}", tl.verb, tl.detail)
+    }
+}
+
+fn summary_category(kind: &str) -> &'static str {
+    match kind {
+        "command" => "command",
+        "edit" | "write" => "edit",
+        "read" => "read",
+        "search" | "list" | "fetch" => "search",
+        "delegate" => "agent",
+        _ => "tool",
+    }
+}
+
+fn summary_phrase(category: &str, count: usize) -> String {
+    let plural = |one: &str| {
+        if count == 1 {
+            one.to_string()
+        } else {
+            format!("{one}s")
+        }
+    };
+    match category {
+        "command" => format!("ran {count} {}", plural("command")),
+        "edit" => format!("edited {count} {}", plural("file")),
+        "read" => format!("read {count} {}", plural("file")),
+        "search" => format!("searched {count} {}", plural("time")),
+        "agent" => format!("delegated {count} {}", plural("task")),
+        _ => format!("used {count} {}", plural("tool")),
+    }
+}
+
+/// "edited 2 files", "ran 3 commands", … in summary order; reads and
+/// edits count distinct files.
+fn summary_phrases(settled: &[&ToolCall]) -> Vec<String> {
+    const ORDER: [&str; 6] = ["edit", "command", "read", "search", "agent", "tool"];
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    let mut file_keys: Vec<(&str, Vec<String>)> = Vec::new();
+    for call in settled {
+        let tl = tool_line(call, true);
+        let category = summary_category(tl.kind);
+        if category == "read" || category == "edit" {
+            let keys = summary_file_keys(call, &tl.detail);
+            if !keys.is_empty() {
+                match file_keys.iter_mut().find(|(c, _)| *c == category) {
+                    Some((_, seen)) => {
+                        for key in keys {
+                            if !seen.contains(&key) {
+                                seen.push(key);
+                            }
+                        }
+                    }
+                    None => file_keys.push((category, keys)),
+                }
+                continue;
+            }
+        }
+        match counts.iter_mut().find(|(c, _)| *c == category) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((category, 1)),
+        }
+    }
+    for (category, keys) in file_keys {
+        match counts.iter_mut().find(|(c, _)| *c == category) {
+            Some((_, n)) => *n += keys.len(),
+            None => counts.push((category, keys.len())),
+        }
+    }
+    ORDER
+        .iter()
+        .filter_map(|category| {
+            counts
+                .iter()
+                .find(|(c, _)| c == category)
+                .filter(|(_, n)| *n > 0)
+                .map(|(_, n)| summary_phrase(category, *n))
+        })
+        .collect()
+}
+
+fn join_summary_phrases(phrases: &[String]) -> String {
+    if phrases.is_empty() {
+        return "Used tools".to_string();
+    }
+    let text = phrases.join(" · ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => text,
+    }
+}
+
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().collect::<String>() + chars.as_str(),
+        None => text.to_string(),
+    }
+}
+
+fn upper_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => text.to_string(),
+    }
+}
+
+/// The newest thing still happening in a run: a call in flight, or
+/// reasoning still streaming.
+fn run_live_tail(
+    state: &TranscriptState,
+    members: &[WorkMember],
+    running: bool,
+    waiting: bool,
+) -> Option<String> {
+    for member in members.iter().rev() {
+        match member {
+            WorkMember::Block(idx) => match &state.blocks[*idx] {
+                Block::Tool { call, complete, .. } if !complete => {
+                    return Some(live_action(call));
+                }
+                Block::Assistant {
+                    text,
+                    thinking_complete,
+                    complete,
+                    ..
+                } if running && !complete && !thinking_complete && text.is_empty() => {
+                    return Some("Thinking".to_string());
+                }
+                _ => {}
+            },
+            WorkMember::AssistantThinking(idx) => {
+                if let Block::Assistant {
+                    text,
+                    thinking_complete,
+                    complete,
+                    ..
+                } = &state.blocks[*idx]
+                    && running
+                    && !complete
+                    && !thinking_complete
+                    && text.is_empty()
+                {
+                    return Some("Thinking".to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if waiting {
+        Some("Thinking".to_string())
+    } else {
+        None
+    }
+}
+
+/// A run's summary line: settled counts, the live tail, failures apart.
+fn run_summary(
+    state: &TranscriptState,
+    members: &[WorkMember],
+    running: bool,
+    waiting: bool,
+) -> (String, String, String) {
+    let mut settled: Vec<&ToolCall> = Vec::new();
+    let mut failed = 0usize;
+    let mut background = 0usize;
+    let mut thought = false;
+    for member in members {
+        match member {
+            WorkMember::Block(idx) => match &state.blocks[*idx] {
+                Block::Tool {
+                    call,
+                    complete,
+                    is_error,
+                    ..
+                } => {
+                    if *is_error {
+                        failed += 1;
+                    } else if *complete {
+                        settled.push(call);
+                    }
+                }
+                Block::RuntimeTask { .. } => background += 1,
+                Block::Assistant { thinking, .. }
+                    if thinking.as_ref().is_some_and(|t| !t.trim().is_empty()) =>
+                {
+                    thought = true;
+                }
+                _ => {}
+            },
+            WorkMember::AssistantThinking(_) | WorkMember::AnswerThinking => thought = true,
+            WorkMember::AssistantText(_) => {}
+        }
+    }
+    let live = run_live_tail(state, members, running, waiting);
+    let sole = if settled.is_empty() {
+        None
+    } else {
+        let first = action_string(settled[0], true);
+        match first {
+            Some(action)
+                if settled
+                    .iter()
+                    .all(|c| action_string(c, true).as_deref() == Some(action.as_str())) =>
+            {
+                Some(action)
+            }
+            _ => None,
+        }
+    };
+    let mut phrases = match sole {
+        Some(action) => vec![action],
+        None => summary_phrases(&settled),
+    };
+    if background > 0 {
+        phrases.push(format!(
+            "started {background} background {}",
+            if background == 1 { "task" } else { "tasks" }
+        ));
+    }
+    let label = if !phrases.is_empty() {
+        join_summary_phrases(&phrases)
+    } else if live.is_none() && failed == 0 {
+        if thought {
+            "Thought".to_string()
+        } else {
+            "Used tools".to_string()
+        }
+    } else {
+        String::new()
+    };
+    let live_out = live.map_or_else(String::new, |l| {
+        if label.is_empty() {
+            upper_first(&l)
+        } else {
+            lower_first(&l)
+        }
+    });
+    let failed_out = if failed == 0 {
+        String::new()
+    } else if !label.is_empty() || !live_out.is_empty() {
+        format!("{failed} failed")
+    } else if failed == 1 {
+        "1 call failed".to_string()
+    } else {
+        format!("{failed} calls failed")
+    };
+    (label, live_out, failed_out)
+}
+
+/// A failed call's row label: "Failed to search for markPaid …".
+fn failed_tool_label(tl: &ToolLine) -> String {
+    if tl.kind == "other" {
+        return if tl.detail.is_empty() {
+            "Tool call failed".to_string()
+        } else {
+            format!("Failed to use {}", tl.detail)
+        };
+    }
+    let action = match tl.kind {
+        "command" => "run a command",
+        "read" => "read",
+        "search" => "search",
+        "list" => "list",
+        "write" => "write",
+        "edit" => "edit",
+        "fetch" => "fetch",
+        "delegate" => "delegate",
+        _ => "use the tool",
+    };
+    if tl.detail.is_empty() {
+        format!("Failed to {action}")
+    } else {
+        format!("Failed to {action} {}", tl.detail)
+    }
+}
+
 /// Renders one tool row plus its expanded result.
 fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRow>) {
     let Block::Tool {
@@ -2864,9 +3384,18 @@ fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRo
     let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
     let expanded = state.disclosure(&key, false);
     let mut r = row("tool", key.clone());
-    r.text = tl.verb;
-    r.detail = tl.detail;
-    r.icon = tl.kind;
+    if *is_error {
+        r.text = failed_tool_label(&tl);
+        r.detail = String::new();
+    } else {
+        r.text.clone_from(&tl.verb);
+        r.detail.clone_from(&tl.detail);
+    }
+    r.icon = if *is_error && tl.kind != "fetch" {
+        "alert"
+    } else {
+        tl.kind
+    };
     r.live = !complete;
     r.error = *is_error;
     if has_result {
@@ -3351,6 +3880,63 @@ mod tests {
         assert_eq!(kinds, ["date", "user", "work", "prose", "footer", "spacer"]);
         assert_eq!(rows[2].text, "Worked for 4s");
         assert_eq!(rows[0].text, "Today · Wednesday, Dec 9, 2026");
+    }
+
+    #[test]
+    fn work_runs_fold_into_summary_rows() {
+        let snap = snapshot(
+            &[
+                json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
+                       "message": {"parts": [{"type": "text", "text": "fix it"}]},
+                       "at": "2026-12-09T06:00:00Z"}),
+                json!({"role": "tool_call", "turn_id": "turn1", "seq": 2,
+                       "call": {"id": "c1", "name": "Edit",
+                                "input": {"file_path": "/a/reserve.ts"}},
+                       "output": "ok", "is_error": false, "complete": true,
+                       "at": "2026-12-09T06:00:01Z"}),
+                json!({"role": "tool_call", "turn_id": "turn1", "seq": 3,
+                       "call": {"id": "c2", "name": "Bash",
+                                "input": {"command": "bun test"}},
+                       "output": "pass", "is_error": false, "complete": true,
+                       "at": "2026-12-09T06:00:02Z"}),
+                json!({"role": "tool_call", "turn_id": "turn1", "seq": 4,
+                       "call": {"id": "c3", "name": "Grep",
+                                "input": {"pattern": "markPaid", "path": "src/checkout"}},
+                       "output": "boom", "is_error": true, "complete": true,
+                       "at": "2026-12-09T06:00:03Z"}),
+                json!({"role": "assistant", "id": "a2", "turn_id": "turn1", "seq": 5,
+                       "segment": 0, "text": "done", "complete": true,
+                       "at": "2026-12-09T06:00:04Z"}),
+                json!({"role": "turn_summary", "turn_id": "turn1", "seq": 6,
+                       "stop_reason": "completed", "usage": {}, "duration_ms": 9000,
+                       "terminal_message_id": "a2", "at": "2026-12-09T06:00:05Z"}),
+            ],
+            6,
+        );
+        let mut state = TranscriptState::new("t1");
+        state.seed(&snap);
+        let ctx = RowContext {
+            now_ms: crate::sidebar::parse_rfc3339_ms("2026-12-09T06:05:00Z").unwrap(),
+            utc_offset_min: 0,
+            provider_label: "Claude Code".to_string(),
+            machine: None,
+        };
+        state.toggle_disclosure("work:turn1", false);
+        let rows = build_rows(&state, &ctx);
+        let run = rows.iter().find(|r| r.kind == "run").unwrap();
+        assert_eq!(run.text, "Edited 1 file · ran 1 command");
+        assert_eq!(run.meta, "1 failed");
+        assert!(!rows.iter().any(|r| r.kind == "tool"));
+        state.toggle_disclosure(&run.key.clone(), false);
+        let rows = build_rows(&state, &ctx);
+        let tools: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "tool").collect();
+        assert_eq!(tools.len(), 3);
+        assert!(tools.iter().all(|r| r.indent));
+        assert_eq!(
+            tools[2].text,
+            "Failed to search for markPaid in src/checkout"
+        );
+        assert_eq!(tools[2].icon, "alert");
     }
 
     #[test]

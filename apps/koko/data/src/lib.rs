@@ -860,6 +860,7 @@ impl Koko {
                     icon,
                     extra,
                     tone: r.tone.to_string(),
+                    indent: r.indent,
                 }
                 .to_value()
             })
