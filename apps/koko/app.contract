@@ -211,7 +211,7 @@ component Koko
         transcriptAtTail = true
     if transcriptPinTicks > 0
       transcriptPinTicks = transcriptPinTicks - 1
-      scrollIntoView(`trow-${shell.transcriptTail}`, block="end")
+      scrollIntoView("transcript", shell.transcriptTail, block="end")
   action toggleDisclosure(key: string, expanded: bool)
     send toggled = toggleDisclosure(key, expanded)
   action loadOlder
@@ -223,7 +223,7 @@ component Koko
     transcriptAtTail = true
   action toTranscriptTail
     transcriptAtTail = true
-    scrollIntoView(`trow-${shell.transcriptTail}`, block="end")
+    scrollIntoView("transcript", shell.transcriptTail, block="end")
   action retryTurn
     send retried = retryTurn()
   action stopTurn
