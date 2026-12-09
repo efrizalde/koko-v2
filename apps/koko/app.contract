@@ -478,7 +478,7 @@ component Koko
                                         row height="28px" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
                                           image "symbol:document"
                                           text name font-size="12px"
-                                  column max-width="80%" background-color="surface.composer" border-radius="13px" padding="8px 12px" testId="user-bubble"
+                                  column max-width="80%" background-color="surface.composer" border-radius="12.8px" padding="6px 12px" testId="user-bubble"
                                     text r.text user-select="text" testId="user-text"
                               else if r.kind == "system"
                                 row display="flex" align-items="center" gap=8 padding="6px 0"
@@ -708,8 +708,12 @@ component Koko
                           button testId="thread-composer-attach" aria-label="Attach file" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
                             image "symbol:document"
                           button testId="thread-composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
-                            text "Ask for approval" font-size="13px"
+                            row display="flex" align-items="center" gap=4
+                              text "Ask for approval" font-size="13px"
+                              image "symbol:forward-chevron" rotate=90
                           column flex=1
+                          button testId="thread-composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
+                            image "symbol:circle" color="text.tertiary"
                           button testId="thread-composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                             row display="flex" align-items="center" gap=4
                               image "symbol:chart" color="text.secondary"
