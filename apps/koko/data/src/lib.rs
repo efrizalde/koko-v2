@@ -230,6 +230,13 @@ impl Koko {
             selected_provider: self.selected_thread().map_or_else(String::new, |t| {
                 koko_core::sidebar::provider_label(&t.provider.kind).to_string()
             }),
+            selected_running: self.selected_thread().is_some_and(|t| {
+                matches!(
+                    t.status,
+                    koko_protocol::model::ThreadStatus::Running
+                        | koko_protocol::model::ThreadStatus::AwaitingApproval
+                )
+            }),
             draft_label,
             draft_project,
             filter_summary: koko_core::sidebar::filter_summary(&self.filter),
@@ -774,7 +781,7 @@ impl Koko {
                 let mut extra = r.extra.clone();
                 let mut icon = r.icon.to_string();
                 let mut detail = r.detail.clone();
-                if r.kind == "image" {
+                if r.kind == "image" || r.kind == "userimage" {
                     match self.resolve_image(&extra) {
                         Some(resolved) => {
                             if let Some(status) = resolved.strip_prefix("error:") {
@@ -817,6 +824,7 @@ impl Koko {
                     error: r.error,
                     icon,
                     extra,
+                    tone: r.tone.to_string(),
                 }
                 .to_value()
             })
@@ -1084,6 +1092,7 @@ impl DataSource for Koko {
                 model_label: "GPT-6.1-Sol".to_string(),
                 connection: "connecting".to_string(),
                 show_spinner: false,
+                selected_running: false,
                 selected_id: String::new(),
                 selected_title: String::new(),
                 selected_provider: String::new(),

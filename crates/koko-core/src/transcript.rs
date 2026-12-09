@@ -1389,9 +1389,23 @@ pub fn user_attachments(message: &UserMessage) -> Vec<(String, String, String)> 
                 media_type,
                 ..
             } => Some((name.clone(), media_type.clone(), asset_id.clone())),
-            ContentPart::Image { media_type, .. } => {
-                Some(("image".to_string(), media_type.clone(), String::new()))
+            _ => None,
+        })
+        .collect()
+}
+
+/// Image sources in a user message (rendered as thumbnails
+/// above the bubble): inline data URLs and media assets.
+#[must_use]
+pub fn user_images(message: &UserMessage) -> Vec<String> {
+    message
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            ContentPart::Image { media_type, data } => {
+                Some(format!("data:{media_type};base64,{data}"))
             }
+            ContentPart::Media { media } => Some(format!("asset:{}", media.id)),
             _ => None,
         })
         .collect()
@@ -2070,6 +2084,8 @@ pub struct FailureCard {
     pub secondary: Option<String>,
     /// Technical detail for "Show details".
     pub detail: String,
+    /// Card tone (`info`/`warning`/`neutral`/`danger`).
+    pub tone: &'static str,
 }
 
 fn tool_label(subject: &str) -> String {
@@ -2092,115 +2108,165 @@ fn tool_label(subject: &str) -> String {
     }
 }
 
-/// Builds the failure card for a failed turn. `goal` is what the
-/// user was trying to do ("send your message"); `machine` names
-/// the daemon machine when remote.
+/// Builds the failure card for a failed turn, mirroring the
+/// reference client's turn-failure copy. `provider_label` names
+/// the thread's agent ("Claude Code"); `machine` names the
+/// daemon machine when remote.
 #[must_use]
 pub fn failure_card(
     problem: Option<&Problem>,
     error: &str,
-    goal: &str,
+    provider_label: &str,
     machine: Option<&str>,
 ) -> FailureCard {
     let detail = problem
         .and_then(|p| p.detail.clone())
         .unwrap_or_else(|| error.to_string());
     let Some(problem) = problem else {
+        // No daemon problem: the reference sorts the agent's own
+        // text with the goal "finish this reply" and offers no
+        // fix button, only the details.
         return FailureCard {
-            title: "Couldn't send your message".to_string(),
-            body: if error.is_empty() {
-                "Try again. If it keeps happening, copy the details and report them.".to_string()
-            } else {
-                error.to_string()
-            },
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            title: "Couldn't finish this reply".to_string(),
+            body: "Try again. If it keeps happening, copy the details and report them.".to_string(),
+            primary: None,
             secondary: None,
             detail,
+            tone: "danger",
         };
     };
     let subject = problem.subject.as_deref().unwrap_or_default();
     let where_ = machine.unwrap_or("this computer");
+    let on_machine = machine.map_or_else(String::new, |m| format!(" on {m}"));
+    let label = tool_label(subject);
     match problem.kind.as_str() {
-        "tool_missing" => {
-            if subject.is_empty() {
-                FailureCard {
-                    title: problem
-                        .title
-                        .clone()
-                        .unwrap_or_else(|| format!("Couldn't {goal}")),
-                    body: problem.hint.clone().unwrap_or_else(|| {
-                        format!("A program Koko needs isn't installed on {where_}. Install it, then try again.")
-                    }),
-                    primary: None,
-                    secondary: Some("Check again".to_string()),
-                    detail,
-                }
-            } else {
-                let label = tool_label(subject);
-                FailureCard {
-                    title: format!("Install {label} to {goal}"),
-                    body: format!("{label} isn't installed on {where_}, or Koko can't find it."),
-                    primary: Some(("install_tool".to_string(), format!("Install {label}"))),
-                    secondary: Some("Check again".to_string()),
-                    detail,
-                }
-            }
+        "tool_missing" => tool_missing_card(problem, subject, &label, where_, detail),
+        "signed_out" | "permission" | "offline" | "update_needed" | "not_found" => {
+            access_failure_card(
+                problem,
+                subject,
+                &label,
+                provider_label,
+                where_,
+                &on_machine,
+                detail,
+            )
         }
-        "signed_out" | "offline" | "update_needed" | "not_found" | "permission" => {
-            access_failure_card(problem, subject, goal, where_, detail)
-        }
-        _ => FailureCard {
+        "invalid_input" => FailureCard {
+            title: "Couldn't send your message".to_string(),
+            body: problem.hint.clone().unwrap_or_else(|| {
+                "Koko didn't accept that. Check what you entered, then try again.".to_string()
+            }),
+            primary: None,
+            secondary: None,
+            detail,
+            tone: "warning",
+        },
+        "conflict" => FailureCard {
             title: problem
                 .title
                 .clone()
-                .unwrap_or_else(|| format!("Couldn't {goal}")),
+                .unwrap_or_else(|| "Couldn't send your message".to_string()),
             body: problem.hint.clone().unwrap_or_else(|| {
-                if error.is_empty() {
-                    "Try again. If it keeps happening, copy the details and report them."
-                        .to_string()
-                } else {
-                    error.to_string()
-                }
+                "Something changed at the same time. Refresh, then try again.".to_string()
             }),
             primary: Some(("retry".to_string(), "Try again".to_string())),
             secondary: None,
             detail,
+            tone: "warning",
+        },
+        _ => FailureCard {
+            title: problem
+                .title
+                .clone()
+                .unwrap_or_else(|| format!("{provider_label} stopped before it could answer")),
+            body:
+                "Send your message again. If it keeps happening, copy the details and report them."
+                    .to_string(),
+            primary: Some(("retry".to_string(), "Try again".to_string())),
+            secondary: None,
+            detail,
+            tone: "danger",
         },
     }
 }
 
-/// Sign-in/offline/update/model access failure cards.
+/// Tool-missing failure card (install the agent's CLI).
+fn tool_missing_card(
+    problem: &Problem,
+    subject: &str,
+    label: &str,
+    where_: &str,
+    detail: String,
+) -> FailureCard {
+    if subject.is_empty() {
+        FailureCard {
+            title: problem
+                .title
+                .clone()
+                .unwrap_or_else(|| "Couldn't send your message".to_string()),
+            body: problem.hint.clone().unwrap_or_else(|| {
+                format!(
+                    "A program Koko needs isn't installed on {where_}. Install it, then try again."
+                )
+            }),
+            primary: None,
+            secondary: Some("Check again".to_string()),
+            detail,
+            tone: "info",
+        }
+    } else {
+        FailureCard {
+            title: format!("Install {label} to send your message"),
+            body: format!("{label} isn't installed on {where_}, or Koko can't find it."),
+            primary: Some(("install_tool".to_string(), format!("Install {label}"))),
+            secondary: Some("Check again".to_string()),
+            detail,
+            tone: "info",
+        }
+    }
+}
+
+/// Sign-in/limit/offline/update/model access failure cards.
 fn access_failure_card(
     problem: &Problem,
     subject: &str,
-    goal: &str,
+    label: &str,
+    provider_label: &str,
     where_: &str,
+    on_machine: &str,
     detail: String,
 ) -> FailureCard {
     match problem.kind.as_str() {
         "signed_out" => FailureCard {
-            title: if subject.is_empty() {
-                format!("Sign in to {goal}")
-            } else {
-                format!("{} is signed out", tool_label(subject))
-            },
-            body: problem
-                .hint
-                .clone()
-                .unwrap_or_else(|| "Sign in, then try again.".to_string()),
+            title: format!("{label} is signed out{on_machine}"),
+            body: "Sign in, then send your message again.".to_string(),
             primary: Some(("sign_in".to_string(), "Sign in".to_string())),
-            secondary: Some("Check again".to_string()),
+            secondary: Some("Use another account".to_string()),
             detail,
+            tone: "warning",
         },
+        "permission" => permission_card(problem, subject, provider_label, detail),
         "offline" => FailureCard {
-            title: format!("Can't reach Koko to {goal}"),
-            body: "Check the connection. Koko keeps trying.".to_string(),
+            title: format!("Couldn't reach {provider_label}{on_machine}"),
+            body: "Check the connection, then send your message again.".to_string(),
             primary: Some(("retry".to_string(), "Try again".to_string())),
             secondary: None,
             detail,
+            tone: "neutral",
+        },
+        "update_needed" if !subject.is_empty() => FailureCard {
+            title: format!("Update {label}"),
+            body: format!(
+                "The installed {label} is older than Koko needs. Update it, then send your message again."
+            ),
+            primary: Some(("update_agent".to_string(), format!("Update {label}"))),
+            secondary: Some("Check again".to_string()),
+            detail,
+            tone: "info",
         },
         "update_needed" => FailureCard {
-            title: format!("Update Koko to {goal}"),
+            title: "Update Koko to send your message".to_string(),
             body: problem
                 .hint
                 .clone()
@@ -2208,9 +2274,25 @@ fn access_failure_card(
             primary: Some(("update".to_string(), "Update".to_string())),
             secondary: None,
             detail,
+            tone: "info",
         },
+        "not_found"
+            if !subject.is_empty() && !matches!(subject, "attachment" | "github_remote" | "gh") =>
+        {
+            FailureCard {
+                title: format!("{label} couldn't use this model"),
+                body: "Choose another model, then send your message again.".to_string(),
+                primary: Some((
+                    "choose_model".to_string(),
+                    "Choose another model".to_string(),
+                )),
+                secondary: None,
+                detail,
+                tone: "neutral",
+            }
+        }
         "not_found" => FailureCard {
-            title: format!("Couldn't {goal}"),
+            title: "Couldn't send your message".to_string(),
             body: problem
                 .hint
                 .clone()
@@ -2218,24 +2300,58 @@ fn access_failure_card(
             primary: Some(("retry".to_string(), "Refresh".to_string())),
             secondary: None,
             detail,
+            tone: "neutral",
         },
-        "permission" => FailureCard {
-            title: format!("Koko isn't allowed to {goal}"),
+        _ => FailureCard {
+            title: "Couldn't send your message".to_string(),
+            body: "Try again. If it keeps happening, copy the details and report them.".to_string(),
+            primary: Some(("retry".to_string(), "Try again".to_string())),
+            secondary: None,
+            detail,
+            tone: "danger",
+        },
+    }
+}
+
+/// Permission and usage-limit failure cards.
+fn permission_card(
+    problem: &Problem,
+    subject: &str,
+    provider_label: &str,
+    detail: String,
+) -> FailureCard {
+    match subject {
+        "rate_limit" => {
+            let reset = problem
+                .hint
+                .as_deref()
+                .and_then(|hint| hint.split_inclusive('.').next())
+                .filter(|first| first.starts_with("Your limit resets"))
+                .map(|first| format!("{first} "));
+            FailureCard {
+                title: format!("{provider_label} reached its usage limit"),
+                body: format!(
+                    "{}Wait for the limit to reset, or use another account or model, then send your message again.",
+                    reset.unwrap_or_default()
+                ),
+                primary: Some((
+                    "use_another_account".to_string(),
+                    "Use another account".to_string(),
+                )),
+                secondary: None,
+                detail,
+                tone: "warning",
+            }
+        }
+        _ => FailureCard {
+            title: "Koko isn't allowed to send your message".to_string(),
             body: problem.hint.clone().unwrap_or_else(|| {
                 "Access was refused. Check the permissions, then try again.".to_string()
             }),
             primary: Some(("retry".to_string(), "Try again".to_string())),
             secondary: None,
             detail,
-        },
-        _ => FailureCard {
-            title: format!("Couldn't {goal}"),
-            body: problem.hint.clone().unwrap_or_else(|| {
-                "Try again. If it keeps happening, copy the details and report them.".to_string()
-            }),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
-            secondary: None,
-            detail,
+            tone: "warning",
         },
     }
 }
@@ -2298,6 +2414,8 @@ pub struct TranscriptRow {
     pub icon: &'static str,
     /// Extra payload (code language, image source, action ids).
     pub extra: String,
+    /// Failure-card tone (`info`/`warning`/`neutral`/`danger`).
+    pub tone: &'static str,
 }
 
 fn row(kind: &'static str, key: String) -> TranscriptRow {
@@ -2313,6 +2431,7 @@ fn row(kind: &'static str, key: String) -> TranscriptRow {
         error: false,
         icon: "",
         extra: String::new(),
+        tone: "",
     }
 }
 
@@ -2371,45 +2490,7 @@ fn build_turn_rows(
     let has_work =
         !group.work.is_empty() || group.answer.as_ref().is_some_and(|a| a.thinking.is_some());
     if group.running {
-        let started = crate::sidebar::parse_rfc3339_ms(&group.started_at).unwrap_or(ctx.now_ms);
-        let mut r = row("work", format!("work:{}", group.turn_id));
-        r.text = format!("Working for {}", clock_duration(ctx.now_ms - started));
-        r.live = true;
-        rows.push(r);
-        if group.work.is_empty() {
-            let mut t = row("thinking", format!("thinking-live:{}", group.turn_id));
-            t.text = "Thinking".to_string();
-            t.live = true;
-            rows.push(t);
-        }
-        // Silence notice.
-        let last_activity = blocks
-            .iter()
-            .filter(|b| b.turn_id() == group.turn_id)
-            .filter_map(|b| crate::sidebar::parse_rfc3339_ms(b.at()))
-            .max()
-            .unwrap_or(started);
-        let silent_ms = ctx.now_ms - last_activity;
-        if silent_ms > 60_000 {
-            let mut s = row("silence", format!("silence:{}", group.turn_id));
-            s.text = if silent_ms < 120_000 {
-                format!(
-                    "No response from {} for {} s",
-                    ctx.provider_label,
-                    silent_ms / 1000
-                )
-            } else {
-                format!(
-                    "No response from {} for {} min",
-                    ctx.provider_label,
-                    silent_ms / 60_000
-                )
-            };
-            rows.push(s);
-        }
-        for &idx in &group.work {
-            work_block_rows(state, idx, true, rows);
-        }
+        running_rows(state, ctx, group, rows);
     } else if has_work {
         let duration = group.end.and_then(|idx| match &blocks[idx] {
             Block::TurnEnd { duration_ms, .. } => Some(*duration_ms),
@@ -2464,6 +2545,67 @@ fn build_turn_rows(
     settlement_rows(state, ctx, group, rows);
 }
 
+/// Renders a running turn's working header and live work rows.
+fn running_rows(
+    state: &TranscriptState,
+    ctx: &RowContext,
+    group: &TurnGroup,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    let blocks = &state.blocks;
+    let started = crate::sidebar::parse_rfc3339_ms(&group.started_at).unwrap_or(ctx.now_ms);
+    // Silence notice: only when nothing is live (no running
+    // tool/task, no streaming text, no pending approval) and
+    // the turn has shown nothing for 60s.
+    let has_live_work = group.work.iter().any(|&idx| match &blocks[idx] {
+        Block::Tool { complete, .. } => !complete,
+        Block::RuntimeTask { task, .. } => task.is_active(),
+        Block::Assistant {
+            text,
+            thinking,
+            complete,
+            ..
+        } => !complete && (!text.is_empty() || thinking.is_some()),
+        Block::Approval { decision, .. } => decision.is_none(),
+        _ => false,
+    });
+    let last_activity = blocks
+        .iter()
+        .filter(|b| b.turn_id() == group.turn_id)
+        .filter_map(|b| crate::sidebar::parse_rfc3339_ms(b.at()))
+        .max()
+        .unwrap_or(started);
+    let silent_ms = ctx.now_ms - last_activity;
+    let mut r = row("work", format!("work:{}", group.turn_id));
+    r.text = format!("Working for {}", clock_duration(ctx.now_ms - started));
+    r.live = true;
+    if !has_live_work && silent_ms >= 60_000 {
+        r.detail = if silent_ms < 120_000 {
+            format!(
+                "· No response from {} for {} s",
+                ctx.provider_label,
+                silent_ms / 1000
+            )
+        } else {
+            format!(
+                "· No response from {} for {} min",
+                ctx.provider_label,
+                silent_ms / 60_000
+            )
+        };
+    }
+    rows.push(r);
+    if group.work.is_empty() {
+        let mut t = row("thinking", format!("thinking-live:{}", group.turn_id));
+        t.text = "Thinking".to_string();
+        t.live = true;
+        rows.push(t);
+    }
+    for &idx in &group.work {
+        work_block_rows(state, idx, true, rows);
+    }
+}
+
 /// Renders the turn prompt (or its system row).
 fn prompt_rows(group: &TurnGroup, blocks: &[Block], rows: &mut Vec<TranscriptRow>) {
     // Prompt.
@@ -2475,6 +2617,12 @@ fn prompt_rows(group: &TurnGroup, blocks: &[Block], rows: &mut Vec<TranscriptRow
             r.text = system;
             rows.push(r);
         } else {
+            for (i, source) in user_images(message).into_iter().enumerate() {
+                let mut img = row("userimage", format!("{}:img{i}", blocks[idx].id()));
+                img.extra = source;
+                img.text = "Loading image…".to_string();
+                rows.push(img);
+            }
             let mut r = row("user", blocks[idx].id());
             r.text = user_text(message);
             let attachments = user_attachments(message);
@@ -2512,16 +2660,21 @@ fn settlement_rows(
             let card = failure_card(
                 problem.as_ref(),
                 error_text,
-                "send your message",
+                &ctx.provider_label,
                 ctx.machine.as_deref(),
             );
             let mut r = row("failure", format!("failure:{}", group.turn_id));
             r.text = card.title;
             r.detail = card.body;
+            r.tone = card.tone;
             r.icon = match card.primary.as_ref().map(|(id, _)| id.as_str()) {
                 Some("install_tool") => "install",
+                Some("sign_in") => "signin",
+                Some("update_agent" | "update") => "update",
+                Some("choose_model") => "model",
+                Some("use_another_account") => "account",
                 Some(_) => "retry",
-                None => "",
+                None => "none",
             };
             r.extra = card.primary.map(|(_, label)| label).unwrap_or_default();
             r.meta = card.secondary.unwrap_or_default();
@@ -2602,11 +2755,16 @@ fn work_block_rows(
                     state,
                     id,
                     thinking,
-                    running && !thinking_complete,
+                    running && !thinking_complete && text.is_empty(),
                 ));
             }
             if !text.is_empty() {
-                markdown_rows(text, &block.id(), rows);
+                if running && !complete {
+                    // Live tail caret, as the reference draws it.
+                    markdown_rows(&format!("{text}|"), &block.id(), rows);
+                } else {
+                    markdown_rows(text, &block.id(), rows);
+                }
             } else if running && !complete && thinking.is_none() {
                 let mut t = row("thinking", format!("thinking-live:{id}"));
                 t.text = "Thinking".to_string();
@@ -2778,10 +2936,21 @@ fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
                         rows.push(rr);
                     }
                 } else {
+                    let mermaid = lang == "mermaid";
                     let mut r = row("code", format!("{key_prefix}:c{i}"));
-                    r.extra = lang;
+                    r.extra = if mermaid {
+                        "Mermaid diagram".to_string()
+                    } else {
+                        lang
+                    };
                     r.text = code;
                     rows.push(r);
+                    if mermaid {
+                        let mut c = row("caption", format!("{key_prefix}:c{i}cap"));
+                        c.text = "Diagrams can't be drawn on this platform yet. Copy the source to view it elsewhere."
+                            .to_string();
+                        rows.push(c);
+                    }
                 }
             }
             MarkdownPart::Image { alt, src } => {
@@ -2937,7 +3106,7 @@ pub fn approval_row_text(
         Some(ApprovalDecision::AllowAlways) => format!("Always allowed {summary}"),
         Some(ApprovalDecision::Deny { .. }) => format!("Denied {summary}"),
         Some(ApprovalDecision::Submit { .. }) => format!("Answered: {summary}"),
-        _ => format!("Waiting: {summary}"),
+        _ => format!("Waiting to approve {summary}"),
     }
 }
 
@@ -3170,13 +3339,18 @@ mod tests {
             "kind": "tool_missing", "subject": "claude", "detail": "spawn claude ENOENT"
         }))
         .unwrap();
-        let card = failure_card(Some(&problem), "err", "send your message", None);
+        let card = failure_card(Some(&problem), "err", "Claude Code", None);
         assert_eq!(card.title, "Install Claude Code to send your message");
         assert_eq!(
             card.body,
             "Claude Code isn't installed on this computer, or Koko can't find it."
         );
         assert_eq!(card.primary.unwrap().1, "Install Claude Code");
+        assert_eq!(card.tone, "info");
+        let bare = failure_card(None, "boom", "Claude Code", None);
+        assert_eq!(bare.title, "Couldn't finish this reply");
+        assert!(bare.primary.is_none());
+        assert_eq!(bare.tone, "danger");
     }
 
     #[test]
