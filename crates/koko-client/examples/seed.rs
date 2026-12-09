@@ -55,6 +55,9 @@ async fn main() {
     let thread_ids = seed_threads(&transport, &provider, &project_ids).await;
     seed_free_and_failing(&transport, &provider, &project_ids).await;
     seed_archive_and_pin(&transport, &thread_ids).await;
+    if let Some(bulk) = arg("--bulk").and_then(|v| v.to_str().and_then(|s| s.parse::<u32>().ok())) {
+        seed_bulk(&transport, &provider, &project_ids, bulk).await;
+    }
 
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let list = call(&transport, "threads.list", json!({})).await;
@@ -186,4 +189,25 @@ async fn seed_archive_and_pin(transport: &Transport, thread_ids: &[String]) {
         tid(3),
         if r.is_null() { "failed" } else { "ok" }
     );
+}
+
+/// Bulk threads for list-performance checks (`--bulk N`): N extra
+/// threads spread across the seeded projects, fixed ids from 1000.
+async fn seed_bulk(transport: &Transport, provider: &Value, project_ids: &[String], count: u32) {
+    for i in 0..count {
+        let n = 1000 + i;
+        let pi = usize::try_from(i).expect("bulk index") % project_ids.len();
+        call(
+            transport,
+            "threads.create",
+            json!({
+                "project_id": project_ids[pi],
+                "provider": provider,
+                "title": format!("Bulk thread {i} for list performance"),
+                "thread_id": format!("01a2583e-0000-7000-8000-{n:012}"),
+            }),
+        )
+        .await;
+    }
+    println!("bulk: {count} threads");
 }
