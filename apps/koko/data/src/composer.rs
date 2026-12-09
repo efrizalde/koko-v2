@@ -351,7 +351,9 @@ impl Koko {
         let target = self.active_target();
         let params = koko_protocol::composer::SkillsListParams {
             instance: Some(target.provider.instance.clone()),
-            project_id: self.composer_project().unwrap_or_default(),
+            project_id: self
+                .composer_project()
+                .unwrap_or_else(|| koko_protocol::model::FREE_CHAT_PROJECT_ID.to_string()),
             provider: target.provider.kind.clone(),
             include_other_agents: true,
         };
@@ -748,10 +750,11 @@ impl Koko {
                 _ => "all",
             }
             .to_string(),
-            show_at_chips: matches!(
-                self.composer.trigger.as_ref().map(|t| t.kind),
-                Some(TriggerKind::Mention)
-            ),
+            show_at_chips: self.composer_project().is_some()
+                && matches!(
+                    self.composer.trigger.as_ref().map(|t| t.kind),
+                    Some(TriggerKind::Mention)
+                ),
             model_label: self.model_label(),
             provider_kind: target.provider.kind.clone(),
             effort_label: effort_label_text,
@@ -1368,8 +1371,9 @@ impl Koko {
             self.composer.provider_commands.clear();
             self.composer.queue = QueueState::default();
         } else {
-            frames.extend(self.link.git_branches(&self.composer_project().unwrap_or_default()).send);
-            if self.composer_project().is_none() {
+            if let Some(project_id) = self.composer_project() {
+                frames.extend(self.link.git_branches(&project_id).send);
+            } else {
                 self.composer.branches.clear();
                 self.composer.branch_current.clear();
             }

@@ -1266,7 +1266,7 @@ component Koko
                                 if line.hasPercent
                                   row height="4px" border-radius="2px" background-color="fill.hover"
                                     column width=`${line.percent}%` height="4px" border-radius="2px" background-color=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control")
-                        column dragenter=composerDragEnter dragover=composerDragEnter dragleave=composerDragLeave drop=composerDrop box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color=(dragOver ? "accent.control" : "border.hairline") padding="14px 16px" gap=10 testId="thread-composer"
+                        column dragenter=composerDragEnter dragover=composerDragEnter dragleave=composerDragLeave drop=composerDrop box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color=(dragOver ? "accent.control" : "border.hairline") padding="12px 16px 13px 16px" gap=8 testId="thread-composer"
                             if composer.workspaceLine != ""
                               row display="flex" align-items="center" gap=8 testId="workspace-progress"
                                 progress
@@ -1319,9 +1319,11 @@ component Koko
                                           image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
-                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
+                              :focus-visible
+                                outline="none"
                             if dragOver
                               text "Drop files to attach" color="accent.controlFg" font-size="12px" text-align="center" testId="composer-drop-zone"
                             if composer.feedback != ""
@@ -1376,7 +1378,7 @@ component Koko
                     row display="flex" align-items="center" gap=6
                       text shell.draftLabel line-clamp=1 font-size="30px" font-weight=700 testId="draft-headline"
                       image "symbol:forward-chevron" rotate=90
-                    column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="16px 0 0 0" position="relative"
+                    column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="31px 0 0 0" position="relative"
                       if shell.draftProject
                         row display="flex" align-items="center" gap=6 height="36px" margin="0 24px -10px 24px" padding="0 12px" background-color="surface.frame" border-radius="12px 12px 0 0" testId="checkout-bar"
                           button press=toggleCheckout testId="checkout-toggle" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
@@ -1581,7 +1583,7 @@ component Koko
                                 if line.hasPercent
                                   row height="4px" border-radius="2px" background-color="fill.hover"
                                     column width=`${line.percent}%` height="4px" border-radius="2px" background-color=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control")
-                        column dragenter=composerDragEnter dragover=composerDragEnter dragleave=composerDragLeave drop=composerDrop box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color=(dragOver ? "accent.control" : "border.hairline") padding="14px 16px" gap=10 testId="composer"
+                        column dragenter=composerDragEnter dragover=composerDragEnter dragleave=composerDragLeave drop=composerDrop box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color=(dragOver ? "accent.control" : "border.hairline") padding="12px 16px 13px 16px" gap=8 testId="composer"
                             if composer.workspaceLine != ""
                               row display="flex" align-items="center" gap=8 testId="workspace-progress"
                                 progress
@@ -1634,9 +1636,11 @@ component Koko
                                           image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
-                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
+                              :focus-visible
+                                outline="none"
                             if dragOver
                               text "Drop files to attach" color="accent.controlFg" font-size="12px" text-align="center" testId="composer-drop-zone"
                             if composer.feedback != ""
