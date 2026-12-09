@@ -147,6 +147,7 @@ test "the failing thread shows its failure card"
   expect tree has "user-bubble"
 
 test "the rich transcript renders work, answer and code"
+  size 1280x820
   clock data
   clock +2000 real
   clock data
@@ -158,18 +159,31 @@ test "the rich transcript renders work, answer and code"
   expect tree has "code-block"
   expect tree has "diff-block"
   expect tree has "turn-footer"
+  tap "transcript-list" drag 0 600
+  clock +500 real
+  tap "transcript-list" drag 0 600
+  clock +500 real
+  tap "transcript-list" drag 0 600
+  clock +500 real
   tap "work-fold"
   clock data
   expect tree has "thinking-toggle"
   expect tree has "tool-tool:read-1"
 
 test "expanding a tool row shows its result"
+  size 1280x820
   clock data
   clock +2000 real
   clock data
   tap "thread-open-01a2583e-0000-7000-8000-000000000301"
   clock +3000 real
   clock data
+  tap "transcript-list" drag 0 600
+  clock +500 real
+  tap "transcript-list" drag 0 600
+  clock +500 real
+  tap "transcript-list" drag 0 600
+  clock +500 real
   tap "work-fold"
   clock data
   tap "tool-tool:bash-1"
