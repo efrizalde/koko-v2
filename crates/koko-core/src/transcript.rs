@@ -2710,8 +2710,9 @@ fn settlement_rows(
         {
             files_row(state, group, diff, rows);
         }
-        // Footer: copy + clock time.
-        if group.answer.is_some() || error.is_some() {
+        // Footer: copy + clock time, under the answer only (a failed
+        // turn with no answer gets no footer in the reference).
+        if group.answer.is_some() {
             let mut r = row("footer", format!("footer:{}", group.turn_id));
             r.meta = clock_time(at);
             if let Some(answer) = &group.answer {

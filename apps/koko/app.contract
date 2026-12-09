@@ -698,9 +698,15 @@ component Koko
                         row display="flex" align-items="center" gap=6
                           button testId="thread-composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
                             image "symbol:add"
+                          button testId="thread-composer-attach" aria-label="Attach file" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
+                            image "symbol:document"
                           button testId="thread-composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                             text "Ask for approval" font-size="13px"
                           column flex=1
+                          button testId="thread-composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
+                            row display="flex" align-items="center" gap=4
+                              image "symbol:chart" color="text.secondary"
+                              text "Default" color="text.secondary" font-size="13px"
                           button testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                             row display="flex" align-items="center" gap=4
                               image "symbol:sparkles" color="#e08a5f"
