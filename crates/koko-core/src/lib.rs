@@ -8,4 +8,5 @@
 //! without a socket or a clock.
 
 pub mod shell;
+pub mod sidebar;
 pub mod store;
