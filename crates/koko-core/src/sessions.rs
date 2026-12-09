@@ -1,0 +1,593 @@
+//! Saved-session (resume) domain model (M5): merging provider
+//! session lists, paging, scope resolution, and the Resume
+//! session dialog's state and copy. Sessions are the
+//! harnesses' own saved conversations, not Koko threads;
+//! resuming imports one as a thread.
+
+use std::collections::BTreeSet;
+
+use koko_protocol::composer::ProviderStatus;
+use koko_protocol::surfaces::SavedSession;
+
+/// Provider kinds whose saved sessions can be resumed.
+pub const SESSION_PROVIDER_KINDS: [&str; 6] =
+    ["claude-code", "codex", "opencode", "pi", "omp", "cursor"];
+
+/// Client page size for `sessions.list`.
+pub const SESSIONS_PAGE_SIZE: usize = 100;
+
+/// Dialog title.
+pub const DIALOG_TITLE: &str = "Resume session";
+/// Dialog description.
+pub const DIALOG_DESCRIPTION: &str = "Pick a conversation and continue where you left off.";
+/// Search field placeholder.
+pub const SEARCH_PLACEHOLDER: &str = "Title, folder, or session ID";
+/// Fallback row title.
+pub const UNTITLED_SESSION: &str = "Untitled session";
+/// Badge for a session already imported.
+pub const IN_KOKO_BADGE: &str = "In Koko";
+/// Footer hint.
+pub const FOOTER_HINT: &str = "\u{2191} \u{2193} to browse \u{b7} \u{21b5} to resume";
+/// Footer line while opening.
+pub const OPENING_LINE: &str = "Opening the saved conversation\u{2026}";
+/// Loading line.
+pub const LOADING_LINE: &str = "Looking for saved sessions\u{2026}";
+/// Empty-state title.
+pub const EMPTY_TITLE: &str = "No saved sessions";
+/// Empty-state body.
+pub const EMPTY_BODY: &str = "Sessions your agents save on this machine will show up here.";
+/// No-match title.
+pub const NO_MATCH_TITLE: &str = "No sessions match";
+/// Error title.
+pub const ERROR_TITLE: &str = "Couldn\u{2019}t load saved sessions";
+/// Primary label while opening.
+pub const OPENING_LABEL: &str = "Opening\u{2026}";
+/// Primary label for an imported session.
+pub const OPEN_THREAD_LABEL: &str = "Open thread";
+/// Primary label for a fresh resume.
+pub const RESUME_LABEL: &str = "Resume session";
+/// Previous-page button label.
+pub const PREVIOUS_LABEL: &str = "Previous sessions";
+/// Next-page button label.
+pub const NEXT_LABEL: &str = "Next sessions";
+/// Load-more button label.
+pub const LOAD_MORE_LABEL: &str = "Load more sessions";
+/// All-agents scope label.
+pub const ALL_AGENTS_LABEL: &str = "All agents";
+
+/// Whether a provider kind has resumable sessions.
+#[must_use]
+pub fn is_session_provider(kind: &str) -> bool {
+    SESSION_PROVIDER_KINDS.contains(&kind)
+}
+
+/// Kinds to query for the All-agents scope: session providers
+/// that are available.
+#[must_use]
+pub fn all_agents_kinds(statuses: &[ProviderStatus]) -> Vec<String> {
+    SESSION_PROVIDER_KINDS
+        .iter()
+        .filter(|kind| {
+            statuses
+                .iter()
+                .any(|status| status.kind == **kind && status.available)
+        })
+        .map(|kind| (*kind).to_string())
+        .collect()
+}
+
+/// The scope a sessions query runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionScope {
+    /// Every available session provider.
+    AllAgents,
+    /// One provider kind.
+    Provider(String),
+    /// One project (any provider).
+    Project {
+        /// Project id.
+        project_id: String,
+    },
+    /// One provider inside one project.
+    ProviderInProject {
+        /// Provider kind.
+        provider: String,
+        /// Project id.
+        project_id: String,
+    },
+}
+
+/// One `sessions.list` call to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionsQuery {
+    /// Provider kind.
+    pub provider: String,
+    /// Search query, when typed.
+    pub query: Option<String>,
+    /// Project restriction, when scoped.
+    pub project_id: Option<String>,
+    /// Page cursor, when paging.
+    pub cursor: Option<String>,
+}
+
+/// Resolves a scope into the per-kind queries to run. A
+/// project scope still fans out per provider; the daemon
+/// restricts each list to the project.
+#[must_use]
+pub fn scope_queries(
+    scope: &SessionScope,
+    statuses: &[ProviderStatus],
+    query: &str,
+    cursor: Option<&str>,
+) -> Vec<SessionsQuery> {
+    let query = {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+    let cursor = cursor.map(str::to_string);
+    let make = |provider: &str, project_id: Option<String>| SessionsQuery {
+        provider: provider.to_string(),
+        query: query.clone(),
+        project_id,
+        cursor: cursor.clone(),
+    };
+    match scope {
+        SessionScope::AllAgents => all_agents_kinds(statuses)
+            .iter()
+            .map(|kind| make(kind, None))
+            .collect(),
+        SessionScope::Provider(kind) => vec![make(kind, None)],
+        SessionScope::Project { project_id } => all_agents_kinds(statuses)
+            .iter()
+            .map(|kind| make(kind, Some(project_id.clone())))
+            .collect(),
+        SessionScope::ProviderInProject {
+            provider,
+            project_id,
+        } => vec![make(provider, Some(project_id.clone()))],
+    }
+}
+
+/// Whether a session belongs to one of the visible projects
+/// (sessions from projects in another space are filtered out).
+#[must_use]
+pub fn session_in_visible_projects(session: &SavedSession, project_paths: &[String]) -> bool {
+    if project_paths.is_empty() {
+        return true;
+    }
+    project_paths.iter().any(|path| {
+        session.cwd == *path
+            || session
+                .cwd
+                .strip_prefix(path.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// Merges per-kind lists: deduped by `provider:id`, newest
+/// first. Ties break by provider then id for a stable order.
+#[must_use]
+pub fn merge_sessions(lists: &[Vec<SavedSession>]) -> Vec<SavedSession> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut merged: Vec<SavedSession> = Vec::new();
+    for list in lists {
+        for session in list {
+            let key = format!("{}:{}", session.provider, session.id);
+            if seen.insert(key) {
+                merged.push(session.clone());
+            }
+        }
+    }
+    merged.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then(a.provider.cmp(&b.provider))
+            .then(a.id.cmp(&b.id))
+    });
+    merged
+}
+
+/// Filters sessions to visible projects and a search query
+/// (title, folder, or session id; case-insensitive).
+#[must_use]
+pub fn filter_sessions(
+    sessions: &[SavedSession],
+    project_paths: &[String],
+    query: &str,
+) -> Vec<SavedSession> {
+    let needle = query.trim().to_lowercase();
+    sessions
+        .iter()
+        .filter(|session| session_in_visible_projects(session, project_paths))
+        .filter(|session| {
+            needle.is_empty()
+                || session.title.to_lowercase().contains(&needle)
+                || session.cwd.to_lowercase().contains(&needle)
+                || session.id.to_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Row title for a session.
+#[must_use]
+pub fn session_title(session: &SavedSession) -> String {
+    let title = session.title.trim();
+    if title.is_empty() {
+        UNTITLED_SESSION.to_string()
+    } else {
+        title.to_string()
+    }
+}
+
+/// Row subtitle: provider label and folder.
+#[must_use]
+pub fn session_subtitle(session: &SavedSession) -> String {
+    let provider = crate::composer::provider_label(&session.provider);
+    if session.cwd.is_empty() {
+        provider
+    } else {
+        format!("{provider} \u{b7} {}", session.cwd)
+    }
+}
+
+/// Whether the session already lives in Koko as a thread.
+#[must_use]
+pub fn session_imported(session: &SavedSession) -> bool {
+    session.thread_id.is_some()
+}
+
+/// One page of merged sessions plus its cursor state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionsPage {
+    /// Rows on this page.
+    pub rows: Vec<SavedSession>,
+    /// Cursor for the next page, when the daemon gave one.
+    pub next_cursor: Option<String>,
+    /// A previous page exists.
+    pub has_previous: bool,
+}
+
+impl SessionsPage {
+    /// Whether more sessions can load.
+    #[must_use]
+    pub fn has_more(&self) -> bool {
+        self.next_cursor.is_some()
+    }
+
+    /// Footer buttons to show, in order.
+    #[must_use]
+    pub fn footer_buttons(&self) -> Vec<&'static str> {
+        let mut buttons = Vec::new();
+        if self.has_previous {
+            buttons.push(PREVIOUS_LABEL);
+        }
+        if self.has_more() {
+            buttons.push(NEXT_LABEL);
+            buttons.push(LOAD_MORE_LABEL);
+        }
+        buttons
+    }
+}
+
+/// Dialog load state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionsLoadState {
+    /// First load in flight.
+    Loading,
+    /// Rows ready.
+    Ready,
+    /// Load failed with a problem sentence.
+    Failed(String),
+}
+
+/// The Resume session dialog state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionsDialog {
+    /// Load state.
+    pub load: SessionsLoadState,
+    /// Merged, filtered rows.
+    pub rows: Vec<SavedSession>,
+    /// Selected row index.
+    pub selected: usize,
+    /// Search text.
+    pub query: String,
+    /// A resume is in flight.
+    pub opening: bool,
+    /// Next-page cursor.
+    pub next_cursor: Option<String>,
+    /// Cursor stack for Previous.
+    pub cursor_stack: Vec<Option<String>>,
+}
+
+impl Default for SessionsDialog {
+    fn default() -> Self {
+        Self {
+            load: SessionsLoadState::Loading,
+            rows: Vec::new(),
+            selected: 0,
+            query: String::new(),
+            opening: false,
+            next_cursor: None,
+            cursor_stack: Vec::new(),
+        }
+    }
+}
+
+impl SessionsDialog {
+    /// Replaces the rows after a load, keeping the selection in range.
+    pub fn set_rows(&mut self, rows: Vec<SavedSession>, next_cursor: Option<String>) {
+        self.rows = rows;
+        self.next_cursor = next_cursor;
+        self.load = SessionsLoadState::Ready;
+        if self.selected >= self.rows.len() {
+            self.selected = self.rows.len().saturating_sub(1);
+        }
+    }
+
+    /// Records a load failure.
+    pub fn set_failed(&mut self, problem: impl Into<String>) {
+        self.load = SessionsLoadState::Failed(problem.into());
+    }
+
+    /// The selected session, when one is selected.
+    #[must_use]
+    pub fn selected_session(&self) -> Option<&SavedSession> {
+        self.rows.get(self.selected)
+    }
+
+    /// Moves the selection by `delta`, clamped.
+    pub fn move_selection(&mut self, delta: i64) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let current = i64::try_from(self.selected).unwrap_or(i64::MAX);
+        let last = i64::try_from(self.rows.len() - 1).unwrap_or(i64::MAX);
+        let next = current.saturating_add(delta).clamp(0, last);
+        self.selected = usize::try_from(next).unwrap_or(0);
+    }
+
+    /// Primary button label.
+    #[must_use]
+    pub fn primary_label(&self) -> &'static str {
+        if self.opening {
+            OPENING_LABEL
+        } else if self.selected_session().is_some_and(session_imported) {
+            OPEN_THREAD_LABEL
+        } else {
+            RESUME_LABEL
+        }
+    }
+
+    /// Whether the primary button is enabled.
+    #[must_use]
+    pub fn primary_enabled(&self) -> bool {
+        !self.opening && self.selected_session().is_some()
+    }
+
+    /// Footer line.
+    #[must_use]
+    pub fn footer_line(&self) -> &'static str {
+        if self.opening {
+            OPENING_LINE
+        } else {
+            FOOTER_HINT
+        }
+    }
+
+    /// Empty-state title for the current rows/query.
+    #[must_use]
+    pub fn empty_title(&self) -> Option<&'static str> {
+        match &self.load {
+            SessionsLoadState::Loading => Some(LOADING_LINE),
+            SessionsLoadState::Failed(_) => Some(ERROR_TITLE),
+            SessionsLoadState::Ready if self.rows.is_empty() => {
+                if self.query.trim().is_empty() {
+                    Some(EMPTY_TITLE)
+                } else {
+                    Some(NO_MATCH_TITLE)
+                }
+            }
+            SessionsLoadState::Ready => None,
+        }
+    }
+
+    /// Empty-state body.
+    #[must_use]
+    pub fn empty_body(&self) -> Option<String> {
+        match &self.load {
+            SessionsLoadState::Failed(problem) => Some(problem.clone()),
+            SessionsLoadState::Ready if self.rows.is_empty() && self.query.trim().is_empty() => {
+                Some(EMPTY_BODY.to_string())
+            }
+            SessionsLoadState::Ready if self.rows.is_empty() => Some(format!(
+                "Nothing matches \u{201c}{}\u{201d}.",
+                self.query.trim()
+            )),
+            _ => None,
+        }
+    }
+
+    /// Advances to the next page, pushing the cursor stack.
+    /// Returns the cursor to query with.
+    pub fn next_page(&mut self) -> Option<String> {
+        let cursor = self.next_cursor.clone()?;
+        self.cursor_stack.push(self.next_cursor.clone());
+        Some(cursor)
+    }
+
+    /// Goes back a page. Returns the cursor to query with
+    /// (None = first page).
+    pub fn previous_page(&mut self) -> Option<Option<String>> {
+        self.cursor_stack.pop()?;
+        Some(self.cursor_stack.last().cloned().flatten())
+    }
+
+    /// Footer buttons for the current page.
+    #[must_use]
+    pub fn footer_buttons(&self) -> Vec<&'static str> {
+        let mut buttons = Vec::new();
+        if !self.cursor_stack.is_empty() {
+            buttons.push(PREVIOUS_LABEL);
+        }
+        if self.next_cursor.is_some() {
+            buttons.push(NEXT_LABEL);
+            buttons.push(LOAD_MORE_LABEL);
+        }
+        buttons
+    }
+}
+
+/// `sessions.resume` outcome: open the imported thread, or
+/// resume into a new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeDecision {
+    /// Already imported: open its thread.
+    OpenThread {
+        /// Existing thread id.
+        thread_id: String,
+    },
+    /// Resume the saved session.
+    Resume {
+        /// Provider kind.
+        provider: String,
+        /// Native session id.
+        session_id: String,
+        /// Project to resume into, when scoped.
+        project_id: Option<String>,
+    },
+}
+
+/// Decides what resuming a session does.
+#[must_use]
+pub fn resume_decision(session: &SavedSession, project_id: Option<&str>) -> ResumeDecision {
+    match &session.thread_id {
+        Some(thread_id) => ResumeDecision::OpenThread {
+            thread_id: thread_id.clone(),
+        },
+        None => ResumeDecision::Resume {
+            provider: session.provider.clone(),
+            session_id: session.id.clone(),
+            project_id: project_id.map(str::to_string),
+        },
+    }
+}
+
+/// Toast after `threads.release` (`/reconnect`).
+pub const RELEASE_TOAST: (&str, &str) = (
+    "Agent released",
+    "Your next message resumes the saved conversation.",
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(provider: &str, id: &str, updated_at: &str) -> SavedSession {
+        SavedSession {
+            provider: provider.to_string(),
+            id: id.to_string(),
+            title: format!("Session {id}"),
+            cwd: "/work/alpha".to_string(),
+            updated_at: updated_at.to_string(),
+            model: None,
+            thread_id: None,
+        }
+    }
+
+    fn status(kind: &str, available: bool) -> ProviderStatus {
+        ProviderStatus {
+            kind: kind.to_string(),
+            display_name: kind.to_string(),
+            available,
+            binary_path: None,
+            version: None,
+            unavailable_reason: None,
+            supported_permission_modes: Vec::new(),
+            supports_fork: false,
+            supports_model_switch: false,
+            supports_effort_switch: false,
+            supported_efforts: Vec::new(),
+            models: Vec::new(),
+            instances: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn merge_dedupes_and_sorts_newest_first() {
+        let merged = merge_sessions(&[
+            vec![
+                session("codex", "a", "2026-12-01T00:00:00Z"),
+                session("codex", "b", "2026-12-03T00:00:00Z"),
+            ],
+            vec![
+                session("codex", "a", "2026-12-01T00:00:00Z"),
+                session("pi", "c", "2026-12-02T00:00:00Z"),
+            ],
+        ]);
+        let ids: Vec<&str> = merged.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn scope_resolution_fans_out() {
+        let statuses = vec![status("claude-code", true), status("codex", false)];
+        assert_eq!(all_agents_kinds(&statuses), vec!["claude-code".to_string()]);
+        let queries = scope_queries(&SessionScope::AllAgents, &statuses, " fix ", None);
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].query.as_deref(), Some("fix"));
+        let project = scope_queries(
+            &SessionScope::Project {
+                project_id: "p1".to_string(),
+            },
+            &statuses,
+            "",
+            None,
+        );
+        assert_eq!(project[0].project_id.as_deref(), Some("p1"));
+        assert!(project[0].query.is_none());
+    }
+
+    #[test]
+    fn filtering_by_project_and_query() {
+        let mut outside = session("codex", "x", "2026-12-01T00:00:00Z");
+        outside.cwd = "/elsewhere".to_string();
+        let rows = vec![session("codex", "a", "2026-12-01T00:00:00Z"), outside];
+        let filtered = filter_sessions(&rows, &["/work/alpha".to_string()], "session a");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(session_title(&filtered[0]), "Session a");
+        let mut untitled = session("pi", "u", "2026-12-01T00:00:00Z");
+        untitled.title = String::new();
+        assert_eq!(session_title(&untitled), UNTITLED_SESSION);
+    }
+
+    #[test]
+    fn dialog_labels_and_paging() {
+        let mut dialog = SessionsDialog::default();
+        assert_eq!(dialog.empty_title(), Some(LOADING_LINE));
+        let mut imported = session("codex", "a", "2026-12-01T00:00:00Z");
+        imported.thread_id = Some("t1".to_string());
+        dialog.set_rows(vec![imported], Some("cursor2".to_string()));
+        assert_eq!(dialog.primary_label(), OPEN_THREAD_LABEL);
+        assert!(dialog.primary_enabled());
+        dialog.opening = true;
+        assert_eq!(dialog.primary_label(), OPENING_LABEL);
+        assert_eq!(dialog.footer_line(), OPENING_LINE);
+        dialog.opening = false;
+        assert_eq!(dialog.next_page().as_deref(), Some("cursor2"));
+        assert!(dialog.footer_buttons().contains(&PREVIOUS_LABEL));
+        assert_eq!(
+            resume_decision(dialog.selected_session().expect("row"), None),
+            ResumeDecision::OpenThread {
+                thread_id: "t1".to_string()
+            }
+        );
+        dialog.set_rows(Vec::new(), None);
+        dialog.query = "nope".to_string();
+        assert_eq!(dialog.empty_title(), Some(NO_MATCH_TITLE));
+    }
+}

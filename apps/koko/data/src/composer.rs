@@ -10,14 +10,14 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use exact_runner::{Answer, DataError, Outcome, Request, Store, Value};
 use koko_core::composer::{
+    AtFilter, CommandContext, CompletionAction, CompletionItem, ComposerDraft, ComposerTarget,
+    Delivery, DraftAttachment, DraftRefs, LARGE_PASTE_BYTES, LocalCommand, MentionRef, PendingSend,
+    PendingState, QueueState, SendGateInputs, ThreadRef, Trigger, TriggerKind, UsageProjection,
     agent_command_skills, assemble_parts, can_compact, can_steer, clamp_permission_mode,
     command_items, default_model, delivery_for, detect_trigger, draft_from_parts, effort_label,
     effort_options, find_model, insert_token, mention_items, mention_token, next_attachment_label,
     permission_mode_label, preserved_effort, recall_history, remove_token, send_gate, skill_items,
-    thread_token, token_ranges_utf16, utf16_len, AtFilter, CommandContext, CompletionAction,
-    CompletionItem, ComposerDraft, ComposerTarget, Delivery, DraftAttachment, DraftRefs,
-    LocalCommand, MentionRef, PendingSend, PendingState, QueueState, SendGateInputs, ThreadRef,
-    Trigger, TriggerKind, UsageProjection, LARGE_PASTE_BYTES,
+    thread_token, token_ranges_utf16, utf16_len,
 };
 use koko_protocol::composer::{
     BranchInfo, PermissionMode, ProviderCommand, ProviderStatus, QueuedMessage, SessionTarget,
@@ -28,7 +28,7 @@ use koko_protocol::transcript::{ContentPart, UserMessage};
 use serde_json::json;
 
 use crate::shapes::{self, ContractValue};
-use crate::{arg_f64, arg_str, Koko};
+use crate::{Koko, arg_f64, arg_str};
 
 /// App-storage file holding persisted drafts + picker memory.
 pub const COMPOSER_STATE_PATH: &str = "app:/data/composer.json";
@@ -229,10 +229,12 @@ impl Koko {
     /// Provider status for a kind (account catalog preferred).
     pub fn status_for(&self, provider: &ProviderInstance) -> Option<&ProviderStatus> {
         let key = format!("{}/{}", provider.kind, provider.instance);
-        self.composer
-            .catalogs
-            .get(&key)
-            .or_else(|| self.composer.providers.iter().find(|p| p.kind == provider.kind))
+        self.composer.catalogs.get(&key).or_else(|| {
+            self.composer
+                .providers
+                .iter()
+                .find(|p| p.kind == provider.kind)
+        })
     }
 
     /// Pushes a whole-editor replacement to the Contract.
@@ -322,9 +324,7 @@ impl Koko {
                     } else if self.composer.mention_query != trigger.query {
                         self.composer.mention_query = trigger.query.clone();
                         self.composer.mention_loading = true;
-                        let out = self
-                            .link
-                            .search_threads_scoped(project_id, &trigger.query);
+                        let out = self.link.search_threads_scoped(project_id, &trigger.query);
                         frames.extend(out.send);
                     }
                 } else {
@@ -381,11 +381,7 @@ impl Koko {
                 .cmp(&a_same)
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
         });
-        threads
-            .iter()
-            .take(12)
-            .map(|t| self.candidate(t))
-            .collect()
+        threads.iter().take(12).map(|t| self.candidate(t)).collect()
     }
 
     fn candidate(
@@ -437,9 +433,11 @@ impl Koko {
                     &refs,
                 )
             }
-            TriggerKind::Skill => {
-                skill_items(&trigger.query, &self.composer.skills, &self.synthetic_skills())
-            }
+            TriggerKind::Skill => skill_items(
+                &trigger.query,
+                &self.composer.skills,
+                &self.synthetic_skills(),
+            ),
             TriggerKind::Command => {
                 let target = self.active_target();
                 let thread = self.selected_thread();
@@ -523,6 +521,7 @@ impl Koko {
                     .any(|s| matches!(s.state, PendingState::Sending))
             });
         send_gate(SendGateInputs {
+            secret_pending: false,
             connected: self.link.is_live(),
             read_only: false,
             sending,
@@ -572,8 +571,8 @@ impl Koko {
     pub fn model_label(&self) -> String {
         let target = self.active_target();
         if let Some(status) = self.status_for(&target.provider) {
-            if let Some(model) = find_model(status, target.model.as_deref())
-                .or_else(|| default_model(status))
+            if let Some(model) =
+                find_model(status, target.model.as_deref()).or_else(|| default_model(status))
             {
                 if !model.display_name.is_empty() {
                     return model.display_name.clone();
@@ -739,10 +738,11 @@ impl Koko {
             budget_line,
             completion_open: self.composer.trigger.is_some(),
             completion_empty: self.completion_empty(),
-            at_filter: match self
+            at_filter: match self.composer.at_filter.or(self
                 .composer
-                .at_filter
-                .or(self.composer.trigger.as_ref().and_then(|t| t.at_filter))
+                .trigger
+                .as_ref()
+                .and_then(|t| t.at_filter))
             {
                 Some(AtFilter::Threads) => "threads",
                 Some(AtFilter::Files) => "files",
@@ -804,8 +804,7 @@ impl Koko {
                     shapes::CompletionRow {
                         key: format!("completion-{index}"),
                         section: item.section.clone(),
-                        first_in_section: index == 0
-                            || items[index - 1].section != item.section,
+                        first_in_section: index == 0 || items[index - 1].section != item.section,
                         title: item.title.clone(),
                         detail: item.detail.clone(),
                         trailing: item.trailing.clone(),
@@ -906,10 +905,22 @@ impl Koko {
         let target = self.active_target();
         let status = self.status_for(&target.provider);
         let modes = [
-            (PermissionMode::Supervised, "Always ask before editing files or running commands"),
-            (PermissionMode::AcceptEdits, "Edit files freely, ask before running commands"),
-            (PermissionMode::Auto, "Only ask for actions detected as potentially unsafe"),
-            (PermissionMode::FullAccess, "Unrestricted access to the internet and any file on your computer"),
+            (
+                PermissionMode::Supervised,
+                "Always ask before editing files or running commands",
+            ),
+            (
+                PermissionMode::AcceptEdits,
+                "Edit files freely, ask before running commands",
+            ),
+            (
+                PermissionMode::Auto,
+                "Only ask for actions detected as potentially unsafe",
+            ),
+            (
+                PermissionMode::FullAccess,
+                "Unrestricted access to the internet and any file on your computer",
+            ),
         ];
         Value::list(
             modes
@@ -994,7 +1005,11 @@ impl Koko {
         };
         let search = self.composer.model_search.trim().to_lowercase();
         let mut seen_sections: Vec<String> = Vec::new();
-        let push_model = |rows: &mut Vec<Value>, section: &str, model: &koko_protocol::composer::ProviderModel, shortcut: String, seen: &mut Vec<String>| {
+        let push_model = |rows: &mut Vec<Value>,
+                          section: &str,
+                          model: &koko_protocol::composer::ProviderModel,
+                          shortcut: String,
+                          seen: &mut Vec<String>| {
             let first_in_section = !section.is_empty() && !seen.iter().any(|s| s == section);
             if first_in_section {
                 seen.push(section.to_string());
@@ -1475,7 +1490,11 @@ impl Koko {
                     delivery,
                     created_ms: now_ms,
                 });
-                frames.extend(self.link.send_message(&thread_id, &message, &message_id).send);
+                frames.extend(
+                    self.link
+                        .send_message(&thread_id, &message, &message_id)
+                        .send,
+                );
             }
             Delivery::Steer => {
                 self.pending_sends.add(PendingSend {
@@ -1631,9 +1650,10 @@ impl Koko {
         };
         // Duplicate content/path refused with feedback.
         let duplicate = self.draft().is_some_and(|d| {
-            d.attachments
-                .iter()
-                .any(|a| a.local_path.as_deref() == Some(path) || (a.name == name && a.size == size && size > 0))
+            d.attachments.iter().any(|a| {
+                a.local_path.as_deref() == Some(path)
+                    || (a.name == name && a.size == size && size > 0)
+            })
         });
         if duplicate {
             self.composer.feedback = "That file is already attached.".to_string();
@@ -1789,11 +1809,7 @@ impl Koko {
                         // Pasted-text failure puts the text back inline.
                         if !job.text.is_empty() {
                             let caret = self.composer.caret;
-                            let draft = self
-                                .composer
-                                .drafts
-                                .entry(job.key.clone())
-                                .or_default();
+                            let draft = self.composer.drafts.entry(job.key.clone()).or_default();
                             draft.attachments.retain(|a| a.label != job.label);
                             let byte = koko_core::composer::utf16_to_byte(&draft.text, caret);
                             draft.text.insert_str(byte, &job.text);
@@ -1814,8 +1830,7 @@ impl Koko {
     fn fail_attachment(&mut self, job: &UploadJob, message: &str) {
         if let Some(draft) = self.composer.drafts.get_mut(&job.key) {
             if let Some(a) = draft.attachments.iter_mut().find(|a| a.label == job.label) {
-                a.state =
-                    koko_core::composer::AttachmentState::Failed(message.to_string());
+                a.state = koko_core::composer::AttachmentState::Failed(message.to_string());
             }
         }
     }
@@ -1877,11 +1892,10 @@ impl Koko {
             Some(model_id.to_string())
         };
         if let Some(status) = self.status_for(&provider).cloned() {
-            if let Some(model) = find_model(&status, target.model.as_deref())
-                .or_else(|| default_model(&status))
+            if let Some(model) =
+                find_model(&status, target.model.as_deref()).or_else(|| default_model(&status))
             {
-                target.effort =
-                    preserved_effort(target.effort.as_deref(), &status, model);
+                target.effort = preserved_effort(target.effort.as_deref(), &status, model);
             }
             target.mode = clamp_permission_mode(target.mode, Some(&status));
         }
@@ -2053,14 +2067,11 @@ impl Koko {
                         self.composer.queue.upsert(QueuedMessage {
                             id: message_id.clone(),
                             thread_id: thread_id.clone(),
-                            message: UserMessage {
-                                parts: send.parts,
-                            },
+                            message: UserMessage { parts: send.parts },
                         });
                     }
                 } else {
-                    self.pending_sends
-                        .accept(message_id, self.last_now_ms);
+                    self.pending_sends.accept(message_id, self.last_now_ms);
                 }
                 self.announce();
             }
@@ -2095,7 +2106,10 @@ impl Koko {
                 self.pending_sends.fail(message_id, fallback);
                 self.announce();
             }
-            LinkEvent::QueueChanged { thread_id, messages } => {
+            LinkEvent::QueueChanged {
+                thread_id,
+                messages,
+            } => {
                 if self.selected_id.as_deref() == Some(thread_id.as_str()) {
                     self.composer.queue.replace(messages.clone());
                     self.announce();
@@ -2164,8 +2178,7 @@ impl Koko {
             LinkEvent::Branches { project_id, result } => {
                 if self.composer_project().as_deref() == Some(project_id.as_str()) {
                     self.composer.branches = result.branches.clone();
-                    self.composer.branch_current =
-                        result.current.clone().unwrap_or_default();
+                    self.composer.branch_current = result.current.clone().unwrap_or_default();
                     self.announce();
                 }
             }
@@ -2355,7 +2368,10 @@ impl Koko {
                                 .map(str::to_string),
                             name: str_field(a, "name"),
                             media_type: str_field(a, "mediaType"),
-                            size: a.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                            size: a
+                                .get("size")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0),
                             state: if a.get("assetId").and_then(|x| x.as_str()).is_some() {
                                 koko_core::composer::AttachmentState::Ready
                             } else {
@@ -2615,8 +2631,7 @@ impl Koko {
                 ok()
             }
             "pickPermission" => {
-                let frames =
-                    self.pick_permission(PermissionMode::parse(&arg_str(args, 0)));
+                let frames = self.pick_permission(PermissionMode::parse(&arg_str(args, 0)));
                 self.send_frames(store, &frames);
                 ok()
             }
