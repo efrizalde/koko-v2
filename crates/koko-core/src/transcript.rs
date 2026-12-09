@@ -2224,6 +2224,7 @@ pub struct FailureAction {
     pub params: Option<Value>,
 }
 
+#[allow(clippy::unnecessary_wraps)]
 fn action(id: &str, label: impl Into<String>) -> Option<FailureAction> {
     Some(FailureAction {
         id: id.to_string(),

@@ -21,17 +21,17 @@ pub enum CardKind {
     Edit,
     /// File creation approval.
     Create,
-    /// Plan approval (ExitPlanMode).
+    /// Plan approval (`ExitPlanMode`).
     Plan,
     /// Permission grant (Codex profile / generic grant).
     Grant,
     /// Normalized questions.
     Question,
-    /// Pi ui_confirm form.
+    /// Pi `ui_confirm` form.
     Confirm,
-    /// Pi ui_select form.
+    /// Pi `ui_select` form.
     Select,
-    /// Pi ui_input/ui_editor form.
+    /// Pi `ui_input`/`ui_editor` form.
     TextForm,
     /// MCP elicitation form.
     Elicitation,
@@ -95,10 +95,6 @@ pub fn card_kind(request: &ApprovalRequest) -> CardKind {
                 CardKind::Edit
             } else if request.input.get("content").is_some() {
                 CardKind::Create
-            } else if request.input.get("file_path").is_some()
-                || request.input.get("path").is_some()
-            {
-                CardKind::Read
             } else {
                 CardKind::Tool
             }
@@ -237,11 +233,7 @@ pub fn command_segments(command: &str) -> Vec<String> {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if c == '&' && chars.get(i + 1) == Some(&'&') {
-            segments.push(current.trim().to_string());
-            current = String::new();
-            i += 2;
-        } else if c == '|' && chars.get(i + 1) == Some(&'|') {
+        if (c == '&' || c == '|') && chars.get(i + 1) == Some(&c) {
             segments.push(current.trim().to_string());
             current = String::new();
             i += 2;
@@ -414,6 +406,7 @@ fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -
 
 /// Builds the approval card for a tool-approval request.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn approval_card(request: &ApprovalRequest, provider_kind: &str) -> ApprovalCard {
     let kind = card_kind(request);
     let agent = agent_name(provider_kind);
@@ -552,22 +545,19 @@ fn grant_lines(input: &Value) -> Vec<String> {
 }
 
 fn chip_for(request: &ApprovalRequest, kind: CardKind) -> String {
-    match kind {
-        CardKind::Plan => "Plan mode".to_string(),
-        _ => {
-            let path = input_str(&request.input, &["file_path", "path", "cwd"]).unwrap_or_default();
-            if path.is_empty() {
-                String::new()
-            } else {
-                let (dir, _) = split_path(path);
-                let tail = dir.rsplit('/').next().unwrap_or_default();
-                if tail.len() > 30 {
-                    format!("…{}", &tail[tail.len() - 29..])
-                } else {
-                    tail.to_string()
-                }
-            }
-        }
+    if kind == CardKind::Plan {
+        return "Plan mode".to_string();
+    }
+    let path = input_str(&request.input, &["file_path", "path", "cwd"]).unwrap_or_default();
+    if path.is_empty() {
+        return String::new();
+    }
+    let (dir, _) = split_path(path);
+    let tail = dir.rsplit('/').next().unwrap_or_default();
+    if tail.len() > 30 {
+        format!("…{}", &tail[tail.len() - 29..])
+    } else {
+        tail.to_string()
     }
 }
 
@@ -602,13 +592,13 @@ impl QuestionState {
         let picked = questions
             .iter()
             .map(|q| {
-                if !q.multi_select {
+                if q.multi_select {
+                    Vec::new()
+                } else {
                     q.options
                         .first()
                         .map(|o| vec![o.label.clone()])
                         .unwrap_or_default()
-                } else {
-                    Vec::new()
                 }
             })
             .collect();
@@ -664,7 +654,12 @@ impl QuestionState {
         }
     }
 
-    /// Builds normalized answers, or the daemon mismatch copy.
+    /// Builds normalized answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns the daemon mismatch copy when the answers do not
+    /// satisfy the questions.
     pub fn answers(
         &self,
         questions: &[UserInputQuestion],
@@ -693,9 +688,10 @@ impl QuestionState {
                 }
             })
             .collect();
-        match validate_answers(questions, &answers) {
-            Some(error) => Err(error),
-            None => Ok(answers),
+        if let Some(error) = validate_answers(questions, &answers) {
+            Err(error)
+        } else {
+            Ok(answers)
         }
     }
 }
