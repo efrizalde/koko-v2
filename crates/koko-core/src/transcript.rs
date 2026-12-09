@@ -107,6 +107,8 @@ pub enum Block {
         decision: Option<ApprovalDecision>,
         /// Auto-allowed by permission mode.
         auto: bool,
+        /// Delegating agent that answered, when not the user.
+        answered_by: Option<koko_protocol::requests::RequestAnswerer>,
     },
     /// A notice.
     Notice {
@@ -332,6 +334,17 @@ pub struct TurnDiffState {
     pub diff: Option<koko_protocol::transcript::ThreadsDiffResult>,
 }
 
+/// Lazy per-file patch state.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatchState {
+    /// Fetch in flight.
+    Loading,
+    /// Patch text loaded.
+    Loaded(String),
+    /// Fetch failed.
+    Failed,
+}
+
 /// Per-open-thread transcript state.
 #[derive(Debug, Default)]
 pub struct TranscriptState {
@@ -347,8 +360,12 @@ pub struct TranscriptState {
     pub through_seq: i64,
     /// Unanswered approvals (blocking cards, M5).
     pub pending_approvals: Vec<ApprovalRequest>,
-    /// Unanswered async questions (raw, M5).
-    pub pending_questions: Vec<Value>,
+    /// Unanswered async questions.
+    pub pending_questions: Vec<koko_protocol::requests::AsyncQuestionRequest>,
+    /// Turns reverted via Undo (files card hides, marker shows).
+    pub reverted_turns: std::collections::HashSet<String>,
+    /// Per-file patches keyed `{turn}:{path}`.
+    pub patches: HashMap<String, PatchState>,
     /// Disclosure overrides keyed `work:{turn}` / `tool:{id}` /
     /// `thinking:{id}` / `files:{turn}` / `result:{id}`.
     pub disclosures: HashMap<String, bool>,
@@ -515,6 +532,8 @@ impl TranscriptState {
             TranscriptEvent::ApprovalRequested { .. }
             | TranscriptEvent::ApprovalResolved { .. }
             | TranscriptEvent::ApprovalAutoAllowed { .. }
+            | TranscriptEvent::AsyncQuestionsRequested { .. }
+            | TranscriptEvent::AsyncQuestionsAnswered { .. }
             | TranscriptEvent::ProviderNotice { .. } => {
                 self.apply_request_event(&turn, seq, at, event);
             }
@@ -726,25 +745,37 @@ impl TranscriptState {
                     approval: approval.clone(),
                     decision: None,
                     auto: false,
+                    answered_by: None,
                 });
             }
             TranscriptEvent::ApprovalResolved {
                 approval_id,
                 decision,
+                answered_by,
             } => {
                 self.pending_approvals.retain(|a| a.id != *approval_id);
                 for block in self.blocks.iter_mut().rev() {
                     if let Block::Approval {
                         approval,
                         decision: slot,
+                        answered_by: by_slot,
                         ..
                     } = block
                         && approval.id == *approval_id
                     {
                         slot.clone_from(decision);
+                        by_slot.clone_from(answered_by);
                         break;
                     }
                 }
+            }
+            TranscriptEvent::AsyncQuestionsRequested { request } => {
+                if !self.pending_questions.iter().any(|q| q.id == request.id) {
+                    self.pending_questions.push(request.clone());
+                }
+            }
+            TranscriptEvent::AsyncQuestionsAnswered { request_id, .. } => {
+                self.pending_questions.retain(|q| q.id != *request_id);
             }
             TranscriptEvent::ApprovalAutoAllowed { approval } => {
                 self.blocks.push(Block::Approval {
@@ -753,6 +784,7 @@ impl TranscriptState {
                     approval: approval.clone(),
                     decision: Some(ApprovalDecision::AllowOnce),
                     auto: true,
+                    answered_by: None,
                 });
             }
             TranscriptEvent::ProviderNotice {
@@ -779,7 +811,8 @@ impl TranscriptState {
     fn apply_marker_event(&mut self, turn: &str, seq: i64, at: &str, event: &TranscriptEvent) {
         let turn = turn.to_string();
         match event {
-            TranscriptEvent::WorkspaceReverted { commit } => {
+            TranscriptEvent::WorkspaceReverted { commit, to_turn_id } => {
+                self.reverted_turns.insert(to_turn_id.clone());
                 self.blocks.push(Block::Marker {
                     turn_id: turn,
                     seq,
@@ -1071,6 +1104,7 @@ pub fn entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
             approval: approval.clone(),
             decision: decision.clone(),
             auto: *auto,
+            answered_by: None,
         },
         TranscriptEntry::TurnSummary {
             turn_id,
@@ -2179,6 +2213,25 @@ pub fn tool_result_language(call: &ToolCall) -> String {
 // Failure card copy
 // ---------------------------------------------------------------------------
 
+/// One failure-card action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailureAction {
+    /// Action id (`retry`, `sign_in`, ...).
+    pub id: String,
+    /// Button label.
+    pub label: String,
+    /// Action params (daemon-supplied, when any).
+    pub params: Option<Value>,
+}
+
+fn action(id: &str, label: impl Into<String>) -> Option<FailureAction> {
+    Some(FailureAction {
+        id: id.to_string(),
+        label: label.into(),
+        params: None,
+    })
+}
+
 /// A rendered failure card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FailureCard {
@@ -2186,10 +2239,10 @@ pub struct FailureCard {
     pub title: String,
     /// Card body.
     pub body: String,
-    /// Primary action id + label.
-    pub primary: Option<(String, String)>,
-    /// Secondary action label (retry variants).
-    pub secondary: Option<String>,
+    /// Primary action (id, label, params).
+    pub primary: Option<FailureAction>,
+    /// Secondary action.
+    pub secondary: Option<FailureAction>,
     /// Technical detail for "Show details".
     pub detail: String,
     /// Card tone (`info`/`warning`/`neutral`/`danger`).
@@ -2244,10 +2297,20 @@ pub fn failure_card(
         };
     };
     let subject = problem.subject.as_deref().unwrap_or_default();
+    let daemon_primary = problem.action.as_ref().map(|a| FailureAction {
+        id: a.id.clone(),
+        label: a.label.clone(),
+        params: a.params.clone(),
+    });
+    let daemon_secondary = problem.secondary.as_ref().map(|a| FailureAction {
+        id: a.id.clone(),
+        label: a.label.clone(),
+        params: a.params.clone(),
+    });
     let where_ = machine.unwrap_or("this computer");
     let on_machine = machine.map_or_else(String::new, |m| format!(" on {m}"));
     let label = tool_label(subject);
-    match problem.kind.as_str() {
+    let mut card = match problem.kind.as_str() {
         "tool_missing" => tool_missing_card(problem, subject, &label, where_, detail),
         "signed_out" | "permission" | "offline" | "update_needed" | "not_found" => {
             access_failure_card(
@@ -2278,7 +2341,7 @@ pub fn failure_card(
             body: problem.hint.clone().unwrap_or_else(|| {
                 "Something changed at the same time. Refresh, then try again.".to_string()
             }),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "warning",
@@ -2291,12 +2354,19 @@ pub fn failure_card(
             body:
                 "Send your message again. If it keeps happening, copy the details and report them."
                     .to_string(),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "danger",
         },
+    };
+    if daemon_primary.is_some() {
+        card.primary = daemon_primary;
     }
+    if daemon_secondary.is_some() {
+        card.secondary = daemon_secondary;
+    }
+    card
 }
 
 /// Tool-missing failure card (install the agent's CLI).
@@ -2319,7 +2389,7 @@ fn tool_missing_card(
                 )
             }),
             primary: None,
-            secondary: Some("Check again".to_string()),
+            secondary: action("retry", "Check again"),
             detail,
             tone: "info",
         }
@@ -2327,8 +2397,8 @@ fn tool_missing_card(
         FailureCard {
             title: format!("Install {label} to send your message"),
             body: format!("{label} isn't installed on {where_}, or Koko can't find it."),
-            primary: Some(("install_tool".to_string(), format!("Install {label}"))),
-            secondary: Some("Check again".to_string()),
+            primary: action("install_tool", format!("Install {label}")),
+            secondary: action("retry", "Check again"),
             detail,
             tone: "info",
         }
@@ -2349,8 +2419,8 @@ fn access_failure_card(
         "signed_out" => FailureCard {
             title: format!("{label} is signed out{on_machine}"),
             body: "Sign in, then send your message again.".to_string(),
-            primary: Some(("sign_in".to_string(), "Sign in".to_string())),
-            secondary: Some("Use another account".to_string()),
+            primary: action("sign_in", "Sign in".to_string()),
+            secondary: action("use_another_account", "Use another account"),
             detail,
             tone: "warning",
         },
@@ -2358,7 +2428,7 @@ fn access_failure_card(
         "offline" => FailureCard {
             title: format!("Couldn't reach {provider_label}{on_machine}"),
             body: "Check the connection, then send your message again.".to_string(),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "neutral",
@@ -2368,8 +2438,8 @@ fn access_failure_card(
             body: format!(
                 "The installed {label} is older than Koko needs. Update it, then send your message again."
             ),
-            primary: Some(("update_agent".to_string(), format!("Update {label}"))),
-            secondary: Some("Check again".to_string()),
+            primary: action("update_agent", format!("Update {label}")),
+            secondary: action("retry", "Check again"),
             detail,
             tone: "info",
         },
@@ -2379,7 +2449,7 @@ fn access_failure_card(
                 .hint
                 .clone()
                 .unwrap_or_else(|| format!("This needs a newer Koko on {where_}.")),
-            primary: Some(("update".to_string(), "Update".to_string())),
+            primary: action("update", "Update".to_string()),
             secondary: None,
             detail,
             tone: "info",
@@ -2390,10 +2460,7 @@ fn access_failure_card(
             FailureCard {
                 title: format!("{label} couldn't use this model"),
                 body: "Choose another model, then send your message again.".to_string(),
-                primary: Some((
-                    "choose_model".to_string(),
-                    "Choose another model".to_string(),
-                )),
+                primary: action("choose_model", "Choose another model"),
                 secondary: None,
                 detail,
                 tone: "neutral",
@@ -2405,7 +2472,7 @@ fn access_failure_card(
                 .hint
                 .clone()
                 .unwrap_or_else(|| "Koko couldn't find that.".to_string()),
-            primary: Some(("retry".to_string(), "Refresh".to_string())),
+            primary: action("retry", "Refresh".to_string()),
             secondary: None,
             detail,
             tone: "neutral",
@@ -2413,7 +2480,7 @@ fn access_failure_card(
         _ => FailureCard {
             title: "Couldn't send your message".to_string(),
             body: "Try again. If it keeps happening, copy the details and report them.".to_string(),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "danger",
@@ -2442,10 +2509,7 @@ fn permission_card(
                     "{}Wait for the limit to reset, or use another account or model, then send your message again.",
                     reset.unwrap_or_default()
                 ),
-                primary: Some((
-                    "use_another_account".to_string(),
-                    "Use another account".to_string(),
-                )),
+                primary: action("use_another_account", "Use another account"),
                 secondary: None,
                 detail,
                 tone: "warning",
@@ -2456,7 +2520,7 @@ fn permission_card(
             body: problem.hint.clone().unwrap_or_else(|| {
                 "Access was refused. Check the permissions, then try again.".to_string()
             }),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "warning",
@@ -2527,6 +2591,14 @@ pub struct TranscriptRow {
     pub tone: &'static str,
     /// Member of an expanded work run (indented under its summary).
     pub indent: bool,
+    /// Primary action id (failure cards, files Undo).
+    pub action_id: String,
+    /// Primary action params (JSON, when daemon-supplied).
+    pub action_params: String,
+    /// Secondary action id (failure cards).
+    pub secondary_id: String,
+    /// Technical detail for the failure details box / file patch.
+    pub detail_text: String,
 }
 
 fn row(kind: &'static str, key: String) -> TranscriptRow {
@@ -2544,6 +2616,10 @@ fn row(kind: &'static str, key: String) -> TranscriptRow {
         extra: String::new(),
         tone: "",
         indent: false,
+        action_id: String::new(),
+        action_params: String::new(),
+        secondary_id: String::new(),
+        detail_text: String::new(),
     }
 }
 
@@ -2824,7 +2900,7 @@ fn settlement_rows(
             r.text = card.title;
             r.detail = card.body;
             r.tone = card.tone;
-            r.icon = match card.primary.as_ref().map(|(id, _)| id.as_str()) {
+            r.icon = match card.primary.as_ref().map(|a| a.id.as_str()) {
                 Some("install_tool") => "install",
                 Some("sign_in") => "signin",
                 Some("update_agent" | "update") => "update",
@@ -2833,13 +2909,20 @@ fn settlement_rows(
                 Some(_) => "retry",
                 None => "none",
             };
-            r.extra = card.primary.map(|(_, label)| label).unwrap_or_default();
-            r.meta = card.secondary.unwrap_or_default();
+            if let Some(primary) = &card.primary {
+                r.extra.clone_from(&primary.label);
+                r.action_id.clone_from(&primary.id);
+                if let Some(params) = &primary.params {
+                    r.action_params = params.to_string();
+                }
+            }
+            if let Some(secondary) = &card.secondary {
+                r.meta.clone_from(&secondary.label);
+                r.secondary_id.clone_from(&secondary.id);
+            }
+            r.detail_text.clone_from(&card.detail);
             r.toggle = format!("details:{}", group.turn_id);
             r.expanded = state.disclosure(&r.toggle, false);
-            if r.expanded && !card.detail.is_empty() {
-                r.detail = format!("{}\n\n{}", r.detail, card.detail);
-            }
             r.error = true;
             rows.push(r);
         } else if *stop_reason == StopReason::Interrupted {
@@ -2949,10 +3032,17 @@ fn work_block_rows(
             approval,
             decision,
             auto,
+            answered_by,
             ..
         } => {
             let mut r = row("approval", block.id());
-            r.text = approval_row_text(approval, decision.as_ref(), *auto);
+            r.text = crate::requests::record_text(
+                approval,
+                decision.as_ref(),
+                *auto,
+                answered_by.as_ref(),
+            );
+            r.live = decision.is_none();
             r.error = matches!(decision, Some(ApprovalDecision::Deny { .. }));
             r.icon = if decision.is_some() {
                 "check"
@@ -3742,30 +3832,64 @@ fn files_row(
     diff: &koko_protocol::transcript::ThreadsDiffResult,
     rows: &mut Vec<TranscriptRow>,
 ) {
+    if state.reverted_turns.contains(&group.turn_id) {
+        return;
+    }
     let key = format!("files:{}", group.turn_id);
     let expanded = state.disclosure(&key, true);
+    let show_all = state.disclosure(&format!("files-all:{}", group.turn_id), false);
     let mut r = row("files", key.clone());
     r.text = format!(
         "Edited {} file{}",
         diff.files.len(),
         if diff.files.len() == 1 { "" } else { "s" }
     );
-    r.meta = format!("+{} −{}", diff.total_additions(), diff.total_deletions());
+    r.meta = format!("+{} -{}", diff.total_additions(), diff.total_deletions());
     r.toggle = key;
     r.expanded = expanded;
+    let is_last = state.blocks.iter().rev().find_map(|b| match b {
+        Block::TurnEnd { turn_id, .. } => Some(turn_id.as_str()),
+        _ => None,
+    }) == Some(group.turn_id.as_str());
+    if is_last {
+        r.action_id = "undo".to_string();
+    }
     if diff.files.len() > 5 && expanded {
-        r.extra = format!("Show all {} files", diff.files.len());
+        r.extra = if show_all {
+            "Show less".to_string()
+        } else {
+            format!(
+                "Show {} more file{}",
+                diff.files.len() - 5,
+                if diff.files.len() - 5 == 1 { "" } else { "s" }
+            )
+        };
     }
     rows.push(r);
     if expanded {
-        for (i, f) in diff.files.iter().take(5).enumerate() {
+        let take = if show_all { diff.files.len() } else { 5 };
+        for (i, f) in diff.files.iter().take(take).enumerate() {
             let mut fr = row("file", format!("file:{}:{i}", group.turn_id));
             fr.text.clone_from(&f.path);
-            fr.meta = format!("+{} −{}", f.additions, f.deletions);
+            fr.meta = format!("+{} -{}", f.additions, f.deletions);
             fr.detail = format!("+{}", f.additions);
-            fr.extra = format!("−{}", f.deletions);
+            fr.extra = format!("-{}", f.deletions);
+            fr.toggle = format!("patch:{}:{}", group.turn_id, f.path);
+            fr.expanded = state.disclosure(&fr.toggle, false);
+            if fr.expanded {
+                fr.detail_text = patch_text(state, &group.turn_id, &f.path);
+            }
             rows.push(fr);
         }
+    }
+}
+
+/// Inline patch text for one edited file (lazy per-file diff).
+fn patch_text(state: &TranscriptState, turn_id: &str, path: &str) -> String {
+    match state.patches.get(&format!("{turn_id}:{path}")) {
+        Some(PatchState::Loaded(text)) => text.clone(),
+        Some(PatchState::Failed) => "Unable to load this file's changes.".to_string(),
+        _ => "Loading changes…".to_string(),
     }
 }
 
@@ -4208,7 +4332,7 @@ mod tests {
             card.body,
             "Claude Code isn't installed on this computer, or Koko can't find it."
         );
-        assert_eq!(card.primary.unwrap().1, "Install Claude Code");
+        assert_eq!(card.primary.unwrap().label, "Install Claude Code");
         assert_eq!(card.tone, "info");
         let bare = failure_card(None, "boom", "Claude Code", None);
         assert_eq!(bare.title, "Couldn't finish this reply");

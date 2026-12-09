@@ -75,7 +75,7 @@ pub struct ThreadsGetResult {
     pub pending_approvals: Vec<ApprovalRequest>,
     /// Unanswered async question cards (raw; M5 renders them).
     #[serde(default)]
-    pub pending_questions: Vec<Value>,
+    pub pending_questions: Vec<crate::requests::AsyncQuestionRequest>,
     /// Slash-command catalog for the composer.
     #[serde(default)]
     pub provider_commands: Vec<crate::composer::ProviderCommand>,
@@ -327,7 +327,7 @@ pub struct ToolCall {
 }
 
 /// A permission/question request.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ApprovalRequest {
     /// Request id.
     #[serde(default)]
@@ -356,13 +356,13 @@ pub struct ApprovalRequest {
     /// Creation timestamp.
     #[serde(default)]
     pub created_at: String,
-    /// Structured questions (raw; M5 renders them).
-    #[serde(default)]
-    pub questions: Vec<Value>,
+    /// Normalized questions (empty for plain approvals).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<crate::requests::UserInputQuestion>,
 }
 
 /// How an approval was decided.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum ApprovalDecision {
     /// Submitted a structured response.
@@ -378,7 +378,7 @@ pub enum ApprovalDecision {
     /// Denied.
     Deny {
         /// Denial reason.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// Decision this client does not know.
@@ -1214,6 +1214,22 @@ pub enum TranscriptEvent {
         approval_id: String,
         /// The decision.
         decision: Option<ApprovalDecision>,
+        /// Delegating agent that answered, when not the user.
+        answered_by: Option<crate::requests::RequestAnswerer>,
+    },
+    /// Async questions were requested.
+    AsyncQuestionsRequested {
+        /// The request.
+        request: crate::requests::AsyncQuestionRequest,
+    },
+    /// Async questions were answered.
+    AsyncQuestionsAnswered {
+        /// Request id.
+        request_id: String,
+        /// The answers given.
+        answers: Vec<String>,
+        /// The user message the answers became.
+        message_id: String,
     },
     /// Permission mode auto-allowed a call.
     ApprovalAutoAllowed {
@@ -1240,6 +1256,8 @@ pub enum TranscriptEvent {
     WorkspaceReverted {
         /// Commit reverted to.
         commit: String,
+        /// Turn reverted to.
+        to_turn_id: String,
     },
     /// A pull request was linked.
     PullRequestLinked {
@@ -1421,6 +1439,24 @@ fn decode_request_event(body: &Value) -> TranscriptEvent {
         "approval_resolved" => TranscriptEvent::ApprovalResolved {
             approval_id: get_str(body, "approval_id"),
             decision: decode_opt(body, "decision"),
+            answered_by: decode_opt(body, "answered_by"),
+        },
+        "async_questions_requested" => TranscriptEvent::AsyncQuestionsRequested {
+            request: decode(body, "request"),
+        },
+        "async_questions_answered" => TranscriptEvent::AsyncQuestionsAnswered {
+            request_id: get_str(body, "request_id"),
+            answers: body
+                .get("answers")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            message_id: get_str(body, "message_id"),
         },
         "approval_auto_allowed" => TranscriptEvent::ApprovalAutoAllowed {
             approval: decode(body, "approval"),
@@ -1436,6 +1472,7 @@ fn decode_request_event(body: &Value) -> TranscriptEvent {
         },
         "workspace_reverted" => TranscriptEvent::WorkspaceReverted {
             commit: get_str(body, "commit"),
+            to_turn_id: get_str(body, "to_turn_id"),
         },
         "pull_request_linked" => TranscriptEvent::PullRequestLinked {
             link: decode(body, "link"),

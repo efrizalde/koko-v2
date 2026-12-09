@@ -8,6 +8,7 @@
 //! without a socket or a clock.
 
 pub mod composer;
+pub mod requests;
 pub mod shell;
 pub mod sidebar;
 pub mod store;

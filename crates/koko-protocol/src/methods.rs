@@ -64,9 +64,28 @@ pub mod threads {
     pub const SESSION_CLEAR: &str = "threads.session.clear";
     /// Revert the working tree to before a turn.
     pub const REVERT: &str = "threads.revert";
+    /// Answer async questions.
+    pub const ANSWER: &str = "threads.answer";
 }
 
 /// Daemon-owned follow-up queue methods.
+/// Approval methods.
+pub mod approvals {
+    /// Answer a pending approval/question.
+    pub const RESPOND: &str = "approvals.respond";
+    /// List unresolved approvals.
+    pub const LIST: &str = "approvals.list";
+}
+
+/// Request-card methods.
+pub mod requests {
+    /// Live card progress (method + notification).
+    pub const PROGRESS: &str = "requests.progress";
+    /// Drive a card step (login/permission/deadline).
+    pub const ACT: &str = "requests.act";
+}
+
+/// Queue methods.
 pub mod queue {
     /// Enqueue a follow-up message.
     pub const ADD: &str = "queue.add";

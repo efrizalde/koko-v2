@@ -1,0 +1,989 @@
+//! Interactive request view-models (M5): approval/question card
+//! classification, option rows, wells, the question state machine,
+//! and transcript record copy. Pure data in, pure data out — the
+//! data crate owns interaction state, the shell renders.
+
+use koko_protocol::requests::{
+    AsyncQuestionRequest, RequestAnswerer, UserInputAnswer, UserInputAttachment, UserInputQuestion,
+    is_user_input_tool, validate_answers,
+};
+use koko_protocol::transcript::{ApprovalDecision, ApprovalRequest};
+use serde_json::Value;
+
+/// What kind of card a request renders as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardKind {
+    /// Shell command approval.
+    Command,
+    /// File read approval.
+    Read,
+    /// File edit approval.
+    Edit,
+    /// File creation approval.
+    Create,
+    /// Plan approval (ExitPlanMode).
+    Plan,
+    /// Permission grant (Codex profile / generic grant).
+    Grant,
+    /// Normalized questions.
+    Question,
+    /// Pi ui_confirm form.
+    Confirm,
+    /// Pi ui_select form.
+    Select,
+    /// Pi ui_input/ui_editor form.
+    TextForm,
+    /// MCP elicitation form.
+    Elicitation,
+    /// Sign-in card (progress-driven).
+    Login,
+    /// OS permission card (progress-driven).
+    Permission,
+    /// Secret value card.
+    Secret,
+    /// Password/askpass card.
+    Askpass,
+    /// Coordinator brief proposal.
+    CoordinatorBrief,
+    /// Coordinator settings proposal.
+    CoordinatorSettings,
+    /// Coordinator notes proposal.
+    CoordinatorNotes,
+    /// Pick card.
+    Pick,
+    /// Generic tool approval.
+    Tool,
+}
+
+/// Classifies a request into its card kind.
+#[must_use]
+pub fn card_kind(request: &ApprovalRequest) -> CardKind {
+    match request.tool_name.as_str() {
+        "koko_request_login" => CardKind::Login,
+        "koko_request_permission" => CardKind::Permission,
+        "koko_request_secret" => CardKind::Secret,
+        "koko_askpass" => CardKind::Askpass,
+        "koko_coordinator_brief" => CardKind::CoordinatorBrief,
+        "koko_coordinator_settings" => CardKind::CoordinatorSettings,
+        "koko_coordinator_notes" => CardKind::CoordinatorNotes,
+        "koko_request_pick" => CardKind::Pick,
+        "ui_confirm" => CardKind::Confirm,
+        "ui_select" => CardKind::Select,
+        "ui_input" | "ui_editor" => CardKind::TextForm,
+        "ExitPlanMode" => CardKind::Plan,
+        name if !request.questions.is_empty() || is_user_input_tool(name) => CardKind::Question,
+        name if is_elicitation(request) => {
+            let _ = name;
+            CardKind::Elicitation
+        }
+        "Bash" | "bash" | "execute" | "shell" => CardKind::Command,
+        "Read" | "read" | "view" => CardKind::Read,
+        "Edit" | "edit" | "apply_patch" => CardKind::Edit,
+        "Write" | "write" | "create" => CardKind::Create,
+        _ => {
+            if request.input.get("command").is_some() || request.input.get("cmd").is_some() {
+                CardKind::Command
+            } else if request.input.get("changes").is_some()
+                || request.input.get("permissions").is_some()
+            {
+                CardKind::Grant
+            } else if request.input.get("old_string").is_some()
+                || request.input.get("edits").is_some()
+                || request.input.get("patch").is_some()
+                || request.input.get("diff").is_some()
+            {
+                CardKind::Edit
+            } else if request.input.get("content").is_some() {
+                CardKind::Create
+            } else if request.input.get("file_path").is_some()
+                || request.input.get("path").is_some()
+            {
+                CardKind::Read
+            } else {
+                CardKind::Tool
+            }
+        }
+    }
+}
+
+fn is_elicitation(request: &ApprovalRequest) -> bool {
+    request.input.get("requestedSchema").is_some() || request.input.get("mode").is_some()
+}
+
+/// Whether the card replaces the composer while open.
+#[must_use]
+pub fn is_blocking(kind: CardKind) -> bool {
+    matches!(
+        kind,
+        CardKind::Question
+            | CardKind::Confirm
+            | CardKind::Select
+            | CardKind::TextForm
+            | CardKind::Elicitation
+            | CardKind::Secret
+            | CardKind::Askpass
+            | CardKind::CoordinatorBrief
+            | CardKind::CoordinatorSettings
+            | CardKind::CoordinatorNotes
+            | CardKind::Pick
+    )
+}
+
+/// Agent display name used in card copy.
+#[must_use]
+pub fn agent_name(provider_kind: &str) -> &'static str {
+    match provider_kind {
+        "claude-code" => "Claude",
+        "codex" => "Codex",
+        "opencode" => "OpenCode",
+        "pi" | "omp" => "Pi",
+        "cursor" => "Cursor",
+        "grok-build" => "Grok",
+        _ => "the agent",
+    }
+}
+
+/// One numbered option row on an approval card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CardOption {
+    /// Row label.
+    pub label: String,
+    /// Supporting description.
+    pub description: String,
+    /// Decision this row sends.
+    pub decision: ApprovalDecision,
+    /// True for the decline row (opens the note field).
+    pub decline: bool,
+}
+
+/// The well (preview area) of an approval card.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CardWell {
+    /// Well kind (`command`/`diff`/`file`/`plan`/`grant`/`text`).
+    pub kind: &'static str,
+    /// Well lines (diff rows carry +/- marks in `marks`).
+    pub lines: Vec<String>,
+    /// Per-line marks for diffs (`+`/`-`/space), else empty.
+    pub marks: Vec<String>,
+    /// File basename for diff/file wells.
+    pub file: String,
+    /// Directory for diff/file wells.
+    pub dir: String,
+    /// Added lines (diff).
+    pub added: usize,
+    /// Removed lines (diff).
+    pub removed: usize,
+}
+
+/// The approval card view-model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApprovalCard {
+    /// Card title.
+    pub title: String,
+    /// Meta line under the title.
+    pub meta: String,
+    /// Header chip (folder tail or kind label).
+    pub chip: String,
+    /// Option rows, decline last.
+    pub options: Vec<CardOption>,
+    /// Preview well.
+    pub well: CardWell,
+    /// Whether a decline reason forwards through the permission
+    /// response (Claude/daemon cards) vs queues as a message.
+    pub reason_forwards: bool,
+}
+
+fn input_str<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| input.get(k).and_then(Value::as_str))
+}
+
+fn command_text(input: &Value) -> String {
+    if let Some(cmd) = input_str(input, &["command", "cmd"]) {
+        return cmd.to_string();
+    }
+    if let Some(argv) = input.get("argv").and_then(Value::as_array) {
+        return argv
+            .iter()
+            .filter_map(Value::as_str)
+            .map(shell_quote)
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
+    if let Some(raw) = input.get("raw") {
+        return command_text(raw);
+    }
+    String::new()
+}
+
+fn shell_quote(word: &str) -> String {
+    if word
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+".contains(c))
+        && !word.is_empty()
+    {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// Splits a command into shell segments on `&&`, `||`, `;`, `|`.
+#[must_use]
+pub fn command_segments(command: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '&' && chars.get(i + 1) == Some(&'&') {
+            segments.push(current.trim().to_string());
+            current = String::new();
+            i += 2;
+        } else if c == '|' && chars.get(i + 1) == Some(&'|') {
+            segments.push(current.trim().to_string());
+            current = String::new();
+            i += 2;
+        } else if c == ';' || c == '|' {
+            segments.push(current.trim().to_string());
+            current = String::new();
+            i += 1;
+        } else {
+            current.push(c);
+            i += 1;
+        }
+    }
+    if !current.trim().is_empty() {
+        segments.push(current.trim().to_string());
+    }
+    segments.retain(|s| !s.is_empty());
+    if segments.is_empty() && !command.trim().is_empty() {
+        segments.push(command.trim().to_string());
+    }
+    segments
+}
+
+fn split_path(path: &str) -> (String, String) {
+    match path.rfind('/') {
+        Some(idx) => (path[..idx].to_string(), path[idx + 1..].to_string()),
+        None => (String::new(), path.to_string()),
+    }
+}
+
+/// LCS line diff producing (mark, line) pairs.
+fn diff_lines(old: &str, new: &str) -> Vec<(char, String)> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    let (n, m) = (old_lines.len(), new_lines.len());
+    if n == 0 && m == 0 {
+        return Vec::new();
+    }
+    // Bounded LCS table; fall back to replace-all for huge inputs.
+    if n.saturating_mul(m) > 200_000 {
+        let mut out: Vec<(char, String)> =
+            old_lines.iter().map(|l| ('-', (*l).to_string())).collect();
+        out.extend(new_lines.iter().map(|l| ('+', (*l).to_string())));
+        return out;
+    }
+    let mut table = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if old_lines[i] == new_lines[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if old_lines[i] == new_lines[j] {
+            out.push((' ', old_lines[i].to_string()));
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            out.push(('-', old_lines[i].to_string()));
+            i += 1;
+        } else {
+            out.push(('+', new_lines[j].to_string()));
+            j += 1;
+        }
+    }
+    while i < n {
+        out.push(('-', old_lines[i].to_string()));
+        i += 1;
+    }
+    while j < m {
+        out.push(('+', new_lines[j].to_string()));
+        j += 1;
+    }
+    out
+}
+
+fn diff_well(request: &ApprovalRequest) -> CardWell {
+    let input = &request.input;
+    let path = input_str(input, &["file_path", "path", "filePath"])
+        .unwrap_or_default()
+        .to_string();
+    let (dir, file) = split_path(&path);
+    let mut pairs: Vec<(char, String)> = Vec::new();
+    if let (Some(old), Some(new)) = (
+        input_str(input, &["old_string", "oldString"]),
+        input_str(input, &["new_string", "newString"]),
+    ) {
+        pairs = diff_lines(old, new);
+    } else if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+        for edit in edits {
+            let old = input_str(edit, &["old_string", "oldString"]).unwrap_or_default();
+            let new = input_str(edit, &["new_string", "newString"]).unwrap_or_default();
+            pairs.extend(diff_lines(old, new));
+        }
+    } else if let Some(content) = input_str(input, &["content"]) {
+        pairs = content.lines().map(|l| ('+', l.to_string())).collect();
+    } else if let Some(patch) = input_str(input, &["patch", "diff"]) {
+        for line in patch.lines() {
+            if line.starts_with("+++") || line.starts_with("---") || line.starts_with("@@") {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix('+') {
+                pairs.push(('+', rest.to_string()));
+            } else if let Some(rest) = line.strip_prefix('-') {
+                pairs.push(('-', rest.to_string()));
+            } else {
+                pairs.push((' ', line.trim_start_matches(' ').to_string()));
+            }
+        }
+    } else if let Some(changes) = input.get("changes").and_then(Value::as_array) {
+        for change in changes {
+            let old = input_str(change, &["old_content", "old"]).unwrap_or_default();
+            let new = input_str(change, &["new_content", "new", "content"]).unwrap_or_default();
+            pairs.extend(diff_lines(old, new));
+        }
+    }
+    let added = pairs.iter().filter(|(m, _)| *m == '+').count();
+    let removed = pairs.iter().filter(|(m, _)| *m == '-').count();
+    CardWell {
+        kind: "diff",
+        lines: pairs.iter().map(|(_, l)| l.clone()).collect(),
+        marks: pairs.iter().map(|(m, _)| m.to_string()).collect(),
+        file,
+        dir,
+        added,
+        removed,
+    }
+}
+
+/// Whether the harness supports a session/always row for this
+/// request, and its label. `None` hides the row.
+fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -> Option<String> {
+    match provider_kind {
+        "claude-code" => {
+            if request.suggestions.is_empty() {
+                Some("Allow for this session".to_string())
+            } else {
+                Some("Allow the permission changes Claude suggests".to_string())
+            }
+        }
+        "codex" => Some(
+            match kind {
+                CardKind::Command => "Allow commands for this session",
+                CardKind::Edit | CardKind::Create => "Allow edits for this session",
+                _ => "Allow this exact request for this session",
+            }
+            .to_string(),
+        ),
+        "pi" | "omp" => request.tool_call_id.as_ref().map(|_| {
+            match kind {
+                CardKind::Command => "Allow this exact command for this session",
+                CardKind::Edit | CardKind::Create => "Allow this exact edit for this session",
+                CardKind::Read => "Allow this exact read for this session",
+                _ => "Allow this exact call for this session",
+            }
+            .to_string()
+        }),
+        "opencode" => Some(format!("Always allow every {} request", request.tool_name)),
+        // Generic ACP degrades allow-always to once without a
+        // session grant; hide the row rather than over-promise.
+        "acp" => None,
+        "cursor" => Some("Always allow this request".to_string()),
+        _ => Some("Allow for this session".to_string()),
+    }
+}
+
+/// Builds the approval card for a tool-approval request.
+#[must_use]
+pub fn approval_card(request: &ApprovalRequest, provider_kind: &str) -> ApprovalCard {
+    let kind = card_kind(request);
+    let agent = agent_name(provider_kind);
+    let input = &request.input;
+    let (title, once_label) = match kind {
+        CardKind::Command => ("Run this command?".to_string(), "Run once"),
+        CardKind::Read => (format!("Let {agent} read this file?"), "Allow once"),
+        CardKind::Edit => ("Apply this edit?".to_string(), "Apply edit"),
+        CardKind::Create => ("Create this file?".to_string(), "Create file"),
+        CardKind::Plan => (
+            "Start implementing this plan?".to_string(),
+            "Start implementing",
+        ),
+        CardKind::Grant => (
+            if request.summary.is_empty() {
+                "Grant these permissions?".to_string()
+            } else {
+                format!("{}?", request.summary.trim_end_matches('?'))
+            },
+            "Grant once",
+        ),
+        _ => (
+            if request.summary.is_empty() {
+                format!("Allow {}?", request.tool_name)
+            } else {
+                format!("{}?", request.summary.trim_end_matches('?'))
+            },
+            "Allow once",
+        ),
+    };
+    let well = match kind {
+        CardKind::Command => CardWell {
+            kind: "command",
+            lines: command_segments(&command_text(input)),
+            ..Default::default()
+        },
+        CardKind::Edit | CardKind::Create => diff_well(request),
+        CardKind::Read => {
+            let path = input_str(input, &["file_path", "path", "filePath"])
+                .unwrap_or_default()
+                .to_string();
+            let (dir, file) = split_path(&path);
+            CardWell {
+                kind: "file",
+                lines: vec![path],
+                file,
+                dir,
+                ..Default::default()
+            }
+        }
+        CardKind::Plan => CardWell {
+            kind: "plan",
+            lines: input_str(input, &["plan"])
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect(),
+            ..Default::default()
+        },
+        CardKind::Grant => CardWell {
+            kind: "grant",
+            lines: grant_lines(input),
+            ..Default::default()
+        },
+        _ => CardWell {
+            kind: "text",
+            lines: request.summary.lines().map(str::to_string).collect(),
+            ..Default::default()
+        },
+    };
+    let mut options = vec![CardOption {
+        label: once_label.to_string(),
+        description: String::new(),
+        decision: ApprovalDecision::AllowOnce,
+        decline: false,
+    }];
+    if let Some(label) = session_row(request, provider_kind, kind) {
+        options.push(CardOption {
+            label,
+            description: if provider_kind == "codex" {
+                "Until the permission mode changes".to_string()
+            } else {
+                String::new()
+            },
+            decision: ApprovalDecision::AllowAlways,
+            decline: false,
+        });
+    }
+    options.push(CardOption {
+        label: if kind == CardKind::Plan {
+            format!("Keep planning and tell {agent} what to change")
+        } else {
+            format!("Decline and tell {agent} what to do instead")
+        },
+        description: String::new(),
+        decision: ApprovalDecision::Deny { reason: None },
+        decline: true,
+    });
+    let meta = if kind == CardKind::Plan && well.lines.is_empty() {
+        "Review the plan above before continuing.".to_string()
+    } else {
+        String::new()
+    };
+    ApprovalCard {
+        title,
+        meta,
+        chip: chip_for(request, kind),
+        options,
+        well,
+        reason_forwards: provider_kind == "claude-code" || request.tool_name.starts_with("koko_"),
+    }
+}
+
+fn grant_lines(input: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(perms) = input.get("permissions").and_then(Value::as_object) {
+        for (key, value) in perms {
+            let name = match key.as_str() {
+                "network" => "Access the network",
+                "file_system" | "filesystem" => "Access outside the workspace",
+                "shell" | "commands" => "Run commands",
+                other => other,
+            };
+            let target = value.as_str().unwrap_or_default();
+            lines.push(if target.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} — {target}")
+            });
+        }
+    }
+    if lines.is_empty() {
+        lines.push("Grant these permissions".to_string());
+    }
+    lines
+}
+
+fn chip_for(request: &ApprovalRequest, kind: CardKind) -> String {
+    match kind {
+        CardKind::Plan => "Plan mode".to_string(),
+        _ => {
+            let path = input_str(&request.input, &["file_path", "path", "cwd"]).unwrap_or_default();
+            if path.is_empty() {
+                String::new()
+            } else {
+                let (dir, _) = split_path(path);
+                let tail = dir.rsplit('/').next().unwrap_or_default();
+                if tail.len() > 30 {
+                    format!("…{}", &tail[tail.len() - 29..])
+                } else {
+                    tail.to_string()
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Question state machine
+// ---------------------------------------------------------------------------
+
+/// Interaction state for one blocking question request.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct QuestionState {
+    /// Current step (0-based); `questions.len()` = review.
+    pub step: usize,
+    /// Picked option labels per question.
+    pub picked: Vec<Vec<String>>,
+    /// Custom text per question.
+    pub custom: Vec<String>,
+    /// Attachments per question.
+    pub attachments: Vec<Vec<UserInputAttachment>>,
+    /// Keyboard cursor row (options + custom row last).
+    pub cursor: usize,
+    /// Whether the custom field is open on the current step.
+    pub custom_open: bool,
+    /// A send is in flight.
+    pub sending: bool,
+}
+
+impl QuestionState {
+    /// Fresh state for a question set; single-select pre-picks the
+    /// first option so Return can send immediately.
+    #[must_use]
+    pub fn new(questions: &[UserInputQuestion]) -> Self {
+        let picked = questions
+            .iter()
+            .map(|q| {
+                if !q.multi_select {
+                    q.options
+                        .first()
+                        .map(|o| vec![o.label.clone()])
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let custom_open = questions
+            .first()
+            .is_some_and(|q| q.options.is_empty() && q.allow_custom && !q.secret);
+        Self {
+            step: 0,
+            picked,
+            custom: vec![String::new(); questions.len()],
+            attachments: vec![Vec::new(); questions.len()],
+            cursor: 0,
+            custom_open,
+            sending: false,
+        }
+    }
+
+    /// Whether step `i` currently has an answer.
+    #[must_use]
+    pub fn answered(&self, questions: &[UserInputQuestion], i: usize) -> bool {
+        let Some(question) = questions.get(i) else {
+            return false;
+        };
+        let has_text = self.picked.get(i).is_some_and(|p| !p.is_empty())
+            || self.custom.get(i).is_some_and(|c| !c.trim().is_empty());
+        has_text
+            || (question.allow_custom && self.attachments.get(i).is_some_and(|a| !a.is_empty()))
+    }
+
+    /// Whether the current step (or review) can advance/send.
+    #[must_use]
+    pub fn can_advance(&self, questions: &[UserInputQuestion]) -> bool {
+        if self.sending {
+            return false;
+        }
+        if self.step >= questions.len() {
+            return (0..questions.len()).all(|i| self.answered(questions, i));
+        }
+        self.answered(questions, self.step)
+    }
+
+    /// Primary button label.
+    #[must_use]
+    pub fn primary_label(&self, questions: &[UserInputQuestion]) -> &'static str {
+        if self.sending {
+            "Sending…"
+        } else if questions.len() <= 1 || self.step >= questions.len() {
+            "Send"
+        } else if self.step + 1 == questions.len() {
+            "Review"
+        } else {
+            "Next"
+        }
+    }
+
+    /// Builds normalized answers, or the daemon mismatch copy.
+    pub fn answers(
+        &self,
+        questions: &[UserInputQuestion],
+    ) -> Result<Vec<UserInputAnswer>, &'static str> {
+        let answers: Vec<UserInputAnswer> = questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let mut texts = self.picked.get(i).cloned().unwrap_or_default();
+                let custom = self
+                    .custom
+                    .get(i)
+                    .map(|c| c.trim().to_string())
+                    .unwrap_or_default();
+                if !custom.is_empty() {
+                    if q.multi_select {
+                        texts.push(custom);
+                    } else {
+                        texts = vec![custom];
+                    }
+                }
+                UserInputAnswer {
+                    id: q.id.clone(),
+                    answers: texts,
+                    attachments: self.attachments.get(i).cloned().unwrap_or_default(),
+                }
+            })
+            .collect();
+        match validate_answers(questions, &answers) {
+            Some(error) => Err(error),
+            None => Ok(answers),
+        }
+    }
+}
+
+/// Interaction state for one async question request.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AsyncState {
+    /// Picked option per question (single-select).
+    pub picked: Vec<Option<String>>,
+    /// Custom text per question.
+    pub custom: Vec<String>,
+    /// A send is in flight.
+    pub sending: bool,
+}
+
+impl AsyncState {
+    /// Fresh state sized to the request.
+    #[must_use]
+    pub fn new(request: &AsyncQuestionRequest) -> Self {
+        Self {
+            picked: vec![None; request.questions.len()],
+            custom: vec![String::new(); request.questions.len()],
+            sending: false,
+        }
+    }
+
+    /// Joined answers (`', '` per question), or None when incomplete.
+    #[must_use]
+    pub fn joined(&self, request: &AsyncQuestionRequest) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for (i, _) in request.questions.iter().enumerate() {
+            let custom = self.custom.get(i).map(|c| c.trim()).unwrap_or_default();
+            if !custom.is_empty() {
+                out.push(custom.to_string());
+            } else if let Some(Some(pick)) = self.picked.get(i) {
+                out.push(pick.clone());
+            } else {
+                return None;
+            }
+        }
+        Some(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transcript record copy
+// ---------------------------------------------------------------------------
+
+/// One-line transcript record for an approval block.
+#[must_use]
+pub fn record_text(
+    request: &ApprovalRequest,
+    decision: Option<&ApprovalDecision>,
+    auto: bool,
+    answered_by: Option<&RequestAnswerer>,
+) -> String {
+    let kind = card_kind(request);
+    if let Some(answerer) = answered_by {
+        let title = if answerer.title.is_empty() {
+            "an agent"
+        } else {
+            &answerer.title
+        };
+        return format!("Answered by {title}");
+    }
+    if auto {
+        return format!("Allowed by Full access — {}", summary_or_tool(request));
+    }
+    let user_input = kind == CardKind::Question
+        || matches!(
+            kind,
+            CardKind::Confirm | CardKind::Select | CardKind::TextForm
+        );
+    match decision {
+        None => {
+            if user_input {
+                "Waiting for your input".to_string()
+            } else {
+                format!("Waiting to approve {}", summary_or_tool(request))
+            }
+        }
+        Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways) => {
+            if user_input {
+                "Answers submitted".to_string()
+            } else {
+                format!("Approved {}", summary_or_tool(request))
+            }
+        }
+        Some(ApprovalDecision::Submit { .. }) => "Answers submitted".to_string(),
+        Some(ApprovalDecision::Deny { reason }) => {
+            if reason.as_deref() == Some("daemon restarted") && user_input {
+                "This question expired when Koko restarted.".to_string()
+            } else if user_input {
+                "Input request declined".to_string()
+            } else {
+                format!("Declined {}", summary_or_tool(request))
+            }
+        }
+        Some(ApprovalDecision::Unknown) => {
+            format!("Waiting to approve {}", summary_or_tool(request))
+        }
+    }
+}
+
+fn summary_or_tool(request: &ApprovalRequest) -> String {
+    if request.summary.is_empty() {
+        request.tool_name.clone()
+    } else {
+        request.summary.clone()
+    }
+}
+
+/// Composer placeholder while a request is pending (reference
+/// priority order).
+#[must_use]
+pub fn pending_placeholder(request: &ApprovalRequest) -> &'static str {
+    match card_kind(request) {
+        CardKind::Question
+        | CardKind::Confirm
+        | CardKind::Select
+        | CardKind::TextForm
+        | CardKind::Elicitation => "Answer the questions above",
+        CardKind::Secret
+        | CardKind::Askpass
+        | CardKind::CoordinatorBrief
+        | CardKind::CoordinatorSettings
+        | CardKind::CoordinatorNotes
+        | CardKind::Pick
+        | CardKind::Login
+        | CardKind::Permission => "Choose above to continue",
+        _ => "Resolve this approval request to continue",
+    }
+}
+
+/// Typing-hint copy while a blocking card is held behind typing.
+#[must_use]
+pub fn typing_hint(request: &ApprovalRequest, provider_kind: &str) -> String {
+    let agent = agent_name(provider_kind);
+    let cap = {
+        let mut chars = agent.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => agent.to_string(),
+        }
+    };
+    let lead = match card_kind(request) {
+        CardKind::Question | CardKind::Confirm | CardKind::Select | CardKind::TextForm => {
+            format!("{cap} has a question")
+        }
+        CardKind::Askpass => format!("{cap} needs a password"),
+        CardKind::Secret => format!("{cap} needs a key"),
+        CardKind::Login => format!("{cap} needs a sign-in code"),
+        CardKind::CoordinatorBrief | CardKind::CoordinatorSettings | CardKind::CoordinatorNotes => {
+            format!("{cap} has a proposal")
+        }
+        _ => format!("{cap} needs your input"),
+    };
+    format!("{lead} · it opens when you pause")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koko_protocol::requests::UserInputOption;
+
+    fn request(tool: &str, input: Value) -> ApprovalRequest {
+        ApprovalRequest {
+            id: "a1".into(),
+            tool_name: tool.into(),
+            input,
+            summary: "bash: git status".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bash_card_has_reference_rows() {
+        let card = approval_card(
+            &request(
+                "Bash",
+                serde_json::json!({"command": "git status && git diff"}),
+            ),
+            "claude-code",
+        );
+        assert_eq!(card.title, "Run this command?");
+        assert_eq!(card.options[0].label, "Run once");
+        assert_eq!(
+            card.options.last().unwrap().label,
+            "Decline and tell Claude what to do instead"
+        );
+        assert_eq!(card.well.lines, vec!["git status", "git diff"]);
+        assert!(card.reason_forwards);
+    }
+
+    #[test]
+    fn edit_card_builds_diff_well() {
+        let card = approval_card(
+            &request(
+                "Edit",
+                serde_json::json!({
+                    "file_path": "src/main.rs",
+                    "old_string": "a\nb\nc",
+                    "new_string": "a\nx\nc"
+                }),
+            ),
+            "codex",
+        );
+        assert_eq!(card.title, "Apply this edit?");
+        assert_eq!(card.well.file, "main.rs");
+        assert_eq!(card.well.added, 1);
+        assert_eq!(card.well.removed, 1);
+        assert_eq!(card.options[1].label, "Allow edits for this session");
+        assert!(!card.reason_forwards);
+    }
+
+    #[test]
+    fn acp_hides_session_row() {
+        let card = approval_card(
+            &request("execute", serde_json::json!({"command": "ls"})),
+            "acp",
+        );
+        assert_eq!(card.options.len(), 2);
+    }
+
+    #[test]
+    fn question_state_steps_and_validates() {
+        let questions = vec![
+            UserInputQuestion {
+                id: "Layout?".into(),
+                question: "Layout?".into(),
+                options: vec![
+                    UserInputOption {
+                        label: "Grid".into(),
+                        ..Default::default()
+                    },
+                    UserInputOption {
+                        label: "List".into(),
+                        ..Default::default()
+                    },
+                ],
+                allow_custom: true,
+                ..Default::default()
+            },
+            UserInputQuestion {
+                id: "Scope?".into(),
+                question: "Scope?".into(),
+                multi_select: true,
+                options: vec![UserInputOption {
+                    label: "Workspace".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+        let mut state = QuestionState::new(&questions);
+        assert_eq!(state.primary_label(&questions), "Next");
+        assert!(state.can_advance(&questions));
+        state.step = 1;
+        assert_eq!(state.primary_label(&questions), "Review");
+        assert!(!state.can_advance(&questions));
+        state.picked[1] = vec!["Workspace".into()];
+        assert!(state.can_advance(&questions));
+        let answers = state.answers(&questions).unwrap();
+        assert_eq!(answers[0].answers, vec!["Grid"]);
+        assert_eq!(answers[1].answers, vec!["Workspace"]);
+    }
+
+    #[test]
+    fn record_copy_matches_reference() {
+        let req = request("Bash", serde_json::json!({}));
+        assert_eq!(
+            record_text(&req, None, false, None),
+            "Waiting to approve bash: git status"
+        );
+        assert_eq!(
+            record_text(&req, Some(&ApprovalDecision::AllowOnce), true, None),
+            "Allowed by Full access — bash: git status"
+        );
+        assert_eq!(
+            record_text(
+                &req,
+                Some(&ApprovalDecision::Deny {
+                    reason: Some("no".into())
+                }),
+                false,
+                None
+            ),
+            "Declined bash: git status"
+        );
+    }
+}
