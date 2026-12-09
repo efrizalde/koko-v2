@@ -108,6 +108,129 @@ pub enum LinkEvent {
         /// Gap snapshot, when returned.
         snapshot: Option<Box<koko_protocol::transcript::ThreadsGetResult>>,
     },
+    /// `threads.create` answered with the new thread.
+    ThreadCreated {
+        /// The created thread (summary subset).
+        thread: Box<koko_protocol::model::ThreadSummary>,
+    },
+    /// A send/steer was accepted (or queued by the daemon).
+    SendAccepted {
+        /// Owning thread.
+        thread_id: String,
+        /// Client message id delivered.
+        message_id: String,
+        /// Turn started (nil when queued).
+        turn_id: String,
+        /// The daemon queued it instead of starting a turn.
+        queued: bool,
+    },
+    /// A send/steer/create delivery failed; the pending bubble
+    /// carries the failure with Retry/Edit.
+    SendFailed {
+        /// Owning thread (the client-chosen id for creates).
+        thread_id: String,
+        /// Client message id that failed.
+        message_id: String,
+        /// Human-readable failure (problem title/message).
+        message: String,
+    },
+    /// `queue.list` answered for one thread.
+    QueueChanged {
+        /// Owning thread.
+        thread_id: String,
+        /// Queued messages in delivery order.
+        messages: Vec<koko_protocol::composer::QueuedMessage>,
+    },
+    /// A queue add/update/remove failed; the composer restores
+    /// its text with the failure.
+    QueueCallFailed {
+        /// Owning thread.
+        thread_id: String,
+        /// Queued message id involved.
+        message_id: String,
+        /// Human-readable failure.
+        message: String,
+    },
+    /// A composer-side call failed (interrupt, target, update,
+    /// pickers...). Surfaces as composer feedback, never the
+    /// connection banner.
+    ComposerCallFailed {
+        /// Thread involved, when the call named one.
+        thread_id: Option<String>,
+        /// Human-readable failure.
+        message: String,
+    },
+    /// `threads.target.get/set` answered.
+    TargetState {
+        /// Owning thread.
+        thread_id: String,
+        /// The target state.
+        state: Box<koko_protocol::composer::ThreadTargetState>,
+    },
+    /// `threads.update` / `threads.permissions.apply` answered.
+    ThreadUpdated {
+        /// The updated thread (summary subset).
+        thread: Box<koko_protocol::model::ThreadSummary>,
+    },
+    /// `providers.list` answered.
+    Providers {
+        /// Provider statuses + catalogs.
+        providers: Vec<koko_protocol::composer::ProviderStatus>,
+    },
+    /// `providers.accounts.catalog` answered for one account.
+    AccountCatalog {
+        /// Account resolved.
+        provider: koko_protocol::model::ProviderInstance,
+        /// Its status + catalog.
+        status: Box<koko_protocol::composer::ProviderStatus>,
+    },
+    /// `providers.accounts.list` answered.
+    Accounts {
+        /// Configured accounts.
+        accounts: Vec<koko_protocol::composer::AccountSummary>,
+    },
+    /// `files.search` answered (echoes the query for stale-drop).
+    FilesFound {
+        /// Query answered.
+        query: String,
+        /// Matching paths, best first.
+        files: Vec<String>,
+        /// Total files considered.
+        total: u32,
+    },
+    /// `skills.list` answered (echoes the request key).
+    SkillsFound {
+        /// Request key (project/provider/instance).
+        key: String,
+        /// Available skills.
+        skills: Vec<koko_protocol::composer::SkillInfo>,
+    },
+    /// Project-scoped `threads.search` for @mentions.
+    MentionThreads {
+        /// Query answered.
+        query: String,
+        /// Matching threads.
+        hits: Vec<koko_protocol::model::ThreadSearchHit>,
+    },
+    /// `git.branches` answered.
+    Branches {
+        /// Project listed.
+        project_id: String,
+        /// Branch list.
+        result: Box<koko_protocol::composer::GitBranchesResult>,
+    },
+    /// Worktree preparation progress during `threads.create`.
+    WorkspaceProgress {
+        /// Progress payload.
+        progress: Box<koko_protocol::composer::ThreadsWorkspaceProgress>,
+    },
+    /// `threads.workspace_skip` answered.
+    WorkspaceSkipped {
+        /// Thread whose seeding was skipped.
+        thread_id: String,
+        /// A seeding step was in flight.
+        skipped: bool,
+    },
     /// Subscription live (replay finished or not required).
     Live {
         /// Subscription id.
@@ -163,6 +286,74 @@ enum Pending {
         turn_id: String,
     },
     ThreadSubscribe {
+        thread_id: String,
+    },
+    CreateThread {
+        thread_id: String,
+        message_id: String,
+    },
+    SendMessage {
+        thread_id: String,
+        message_id: String,
+    },
+    SteerMessage {
+        thread_id: String,
+        message_id: String,
+    },
+    QueueAdd {
+        thread_id: String,
+        message_id: String,
+    },
+    QueueUpdate {
+        thread_id: String,
+        message_id: String,
+    },
+    QueueList {
+        thread_id: String,
+    },
+    QueueRemove {
+        thread_id: String,
+        message_id: String,
+    },
+    Interrupt {
+        thread_id: String,
+    },
+    UpdateThread {
+        thread_id: String,
+    },
+    TargetGet {
+        thread_id: String,
+    },
+    TargetSet {
+        thread_id: String,
+    },
+    PermissionsApply {
+        thread_id: String,
+    },
+    ProvidersList,
+    AccountsCatalog {
+        provider: koko_protocol::model::ProviderInstance,
+    },
+    AccountsList,
+    FilesSearch {
+        query: String,
+    },
+    SkillsList {
+        key: String,
+    },
+    MentionSearch {
+        query: String,
+    },
+    GitBranches {
+        project_id: String,
+    },
+    WorkspaceSkip {
+        thread_id: String,
+    },
+    Compact {
+        thread_id: String,
+    },
+    SessionClear {
         thread_id: String,
     },
 }
@@ -285,8 +476,11 @@ impl Link {
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live {
             let params = koko_protocol::model::ThreadsSearchParams {
+                project_id: None,
                 all_projects: true,
                 query: Some(query.to_string()),
+                include_archived: false,
+                cursor: None,
                 limit: 50,
             };
             if let Ok(params) = serde_json::to_value(params) {
@@ -453,7 +647,9 @@ impl Link {
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
-                Pending::Call,
+                Pending::Interrupt {
+                    thread_id: thread_id.to_string(),
+                },
                 methods::threads::INTERRUPT,
                 json!({ "thread_id": thread_id }),
             );
@@ -461,16 +657,451 @@ impl Link {
         out
     }
 
-    /// Sends a user message (starts or steers a turn). `parts` is
-    /// the `UserMessage` parts array.
-    pub fn send_message(&mut self, thread_id: &str, parts: &Value) -> LinkOutput {
+    /// Sends a user message to an idle thread. `message_id` is the
+    /// client's stable id: a retry after a lost response returns
+    /// the original delivery instead of starting a second turn.
+    /// While a turn runs the daemon rejects this — use
+    /// [`Link::queue_add`] or [`Link::steer_message`].
+    pub fn send_message(
+        &mut self,
+        thread_id: &str,
+        message: &koko_protocol::transcript::UserMessage,
+        message_id: &str,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::ThreadsSendParams {
+                thread_id: thread_id.to_string(),
+                message: message.clone(),
+                message_id: Some(message_id.to_string()),
+            };
+            if let Ok(params) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::SendMessage {
+                        thread_id: thread_id.to_string(),
+                        message_id: message_id.to_string(),
+                    },
+                    methods::threads::SEND,
+                    params,
+                );
+            }
+        }
+        out
+    }
+
+    /// Creates a thread (with the first message, when given).
+    /// Client ids in `params` make the create idempotent.
+    pub fn create_thread(
+        &mut self,
+        params: &koko_protocol::composer::ThreadsCreateParams,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live
+            && let Ok(value) = serde_json::to_value(params)
+        {
+            self.call(
+                &mut out,
+                Pending::CreateThread {
+                    thread_id: params.thread_id.clone().unwrap_or_default(),
+                    message_id: params.message_id.clone().unwrap_or_default(),
+                },
+                methods::threads::CREATE,
+                value,
+            );
+        }
+        out
+    }
+
+    /// Steers the running turn with a follow-up message.
+    pub fn steer_message(
+        &mut self,
+        message: &koko_protocol::composer::QueuedMessage,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live
+            && let Ok(value) = serde_json::to_value(message)
+        {
+            self.call(
+                &mut out,
+                Pending::SteerMessage {
+                    thread_id: message.thread_id.clone(),
+                    message_id: message.id.clone(),
+                },
+                methods::threads::STEER,
+                value,
+            );
+        }
+        out
+    }
+
+    /// Enqueues a follow-up for delivery when the thread settles.
+    pub fn queue_add(&mut self, message: &koko_protocol::composer::QueuedMessage) -> LinkOutput {
+        self.queue_call(message, true)
+    }
+
+    /// Replaces a queued follow-up.
+    pub fn queue_update(&mut self, message: &koko_protocol::composer::QueuedMessage) -> LinkOutput {
+        self.queue_call(message, false)
+    }
+
+    fn queue_call(
+        &mut self,
+        message: &koko_protocol::composer::QueuedMessage,
+        add: bool,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live
+            && let Ok(value) = serde_json::to_value(message)
+        {
+            let pending = if add {
+                Pending::QueueAdd {
+                    thread_id: message.thread_id.clone(),
+                    message_id: message.id.clone(),
+                }
+            } else {
+                Pending::QueueUpdate {
+                    thread_id: message.thread_id.clone(),
+                    message_id: message.id.clone(),
+                }
+            };
+            let method = if add {
+                methods::queue::ADD
+            } else {
+                methods::queue::UPDATE
+            };
+            self.call(&mut out, pending, method, value);
+        }
+        out
+    }
+
+    /// Lists one thread's queued follow-ups.
+    pub fn queue_list(&mut self, thread_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::QueueListParams {
+                thread_id: Some(thread_id.to_string()),
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::QueueList {
+                        thread_id: thread_id.to_string(),
+                    },
+                    methods::queue::LIST,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Removes a queued follow-up.
+    pub fn queue_remove(&mut self, thread_id: &str, message_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::QueueRemoveParams {
+                thread_id: thread_id.to_string(),
+                id: message_id.to_string(),
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::QueueRemove {
+                        thread_id: thread_id.to_string(),
+                        message_id: message_id.to_string(),
+                    },
+                    methods::queue::REMOVE,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Updates thread fields (title, pin, permission mode).
+    pub fn update_thread(
+        &mut self,
+        params: &koko_protocol::composer::ThreadsUpdateParams,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live
+            && let Ok(value) = serde_json::to_value(params)
+        {
+            self.call(
+                &mut out,
+                Pending::UpdateThread {
+                    thread_id: params.thread_id.clone(),
+                },
+                methods::threads::UPDATE,
+                value,
+            );
+        }
+        out
+    }
+
+    /// Reads the thread's next-message target state.
+    pub fn target_get(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
-                Pending::Call,
-                methods::threads::SEND,
-                json!({ "thread_id": thread_id, "message": { "parts": parts } }),
+                Pending::TargetGet {
+                    thread_id: thread_id.to_string(),
+                },
+                methods::threads::TARGET_GET,
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        out
+    }
+
+    /// Sets the thread's next-message target.
+    pub fn target_set(
+        &mut self,
+        params: &koko_protocol::composer::ThreadTargetParams,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live
+            && let Ok(value) = serde_json::to_value(params)
+        {
+            self.call(
+                &mut out,
+                Pending::TargetSet {
+                    thread_id: params.thread_id.clone(),
+                },
+                methods::threads::TARGET_SET,
+                value,
+            );
+        }
+        out
+    }
+
+    /// Applies a pending permission-mode change.
+    pub fn permissions_apply(&mut self, thread_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::PermissionsApply {
+                    thread_id: thread_id.to_string(),
+                },
+                methods::threads::PERMISSIONS_APPLY,
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        out
+    }
+
+    /// Loads provider statuses + catalogs.
+    pub fn providers_list(&mut self, project_id: Option<&str>, force_refresh: bool) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::ProvidersListParams {
+                project_id: project_id.map(str::to_string),
+                force_refresh,
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::ProvidersList,
+                    methods::providers::LIST,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Resolves one account's catalog.
+    pub fn accounts_catalog(
+        &mut self,
+        provider: &koko_protocol::model::ProviderInstance,
+        project_id: Option<&str>,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::AccountsCatalogParams {
+                provider: provider.clone(),
+                project_id: project_id.map(str::to_string),
+                force_refresh: false,
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::AccountsCatalog {
+                        provider: provider.clone(),
+                    },
+                    methods::providers::ACCOUNTS_CATALOG,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Loads configured accounts.
+    pub fn accounts_list(&mut self) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::AccountsListParams::default();
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::AccountsList,
+                    methods::providers::ACCOUNTS_LIST,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Fuzzy file search for @mentions (echoes `query` back).
+    pub fn files_search(
+        &mut self,
+        project_id: &str,
+        query: &str,
+        thread_id: Option<&str>,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::FilesSearchParams {
+                project_id: project_id.to_string(),
+                query: query.to_string(),
+                limit: 30,
+                thread_id: thread_id.map(str::to_string),
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::FilesSearch {
+                        query: query.to_string(),
+                    },
+                    methods::files::SEARCH,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Skills for one project/provider (`key` echoes back so the
+    /// caller can drop stale answers).
+    pub fn skills_list(
+        &mut self,
+        key: &str,
+        params: &koko_protocol::composer::SkillsListParams,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live
+            && let Ok(value) = serde_json::to_value(params)
+        {
+            self.call(
+                &mut out,
+                Pending::SkillsList {
+                    key: key.to_string(),
+                },
+                methods::skills::LIST,
+                value,
+            );
+        }
+        out
+    }
+
+    /// Project-scoped thread search for @mentions.
+    pub fn search_threads_scoped(&mut self, project_id: &str, query: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::model::ThreadsSearchParams {
+                project_id: Some(project_id.to_string()),
+                all_projects: false,
+                query: Some(query.to_string()),
+                include_archived: false,
+                cursor: None,
+                limit: 20,
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::MentionSearch {
+                        query: query.to_string(),
+                    },
+                    methods::threads::SEARCH,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Branch list for the draft checkout chip.
+    pub fn git_branches(&mut self, project_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let params = koko_protocol::composer::GitBranchesParams {
+                project_id: project_id.to_string(),
+                repo: None,
+                fetch: false,
+                include_remote: false,
+            };
+            if let Ok(value) = serde_json::to_value(params) {
+                self.call(
+                    &mut out,
+                    Pending::GitBranches {
+                        project_id: project_id.to_string(),
+                    },
+                    methods::git::BRANCHES,
+                    value,
+                );
+            }
+        }
+        out
+    }
+
+    /// Skips the rest of a worktree seeding step.
+    pub fn workspace_skip(&mut self, thread_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::WorkspaceSkip {
+                    thread_id: thread_id.to_string(),
+                },
+                methods::threads::WORKSPACE_SKIP,
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        out
+    }
+
+    /// Compacts the thread's context (`/compact`).
+    pub fn compact(&mut self, thread_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::Compact {
+                    thread_id: thread_id.to_string(),
+                },
+                methods::threads::COMPACT,
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        out
+    }
+
+    /// Starts a fresh provider session (`/clear`).
+    pub fn session_clear(&mut self, thread_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::SessionClear {
+                    thread_id: thread_id.to_string(),
+                },
+                methods::threads::SESSION_CLEAR,
+                json!({ "thread_id": thread_id }),
             );
         }
         out
@@ -591,6 +1222,30 @@ impl Link {
             | Pending::ThreadSubscribe { .. } => {
                 self.on_transcript_response(kind, result, out);
             }
+            Pending::CreateThread { .. }
+            | Pending::SendMessage { .. }
+            | Pending::SteerMessage { .. }
+            | Pending::QueueAdd { .. }
+            | Pending::QueueUpdate { .. }
+            | Pending::QueueList { .. }
+            | Pending::QueueRemove { .. }
+            | Pending::Interrupt { .. }
+            | Pending::UpdateThread { .. }
+            | Pending::TargetGet { .. }
+            | Pending::TargetSet { .. }
+            | Pending::PermissionsApply { .. }
+            | Pending::ProvidersList
+            | Pending::AccountsCatalog { .. }
+            | Pending::AccountsList
+            | Pending::FilesSearch { .. }
+            | Pending::SkillsList { .. }
+            | Pending::MentionSearch { .. }
+            | Pending::GitBranches { .. }
+            | Pending::WorkspaceSkip { .. }
+            | Pending::Compact { .. }
+            | Pending::SessionClear { .. } => {
+                self.on_composer_response(kind, result, out);
+            }
             Pending::Heartbeat | Pending::Call => {}
         }
     }
@@ -599,6 +1254,7 @@ impl Link {
     /// silently, like the reference: a failed diff is no card, a
     /// failed hydration keeps the omitted row, a failed older page
     /// becomes the retry row. None of them is a connection failure.
+    #[allow(clippy::too_many_lines)]
     fn on_call_error(
         &mut self,
         kind: Pending,
@@ -631,6 +1287,68 @@ impl Link {
                 out.events.push(LinkEvent::ThreadLoadFailed {
                     thread_id,
                     page,
+                    message,
+                });
+            }
+            Pending::CreateThread {
+                thread_id,
+                message_id,
+            }
+            | Pending::SendMessage {
+                thread_id,
+                message_id,
+            }
+            | Pending::SteerMessage {
+                thread_id,
+                message_id,
+            } => {
+                out.events.push(LinkEvent::SendFailed {
+                    thread_id,
+                    message_id,
+                    message,
+                });
+            }
+            Pending::QueueAdd {
+                thread_id,
+                message_id,
+            }
+            | Pending::QueueUpdate {
+                thread_id,
+                message_id,
+            }
+            | Pending::QueueRemove {
+                thread_id,
+                message_id,
+            } => {
+                out.events.push(LinkEvent::QueueCallFailed {
+                    thread_id,
+                    message_id,
+                    message,
+                });
+            }
+            Pending::QueueList { thread_id }
+            | Pending::Interrupt { thread_id }
+            | Pending::UpdateThread { thread_id }
+            | Pending::TargetGet { thread_id }
+            | Pending::TargetSet { thread_id }
+            | Pending::PermissionsApply { thread_id }
+            | Pending::WorkspaceSkip { thread_id }
+            | Pending::Compact { thread_id }
+            | Pending::SessionClear { thread_id } => {
+                out.events.push(LinkEvent::ComposerCallFailed {
+                    thread_id: Some(thread_id),
+                    message,
+                });
+            }
+            Pending::GitBranches { .. }
+            | Pending::ProvidersList
+            | Pending::AccountsCatalog { .. }
+            | Pending::AccountsList
+            | Pending::FilesSearch { .. }
+            | Pending::SkillsList { .. }
+            | Pending::MentionSearch { .. } => {
+                out.events.push(LinkEvent::ComposerCallFailed {
+                    thread_id: None,
                     message,
                 });
             }
@@ -687,6 +1405,155 @@ impl Link {
                         subscription_id: sub.subscription_id,
                         head_seq: sub.head_seq,
                         snapshot: sub.snapshot,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles composer-call responses (split from `on_response`).
+    #[allow(clippy::too_many_lines)]
+    fn on_composer_response(&mut self, kind: Pending, result: Value, out: &mut LinkOutput) {
+        use koko_protocol::composer as c;
+        match kind {
+            Pending::CreateThread { .. } => {
+                if let Ok(thread) =
+                    serde_json::from_value::<koko_protocol::model::ThreadSummary>(result)
+                {
+                    out.events.push(LinkEvent::ThreadCreated {
+                        thread: Box::new(thread),
+                    });
+                }
+            }
+            Pending::SendMessage {
+                thread_id,
+                message_id,
+            }
+            | Pending::SteerMessage {
+                thread_id,
+                message_id,
+            } => {
+                if let Ok(sent) = serde_json::from_value::<c::ThreadsSendResult>(result) {
+                    out.events.push(LinkEvent::SendAccepted {
+                        thread_id,
+                        message_id: if sent.message_id.is_empty() {
+                            message_id
+                        } else {
+                            sent.message_id
+                        },
+                        turn_id: sent.turn_id,
+                        queued: sent.queued,
+                    });
+                }
+            }
+            Pending::QueueAdd { thread_id, .. }
+            | Pending::QueueUpdate { thread_id, .. }
+            | Pending::QueueRemove { thread_id, .. } => {
+                // The queue events carry the new state; re-list to
+                // reconcile ordering after our own mutation.
+                let listed = self.queue_list(&thread_id);
+                out.send.extend(listed.send);
+                out.events.extend(listed.events);
+            }
+            Pending::QueueList { thread_id } => {
+                if let Ok(list) = serde_json::from_value::<c::QueueListResult>(result) {
+                    out.events.push(LinkEvent::QueueChanged {
+                        thread_id,
+                        messages: list.messages,
+                    });
+                }
+            }
+            Pending::UpdateThread { .. } | Pending::PermissionsApply { .. } => {
+                if let Ok(thread) =
+                    serde_json::from_value::<koko_protocol::model::ThreadSummary>(result)
+                {
+                    out.events.push(LinkEvent::ThreadUpdated {
+                        thread: Box::new(thread),
+                    });
+                }
+            }
+            Pending::TargetGet { thread_id } | Pending::TargetSet { thread_id } => {
+                if let Ok(state) = serde_json::from_value::<c::ThreadTargetState>(result) {
+                    out.events.push(LinkEvent::TargetState {
+                        thread_id,
+                        state: Box::new(state),
+                    });
+                }
+            }
+            Pending::ProvidersList => {
+                if let Ok(list) = serde_json::from_value::<c::ProvidersListResult>(result) {
+                    out.events.push(LinkEvent::Providers {
+                        providers: list.providers,
+                    });
+                }
+            }
+            Pending::AccountsCatalog { provider } => {
+                if let Ok(status) = serde_json::from_value::<c::ProviderStatus>(result) {
+                    out.events.push(LinkEvent::AccountCatalog {
+                        provider,
+                        status: Box::new(status),
+                    });
+                }
+            }
+            Pending::AccountsList => {
+                if let Ok(list) = serde_json::from_value::<c::AccountsListResult>(result) {
+                    out.events.push(LinkEvent::Accounts {
+                        accounts: list.accounts,
+                    });
+                }
+            }
+            Pending::FilesSearch { query } => {
+                if let Ok(found) = serde_json::from_value::<c::FilesSearchResult>(result) {
+                    out.events.push(LinkEvent::FilesFound {
+                        query,
+                        files: found.files,
+                        total: found.total,
+                    });
+                }
+            }
+            Pending::SkillsList { key } => {
+                if let Ok(list) = serde_json::from_value::<c::SkillsListResult>(result) {
+                    out.events.push(LinkEvent::SkillsFound {
+                        key,
+                        skills: list.skills,
+                    });
+                }
+            }
+            Pending::MentionSearch { query } => {
+                if let Ok(result) =
+                    serde_json::from_value::<koko_protocol::model::ThreadsSearchResult>(result)
+                {
+                    out.events.push(LinkEvent::MentionThreads {
+                        query,
+                        hits: result.threads,
+                    });
+                }
+            }
+            Pending::GitBranches { project_id } => {
+                if let Ok(branches) = serde_json::from_value::<c::GitBranchesResult>(result) {
+                    out.events.push(LinkEvent::Branches {
+                        project_id,
+                        result: Box::new(branches),
+                    });
+                }
+            }
+            Pending::WorkspaceSkip { thread_id } => {
+                if let Ok(skipped) = serde_json::from_value::<c::ThreadsWorkspaceSkipResult>(result)
+                {
+                    out.events.push(LinkEvent::WorkspaceSkipped {
+                        thread_id,
+                        skipped: skipped.skipped,
+                    });
+                }
+            }
+            Pending::Compact { thread_id } => {
+                if let Ok(sent) = serde_json::from_value::<c::ThreadsSendResult>(result) {
+                    out.events.push(LinkEvent::SendAccepted {
+                        thread_id,
+                        message_id: sent.message_id,
+                        turn_id: sent.turn_id,
+                        queued: sent.queued,
                     });
                 }
             }
@@ -763,6 +1630,16 @@ impl Link {
                 }
             }
             notifications::EVENTS_LAGGED => out.events.push(LinkEvent::Lagged),
+            notifications::WORKSPACE_PROGRESS => {
+                if let Ok(progress) = serde_json::from_value::<
+                    koko_protocol::composer::ThreadsWorkspaceProgress,
+                >(params)
+                {
+                    out.events.push(LinkEvent::WorkspaceProgress {
+                        progress: Box::new(progress),
+                    });
+                }
+            }
             _ => {} // Unknown notifications are ignored, never fatal.
         }
     }
