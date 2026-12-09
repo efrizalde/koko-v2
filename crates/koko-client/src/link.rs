@@ -59,6 +59,32 @@ pub enum LinkEvent {
         /// The result.
         result: Box<koko_protocol::transcript::ThreadsToolOutputResult>,
     },
+    /// A surface call answered (`settings.get`, `sessions.list`, …).
+    Surface {
+        /// Call tag naming the surface method.
+        tag: String,
+        /// Raw result (decoded by the shell).
+        result: Value,
+    },
+    /// A surface call failed.
+    SurfaceFailed {
+        /// Call tag naming the surface method.
+        tag: String,
+        /// Human-readable failure.
+        message: String,
+    },
+    /// The settings document changed (daemon notification).
+    SettingsChanged {
+        /// The new document (raw).
+        settings: Value,
+    },
+    /// Terminal output arrived.
+    TerminalOutput {
+        /// Terminal id.
+        terminal_id: String,
+        /// Output text.
+        text: String,
+    },
     /// A request call was answered (approval/question/async/act).
     RequestAnswered {
         /// Approval id answered (async: request id).
@@ -364,6 +390,9 @@ enum Pending {
     Revert {
         thread_id: String,
         turn_id: String,
+    },
+    Surface {
+        tag: String,
     },
     ThreadSubscribe {
         thread_id: String,
@@ -1435,6 +1464,9 @@ impl Link {
             | Pending::ThreadSubscribe { .. } => {
                 self.on_transcript_response(kind, result, out);
             }
+            Pending::Surface { .. } => {
+                Self::on_surface_response(kind, result, out);
+            }
             Pending::ApprovalRespond { .. }
             | Pending::ApprovalsList
             | Pending::ThreadAnswer { .. }
@@ -1527,6 +1559,9 @@ impl Link {
                 });
             }
             Pending::ApprovalsList | Pending::RequestsProgress => {}
+            Pending::Surface { tag } => {
+                out.events.push(LinkEvent::SurfaceFailed { tag, message });
+            }
             Pending::ToolOutput {
                 thread_id,
                 tool_call_id,
@@ -1679,6 +1714,30 @@ impl Link {
             }
             _ => {}
         }
+    }
+
+    /// Handles surface-call responses.
+    fn on_surface_response(kind: Pending, result: Value, out: &mut LinkOutput) {
+        if let Pending::Surface { tag } = kind {
+            out.events.push(LinkEvent::Surface { tag, result });
+        }
+    }
+
+    /// One generic surface call (`settings.get`, `sessions.list`,
+    /// `github.pr.create`, …); the shell decodes `result` by tag.
+    pub fn surface_call(&mut self, tag: &str, method: &str, params: Value) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::Surface {
+                    tag: tag.to_string(),
+                },
+                method,
+                params,
+            );
+        }
+        out
     }
 
     /// Handles request-call responses.
@@ -1940,6 +1999,32 @@ impl Link {
                 }
             }
             notifications::EVENTS_LAGGED => out.events.push(LinkEvent::Lagged),
+            methods::settings::CHANGED => {
+                let settings = params.get("settings").cloned().unwrap_or(params);
+                out.events.push(LinkEvent::SettingsChanged { settings });
+            }
+            methods::terminals::OUTPUT => {
+                let terminal_id = params
+                    .get("terminal_id")
+                    .or_else(|| params.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let text = params
+                    .get("text")
+                    .or_else(|| params.get("data"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                out.events
+                    .push(LinkEvent::TerminalOutput { terminal_id, text });
+            }
+            methods::usage::LIMITS_CHANGED => {
+                out.events.push(LinkEvent::Surface {
+                    tag: "usage.limits.changed".to_string(),
+                    result: params,
+                });
+            }
             methods::requests::PROGRESS => {
                 if let Ok(progress) =
                     serde_json::from_value::<koko_protocol::requests::RequestProgress>(params)
