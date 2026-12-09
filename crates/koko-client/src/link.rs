@@ -436,7 +436,7 @@ impl Link {
 
     /// Sends a user message (starts or steers a turn). `parts` is
     /// the `UserMessage` parts array.
-    pub fn send_message(&mut self, thread_id: &str, parts: Value) -> LinkOutput {
+    pub fn send_message(&mut self, thread_id: &str, parts: &Value) -> LinkOutput {
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live {
             self.call(
@@ -566,6 +566,19 @@ impl Link {
                     }
                 }
             }
+            Pending::GetThread { .. }
+            | Pending::ToolOutput { .. }
+            | Pending::TurnDiff { .. }
+            | Pending::ThreadSubscribe { .. } => {
+                self.on_transcript_response(kind, result, out);
+            }
+            Pending::Heartbeat | Pending::Call => {}
+        }
+    }
+
+    /// Handles transcript-call responses (split from `on_response`).
+    fn on_transcript_response(&mut self, kind: Pending, result: Value, out: &mut LinkOutput) {
+        match kind {
             Pending::GetThread { thread_id, page } => {
                 if let Ok(snapshot) =
                     serde_json::from_value::<koko_protocol::transcript::ThreadsGetResult>(result)
@@ -615,7 +628,7 @@ impl Link {
                     });
                 }
             }
-            Pending::Heartbeat | Pending::Call => {}
+            _ => {}
         }
     }
 

@@ -390,8 +390,10 @@ impl TranscriptState {
         }
         self.next_before_seq = snapshot.next_before_seq;
         self.through_seq = self.last_seq;
-        self.pending_approvals = snapshot.pending_approvals.clone();
-        self.pending_questions = snapshot.pending_questions.clone();
+        self.pending_approvals
+            .clone_from(&snapshot.pending_approvals);
+        self.pending_questions
+            .clone_from(&snapshot.pending_questions);
         self.page_in_flight = None;
         self.page_failed = None;
     }
@@ -437,23 +439,13 @@ impl TranscriptState {
             return false;
         }
         self.last_seq = seq;
-        let turn = turn_id
-            .map(str::to_string)
-            .unwrap_or_else(|| self.latest_turn_id());
+        let turn = turn_id.map_or_else(|| self.latest_turn_id(), str::to_string);
         match event {
             TranscriptEvent::TurnStarted {
                 message_id,
                 message,
-            } => {
-                self.blocks.push(Block::User {
-                    id: message_id.clone(),
-                    turn_id: turn,
-                    seq,
-                    at: at.to_string(),
-                    message: message.clone(),
-                });
             }
-            TranscriptEvent::MessageSteered {
+            | TranscriptEvent::MessageSteered {
                 message_id,
                 message,
             } => {
@@ -469,66 +461,12 @@ impl TranscriptState {
                 self.blocks
                     .retain(|b| !matches!(b, Block::TurnEnd { turn_id: t, .. } if *t == turn));
             }
-            TranscriptEvent::AssistantTextDelta {
-                message_id,
-                origin,
-                delta,
-            } => {
-                if origin.is_root() {
-                    self.append_text(&turn, seq, at, message_id, delta, false);
-                }
-            }
-            TranscriptEvent::AssistantThinkingDelta {
-                message_id,
-                origin,
-                delta,
-            } => {
-                if origin.is_root() {
-                    self.append_text(&turn, seq, at, message_id, delta, true);
-                }
-            }
-            TranscriptEvent::AssistantThinkingCompleted { message_id, origin } => {
-                if origin.is_root() {
-                    for block in &mut self.blocks {
-                        if let Block::Assistant {
-                            id,
-                            thinking_complete,
-                            ..
-                        } = block
-                        {
-                            if id == message_id {
-                                *thinking_complete = true;
-                            }
-                        }
-                    }
-                }
-            }
-            TranscriptEvent::AssistantMessageCompleted {
-                message_id,
-                origin,
-                text,
-                thinking,
-            } => {
-                if origin.is_root() {
-                    self.reconcile_message(&turn, seq, at, message_id, text, thinking.as_deref());
-                }
-            }
-            TranscriptEvent::ImageReceived {
-                id,
-                origin,
-                source,
-                media,
-            } => {
-                if origin.is_root() {
-                    self.blocks.push(Block::Image {
-                        id: id.clone(),
-                        turn_id: turn,
-                        seq,
-                        at: at.to_string(),
-                        source: source.clone(),
-                        media: media.clone(),
-                    });
-                }
+            TranscriptEvent::AssistantTextDelta { .. }
+            | TranscriptEvent::AssistantThinkingDelta { .. }
+            | TranscriptEvent::AssistantThinkingCompleted { .. }
+            | TranscriptEvent::AssistantMessageCompleted { .. }
+            | TranscriptEvent::ImageReceived { .. } => {
+                self.apply_message_event(&turn, seq, at, event);
             }
             TranscriptEvent::TurnCompleted {
                 stop_reason,
@@ -566,6 +504,102 @@ impl TranscriptState {
                     problem: problem.clone(),
                 });
             }
+            TranscriptEvent::ToolCallStarted { .. }
+            | TranscriptEvent::ToolCallOutputDelta { .. }
+            | TranscriptEvent::ToolCallCompleted { .. }
+            | TranscriptEvent::McpAppAttached { .. }
+            | TranscriptEvent::RuntimeTask { .. } => {
+                self.apply_tool_event(&turn, seq, at, event);
+            }
+            TranscriptEvent::ApprovalRequested { .. }
+            | TranscriptEvent::ApprovalResolved { .. }
+            | TranscriptEvent::ApprovalAutoAllowed { .. }
+            | TranscriptEvent::ProviderNotice { .. } => {
+                self.apply_request_event(&turn, seq, at, event);
+            }
+            TranscriptEvent::WorkspaceReverted { .. }
+            | TranscriptEvent::PullRequestLinked { .. }
+            | TranscriptEvent::SessionCleared
+            | TranscriptEvent::TurnSettingsChanged { .. } => {
+                self.apply_marker_event(&turn, seq, at, event);
+            }
+            TranscriptEvent::CheckpointUpdated { .. } | TranscriptEvent::Unknown => {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Folds assistant-message and image events.
+    fn apply_message_event(&mut self, turn: &str, seq: i64, at: &str, event: &TranscriptEvent) {
+        let turn = turn.to_string();
+        match event {
+            TranscriptEvent::AssistantTextDelta {
+                message_id,
+                origin,
+                delta,
+            } => {
+                if origin.is_root() {
+                    self.append_text(&turn, seq, at, message_id, delta, false);
+                }
+            }
+            TranscriptEvent::AssistantThinkingDelta {
+                message_id,
+                origin,
+                delta,
+            } => {
+                if origin.is_root() {
+                    self.append_text(&turn, seq, at, message_id, delta, true);
+                }
+            }
+            TranscriptEvent::AssistantThinkingCompleted { message_id, origin } => {
+                if origin.is_root() {
+                    for block in &mut self.blocks {
+                        if let Block::Assistant {
+                            id,
+                            thinking_complete,
+                            ..
+                        } = block
+                            && id == message_id
+                        {
+                            *thinking_complete = true;
+                        }
+                    }
+                }
+            }
+            TranscriptEvent::AssistantMessageCompleted {
+                message_id,
+                origin,
+                text,
+                thinking,
+            } => {
+                if origin.is_root() {
+                    self.reconcile_message(&turn, seq, at, message_id, text, thinking.as_deref());
+                }
+            }
+            TranscriptEvent::ImageReceived {
+                id,
+                origin,
+                source,
+                media,
+            } if origin.is_root() => {
+                self.blocks.push(Block::Image {
+                    id: id.clone(),
+                    turn_id: turn,
+                    seq,
+                    at: at.to_string(),
+                    source: source.clone(),
+                    media: media.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Folds tool and runtime-task events.
+    fn apply_tool_event(&mut self, turn: &str, seq: i64, at: &str, event: &TranscriptEvent) {
+        let turn = turn.to_string();
+        match event {
             TranscriptEvent::ToolCallStarted { call, origin } => {
                 if origin.is_root() {
                     self.blocks.push(Block::Tool {
@@ -587,56 +621,25 @@ impl TranscriptState {
                 tool_call_id,
                 delta,
             } => {
-                if let Some(block) = self.tool_block_mut(tool_call_id) {
-                    if let Block::Tool {
+                if let Some(block) = self.tool_block_mut(tool_call_id)
+                    && let Block::Tool {
                         stream,
                         stream_omitted,
                         ..
                     } = block
-                    {
-                        if !*stream_omitted {
-                            stream.push_str(delta);
-                        }
-                    }
+                    && !*stream_omitted
+                {
+                    stream.push_str(delta);
                 }
             }
-            TranscriptEvent::ToolCallCompleted {
-                tool_call_id,
-                output,
-                output_omitted,
-                is_error,
-            } => {
-                if let Some(block) = self.tool_block_mut(tool_call_id) {
-                    if let Block::Tool {
-                        output: out,
-                        stream,
-                        output_omitted: omitted,
-                        is_error: err,
-                        complete,
-                        ..
-                    } = block
-                    {
-                        *complete = true;
-                        *err = *is_error;
-                        *omitted = *output_omitted;
-                        if *output_omitted {
-                            *out = None;
-                        } else {
-                            let stream_matches =
-                                output.as_str().is_some_and(|text| text == stream.as_str());
-                            *out = Some(output.clone());
-                            if stream_matches {
-                                stream.clear();
-                            }
-                        }
-                    }
-                }
+            TranscriptEvent::ToolCallCompleted { .. } => {
+                self.apply_tool_completed(event);
             }
             TranscriptEvent::McpAppAttached { tool_call_id, app } => {
-                if let Some(block) = self.tool_block_mut(tool_call_id) {
-                    if let Block::Tool { mcp_app, .. } = block {
-                        *mcp_app = Some(app.clone());
-                    }
+                if let Some(block) = self.tool_block_mut(tool_call_id)
+                    && let Block::Tool { mcp_app, .. } = block
+                {
+                    *mcp_app = Some(app.clone());
                 }
             }
             TranscriptEvent::RuntimeTask { task } => {
@@ -657,6 +660,50 @@ impl TranscriptState {
                     }),
                 }
             }
+            _ => {}
+        }
+    }
+
+    /// Applies a tool completion to its block.
+    fn apply_tool_completed(&mut self, event: &TranscriptEvent) {
+        let TranscriptEvent::ToolCallCompleted {
+            tool_call_id,
+            output,
+            output_omitted,
+            is_error,
+        } = event
+        else {
+            return;
+        };
+        if let Some(block) = self.tool_block_mut(tool_call_id)
+            && let Block::Tool {
+                output: out,
+                stream,
+                output_omitted: omitted,
+                is_error: err,
+                complete,
+                ..
+            } = block
+        {
+            *complete = true;
+            *err = *is_error;
+            *omitted = *output_omitted;
+            if *output_omitted {
+                *out = None;
+            } else {
+                let stream_matches = output.as_str().is_some_and(|text| text == stream.as_str());
+                *out = Some(output.clone());
+                if stream_matches {
+                    stream.clear();
+                }
+            }
+        }
+    }
+
+    /// Folds approval and notice events.
+    fn apply_request_event(&mut self, turn: &str, seq: i64, at: &str, event: &TranscriptEvent) {
+        let turn = turn.to_string();
+        match event {
             TranscriptEvent::ApprovalRequested { approval } => {
                 if !self.pending_approvals.iter().any(|a| a.id == approval.id) {
                     self.pending_approvals.push(approval.clone());
@@ -680,11 +727,10 @@ impl TranscriptState {
                         decision: slot,
                         ..
                     } = block
+                        && approval.id == *approval_id
                     {
-                        if approval.id == *approval_id {
-                            *slot = decision.clone();
-                            break;
-                        }
+                        slot.clone_from(decision);
+                        break;
                     }
                 }
             }
@@ -713,6 +759,14 @@ impl TranscriptState {
                     problem: problem.clone(),
                 });
             }
+            _ => {}
+        }
+    }
+
+    /// Folds marker events.
+    fn apply_marker_event(&mut self, turn: &str, seq: i64, at: &str, event: &TranscriptEvent) {
+        let turn = turn.to_string();
+        match event {
             TranscriptEvent::WorkspaceReverted { commit } => {
                 self.blocks.push(Block::Marker {
                     turn_id: turn,
@@ -756,11 +810,8 @@ impl TranscriptState {
                     },
                 });
             }
-            TranscriptEvent::CheckpointUpdated { .. } | TranscriptEvent::Unknown => {
-                return false;
-            }
+            _ => {}
         }
-        true
     }
 
     fn latest_turn_id(&self) -> String {
@@ -887,10 +938,10 @@ impl TranscriptState {
                     // on the last segment below.
                     *seg_text = String::new();
                 }
-                if let Some(final_thinking) = thinking {
-                    if seg_thinking.is_none() {
-                        *seg_thinking = Some(final_thinking.to_string());
-                    }
+                if let Some(final_thinking) = thinking
+                    && seg_thinking.is_none()
+                {
+                    *seg_thinking = Some(final_thinking.to_string());
                 }
                 *thinking_complete = true;
                 *complete = true;
@@ -968,6 +1019,86 @@ pub fn entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
             at: at.clone(),
             message: message.clone(),
         },
+        TranscriptEntry::Assistant { .. }
+        | TranscriptEntry::ToolCall { .. }
+        | TranscriptEntry::Image { .. } => return content_entry_to_block(entry),
+        TranscriptEntry::Approval {
+            turn_id,
+            seq,
+            approval,
+            decision,
+            auto,
+        } => Block::Approval {
+            turn_id: turn_id.clone(),
+            seq: *seq,
+            approval: approval.clone(),
+            decision: decision.clone(),
+            auto: *auto,
+        },
+        TranscriptEntry::TurnSummary {
+            turn_id,
+            seq,
+            stop_reason,
+            usage,
+            cost_usd,
+            duration_ms,
+            terminal_message_id,
+            error,
+            problem,
+            at,
+        } => Block::TurnEnd {
+            turn_id: turn_id.clone(),
+            seq: *seq,
+            at: at.clone(),
+            stop_reason: *stop_reason,
+            usage: *usage,
+            cost_usd: *cost_usd,
+            duration_ms: *duration_ms,
+            terminal_message_id: terminal_message_id.clone(),
+            error: error.clone(),
+            problem: problem.clone(),
+        },
+        TranscriptEntry::RuntimeTask {
+            turn_id, seq, task, ..
+        } => Block::RuntimeTask {
+            turn_id: turn_id.clone(),
+            seq: *seq,
+            task: task.clone(),
+        },
+        TranscriptEntry::Notice {
+            turn_id,
+            seq,
+            level,
+            text,
+            data,
+            problem,
+            at,
+        } => Block::Notice {
+            turn_id: turn_id.clone(),
+            seq: *seq,
+            at: at.clone(),
+            level: *level,
+            text: text.clone(),
+            data: data.clone(),
+            problem: problem.clone(),
+        },
+        TranscriptEntry::Visual { .. }
+        | TranscriptEntry::BrowserOpen { .. }
+        | TranscriptEntry::Reverted { .. }
+        | TranscriptEntry::OutsideRepoChanged { .. }
+        | TranscriptEntry::PullRequestLinked { .. } => marker_entry_to_block(entry),
+        TranscriptEntry::Rotation { .. }
+        | TranscriptEntry::SessionCleared { .. }
+        | TranscriptEntry::SettingsChanged { .. }
+        | TranscriptEntry::History { .. } => rotation_entry_to_block(entry),
+        TranscriptEntry::Unknown { .. } => return None,
+    })
+}
+
+/// Converts assistant/tool/image entries to blocks (non-root
+/// output is activity, not transcript rows).
+fn content_entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
+    Some(match entry {
         TranscriptEntry::Assistant {
             id,
             turn_id,
@@ -1046,66 +1177,13 @@ pub fn entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
                 media: media.clone(),
             }
         }
-        TranscriptEntry::Approval {
-            turn_id,
-            seq,
-            approval,
-            decision,
-            auto,
-        } => Block::Approval {
-            turn_id: turn_id.clone(),
-            seq: *seq,
-            approval: approval.clone(),
-            decision: decision.clone(),
-            auto: *auto,
-        },
-        TranscriptEntry::TurnSummary {
-            turn_id,
-            seq,
-            stop_reason,
-            usage,
-            cost_usd,
-            duration_ms,
-            terminal_message_id,
-            error,
-            problem,
-            at,
-        } => Block::TurnEnd {
-            turn_id: turn_id.clone(),
-            seq: *seq,
-            at: at.clone(),
-            stop_reason: *stop_reason,
-            usage: *usage,
-            cost_usd: *cost_usd,
-            duration_ms: *duration_ms,
-            terminal_message_id: terminal_message_id.clone(),
-            error: error.clone(),
-            problem: problem.clone(),
-        },
-        TranscriptEntry::RuntimeTask {
-            turn_id, seq, task, ..
-        } => Block::RuntimeTask {
-            turn_id: turn_id.clone(),
-            seq: *seq,
-            task: task.clone(),
-        },
-        TranscriptEntry::Notice {
-            turn_id,
-            seq,
-            level,
-            text,
-            data,
-            problem,
-            at,
-        } => Block::Notice {
-            turn_id: turn_id.clone(),
-            seq: *seq,
-            at: at.clone(),
-            level: *level,
-            text: text.clone(),
-            data: data.clone(),
-            problem: problem.clone(),
-        },
+        _ => return None,
+    })
+}
+
+/// Converts visual/divider/link entries to blocks.
+fn marker_entry_to_block(entry: &TranscriptEntry) -> Block {
+    match entry {
         TranscriptEntry::Visual {
             turn_id,
             seq,
@@ -1176,6 +1254,18 @@ pub fn entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
             at: at.clone(),
             kind: MarkerKind::PullRequest { link: link.clone() },
         },
+        _ => Block::Marker {
+            turn_id: entry.turn_id().to_string(),
+            seq: entry.seq(),
+            at: String::new(),
+            kind: MarkerKind::SessionCleared,
+        },
+    }
+}
+
+/// Converts rotation/settings/history entries to marker blocks.
+fn rotation_entry_to_block(entry: &TranscriptEntry) -> Block {
+    match entry {
         TranscriptEntry::Rotation {
             turn_id,
             seq,
@@ -1239,8 +1329,13 @@ pub fn entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
                 omitted: *omitted,
             },
         },
-        TranscriptEntry::Unknown { .. } => return None,
-    })
+        _ => Block::Marker {
+            turn_id: entry.turn_id().to_string(),
+            seq: entry.seq(),
+            at: String::new(),
+            kind: MarkerKind::SessionCleared,
+        },
+    }
 }
 
 /// User-message text for rendering: text parts joined, mentions
@@ -1281,7 +1376,7 @@ pub fn system_row_text(message: &UserMessage) -> Option<String> {
     })
 }
 
-/// Attachment chips of a user message: (name, media_type, asset_id).
+/// Attachment chips of a user message: (name, `media_type`, `asset_id`).
 #[must_use]
 pub fn user_attachments(message: &UserMessage) -> Vec<(String, String, String)> {
     message
@@ -1371,22 +1466,22 @@ pub fn group_turns(blocks: &[Block]) -> Vec<TurnGroup> {
         .into_iter()
         .map(|turn_id| {
             let indices = by_turn.remove(&turn_id).unwrap_or_default();
-            group_one(blocks, turn_id, indices)
+            group_one(blocks, turn_id, &indices)
         })
         .collect()
 }
 
-fn group_one(blocks: &[Block], turn_id: String, indices: Vec<usize>) -> TurnGroup {
+fn group_one(blocks: &[Block], turn_id: String, indices: &[usize]) -> TurnGroup {
     let mut prompt = None;
     let mut end = None;
     let mut markers = Vec::new();
     let mut started_at = String::new();
-    for &idx in &indices {
+    for &idx in indices {
         match &blocks[idx] {
             Block::User { at, .. } => {
                 if prompt.is_none() {
                     prompt = Some(idx);
-                    started_at = at.clone();
+                    started_at.clone_from(at);
                 }
             }
             Block::TurnEnd { .. } => end = Some(idx),
@@ -1397,65 +1492,63 @@ fn group_one(blocks: &[Block], turn_id: String, indices: Vec<usize>) -> TurnGrou
     let running = end.is_none() && prompt.is_some();
     // Answer selection.
     let mut answer = None;
-    if let Some(end_idx) = end {
-        if let Block::TurnEnd {
+    if let Some(end_idx) = end
+        && let Block::TurnEnd {
             stop_reason,
             terminal_message_id,
             ..
         } = &blocks[end_idx]
-        {
-            let answer_id = terminal_message_id.clone().or_else(|| {
-                if *stop_reason == StopReason::Completed {
-                    indices.iter().rev().find_map(|&idx| match &blocks[idx] {
-                        Block::Assistant { id, text, .. } if !text.trim().is_empty() => {
-                            Some(id.clone())
-                        }
-                        _ => None,
-                    })
-                } else {
-                    None
-                }
-            });
-            if let Some(message_id) = answer_id {
-                let mut text = String::new();
-                let mut thinking = String::new();
-                let mut first_index = usize::MAX;
-                for &idx in &indices {
-                    if let Block::Assistant {
-                        id,
-                        text: seg_text,
-                        thinking: seg_thinking,
-                        ..
-                    } = &blocks[idx]
-                    {
-                        if *id == message_id {
-                            first_index = first_index.min(idx);
-                            text.push_str(seg_text);
-                            if let Some(t) = seg_thinking {
-                                thinking.push_str(t);
-                            }
-                        }
+    {
+        let answer_id = terminal_message_id.clone().or_else(|| {
+            if *stop_reason == StopReason::Completed {
+                indices.iter().rev().find_map(|&idx| match &blocks[idx] {
+                    Block::Assistant { id, text, .. } if !text.trim().is_empty() => {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                })
+            } else {
+                None
+            }
+        });
+        if let Some(message_id) = answer_id {
+            let mut text = String::new();
+            let mut thinking = String::new();
+            let mut first_index = usize::MAX;
+            for &idx in indices {
+                if let Block::Assistant {
+                    id,
+                    text: seg_text,
+                    thinking: seg_thinking,
+                    ..
+                } = &blocks[idx]
+                    && *id == message_id
+                {
+                    first_index = first_index.min(idx);
+                    text.push_str(seg_text);
+                    if let Some(t) = seg_thinking {
+                        thinking.push_str(t);
                     }
                 }
-                if first_index != usize::MAX {
-                    answer = Some(Answer {
-                        message_id,
-                        text,
-                        thinking: if thinking.is_empty() {
-                            None
-                        } else {
-                            Some(thinking)
-                        },
-                        first_index,
-                    });
-                }
+            }
+            if first_index != usize::MAX {
+                answer = Some(Answer {
+                    message_id,
+                    text,
+                    thinking: if thinking.is_empty() {
+                        None
+                    } else {
+                        Some(thinking)
+                    },
+                    first_index,
+                });
             }
         }
     }
     let answer_id = answer.as_ref().map(|a| a.message_id.clone());
     let mut work = Vec::new();
     let mut images = Vec::new();
-    for &idx in &indices {
+    for &idx in indices {
         match &blocks[idx] {
             Block::User { .. } if Some(idx) == prompt => {}
             Block::TurnEnd { .. } | Block::Marker { .. } => {}
@@ -1506,7 +1599,7 @@ pub enum MarkdownPart {
 }
 
 /// Splits Markdown into prose / code / image parts. Fences are
-/// ``` or ~~~; image lines `![alt](src)` split out of prose.
+/// triple-backtick or triple-tilde; image lines split out of prose.
 #[must_use]
 pub fn split_markdown(text: &str) -> Vec<MarkdownPart> {
     let mut parts = Vec::new();
@@ -1515,10 +1608,10 @@ pub fn split_markdown(text: &str) -> Vec<MarkdownPart> {
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
         if let Some(fence) = fence_open(trimmed) {
-            if !prose.trim().is_empty() {
-                push_prose(&mut parts, std::mem::take(&mut prose));
-            } else {
+            if prose.trim().is_empty() {
                 prose.clear();
+            } else {
+                push_prose(&mut parts, &std::mem::take(&mut prose));
             }
             let mut code = String::new();
             for inner in lines.by_ref() {
@@ -1540,7 +1633,7 @@ pub fn split_markdown(text: &str) -> Vec<MarkdownPart> {
         }
     }
     if !prose.trim().is_empty() {
-        push_prose(&mut parts, prose);
+        push_prose(&mut parts, &prose);
     }
     parts
 }
@@ -1555,15 +1648,15 @@ fn fence_open(trimmed: &str) -> Option<&'static str> {
     }
 }
 
-fn push_prose(parts: &mut Vec<MarkdownPart>, prose: String) {
+fn push_prose(parts: &mut Vec<MarkdownPart>, prose: &str) {
     // Split image lines out of prose.
     let mut buf = String::new();
     for line in prose.lines() {
         if let Some((alt, src)) = image_line(line.trim()) {
-            if !buf.trim().is_empty() {
-                parts.push(MarkdownPart::Prose(std::mem::take(&mut buf)));
-            } else {
+            if buf.trim().is_empty() {
                 buf.clear();
+            } else {
+                parts.push(MarkdownPart::Prose(std::mem::take(&mut buf)));
             }
             parts.push(MarkdownPart::Image { alt, src });
         } else {
@@ -1795,63 +1888,8 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         };
         return line("edit", detail, complete);
     }
-    if is(&["grep", "search", "find", "glob", "ripgrep", "codesearch"])
-        || leaf.starts_with("search")
-    {
-        let query = input_string(input, &["pattern", "query"]);
-        let path = compact_path(input_string(input, &["path", "directory", "cwd"]));
-        let detail = match (query, path.is_empty()) {
-            (Some(q), false) => format!("for {q} in {path}"),
-            (Some(q), true) => format!("for {q}"),
-            (None, false) => format!("in {path}"),
-            (None, true) => String::new(),
-        };
-        return line("search", detail, complete);
-    }
-    if is(&["ls", "list", "listfiles", "listdir"]) || leaf.starts_with("list") {
-        let path = compact_path(input_string(input, &["path", "directory", "cwd"]));
-        return line(
-            "list",
-            if path.is_empty() {
-                "current directory".to_string()
-            } else {
-                path
-            },
-            complete,
-        );
-    }
-    if is(&["websearch", "searchweb"]) {
-        let query = input_string(input, &["query"]);
-        return line(
-            "search",
-            query.map_or_else(|| "the web".to_string(), |q| format!("the web for {q}")),
-            complete,
-        );
-    }
-    if is(&["webfetch", "fetch", "fetchurl", "httpget"]) {
-        return line(
-            "fetch",
-            input_string(input, &["url", "uri", "query"]).unwrap_or_default(),
-            complete,
-        );
-    }
-    if is(&["task", "delegate", "spawnagent", "subagent", "agent"]) {
-        return line(
-            "delegate",
-            input_string(input, &["description", "prompt", "title"]).unwrap_or_default(),
-            complete,
-        );
-    }
-    if is(&["todowrite", "plan", "updateplan", "todoread"]) {
-        return line("plan", String::new(), complete);
-    }
-    if is(&["viewimage", "image", "imagegen", "generateimage"]) {
-        return line(
-            "image",
-            input_string(input, &["path", "file_path", "filePath", "title"])
-                .unwrap_or_else(|| "an image".to_string()),
-            complete,
-        );
+    if let Some(found) = search_tool_line(&leaf, input, complete) {
+        return found;
     }
     if let Some(command) = input_string(input, &["command", "cmd"]) {
         return line("command", command, complete);
@@ -1864,6 +1902,70 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         if detail.is_empty() { label } else { detail },
         complete,
     )
+}
+
+/// Search/list/web/delegate/plan/image tool lines.
+fn search_tool_line(leaf: &str, input: &Value, complete: bool) -> Option<ToolLine> {
+    let is = |set: &[&str]| set.contains(&leaf);
+    if is(&["grep", "search", "find", "glob", "ripgrep", "codesearch"])
+        || leaf.starts_with("search")
+    {
+        let query = input_string(input, &["pattern", "query"]);
+        let path = compact_path(input_string(input, &["path", "directory", "cwd"]));
+        let detail = match (query, path.is_empty()) {
+            (Some(q), false) => format!("for {q} in {path}"),
+            (Some(q), true) => format!("for {q}"),
+            (None, false) => format!("in {path}"),
+            (None, true) => String::new(),
+        };
+        return Some(line("search", detail, complete));
+    }
+    if is(&["ls", "list", "listfiles", "listdir"]) || leaf.starts_with("list") {
+        let path = compact_path(input_string(input, &["path", "directory", "cwd"]));
+        return Some(line(
+            "list",
+            if path.is_empty() {
+                "current directory".to_string()
+            } else {
+                path
+            },
+            complete,
+        ));
+    }
+    if is(&["websearch", "searchweb"]) {
+        let query = input_string(input, &["query"]);
+        return Some(line(
+            "search",
+            query.map_or_else(|| "the web".to_string(), |q| format!("the web for {q}")),
+            complete,
+        ));
+    }
+    if is(&["webfetch", "fetch", "fetchurl", "httpget"]) {
+        return Some(line(
+            "fetch",
+            input_string(input, &["url", "uri", "query"]).unwrap_or_default(),
+            complete,
+        ));
+    }
+    if is(&["task", "delegate", "spawnagent", "subagent", "agent"]) {
+        return Some(line(
+            "delegate",
+            input_string(input, &["description", "prompt", "title"]).unwrap_or_default(),
+            complete,
+        ));
+    }
+    if is(&["todowrite", "plan", "updateplan", "todoread"]) {
+        return Some(line("plan", String::new(), complete));
+    }
+    if is(&["viewimage", "image", "imagegen", "generateimage"]) {
+        return Some(line(
+            "image",
+            input_string(input, &["path", "file_path", "filePath", "title"])
+                .unwrap_or_else(|| "an image".to_string()),
+            complete,
+        ));
+    }
+    None
 }
 
 fn humanize_tool_name(name: &str) -> String {
@@ -1940,14 +2042,13 @@ pub fn tool_output_text(output: &Value) -> String {
 #[must_use]
 pub fn tool_result_language(call: &ToolCall) -> String {
     let leaf = leaf_name(&call.name);
-    if leaf.starts_with("read") || leaf == "view" {
-        if let Some(path) = input_string(&call.input, &["file_path", "filePath", "path"]) {
-            if let Some(ext) = path.rsplit('.').next() {
-                if ext.len() <= 12 && ext != path {
-                    return ext.to_string();
-                }
-            }
-        }
+    if (leaf.starts_with("read") || leaf == "view")
+        && let Some(path) = input_string(&call.input, &["file_path", "filePath", "path"])
+        && let Some(ext) = path.rsplit('.').next()
+        && ext.len() <= 12
+        && ext != path
+    {
+        return ext.to_string();
     }
     "text".to_string()
 }
@@ -2045,6 +2146,38 @@ pub fn failure_card(
                 }
             }
         }
+        "signed_out" | "offline" | "update_needed" | "not_found" | "permission" => {
+            access_failure_card(problem, subject, goal, where_, detail)
+        }
+        _ => FailureCard {
+            title: problem
+                .title
+                .clone()
+                .unwrap_or_else(|| format!("Couldn't {goal}")),
+            body: problem.hint.clone().unwrap_or_else(|| {
+                if error.is_empty() {
+                    "Try again. If it keeps happening, copy the details and report them."
+                        .to_string()
+                } else {
+                    error.to_string()
+                }
+            }),
+            primary: Some(("retry".to_string(), "Try again".to_string())),
+            secondary: None,
+            detail,
+        },
+    }
+}
+
+/// Sign-in/offline/update/model access failure cards.
+fn access_failure_card(
+    problem: &Problem,
+    subject: &str,
+    goal: &str,
+    where_: &str,
+    detail: String,
+) -> FailureCard {
+    match problem.kind.as_str() {
         "signed_out" => FailureCard {
             title: if subject.is_empty() {
                 format!("Sign in to {goal}")
@@ -2096,17 +2229,9 @@ pub fn failure_card(
             detail,
         },
         _ => FailureCard {
-            title: problem
-                .title
-                .clone()
-                .unwrap_or_else(|| format!("Couldn't {goal}")),
+            title: format!("Couldn't {goal}"),
             body: problem.hint.clone().unwrap_or_else(|| {
-                if error.is_empty() {
-                    "Try again. If it keeps happening, copy the details and report them."
-                        .to_string()
-                } else {
-                    error.to_string()
-                }
+                "Try again. If it keeps happening, copy the details and report them.".to_string()
             }),
             primary: Some(("retry".to_string(), "Try again".to_string())),
             secondary: None,
@@ -2241,28 +2366,7 @@ fn build_turn_rows(
     rows: &mut Vec<TranscriptRow>,
 ) {
     let blocks = &state.blocks;
-    // Prompt.
-    if let Some(idx) = group.prompt {
-        if let Block::User { message, .. } = &blocks[idx] {
-            if let Some(system) = system_row_text(message) {
-                let mut r = row("system", blocks[idx].id());
-                r.text = system;
-                rows.push(r);
-            } else {
-                let mut r = row("user", blocks[idx].id());
-                r.text = user_text(message);
-                let attachments = user_attachments(message);
-                if !attachments.is_empty() {
-                    r.detail = attachments
-                        .iter()
-                        .map(|(name, _, _)| name.clone())
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                }
-                rows.push(r);
-            }
-        }
-    }
+    prompt_rows(group, blocks, rows);
     // Work header + work rows.
     let has_work =
         !group.work.is_empty() || group.answer.as_ref().is_some_and(|a| a.thinking.is_some());
@@ -2329,24 +2433,22 @@ fn build_turn_rows(
             // position inside the work list.
             let mut inserted_reasoning = false;
             for &idx in &group.work {
-                if !inserted_reasoning {
-                    if let Some(answer) = &group.answer {
-                        if idx > answer.first_index {
-                            if let Some(thinking) = &answer.thinking {
-                                rows.push(thinking_row(state, &answer.message_id, thinking, false));
-                            }
-                            inserted_reasoning = true;
-                        }
-                    }
-                }
-                work_block_rows(state, idx, false, rows);
-            }
-            if !inserted_reasoning {
-                if let Some(answer) = &group.answer {
+                if !inserted_reasoning
+                    && let Some(answer) = &group.answer
+                    && idx > answer.first_index
+                {
                     if let Some(thinking) = &answer.thinking {
                         rows.push(thinking_row(state, &answer.message_id, thinking, false));
                     }
+                    inserted_reasoning = true;
                 }
+                work_block_rows(state, idx, false, rows);
+            }
+            if !inserted_reasoning
+                && let Some(answer) = &group.answer
+                && let Some(thinking) = &answer.thinking
+            {
+                rows.push(thinking_row(state, &answer.message_id, thinking, false));
             }
         }
     }
@@ -2359,62 +2461,97 @@ fn build_turn_rows(
             }
         }
     }
+    settlement_rows(state, ctx, group, rows);
+}
+
+/// Renders the turn prompt (or its system row).
+fn prompt_rows(group: &TurnGroup, blocks: &[Block], rows: &mut Vec<TranscriptRow>) {
+    // Prompt.
+    if let Some(idx) = group.prompt
+        && let Block::User { message, .. } = &blocks[idx]
+    {
+        if let Some(system) = system_row_text(message) {
+            let mut r = row("system", blocks[idx].id());
+            r.text = system;
+            rows.push(r);
+        } else {
+            let mut r = row("user", blocks[idx].id());
+            r.text = user_text(message);
+            let attachments = user_attachments(message);
+            if !attachments.is_empty() {
+                r.detail = attachments
+                    .iter()
+                    .map(|(name, _, _)| name.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            rows.push(r);
+        }
+    }
+}
+
+/// Renders failure/stopped, edited-files and footer rows.
+fn settlement_rows(
+    state: &TranscriptState,
+    ctx: &RowContext,
+    group: &TurnGroup,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    let blocks = &state.blocks;
     // Settlement lines.
-    if let Some(end_idx) = group.end {
-        if let Block::TurnEnd {
+    if let Some(end_idx) = group.end
+        && let Block::TurnEnd {
             stop_reason,
             error,
             problem,
             at,
             ..
         } = &blocks[end_idx]
+    {
+        if let Some(error_text) = error {
+            let card = failure_card(
+                problem.as_ref(),
+                error_text,
+                "send your message",
+                ctx.machine.as_deref(),
+            );
+            let mut r = row("failure", format!("failure:{}", group.turn_id));
+            r.text = card.title;
+            r.detail = card.body;
+            r.icon = match card.primary.as_ref().map(|(id, _)| id.as_str()) {
+                Some("install_tool") => "install",
+                Some(_) => "retry",
+                None => "",
+            };
+            r.extra = card.primary.map(|(_, label)| label).unwrap_or_default();
+            r.meta = card.secondary.unwrap_or_default();
+            r.toggle = format!("details:{}", group.turn_id);
+            r.expanded = state.disclosure(&r.toggle, false);
+            if r.expanded && !card.detail.is_empty() {
+                r.detail = format!("{}\n\n{}", r.detail, card.detail);
+            }
+            r.error = true;
+            rows.push(r);
+        } else if *stop_reason == StopReason::Interrupted {
+            let mut r = row("stopped", format!("stopped:{}", group.turn_id));
+            r.text = "Stopped.".to_string();
+            rows.push(r);
+        }
+        // Edited files.
+        if let Some(diff_state) = state.diffs.get(&group.turn_id)
+            && let Some(diff) = &diff_state.diff
+            && !diff.files.is_empty()
         {
-            if let Some(error_text) = error {
-                let card = failure_card(
-                    problem.as_ref(),
-                    error_text,
-                    "send your message",
-                    ctx.machine.as_deref(),
-                );
-                let mut r = row("failure", format!("failure:{}", group.turn_id));
-                r.text = card.title;
-                r.detail = card.body;
-                r.icon = match card.primary.as_ref().map(|(id, _)| id.as_str()) {
-                    Some("install_tool") => "install",
-                    Some(_) => "retry",
-                    None => "",
-                };
-                r.extra = card.primary.map(|(_, label)| label).unwrap_or_default();
-                r.meta = card.secondary.unwrap_or_default();
-                r.toggle = format!("details:{}", group.turn_id);
-                r.expanded = state.disclosure(&r.toggle, false);
-                if r.expanded && !card.detail.is_empty() {
-                    r.detail = format!("{}\n\n{}", r.detail, card.detail);
-                }
-                r.error = true;
-                rows.push(r);
-            } else if *stop_reason == StopReason::Interrupted {
-                let mut r = row("stopped", format!("stopped:{}", group.turn_id));
-                r.text = "Stopped.".to_string();
-                rows.push(r);
+            files_row(state, group, diff, rows);
+        }
+        // Footer: copy + clock time.
+        if group.answer.is_some() || error.is_some() {
+            let mut r = row("footer", format!("footer:{}", group.turn_id));
+            r.meta = clock_time(at);
+            if let Some(answer) = &group.answer {
+                r.text.clone_from(&answer.text);
             }
-            // Edited files.
-            if let Some(diff_state) = state.diffs.get(&group.turn_id) {
-                if let Some(diff) = &diff_state.diff {
-                    if !diff.files.is_empty() {
-                        files_row(state, group, diff, rows);
-                    }
-                }
-            }
-            // Footer: copy + clock time.
-            if group.answer.is_some() || error.is_some() {
-                let mut r = row("footer", format!("footer:{}", group.turn_id));
-                r.meta = clock_time(at);
-                if let Some(answer) = &group.answer {
-                    r.text = answer.text.clone();
-                }
-                rows.push(r);
-            }
+            rows.push(r);
         }
     }
 }
@@ -2458,15 +2595,15 @@ fn work_block_rows(
             complete,
             ..
         } => {
-            if let Some(thinking) = thinking {
-                if !thinking.is_empty() {
-                    rows.push(thinking_row(
-                        state,
-                        id,
-                        thinking,
-                        running && !thinking_complete,
-                    ));
-                }
+            if let Some(thinking) = thinking
+                && !thinking.is_empty()
+            {
+                rows.push(thinking_row(
+                    state,
+                    id,
+                    thinking,
+                    running && !thinking_complete,
+                ));
             }
             if !text.is_empty() {
                 markdown_rows(text, &block.id(), rows);
@@ -2477,48 +2614,13 @@ fn work_block_rows(
                 rows.push(t);
             }
         }
-        Block::Tool {
-            call,
-            output,
-            stream,
-            output_omitted,
-            stream_omitted,
-            is_error,
-            complete,
-            ..
-        } => {
-            let tl = tool_line(call, *complete);
-            let key = format!("tool:{}", call.id);
-            let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
-            let expanded = state.disclosure(&key, false);
-            let mut r = row("tool", key.clone());
-            r.text = tl.verb;
-            r.detail = tl.detail;
-            r.icon = tl.kind;
-            r.live = !complete;
-            r.error = *is_error;
-            if has_result {
-                r.toggle = key;
-                r.expanded = expanded;
-            }
-            rows.push(r);
-            if expanded && has_result {
-                tool_result_rows(
-                    call,
-                    output.as_ref(),
-                    stream,
-                    *output_omitted || *stream_omitted,
-                    *is_error,
-                    rows,
-                );
-            }
-        }
+        Block::Tool { .. } => tool_rows(state, block, rows),
         Block::Image { source, media, .. } => {
             rows.push(image_row(block, source, media.as_ref()));
         }
         Block::Notice { level, text, .. } => {
             let mut r = row("notice", block.id());
-            r.text = text.clone();
+            r.text.clone_from(text);
             r.error = *level == NoticeLevel::Error;
             r.icon = if *level == NoticeLevel::Error {
                 "error"
@@ -2545,7 +2647,7 @@ fn work_block_rows(
         }
         Block::RuntimeTask { task, .. } => {
             let mut r = row("task", block.id());
-            r.text = task.title.clone();
+            r.text.clone_from(&task.title);
             r.detail = task.detail.clone().unwrap_or_default();
             r.live = task.is_active();
             r.error = task.status == "failed";
@@ -2560,11 +2662,53 @@ fn work_block_rows(
         }
         Block::Visual { visual, .. } => {
             let mut r = row("visual", block.id());
-            r.text = visual.title.clone();
+            r.text.clone_from(&visual.title);
             r.icon = "visual";
             rows.push(r);
         }
         Block::TurnEnd { .. } | Block::Marker { .. } => {}
+    }
+}
+
+/// Renders one tool row plus its expanded result.
+fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRow>) {
+    let Block::Tool {
+        call,
+        output,
+        stream,
+        output_omitted,
+        stream_omitted,
+        is_error,
+        complete,
+        ..
+    } = block
+    else {
+        return;
+    };
+    let tl = tool_line(call, *complete);
+    let key = format!("tool:{}", call.id);
+    let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
+    let expanded = state.disclosure(&key, false);
+    let mut r = row("tool", key.clone());
+    r.text = tl.verb;
+    r.detail = tl.detail;
+    r.icon = tl.kind;
+    r.live = !complete;
+    r.error = *is_error;
+    if has_result {
+        r.toggle = key;
+        r.expanded = expanded;
+    }
+    rows.push(r);
+    if expanded && has_result {
+        tool_result_rows(
+            call,
+            output.as_ref(),
+            stream,
+            *output_omitted || *stream_omitted,
+            *is_error,
+            rows,
+        );
     }
 }
 
@@ -2590,7 +2734,7 @@ fn tool_result_rows(
     };
     if looks_like_patch(&text) {
         r.kind = "diff";
-        r.text = text.clone();
+        r.text.clone_from(&text);
         rows.push(r);
         for (j, run) in split_diff_runs(&text).into_iter().enumerate() {
             let mut rr = row("diffrun", format!("result:{}r{j}", call.id));
@@ -2625,7 +2769,7 @@ fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
                 if lang == "diff" || lang == "patch" {
                     let mut r = row("diff", format!("{key_prefix}:c{i}"));
                     r.extra = lang;
-                    r.text = code.clone();
+                    r.text.clone_from(&code);
                     rows.push(r);
                     for (j, run) in split_diff_runs(&code).into_iter().enumerate() {
                         let mut rr = row("diffrun", format!("{key_prefix}:c{i}r{j}"));
@@ -2674,7 +2818,7 @@ fn files_row(
     if expanded {
         for (i, f) in diff.files.iter().take(5).enumerate() {
             let mut fr = row("file", format!("file:{}:{i}", group.turn_id));
-            fr.text = f.path.clone();
+            fr.text.clone_from(&f.path);
             fr.meta = format!("+{} −{}", f.additions, f.deletions);
             fr.detail = format!("+{}", f.additions);
             fr.extra = format!("−{}", f.deletions);
@@ -2753,8 +2897,8 @@ fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
         MarkerKind::PullRequest { link } => {
             r.kind = "pr";
             r.text = format!("{}/{} #{}", link.owner, link.repo, link.number);
-            r.extra = link.url.clone();
-            r.meta = link.reason.clone();
+            r.extra.clone_from(&link.url);
+            r.meta.clone_from(&link.reason);
             r.icon = "pr";
         }
     }
@@ -2883,7 +3027,7 @@ mod tests {
     use koko_protocol::transcript::decode_entry;
     use serde_json::json;
 
-    fn snapshot(entries: Vec<Value>, last_seq: i64) -> koko_protocol::transcript::ThreadsGetResult {
+    fn snapshot(entries: &[Value], last_seq: i64) -> koko_protocol::transcript::ThreadsGetResult {
         serde_json::from_value(json!({
             "thread": {"id": "t1", "last_seq": last_seq},
             "transcript": entries,
@@ -2896,7 +3040,7 @@ mod tests {
     #[test]
     fn seed_and_group_settled_turn() {
         let snap = snapshot(
-            vec![
+            &[
                 json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
                        "message": {"parts": [{"type": "text", "text": "hi"}]},
                        "at": "2026-12-09T06:00:00Z"}),
@@ -2944,7 +3088,7 @@ mod tests {
     #[test]
     fn fold_deltas_and_reconcile() {
         let mut state = TranscriptState::new("t1");
-        state.seed(&snapshot(vec![], 0));
+        state.seed(&snapshot(&[], 0));
         let mut ev = |seq, kind: Value| {
             let event = koko_protocol::transcript::decode_event(&kind);
             state.apply_event(seq, Some("turn1"), "2026-12-09T06:00:00Z", &event)

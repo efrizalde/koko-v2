@@ -1342,7 +1342,7 @@ impl DataSource for Koko {
                 });
                 if let (Some(parts), Some(thread_id)) = (parts, self.selected_id.clone()) {
                     if self.link.is_live() {
-                        let out = self.link.send_message(&thread_id, parts);
+                        let out = self.link.send_message(&thread_id, &parts);
                         self.send_frames(store, &out.send);
                     }
                 }

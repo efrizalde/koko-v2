@@ -899,6 +899,15 @@ pub fn decode_entry(v: &Value) -> TranscriptEntry {
     let seq = get_i64(v, "seq");
     let at = get_str(v, "at");
     match v.get("role").and_then(Value::as_str).unwrap_or_default() {
+        "visual"
+        | "browser_open"
+        | "reverted"
+        | "outside_repo_changed"
+        | "pull_request_linked"
+        | "rotation"
+        | "session_cleared"
+        | "settings_changed"
+        | "history" => decode_marker_entry(v, turn_id, seq, at),
         "user" => TranscriptEntry::User {
             id: get_str(v, "id"),
             turn_id,
@@ -974,6 +983,13 @@ pub fn decode_entry(v: &Value) -> TranscriptEntry {
             problem: decode_opt(v, "problem"),
             at,
         },
+        _ => TranscriptEntry::Unknown { raw: v.clone() },
+    }
+}
+
+/// Decodes the marker-family entries (visuals, dividers, links).
+fn decode_marker_entry(v: &Value, turn_id: String, seq: i64, at: String) -> TranscriptEntry {
+    match v.get("role").and_then(Value::as_str).unwrap_or_default() {
         "visual" => TranscriptEntry::Visual {
             turn_id,
             seq,
@@ -1310,6 +1326,23 @@ pub fn decode_event(body: &Value) -> TranscriptEvent {
                 task: decode(body, "task"),
             }
         }
+        "approval_requested"
+        | "user_input_requested"
+        | "approval_resolved"
+        | "approval_auto_allowed"
+        | "provider_notice"
+        | "checkpoint_updated"
+        | "workspace_reverted"
+        | "pull_request_linked"
+        | "session_cleared"
+        | "turn_settings_changed" => decode_request_event(body),
+        _ => TranscriptEvent::Unknown,
+    }
+}
+
+/// Decodes request/notice/marker event kinds.
+fn decode_request_event(body: &Value) -> TranscriptEvent {
+    match body.get("kind").and_then(Value::as_str).unwrap_or_default() {
         "approval_requested" | "user_input_requested" => TranscriptEvent::ApprovalRequested {
             approval: decode(body, "approval"),
         },
