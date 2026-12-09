@@ -68,6 +68,33 @@ pub enum LinkEvent {
         /// The diff.
         diff: Box<koko_protocol::transcript::ThreadsDiffResult>,
     },
+    /// A turn-diff fetch failed. Silent by design: the reference
+    /// shows no edited-files card and no banner for a failed diff.
+    TurnDiffFailed {
+        /// Owning thread.
+        thread_id: String,
+        /// Turn whose diff failed.
+        turn_id: String,
+    },
+    /// A tool-output hydration fetch failed. Silent: the row keeps
+    /// its omitted state and may retry on the next expand.
+    ToolOutputFailed {
+        /// Owning thread.
+        thread_id: String,
+        /// Tool call whose hydration failed.
+        tool_call_id: String,
+    },
+    /// A `threads.get` failed. `page` marks an older-page fetch
+    /// (surface as the earlier-page retry row); a first-page failure
+    /// surfaces `message` as the thread's load failure.
+    ThreadLoadFailed {
+        /// Thread that failed to load.
+        thread_id: String,
+        /// Whether this was an older-page fetch.
+        page: bool,
+        /// Human-readable failure (problem title/message).
+        message: String,
+    },
     /// The per-thread subscription is established. `snapshot` is
     /// present when the daemon answered a large replay gap with a
     /// gap snapshot instead of replaying.
@@ -500,15 +527,7 @@ impl Link {
             return;
         };
         if let Some(err) = resp.error {
-            let problem = err.problem();
-            let fatal = matches!(err.code, -32001 | -32002)
-                || problem
-                    .as_ref()
-                    .is_some_and(|p| p.kind == "permission" && !p.retryable);
-            let message = problem
-                .and_then(|p| p.title.or(p.hint))
-                .unwrap_or(err.message);
-            self.fail(out, message, fatal);
+            self.on_call_error(kind, err, out);
             return;
         }
         let Some(result) = resp.result else { return };
@@ -573,6 +592,49 @@ impl Link {
                 self.on_transcript_response(kind, result, out);
             }
             Pending::Heartbeat | Pending::Call => {}
+        }
+    }
+
+    /// Routes a call's error. Transcript support fetches fail
+    /// silently, like the reference: a failed diff is no card, a
+    /// failed hydration keeps the omitted row, a failed older page
+    /// becomes the retry row. None of them is a connection failure.
+    fn on_call_error(
+        &mut self,
+        kind: Pending,
+        err: koko_protocol::envelope::RpcError,
+        out: &mut LinkOutput,
+    ) {
+        let problem = err.problem();
+        let fatal = matches!(err.code, -32001 | -32002)
+            || problem
+                .as_ref()
+                .is_some_and(|p| p.kind == "permission" && !p.retryable);
+        let message = problem
+            .and_then(|p| p.title.or(p.hint))
+            .unwrap_or(err.message);
+        match kind {
+            Pending::TurnDiff { thread_id, turn_id } => {
+                out.events
+                    .push(LinkEvent::TurnDiffFailed { thread_id, turn_id });
+            }
+            Pending::ToolOutput {
+                thread_id,
+                tool_call_id,
+            } => {
+                out.events.push(LinkEvent::ToolOutputFailed {
+                    thread_id,
+                    tool_call_id,
+                });
+            }
+            Pending::GetThread { thread_id, page } => {
+                out.events.push(LinkEvent::ThreadLoadFailed {
+                    thread_id,
+                    page,
+                    message,
+                });
+            }
+            _ => self.fail(out, message, fatal),
         }
     }
 

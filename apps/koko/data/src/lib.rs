@@ -652,6 +652,32 @@ impl Koko {
                     }
                     self.announce();
                 }
+                LinkEvent::TurnDiffFailed { turn_id, .. } => {
+                    // Silent: no card, no banner (reference behaviour).
+                    // `requested` stays set so the turn is not refetched.
+                    if let Some(state) = &mut self.transcript {
+                        let entry = state.diffs.entry(turn_id).or_default();
+                        entry.requested = true;
+                        entry.diff = None;
+                    }
+                }
+                LinkEvent::ToolOutputFailed { tool_call_id, .. } => {
+                    if let Some(state) = &mut self.transcript {
+                        state.hydrating.remove(&tool_call_id);
+                    }
+                }
+                LinkEvent::ThreadLoadFailed { page, message, .. } => {
+                    if page {
+                        if let Some(state) = &mut self.transcript {
+                            if let Some(cursor) = state.page_in_flight.take() {
+                                state.page_failed = Some(cursor);
+                            }
+                        }
+                        self.announce();
+                    } else {
+                        self.failure = Some(message);
+                    }
+                }
                 LinkEvent::Live { .. } => {
                     self.connection = ConnectionState::Ready;
                     self.ever_connected = true;
