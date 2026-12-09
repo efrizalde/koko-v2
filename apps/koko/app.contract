@@ -28,6 +28,9 @@ shape ShellState
   selectedTitle: string
   selectedProvider: string
   selectedRunning: bool
+  transcriptTail: string
+  transcriptFirstUser: string
+  transcriptLastUser: string
   draftLabel: string
   draftProject: bool
   filterSummary: string
@@ -113,6 +116,7 @@ component Koko
   mutation stopped as shape Reply refreshes trows
   mutation ticked as shape Reply refreshes trows
   state draftText = ""
+  state transcriptAtTail = true
   state sidebarOpen = true
   state railPage = "home"
   state sidebarWidth = 256 persist
@@ -199,6 +203,14 @@ component Koko
     send toggled = toggleDisclosure(key, expanded)
   action loadOlder
     send olderLoaded = loadOlder()
+  action transcriptReachStart
+    transcriptAtTail = false
+    loadOlder()
+  action markTranscriptTail
+    transcriptAtTail = true
+  action toTranscriptTail
+    transcriptAtTail = true
+    scrollIntoView(`trow-${shell.transcriptTail}`, block="end")
   action retryTurn
     send retried = retryTurn()
   action stopTurn
@@ -413,11 +425,11 @@ component Koko
                     text "Add a project to begin" font-size="30px" font-weight=700 testId="welcome-headline"
                     text "Koko works in your projects. Add one and your agents can start." color="text.secondary" font-size="12px" max-width="384px" testId="welcome-subcopy"
                 else if shell.phase == "thread"
-                  column flex=1 display="flex" flex-direction="column" testId="phase-thread"
-                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=loadOlder testId="transcript-list"
+                  column flex=1 display="flex" flex-direction="column" position="relative" testId="phase-thread"
+                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail padding="0 0 196px 0" testId="transcript-list"
                         for r in trows key=r.key
                           column display="flex" flex-direction="column" align-items="center" padding="0 24px"
-                            column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" testId=`trow-${r.key}`
+                            column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" id=`trow-${r.key}` testId=`trow-${r.key}`
                               if r.kind == "date"
                                 row display="flex" align-items="center" gap=12 padding="16px 0" testId="date-sep"
                                   column flex=1 height="1px" background-color="border.hairline"
@@ -528,9 +540,12 @@ component Koko
                                   row display="flex" align-items="center" padding="4px 6px 4px 10px" height="28px"
                                     text r.extra color="text.secondary" font-family="family.mono" font-size="11px" testId="code-lang"
                                     column flex=1
+                                    button press=toggleDisclosure(r.toggle, r.expanded) testId="code-wrap" aria-label="Toggle wrap" width="24px" height="24px" border-radius="6px" background-color=(r.expanded ? "fill.hover" : "transparent") border="none"
+                                      image "symbol:reorder"
                                     button press=copyRow(r.text) testId="code-copy" aria-label="Copy code" width="24px" height="24px" background-color="transparent" border="none"
-                                      image "symbol:document"
-                                  text r.text font-family="family.mono" font-size="12px" padding="2px 10px 8px 10px" user-select="text" testId="code-text"
+                                      image "symbol:copy"
+                                  scroll overflow-y="hidden" padding="2px 10px 8px 10px"
+                                    text r.text font-family="family.mono" font-size="13px" white-space=(r.expanded ? "pre-wrap" : "pre") user-select="text" testId="code-text"
                               else if r.kind == "diff"
                                 column background-color="surface.code" border-radius="8px 8px 0 0" border="0.6px solid" border-color="border.hairline" margin="6px 0 0 0" testId="diff-block"
                                   row display="flex" align-items="center" padding="4px 6px 4px 10px" height="28px"
@@ -540,6 +555,11 @@ component Koko
                                       image "symbol:document"
                               else if r.kind == "diffrun"
                                 text r.text font-family="family.mono" font-size="12px" padding="0 10px" background-color=(r.extra == "added" ? "diff.addedBg" : r.extra == "removed" ? "diff.removedBg" : "surface.code") color=(r.extra == "added" ? "status.green" : r.extra == "removed" ? "status.red" : r.extra == "hunk" ? "text.tertiary" : "text.primary") user-select="text" testId="diff-run"
+                              else if r.kind == "tablerow"
+                                row display="flex" align-items="stretch" border-bottom="0.6px solid" border-color="border.hairline" testId="table-row"
+                                  for cell in r.text.split("\t") key=cell
+                                    column flex=1 padding="6px 10px 6px 0"
+                                      text cell markup="markdown" font-size="13px" font-weight=(r.extra == "header" ? 600 : 400)
                               else if r.kind == "prose"
                                 text r.text markup="markdown" padding="4px 0" user-select="text" testId="prose"
                               else if r.kind == "image"
@@ -575,15 +595,17 @@ component Koko
                                 row display="flex" align-items="flex-start" gap=10 background-color=(r.tone == "info" ? "surface.problemInfo" : r.tone == "warning" ? "surface.problemWarning" : r.tone == "neutral" ? "surface.problemNeutral" : "surface.problemDanger") border-radius="12px" border="0.6px solid" border-color=(r.tone == "info" ? "accent.control" : r.tone == "warning" ? "status.warning" : r.tone == "neutral" ? "border.hairline" : "status.red") padding="14px 16px" margin="8px 0 2px 0" testId="failure-card"
                                   column padding="2px 0 0 0"
                                     if r.icon == "install"
-                                      image "symbol:layers" color="accent.controlFg"
+                                      image "symbol:install" color="accent.controlFg"
                                     else if r.icon == "update"
-                                      image "symbol:add" color="accent.controlFg"
-                                    else if r.icon == "signin" || r.icon == "account"
+                                      image "symbol:download" color="accent.controlFg"
+                                    else if r.icon == "signin"
+                                      image "symbol:lock" color="status.warning"
+                                    else if r.icon == "account"
                                       image "symbol:person" color="status.warning"
                                     else if r.icon == "model"
                                       image "symbol:sparkles" color="text.secondary"
                                     else
-                                      image "symbol:notifications" color=(r.tone == "warning" ? "status.warning" : r.tone == "neutral" ? "text.secondary" : "status.red")
+                                      image "symbol:alert" color=(r.tone == "warning" ? "status.warning" : r.tone == "neutral" ? "text.secondary" : "status.red")
                                   column flex=1 display="flex" flex-direction="column" gap=6
                                     text r.text font-weight=600 font-size="15px" testId="failure-title"
                                     text r.detail color="text.secondary" font-size="13px" testId="failure-body"
@@ -624,7 +646,7 @@ component Koko
                               else if r.kind == "footer"
                                 row display="flex" align-items="center" gap=8 padding="6px 0 14px 0" testId="turn-footer"
                                   button press=copyRow(r.text) testId="footer-copy" aria-label="Copy answer" width="24px" height="24px" background-color="transparent" border="none"
-                                    image "symbol:document"
+                                    image "symbol:copy"
                                   button testId="footer-save-note" aria-label="Save to note" width="24px" height="24px" background-color="transparent" border="none"
                                     image "symbol:bookmark"
                                   text r.meta color="text.tertiary" font-size="12px" testId="footer-time"
@@ -646,7 +668,16 @@ component Koko
                                 row display="flex" align-items="center" gap=8 padding="6px 0" testId="marker-row"
                                   text r.text color="text.secondary" font-size="12px"
                                   text r.meta color="text.tertiary" font-size="12px"
-                    column display="flex" flex-direction="column" align-items="center" padding="0 24px 20px 24px"
+                    if trows.length > 12
+                      column position="absolute" left="72px" top="120px" display="flex" flex-direction="column" gap=7 testId="message-rail"
+                        for r in trows key=r.key
+                          if r.kind == "user"
+                            column width=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "18px" : "12px") height="2px" border-radius="1px" background-color=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "text.secondary" : "border.hairline")
+                    if !transcriptAtTail
+                      column position="absolute" left="0" right="0" bottom="188px" display="flex" flex-direction="column" align-items="center"
+                        button press=toTranscriptTail testId="scroll-to-bottom" aria-label="Scroll to bottom" width="32px" height="32px" border-radius="999px" background-color="surface.composer" border="0.6px solid" border-color="border.hairline"
+                          image "symbol:forward-chevron" rotate=90
+                    column position="absolute" left="0" right="0" bottom="0" display="flex" flex-direction="column" align-items="center" padding="0 24px 20px 24px"
                       column width="736px" max-width="100%" box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId="thread-composer"
                         input value=draftText input=editDraft placeholder=(shell.selectedRunning ? "Ask for follow-up changes" : "Ask anything, @ to mention, $ skills, or / commands") aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" height="40px" box-sizing="border-box" background-color="transparent" border="none"
                           ::placeholder

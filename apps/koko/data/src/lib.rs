@@ -213,6 +213,33 @@ impl Koko {
             .draft_project_id
             .as_deref()
             .is_some_and(|id| self.projects.iter().any(|p| p.id == id));
+        // Transcript scroll anchors for the rail + scroll-to-bottom
+        // button: last row key, first/last user row keys.
+        let (transcript_tail, transcript_first_user, transcript_last_user) =
+            match &self.transcript {
+                Some(state) => {
+                    let ctx = RowContext {
+                        now_ms: exact_data::time::unix_ms(store) as i64,
+                        provider_label: self.selected_thread().map_or_else(String::new, |t| {
+                            koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+                        }),
+                        machine: None,
+                    };
+                    let rows = build_transcript_rows(state, &ctx);
+                    let tail = rows.last().map_or_else(String::new, |r| r.key.clone());
+                    let first_user = rows
+                        .iter()
+                        .find(|r| r.kind == "user")
+                        .map_or_else(String::new, |r| r.key.clone());
+                    let last_user = rows
+                        .iter()
+                        .rev()
+                        .find(|r| r.kind == "user")
+                        .map_or_else(String::new, |r| r.key.clone());
+                    (tail, first_user, last_user)
+                }
+                None => (String::new(), String::new(), String::new()),
+            };
         ShellState {
             phase: phase.to_string(),
             banner: banner.to_string(),
@@ -237,6 +264,9 @@ impl Koko {
                         | koko_protocol::model::ThreadStatus::AwaitingApproval
                 )
             }),
+            transcript_tail,
+            transcript_first_user,
+            transcript_last_user,
             draft_label,
             draft_project,
             filter_summary: koko_core::sidebar::filter_summary(&self.filter),
@@ -1093,6 +1123,9 @@ impl DataSource for Koko {
                 connection: "connecting".to_string(),
                 show_spinner: false,
                 selected_running: false,
+                transcript_tail: String::new(),
+                transcript_first_user: String::new(),
+                transcript_last_user: String::new(),
                 selected_id: String::new(),
                 selected_title: String::new(),
                 selected_provider: String::new(),

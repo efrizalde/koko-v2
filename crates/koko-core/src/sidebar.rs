@@ -227,15 +227,15 @@ fn order_project_refs<'a>(
     sorted
 }
 
-/// Sidebar thread ordering: pinned first, then most recently updated
-/// (RFC 3339 UTC strings sort lexicographically), id as tiebreak for
-/// stability.
+/// Sidebar thread ordering: pinned first, then latest activity
+/// (highest last-event seq, which is how the daemon orders its list),
+/// then most recently updated, id as tiebreak for stability.
 pub fn sort_threads(threads: &mut [&ThreadSummary]) {
     threads.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
             .then_with(|| b.last_seq.cmp(&a.last_seq))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
             .then_with(|| a.id.cmp(&b.id))
     });
 }

@@ -2475,6 +2475,15 @@ pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRo
             }
         }
     }
+    // Code rows carry their wrap disclosure (default: no wrap, the
+    // block scrolls horizontally like the reference).
+    for r in &mut rows {
+        if r.kind == "code" {
+            let key = format!("wrap:{}", r.key);
+            r.expanded = state.disclosure(&key, false);
+            r.toggle = key;
+        }
+    }
     rows
 }
 
@@ -2915,13 +2924,81 @@ fn image_row(block: &Block, source: &str, media: Option<&MediaRef>) -> Transcrip
     r
 }
 
+/// Emits prose rows, splitting GitHub-style tables into `tablerow`
+/// rows (the native Markdown reader has no table support). A table is
+/// a run of `|` lines whose second line is a `| --- |` separator;
+/// cells are joined with `\t` in `text`, the header row carries
+/// `extra = "header"`.
+fn prose_rows(prose: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
+    let lines: Vec<&str> = prose.lines().collect();
+    let mut start = 0;
+    let mut seg = 0;
+    let mut i = 0;
+    while i < lines.len() {
+        if is_table_start(&lines, i) {
+            if i > start {
+                push_prose_row(&lines[start..i], &format!("{key_prefix}s{seg}"), rows);
+                seg += 1;
+            }
+            let mut j = i;
+            while j < lines.len() && lines[j].trim_start().starts_with('|') {
+                j += 1;
+            }
+            for (k, line) in lines[i..j].iter().enumerate() {
+                if k == 1 {
+                    continue; // separator line
+                }
+                let mut r = row("tablerow", format!("{key_prefix}t{seg}r{k}"));
+                if k == 0 {
+                    r.extra = "header".to_string();
+                }
+                r.text = table_cells(line).join("\t");
+                rows.push(r);
+            }
+            seg += 1;
+            start = j;
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    if start < lines.len() {
+        push_prose_row(&lines[start..], &format!("{key_prefix}s{seg}"), rows);
+    }
+}
+
+fn push_prose_row(lines: &[&str], key: &str, rows: &mut Vec<TranscriptRow>) {
+    let text = lines.join("\n");
+    if text.trim().is_empty() {
+        return;
+    }
+    let mut r = row("prose", key.to_string());
+    r.text = text;
+    rows.push(r);
+}
+
+fn is_table_start(lines: &[&str], i: usize) -> bool {
+    if i + 1 >= lines.len() || !lines[i].trim_start().starts_with('|') {
+        return false;
+    }
+    let sep = lines[i + 1].trim();
+    sep.starts_with('|')
+        && sep
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+        && sep.contains('-')
+}
+
+fn table_cells(line: &str) -> Vec<String> {
+    let trimmed = line.trim().trim_matches('|');
+    trimmed.split('|').map(|c| c.trim().to_string()).collect()
+}
+
 fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
     for (i, part) in split_markdown(text).into_iter().enumerate() {
         match part {
             MarkdownPart::Prose(prose) => {
-                let mut r = row("prose", format!("{key_prefix}:p{i}"));
-                r.text = prose;
-                rows.push(r);
+                prose_rows(&prose, &format!("{key_prefix}:p{i}"), rows);
             }
             MarkdownPart::Code { lang, code } => {
                 if lang == "diff" || lang == "patch" {
@@ -3138,7 +3215,15 @@ pub fn date_label(at: &str, now_ms: i64) -> String {
 /// Clock time "14:32" from an RFC 3339 timestamp.
 #[must_use]
 pub fn clock_time(at: &str) -> String {
-    at.get(11..16).unwrap_or_default().to_string()
+    let Some(hhmm) = at.get(11..16) else {
+        return String::new();
+    };
+    let Ok(hour) = hhmm[..2].parse::<u32>() else {
+        return hhmm.to_string();
+    };
+    let suffix = if hour < 12 { "AM" } else { "PM" };
+    let hour12 = (hour + 11) % 12 + 1;
+    format!("{hour12}:{} {suffix}", &hhmm[3..5])
 }
 
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
@@ -3314,6 +3399,20 @@ mod tests {
         assert_eq!(runs.len(), 4);
         assert_eq!(runs[1].kind, "removed");
         assert!(looks_like_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b"));
+        // Tables split into tablerow rows around prose.
+        let mut rows = Vec::new();
+        markdown_rows(
+            "before\n\n| A | B |\n| --- | --- |\n| `x` | 1 |\n\nafter",
+            "k",
+            &mut rows,
+        );
+        let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
+        assert_eq!(kinds, ["prose", "tablerow", "tablerow", "prose"]);
+        assert_eq!(rows[1].extra, "header");
+        assert_eq!(rows[1].text, "A\tB");
+        assert_eq!(rows[2].text, "`x`\t1");
+        assert_eq!(clock_time("2026-12-08T03:00:00Z"), "3:00 AM");
+        assert_eq!(clock_time("2026-12-08T15:04:00Z"), "3:04 PM");
     }
 
     #[test]
