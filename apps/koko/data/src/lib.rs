@@ -35,14 +35,15 @@ use exact_runner::{
 };
 use koko_client::backoff::Backoff;
 use koko_client::connection::ConnectionState;
-use koko_client::discovery::{resolve, Endpoint};
+use koko_client::discovery::{Endpoint, resolve};
 use koko_client::link::{Link, LinkEvent};
-use koko_core::shell::{banner, phase, Banner, ShellInputs, ShellPhase};
+use koko_core::shell::{Banner, ShellInputs, ShellPhase, banner, phase};
 use koko_core::sidebar::{
-    build_rows, GlyphState, SidebarFilter, SidebarInput, SidebarRow, ThreadFilterKind,
+    GlyphState, SidebarFilter, SidebarInput, SidebarRow, SidebarSignals, ThreadFilterKind,
+    build_rows,
 };
 use koko_core::transcript::{
-    build_rows as build_transcript_rows, Block, RowContext, TranscriptState,
+    Block, RowContext, TranscriptState, build_rows as build_transcript_rows,
 };
 use koko_protocol::model::{
     ProjectSummary, ThreadActivitySummary, ThreadStatus, ThreadSummary, ThreadsListResult,
@@ -55,9 +56,7 @@ mod shapes {
 }
 
 mod composer;
-use shapes::{
-    ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
-};
+use shapes::{ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow};
 
 /// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";
@@ -99,6 +98,12 @@ pub struct Koko {
     search: String,
     search_results: Vec<koko_protocol::model::ThreadSearchHit>,
     unread: HashSet<String>,
+    /// Bell dismissals: thread id to dismissed `last_seq` (M5).
+    attention_dismissals: HashMap<String, i64>,
+    /// Explicit child-branch expansion by parent thread id (M5).
+    children_expanded: HashMap<String, bool>,
+    /// Child rows the reader dismissed from the sidebar (M5).
+    dismissed_children: HashSet<String>,
     ui_loaded: bool,
     // Transcript state (M3).
     transcript: Option<TranscriptState>,
@@ -157,6 +162,9 @@ impl Default for Koko {
             search: String::new(),
             search_results: Vec::new(),
             unread: HashSet::new(),
+            attention_dismissals: HashMap::new(),
+            children_expanded: HashMap::new(),
+            dismissed_children: HashSet::new(),
             ui_loaded: false,
             transcript: None,
             image_cache: HashMap::new(),
@@ -205,7 +213,8 @@ impl Koko {
         self.id_counter = self.id_counter.wrapping_add(1);
         let now_ms = exact_data::time::unix_ms(store) as u64;
         let mono = exact_data::time::monotonic_ms(store) as u64;
-        let mut seed = now_ms ^ mono.rotate_left(17) ^ self.id_counter.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut seed =
+            now_ms ^ mono.rotate_left(17) ^ self.id_counter.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut bytes = [0u8; 10];
         for chunk in bytes.chunks_mut(8) {
             seed ^= seed << 13;
@@ -252,33 +261,42 @@ impl Koko {
             .is_some_and(|id| self.projects.iter().any(|p| p.id == id));
         // Transcript scroll anchors for the rail + scroll-to-bottom
         // button: last row key, first/last user row keys.
-        let (transcript_tail, transcript_first_user, transcript_last_user) =
-            match &self.transcript {
-                Some(state) => {
-                    let ctx = RowContext {
-                        now_ms: exact_data::time::unix_ms(store) as i64,
-                        utc_offset_min: self.utc_offset_min,
-                        provider_label: self.selected_thread().map_or_else(String::new, |t| {
-                            koko_core::sidebar::provider_label(&t.provider.kind).to_string()
-                        }),
-                        machine: None,
-                        pending: self.pending_sends.for_thread(&state.thread_id).into_iter().cloned().collect(),
-                    };
-                    let rows = build_transcript_rows(state, &ctx);
-                    let tail = rows.last().map_or_else(String::new, |r| r.key.clone());
-                    let first_user = rows
-                        .iter()
-                        .find(|r| r.kind == "user")
-                        .map_or_else(String::new, |r| r.key.clone());
-                    let last_user = rows
-                        .iter()
-                        .rev()
-                        .find(|r| r.kind == "user")
-                        .map_or_else(String::new, |r| r.key.clone());
-                    (tail, first_user, last_user)
-                }
-                None => (String::new(), String::new(), String::new()),
-            };
+        let (transcript_tail, transcript_first_user, transcript_last_user) = match &self.transcript
+        {
+            Some(state) => {
+                let ctx = RowContext {
+                    now_ms: exact_data::time::unix_ms(store) as i64,
+                    utc_offset_min: self.utc_offset_min,
+                    provider_label: self.selected_thread().map_or_else(String::new, |t| {
+                        koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+                    }),
+                    machine: None,
+                    pending: self
+                        .pending_sends
+                        .for_thread(&state.thread_id)
+                        .into_iter()
+                        .cloned()
+                        .collect(),
+                    thread_is_subagent: self
+                        .selected_thread()
+                        .is_some_and(|t| t.subagent.is_some() || t.parent_thread_id.is_some()),
+                    selected_thread_id: state.thread_id.clone(),
+                };
+                let rows = build_transcript_rows(state, &ctx);
+                let tail = rows.last().map_or_else(String::new, |r| r.key.clone());
+                let first_user = rows
+                    .iter()
+                    .find(|r| r.kind == "user")
+                    .map_or_else(String::new, |r| r.key.clone());
+                let last_user = rows
+                    .iter()
+                    .rev()
+                    .find(|r| r.kind == "user")
+                    .map_or_else(String::new, |r| r.key.clone());
+                (tail, first_user, last_user)
+            }
+            None => (String::new(), String::new(), String::new()),
+        };
         ShellState {
             phase: phase.to_string(),
             banner: banner.to_string(),
@@ -375,6 +393,27 @@ impl Koko {
     }
 
     fn rows_value(&self) -> Value {
+        let draft_projects: HashSet<String> = self
+            .composer
+            .drafts
+            .iter()
+            .filter(|(_, draft)| !draft.is_empty())
+            .filter_map(|(key, _)| {
+                if let Some(project) = key
+                    .strip_prefix("project:")
+                    .or_else(|| key.strip_prefix("coordinator:"))
+                {
+                    Some(project.to_string())
+                } else if let Some(thread) = key.strip_prefix("thread:") {
+                    self.threads
+                        .iter()
+                        .find(|t| t.id == thread)
+                        .map(|t| t.project_id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
         let input = SidebarInput {
             projects: &self.projects,
             threads: &self.threads,
@@ -392,6 +431,13 @@ impl Koko {
             archived_counts: &self.archived_counts,
             omitted: &self.omitted,
             space_name: None,
+            signals: SidebarSignals {
+                attention_dismissals: &self.attention_dismissals,
+                children_expanded: &self.children_expanded,
+                dismissed_children: &self.dismissed_children,
+                draft_projects: &draft_projects,
+                now_ms: self.last_now_ms,
+            },
         };
         Value::list(build_rows(&input).iter().map(row_shape).collect())
     }
@@ -704,7 +750,7 @@ impl Koko {
                     if page {
                         if let Some(state) = &mut self.transcript {
                             if let Some(cursor) = state.page_in_flight.take() {
-                                state.page_failed = Some(cursor);
+                                state.note_page_failed(cursor, message.clone());
                             }
                         }
                         self.announce();
@@ -740,7 +786,7 @@ impl Koko {
                     self.refresh_in_flight = false;
                     if let Some(state) = &mut self.transcript {
                         if let Some(cursor) = state.page_in_flight.take() {
-                            state.page_failed = Some(cursor);
+                            state.note_page_failed(cursor, message.clone());
                         }
                         state.hydrating.clear();
                     }
@@ -864,13 +910,20 @@ impl Koko {
         let ctx = RowContext {
             now_ms: exact_data::time::unix_ms(store) as i64,
             utc_offset_min: self.utc_offset_min,
-            provider_label: self
-                .selected_thread()
-                .map_or_else(String::new, |t| {
-                    koko_core::sidebar::provider_label(&t.provider.kind).to_string()
-                }),
+            provider_label: self.selected_thread().map_or_else(String::new, |t| {
+                koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+            }),
             machine: None,
-            pending: self.pending_sends.for_thread(&state.thread_id).into_iter().cloned().collect(),
+            pending: self
+                .pending_sends
+                .for_thread(&state.thread_id)
+                .into_iter()
+                .cloned()
+                .collect(),
+            thread_is_subagent: self
+                .selected_thread()
+                .is_some_and(|t| t.subagent.is_some() || t.parent_thread_id.is_some()),
+            selected_thread_id: state.thread_id.clone(),
         };
         let mut missing = None;
         let rows = build_transcript_rows(state, &ctx)
@@ -934,7 +987,10 @@ impl Koko {
     /// Resolves an image source to a data URL / passthrough URL /
     /// error marker; `None` means a fetch is needed.
     fn resolve_image(&self, source: &str) -> Option<String> {
-        if source.starts_with("data:") || source.starts_with("http://") || source.starts_with("https://") {
+        if source.starts_with("data:")
+            || source.starts_with("http://")
+            || source.starts_with("https://")
+        {
             return Some(source.to_string());
         }
         self.image_cache.get(source).cloned()
@@ -1082,6 +1138,7 @@ fn row_shape(row: &SidebarRow) -> Value {
             open,
             active,
             glyph,
+            ..
         } => {
             shape.kind = "project".to_string();
             shape.key = id.clone();
@@ -1102,6 +1159,10 @@ fn row_shape(row: &SidebarRow) -> Value {
             badge,
             selected,
             pinned,
+            older,
+            child_count,
+            children_open,
+            ..
         } => {
             shape.kind = "thread".to_string();
             shape.key = id.clone();
@@ -1113,6 +1174,33 @@ fn row_shape(row: &SidebarRow) -> Value {
             shape.badge = badge.unwrap_or_default().to_string();
             shape.selected = *selected;
             shape.pinned = *pinned;
+            shape.older = *older;
+            shape.count = *child_count as f64;
+            shape.expanded = *children_open;
+        }
+        SidebarRow::Child {
+            id,
+            project_id,
+            title,
+            provider_kind,
+            glyph,
+            badge,
+            selected,
+            child_count,
+            children_open,
+            ..
+        } => {
+            shape.kind = "child".to_string();
+            shape.key = id.clone();
+            shape.id = id.clone();
+            shape.project_id = project_id.clone();
+            shape.title = title.clone();
+            shape.provider_kind = provider_kind.clone();
+            shape.glyph = glyph_name(*glyph).to_string();
+            shape.badge = badge.unwrap_or_default().to_string();
+            shape.selected = *selected;
+            shape.count = *child_count as f64;
+            shape.expanded = *children_open;
         }
         SidebarRow::More {
             project_id,
@@ -1220,8 +1308,8 @@ impl DataSource for Koko {
             "searchResults" => Ok(Value::list(vec![])),
             "continueItems" => Ok(Value::list(vec![])),
             "composerState" => Ok(self.composer_value()),
-            "completionRows" | "attachmentRows" | "queueRows" | "modelRows"
-            | "permissionRows" | "branchRows" | "quoteRows" | "contextRows" => Ok(Value::list(vec![])),
+            "completionRows" | "attachmentRows" | "queueRows" | "modelRows" | "permissionRows"
+            | "branchRows" | "quoteRows" | "contextRows" => Ok(Value::list(vec![])),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -1288,8 +1376,7 @@ impl DataSource for Koko {
                             self.image_in_flight = Some(source);
                             return Ok(Answer::Later(request));
                         }
-                        self.image_cache
-                            .insert(source, "error:0".to_string());
+                        self.image_cache.insert(source, "error:0".to_string());
                     }
                 }
                 Ok(Answer::Now(value))
@@ -1414,9 +1501,7 @@ impl DataSource for Koko {
                                     output_omitted,
                                     stream_omitted,
                                     ..
-                                } => {
-                                    call.id == tool_id && (*output_omitted || *stream_omitted)
-                                }
+                                } => call.id == tool_id && (*output_omitted || *stream_omitted),
                                 _ => false,
                             });
                             if needs && state.hydrating.insert(tool_id.to_string()) {
@@ -1433,8 +1518,7 @@ impl DataSource for Koko {
                 if let Some(state) = &mut self.transcript {
                     if let Some(before) = state.next_before_seq {
                         if state.page_in_flight.is_none() {
-                            state.page_in_flight = Some(before);
-                            state.page_failed = None;
+                            state.note_page_started(before);
                             let thread_id = state.thread_id.clone();
                             let through = state.through_seq;
                             let out = self.link.load_older(&thread_id, before, through);
@@ -1448,8 +1532,8 @@ impl DataSource for Koko {
                 // Resend the failed turn's prompt as a new send.
                 let message = self.transcript.as_ref().and_then(|state| {
                     state.blocks.iter().rev().find_map(|b| match b {
-                        Block::User { message, .. } => Some(
-                            koko_protocol::transcript::UserMessage {
+                        Block::User { message, .. } => {
+                            Some(koko_protocol::transcript::UserMessage {
                                 parts: message
                                     .parts
                                     .iter()
@@ -1461,8 +1545,8 @@ impl DataSource for Koko {
                                     })
                                     .cloned()
                                     .collect(),
-                            },
-                        ),
+                            })
+                        }
                         _ => None,
                     })
                 });
@@ -1824,7 +1908,11 @@ fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         out.push(TABLE[(b[0] >> 2) as usize] as char);
         out.push(TABLE[(((b[0] & 3) << 4) | (b[1] >> 4)) as usize] as char);
         out.push(if chunk.len() > 1 {

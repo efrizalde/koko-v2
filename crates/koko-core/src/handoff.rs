@@ -1,0 +1,279 @@
+//! Agent hand-off seed builder (M5): the text transcript a new
+//! thread is seeded with when a conversation is handed to
+//! another agent, plus target-provider validation.
+//!
+//! The seed is a verbatim preamble followed by `User:` /
+//! `Assistant:` / `Tool {name}:` lines in transcript order; tool
+//! inputs are clipped to 200 characters. There is no hand-off
+//! RPC — the data layer seeds `threads.create` with this text
+//! in the same project.
+
+use koko_protocol::transcript::{ContentPart, UserMessage};
+use serde_json::Value;
+
+use crate::transcript::{Block, TranscriptState, system_row_text, user_text};
+
+/// Verbatim hand-off preamble lines.
+pub const HANDOFF_PREAMBLE: [&str; 3] = [
+    "You are taking over a coding session that another agent started in this repository. Continue from where it left off.",
+    "Do not redo completed work. Read the transcript, then ask what to do next if the last request is already done.",
+    "Transcript so far:",
+];
+
+/// Tool inputs in the seed are clipped to this many characters.
+pub const HANDOFF_TOOL_INPUT_CHARS: usize = 200;
+
+/// Why a hand-off target was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandoffError {
+    /// The target is the thread's current provider.
+    SameProvider,
+    /// The target provider is not available in this environment.
+    NotAvailable,
+}
+
+impl std::fmt::Display for HandoffError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SameProvider => write!(f, "Choose a different agent to hand off to."),
+            Self::NotAvailable => {
+                write!(f, "No other agent is installed in this environment.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for HandoffError {}
+
+fn handoff_user_text(message: &UserMessage) -> String {
+    if system_row_text(message).is_some() {
+        return String::new();
+    }
+    let mut out = user_text(message);
+    if out.trim().is_empty() {
+        for part in &message.parts {
+            if let ContentPart::ThreadMessage { body, .. } = part {
+                out.push_str(body);
+            }
+        }
+    }
+    out
+}
+
+fn tool_input_text(input: &Value) -> String {
+    let raw = match input {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    raw.chars().take(HANDOFF_TOOL_INPUT_CHARS).collect()
+}
+
+/// One seed line for a block, when the block contributes to the
+/// hand-off transcript.
+fn seed_line(block: &Block) -> Option<String> {
+    match block {
+        Block::User { message, .. } => {
+            let text = handoff_user_text(message);
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(format!("User: {text}"))
+            }
+        }
+        Block::Assistant { text, .. } => {
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(format!("Assistant: {text}"))
+            }
+        }
+        Block::Tool { call, .. } => {
+            let input = tool_input_text(&call.input);
+            if input.is_empty() {
+                Some(format!("Tool {}:", call.name))
+            } else {
+                Some(format!("Tool {}: {input}", call.name))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Builds the hand-off seed text from transcript blocks.
+#[must_use]
+pub fn build_handoff_seed(blocks: &[Block]) -> String {
+    let mut out = HANDOFF_PREAMBLE.join("\n");
+    out.push('\n');
+    for block in blocks {
+        if let Some(line) = seed_line(block) {
+            out.push('\n');
+            out.push_str(&line);
+        }
+    }
+    out
+}
+
+/// Builds the hand-off seed for an open thread's state.
+#[must_use]
+pub fn handoff_seed_for_thread(state: &TranscriptState) -> String {
+    build_handoff_seed(&state.blocks)
+}
+
+/// Hand-off target providers: available providers other than the
+/// current one, deduplicated, in the given order.
+#[must_use]
+pub fn handoff_targets<'a>(
+    available: impl IntoIterator<Item = &'a str>,
+    current: &str,
+) -> Vec<&'a str> {
+    let mut targets: Vec<&str> = Vec::new();
+    for provider in available {
+        if provider != current && !targets.contains(&provider) {
+            targets.push(provider);
+        }
+    }
+    targets
+}
+
+/// Validates a chosen hand-off target.
+///
+/// # Errors
+///
+/// Returns [`HandoffError::SameProvider`] when `target` is the
+/// current provider and [`HandoffError::NotAvailable`] when it
+/// is not in `available`.
+pub fn validate_handoff_target(
+    target: &str,
+    current: &str,
+    available: &[&str],
+) -> Result<(), HandoffError> {
+    if target == current {
+        return Err(HandoffError::SameProvider);
+    }
+    if !available.contains(&target) {
+        return Err(HandoffError::NotAvailable);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koko_protocol::transcript::{ToolCall, UserMessage};
+    use serde_json::json;
+
+    fn user_block(text: &str) -> Block {
+        Block::User {
+            id: "m1".to_string(),
+            turn_id: "turn1".to_string(),
+            seq: 1,
+            at: String::new(),
+            message: UserMessage {
+                parts: vec![ContentPart::Text {
+                    text: text.to_string(),
+                }],
+            },
+        }
+    }
+
+    fn assistant_block(text: &str) -> Block {
+        Block::Assistant {
+            id: "a1".to_string(),
+            segment: 0,
+            turn_id: "turn1".to_string(),
+            seq: 2,
+            at: String::new(),
+            text: text.to_string(),
+            thinking: Some("private reasoning".to_string()),
+            thinking_complete: true,
+            complete: true,
+        }
+    }
+
+    fn tool_block(input: Value) -> Block {
+        Block::Tool {
+            turn_id: "turn1".to_string(),
+            seq: 3,
+            at: String::new(),
+            call: ToolCall {
+                id: "c1".to_string(),
+                name: "Bash".to_string(),
+                input,
+                parent_id: None,
+            },
+            output: Some(json!("secret output")),
+            stream: String::new(),
+            output_omitted: false,
+            stream_omitted: false,
+            is_error: false,
+            complete: true,
+            mcp_app: None,
+        }
+    }
+
+    #[test]
+    fn seed_has_verbatim_preamble_and_lines() {
+        let blocks = vec![
+            user_block("fix the checkout bug"),
+            assistant_block("Looking into it."),
+            tool_block(json!({"command": "bun test"})),
+        ];
+        let seed = build_handoff_seed(&blocks);
+        assert!(seed.starts_with(
+            "You are taking over a coding session that another agent started in this repository. Continue from where it left off.\nDo not redo completed work. Read the transcript, then ask what to do next if the last request is already done.\nTranscript so far:"
+        ));
+        assert!(seed.contains("\nUser: fix the checkout bug"));
+        assert!(seed.contains("\nAssistant: Looking into it."));
+        assert!(seed.contains("\nTool Bash: {\"command\":\"bun test\"}"));
+        // Reasoning and tool output stay out of the seed.
+        assert!(!seed.contains("private reasoning"));
+        assert!(!seed.contains("secret output"));
+    }
+
+    #[test]
+    fn tool_input_is_clipped_to_200_chars() {
+        let long = "x".repeat(500);
+        let seed = build_handoff_seed(&[tool_block(json!({"command": long}))]);
+        let tool_line = seed.lines().find(|l| l.starts_with("Tool Bash:")).unwrap();
+        let input = tool_line.strip_prefix("Tool Bash: ").unwrap();
+        assert_eq!(input.chars().count(), HANDOFF_TOOL_INPUT_CHARS);
+    }
+
+    #[test]
+    fn system_rows_and_empty_blocks_are_skipped() {
+        let system = Block::User {
+            id: "m0".to_string(),
+            turn_id: "turn1".to_string(),
+            seq: 0,
+            at: String::new(),
+            message: UserMessage {
+                parts: vec![ContentPart::SystemRow {
+                    kind: "schedule".to_string(),
+                    text: "scheduled".to_string(),
+                }],
+            },
+        };
+        let seed = build_handoff_seed(&[system, assistant_block("   ")]);
+        assert!(!seed.contains("scheduled"));
+        assert!(!seed.contains("Assistant:"));
+    }
+
+    #[test]
+    fn targets_exclude_current_and_validate() {
+        let available = ["claude-code", "codex", "codex", "opencode"];
+        assert_eq!(
+            handoff_targets(available, "claude-code"),
+            vec!["codex", "opencode"]
+        );
+        assert!(validate_handoff_target("codex", "claude-code", &available).is_ok());
+        assert_eq!(
+            validate_handoff_target("claude-code", "claude-code", &available),
+            Err(HandoffError::SameProvider)
+        );
+        assert_eq!(
+            validate_handoff_target("cursor", "claude-code", &available),
+            Err(HandoffError::NotAvailable)
+        );
+    }
+}
