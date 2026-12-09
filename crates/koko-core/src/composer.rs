@@ -682,10 +682,16 @@ pub fn token_ranges_utf16(
     draft: &ComposerDraft,
     refs: &DraftRefs,
     skills: &[SkillInfo],
-) -> Vec<(usize, usize)> {
+) -> Vec<(usize, usize, TokenKind)> {
     structured_tokens(text, draft, refs, skills)
         .iter()
-        .map(|t| (byte_to_utf16(text, t.start), byte_to_utf16(text, t.end)))
+        .map(|t| {
+            (
+                byte_to_utf16(text, t.start),
+                byte_to_utf16(text, t.end),
+                t.kind,
+            )
+        })
         .collect()
 }
 
