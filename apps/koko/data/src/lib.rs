@@ -190,6 +190,10 @@ impl Koko {
             .as_deref()
             .and_then(|id| self.projects.iter().find(|p| p.id == id))
             .map_or_else(|| "Free chat".to_string(), |p| p.name.clone());
+        let draft_project = self
+            .draft_project_id
+            .as_deref()
+            .is_some_and(|id| self.projects.iter().any(|p| p.id == id));
         ShellState {
             phase: phase.to_string(),
             banner: banner.to_string(),
@@ -204,11 +208,59 @@ impl Koko {
             selected_title: self
                 .selected_thread()
                 .map_or_else(String::new, |t| t.title.clone()),
+            selected_provider: self.selected_thread().map_or_else(String::new, |t| {
+                koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+            }),
             draft_label,
+            draft_project,
             filter_summary: koko_core::sidebar::filter_summary(&self.filter),
             agents: self.agent_kinds().join(","),
         }
         .to_value()
+    }
+
+    /// The draft page's Continue list: the draft target's most
+    /// recent threads (free chats for a free-chat draft), top 3.
+    fn continue_value(&self, store: &Store) -> Value {
+        let now_ms = exact_data::time::unix_ms(store) as i64;
+        let target = self.draft_project_id.as_deref();
+        let mut threads: Vec<&koko_protocol::model::ThreadSummary> = self
+            .threads
+            .iter()
+            .filter(|t| {
+                t.status != koko_protocol::model::ThreadStatus::Archived
+                    && !t.is_child()
+                    && match target {
+                        Some(id) => t.project_id == id,
+                        None => koko_protocol::model::is_free_chat_project(&t.project_id),
+                    }
+            })
+            .collect();
+        threads.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.last_seq.cmp(&a.last_seq))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Value::list(
+            threads
+                .iter()
+                .take(3)
+                .map(|t| {
+                    shapes::ContinueItem {
+                        id: t.id.clone(),
+                        title: if t.title.is_empty() {
+                            "Untitled".to_string()
+                        } else {
+                            t.title.clone()
+                        },
+                        provider_kind: t.provider.kind.clone(),
+                        time_label: koko_core::sidebar::relative_label(&t.updated_at, now_ms),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
     }
 
     fn agent_kinds(&self) -> Vec<String> {
@@ -764,7 +816,9 @@ impl DataSource for Koko {
                 show_spinner: false,
                 selected_id: String::new(),
                 selected_title: String::new(),
+                selected_provider: String::new(),
                 draft_label: "Free chat".to_string(),
+                draft_project: false,
                 filter_summary: String::new(),
                 agents: String::new(),
             }
@@ -775,6 +829,7 @@ impl DataSource for Koko {
             .to_value()),
             "sidebarRows" => Ok(Value::list(vec![])),
             "searchResults" => Ok(Value::list(vec![])),
+            "continueItems" => Ok(Value::list(vec![])),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -829,6 +884,10 @@ impl DataSource for Koko {
                     )));
                 }
                 Ok(Answer::Now(self.rows_value()))
+            }
+            "continueItems" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.continue_value(store)))
             }
             "searchResults" => {
                 store.observe_topic(TOPIC);

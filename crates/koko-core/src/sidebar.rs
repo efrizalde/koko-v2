@@ -235,6 +235,7 @@ pub fn sort_threads(threads: &mut [&ThreadSummary]) {
         b.pinned
             .cmp(&a.pinned)
             .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.last_seq.cmp(&a.last_seq))
             .then_with(|| a.id.cmp(&b.id))
     });
 }
@@ -661,6 +662,7 @@ fn recents_rows(
         free.sort_by(|a, b| {
             b.updated_at
                 .cmp(&a.updated_at)
+                .then_with(|| b.last_seq.cmp(&a.last_seq))
                 .then_with(|| a.id.cmp(&b.id))
         });
         for t in free.iter().take(MAX_PROJECT_THREADS) {
