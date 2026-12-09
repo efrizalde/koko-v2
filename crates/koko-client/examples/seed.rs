@@ -64,6 +64,9 @@ async fn main() {
         project_ids.push(p["id"].as_str().unwrap_or_default().to_string());
     }
 
+    // Fixed client-chosen thread ids (UUID v7) so driver tests and
+    // parity drives can address rows deterministically.
+    let tid = |n: u32| format!("01a2583e-0000-7000-8000-{n:012}");
     let threads: [(usize, &str); 8] = [
         (0, "Fix the flaky checkout test"),
         (
@@ -78,14 +81,15 @@ async fn main() {
         (0, "Old thread to archive"),
     ];
     let mut thread_ids = Vec::new();
-    for (pi, title) in threads {
+    for (i, (pi, title)) in threads.iter().enumerate() {
         let t = call(
             &transport,
             "threads.create",
             json!({
-                "project_id": project_ids[pi],
+                "project_id": project_ids[*pi],
                 "provider": provider,
                 "title": title,
+                "thread_id": tid(i as u32 + 1),
             }),
         )
         .await;
@@ -94,14 +98,17 @@ async fn main() {
     }
 
     // Free chats (no project).
-    for title in [
+    for (i, title) in [
         "Quick question about lifetimes",
         "Brainstorm names for the release",
-    ] {
+    ]
+    .iter()
+    .enumerate()
+    {
         let t = call(
             &transport,
             "threads.create",
-            json!({ "provider": provider, "title": title }),
+            json!({ "provider": provider, "title": title, "thread_id": tid(101 + i as u32) }),
         )
         .await;
         println!("free chat {title}: {} status={}", t["id"], t["status"]);
@@ -117,6 +124,7 @@ async fn main() {
             "project_id": project_ids[1],
             "provider": provider,
             "title": "Turn that will fail without an account",
+            "thread_id": tid(201),
             "message": { "parts": [{ "type": "text", "text": "Say hello." }] },
         }),
     )
@@ -132,6 +140,19 @@ async fn main() {
             if r.is_null() { "failed" } else { "ok" }
         );
     }
+
+    // Pin one thread so pinned ordering/glyph/filter states exist.
+    let r = call(
+        &transport,
+        "threads.update",
+        json!({ "thread_id": tid(3), "pinned": true }),
+    )
+    .await;
+    println!(
+        "pinned {}: {}",
+        tid(3),
+        if r.is_null() { "failed" } else { "ok" }
+    );
 
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let list = call(&transport, "threads.list", json!({})).await;
