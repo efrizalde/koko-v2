@@ -107,6 +107,8 @@ pub struct Koko {
     /// A transcript announce is pending the next tick (66ms pacing).
     transcript_dirty: bool,
     last_transcript_announce_ms: f64,
+    /// Last per-second elapsed-label announce for a running turn.
+    last_elapsed_announce_ms: f64,
     /// Local UTC offset in minutes, from the framework clock.
     utc_offset_min: i64,
 }
@@ -151,6 +153,7 @@ impl Default for Koko {
             image_in_flight: None,
             transcript_dirty: false,
             last_transcript_announce_ms: 0.0,
+            last_elapsed_announce_ms: 0.0,
             utc_offset_min: 0,
         }
     }
@@ -1452,6 +1455,22 @@ impl DataSource for Koko {
                 if self.transcript_dirty && now - self.last_transcript_announce_ms >= 66.0 {
                     self.transcript_dirty = false;
                     self.last_transcript_announce_ms = now;
+                    self.last_elapsed_announce_ms = now;
+                    self.announce();
+                } else if self.selected_thread().is_some_and(|t| {
+                    matches!(
+                        t.status,
+                        koko_protocol::model::ThreadStatus::Running
+                            | koko_protocol::model::ThreadStatus::AwaitingApproval
+                    )
+                }) && now - self.last_elapsed_announce_ms >= 1000.0
+                {
+                    // A running turn's elapsed/silence labels advance
+                    // once a second even when no events arrive. The
+                    // tick mutation itself refreshes nothing: a
+                    // per-tick row re-ask re-anchors the list to its
+                    // end and fights the reader's scroll.
+                    self.last_elapsed_announce_ms = now;
                     self.announce();
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))

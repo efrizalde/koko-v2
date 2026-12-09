@@ -120,7 +120,7 @@ component Koko
   mutation olderLoaded as shape Reply refreshes trows
   mutation retried as shape Reply refreshes trows
   mutation stopped as shape Reply refreshes trows
-  mutation ticked as shape Reply refreshes trows
+  mutation ticked as shape Reply
   state draftText = ""
   state transcriptAtTail = true
   state transcriptPinTicks = 0
