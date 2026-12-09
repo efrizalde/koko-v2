@@ -640,6 +640,7 @@ shape SettingsRow
   description: string
   control: string
   value: string
+  valueLabel: string
   number: number
   flag: bool
   options: SettingsOption[]
@@ -675,6 +676,7 @@ shape SettingsTabRow
   group: string
   selected: bool
   headerAction: string
+  icon: string
 
 shape SettingsStateView
   open: bool
@@ -848,6 +850,9 @@ shape AddProjectView
 
 routes nav
   home "/"
+
+atom findhit link="find:" background-color="light-dark(#bcd3ff, #33507e)" padding-inline="0" border-radius="2px"
+atom findcur link="findcur:" background-color="light-dark(#ffd76e, #8a6d1f)" padding-inline="0" border-radius="2px"
 
 component Koko
   resource link = link() as shape LinkState
@@ -1082,6 +1087,8 @@ component Koko
     send requestChanged = requestOpen()
   action requestToggleCollapsed
     send requestChanged = requestToggleCollapsed()
+  action requestCancelTurn
+    send requestChanged = requestCancelTurn()
   action questionCustom(v: string)
     send requestChanged = questionCustom(v)
   action questionNext
@@ -1917,12 +1924,18 @@ component Koko
             button testId="nav-forward" aria-label="Forward" width="28px" height="28px" background-color="transparent" border="none"
               image "symbol:forward-chevron"
             column width="1px" height="20px" background-color="border.hairline" margin="0 6px"
-            if shell.phase == "thread"
+            if shell.phase == "thread" and not settingsState.open
               column width=(sidebarOpen ? `${sidebarWidth - 41}px` : "20px")
               image "symbol:sparkles" color="#e08a5f"
               text shell.selectedTitle font-weight=600 testId="thread-headline"
             column flex=1
-            if shell.phase == "thread"
+            if settingsState.open
+              row display="flex" align-items="center" gap=6 testId="settings-breadcrumb"
+                text "Settings" color="text.secondary" font-size="13px"
+                text "/" color="text.tertiary" font-size="13px"
+                text settingsState.title font-size="13px" font-weight=600
+              column flex=1
+            if shell.phase == "thread" and not settingsState.open
               if shellCoordinator.isCoordinator and shellCoordinator.chip != ""
                 text shellCoordinator.chip color="status.warning" font-size="12px" testId="coordinator-chip"
               if shellCoordinator.isCoordinator
@@ -2068,7 +2081,7 @@ component Koko
                               button press=selectThread(r.id) testId=`thread-open-${r.id}` flex=1 height="28px" background-color="transparent" border="none" display="flex" align-items="center" gap=6 padding="0"
                                 text r.title line-clamp=1 color=(r.selected ? "text.primary" : "text.resting") testId=`thread-title-${r.id}`
                                 if r.badge != ""
-                                  text r.badge color="status.warning" font-size="10px" font-weight=500 testId=`thread-badge-${r.id}`
+                                  text r.badge line-clamp=1 color="status.warning" font-size="10px" font-weight=500 testId=`thread-badge-${r.id}`
                             if r.attention != ""
                               column width="6px" height="6px" border-radius="999px" background-color=(r.attention == "blocked" ? "#f0b100" : r.attention == "failed" ? "#fb2c36" : "#2b7fff") testId=`thread-attention-${r.id}`
                             if hoveredRow == r.key
@@ -2078,15 +2091,15 @@ component Koko
                                 image "symbol:delete"
                             else
                               column width="15px" height="15px" display="flex" align-items="center" justify-content="center" testId=`thread-glyph-${r.id}`
-                                if r.glyph == "pending"
+                                if r.glyph == "pending" and r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="status.warning"
                                 else if r.glyph == "working"
                                   progress
-                                else if r.glyph == "failed"
+                                else if r.glyph == "failed" and r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="status.red"
                                 else if r.glyph == "monitoring"
                                   image "symbol:timer"
-                                else if r.glyph == "unread"
+                                else if r.glyph == "unread" and r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="accent.brand"
                                 else if r.glyph == "pinned"
                                   image "symbol:bookmark"
@@ -2224,22 +2237,23 @@ component Koko
                 else if shell.phase == "thread"
                   column flex=1 min-height=0 display="flex" flex-direction="column" position="relative" testId="phase-thread"
                     if shellFind.open
-                      row display="flex" align-items="center" gap=6 margin="8px 24px 0 24px" padding="6px 8px" background-color="surface.popover" border-radius="10px" border="0.6px solid" border-color="border.hairline" testId="find-bar"
+                      row position="absolute" top="54px" right="18px" display="flex" align-items="center" gap=6 height="40px" padding="0 8px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" testId="thread-find-bar"
                         image "symbol:search" color="text.secondary"
-                        input value=shellFind.query input=findEdit key=findKey placeholder="Find in thread" aria-label="Find in thread" testId="find-input" color="text.primary" flex=1 height="28px" box-sizing="border-box" background-color="transparent" border="none"
+                        input value=shellFind.query input=findEdit key=findKey placeholder="Find" aria-label="Find in thread" testId="thread-find-field" color="text.primary" width="220px" height="28px" box-sizing="border-box" background-color="transparent" border="none"
+                        if shellFind.query != ""
+                          button press=findEdit("") testId="thread-find-clear" aria-label="Clear find" width="22px" height="22px" background-color="transparent" border="none"
+                            image "symbol:close"
                         if shellFind.loading
                           progress
                         if shellFind.error != ""
                           text shellFind.error color="status.red" font-size="12px" testId="find-error"
                         else
-                          text shellFind.countLabel color="text.secondary" font-size="12px" testId="find-count"
-                        button press=findCase testId="find-case" aria-label="Match case" height="26px" border-radius="7px" border="none" padding="0 8px" background-color=(shellFind.caseSensitive ? "fill.selected" : "transparent")
-                          text "Aa" font-size="12px"
-                        button press=findPrev testId="find-prev" aria-label="Previous match" width="26px" height="26px" background-color="transparent" border="none"
+                          text shellFind.countLabel color="text.secondary" font-size="12px" min-width="72px" testId="thread-find-count"
+                        button press=findPrev testId="thread-find-previous" aria-label="Previous match" width="26px" height="26px" background-color="transparent" border="none"
                           image "symbol:forward-chevron" rotate=-90
-                        button press=findNext testId="find-next" aria-label="Next match" width="26px" height="26px" background-color="transparent" border="none"
+                        button press=findNext testId="thread-find-next" aria-label="Next match" width="26px" height="26px" background-color="transparent" border="none"
                           image "symbol:forward-chevron" rotate=90
-                        button press=findClose testId="find-close" aria-label="Close find" width="26px" height="26px" background-color="transparent" border="none"
+                        button press=findClose testId="thread-find-close" aria-label="Close find" width="26px" height="26px" background-color="transparent" border="none"
                           image "symbol:close"
                     list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
                         for r in trows key=r.key
@@ -2284,7 +2298,10 @@ component Koko
                                           image "symbol:document"
                                           text name font-size="12px"
                                   column max-width="80%" background-color="surface.composer" border-radius="12.8px" padding="6px 12px" testId="user-bubble"
-                                    text r.text user-select="text" testId="user-text"
+                                    if shellFind.open
+                                      text r.text markup="markdown" atoms="findhit findcur" user-select="text" testId="user-text"
+                                    else
+                                      text r.text user-select="text" testId="user-text"
                               else if r.kind == "userfooter"
                                 if hoveredRow == r.toggle or hoveredRow == r.key
                                   row display="flex" align-items="center" justify-content="flex-end" gap=4 height="28px" testId="user-footer"
@@ -2466,7 +2483,7 @@ component Koko
                                     column flex=1 padding="6px 10px 6px 0"
                                       text cell markup="markdown" font-size="14px" font-weight=(r.extra == "header" ? 600 : 400)
                               else if r.kind == "prose"
-                                text r.text markup="markdown" padding="4px 0" user-select="text" testId="prose"
+                                text r.text markup="markdown" atoms="findhit findcur" padding="4px 0" user-select="text" testId="prose"
                               else if r.kind == "image"
                                 column margin="6px 0" testId="image-card"
                                   if r.icon == "ready"
@@ -2827,7 +2844,7 @@ component Koko
                                   row height="4px" border-radius="2px" background-color="fill.hover"
                                     column width=`${line.percent}%` height="4px" border-radius="2px" background-color=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control")
                         if requestStack.visible
-                          column display="flex" flex-direction="column" gap=0 margin="0 0 8px 0" testId="thread-request"
+                          column display="flex" flex-direction="column" gap=0 margin="0 24px 8px 24px" testId="thread-request"
                             if requestStack.held
                               button press=requestOpen testId="typing-hint" height="36px" border-radius="12px" background-color="surface.popover" border="0.6px solid" border-color="border.hairline" padding="0 12px" display="flex" align-items="center"
                                 text requestStack.hint color="text.secondary" font-size="13px"
@@ -2844,18 +2861,22 @@ component Koko
                                   column height="6px" margin="0 14px" background-color="surface.popover" border-radius="6px 6px 0 0" border="0.6px solid" border-color="border.hairline" testId="request-sliver"
                               column tabindex=0 key=requestCardKey box-sizing="border-box" background-color="surface.composer" border-radius="16px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId=requestCard.testId
                                 row display="flex" align-items="center" gap=8
+                                  column width="24px" height="24px" border-radius="6px" background-color="fill.hover" display="flex" align-items="center" justify-content="center"
+                                    image (requestCard.kind == "secret" or requestCard.kind == "permission" ? "symbol:lock" : requestCard.kind == "login" ? "symbol:person" : requestCard.kind == "coordinator" ? "symbol:sparkles" : requestCard.kind == "visual" ? "symbol:photo" : requestCard.kind == "question" or requestCard.kind == "async" or requestCard.kind == "form" ? "symbol:messages" : "symbol:pencil") aria-hidden=true
                                   text requestCard.title font-size="14px" font-weight=600
                                   if requestStack.badge != ""
                                     text requestStack.badge color="text.tertiary" font-size="12px" testId="request-badge"
-                                  if requestCard.chip != ""
-                                    text requestCard.chip color="text.secondary" font-size="12px" testId="request-chip"
                                   column flex=1
+                                  if requestCard.chip != ""
+                                    row display="flex" align-items="center" gap=5 background-color="fill.hover" border-radius="999px" padding="3px 9px" testId="request-chip"
+                                      image "symbol:document" aria-hidden=true
+                                      text requestCard.chip color="text.secondary" font-size="12px"
                                   if requestCard.stepLabel != ""
                                     text requestCard.stepLabel color="text.tertiary" font-size="12px" testId="question-step"
-                                  button press=requestToggleCollapsed aria-label="Collapse" width="24px" height="24px" background-color="transparent" border="none" testId="request-collapse"
-                                    image "symbol:forward-chevron" rotate=90
+                                  button press=requestToggleCollapsed height="24px" background-color="transparent" border="none" padding="0 2px" testId="request-collapse"
+                                    text "Hide while I read" color="text.tertiary" font-size="12px"
                                 if requestCard.meta != ""
-                                  text requestCard.meta color="text.secondary" font-size="13px"
+                                  text requestCard.meta color="text.secondary" font-size="13px" padding="0 0 0 34px"
                                 if requestCard.body != ""
                                   scroll max-height="220px"
                                     text requestCard.body font-size="14px" testId="question-body"
@@ -2913,17 +2934,21 @@ component Koko
                                     if requestCard.visualDraft != ""
                                       text requestCard.visualDraft font-size="13px" testId="visual-draft"
                                 for option, oi in requestCard.options key=option.key
-                                  button press=requestChoose(oi) testId=option.testId disabled=option.disabled height="34px" border-radius="10px" background-color=(option.cursor ? "fill.selected" : "transparent") border="none" padding="0 10px" display="flex" align-items="center" gap=8
-                                    text `${option.number}` color="text.tertiary" font-size="12px" width="16px"
+                                  button press=requestChoose(oi) testId=option.testId disabled=option.disabled height="36px" border-radius="10px" background-color=(option.cursor ? "light-dark(#dbeafe, #274a75)" : "transparent") border="none" padding="0 10px" display="flex" align-items="center" gap=8
+                                    column width="18px" height="18px" border-radius="5px" background-color=(option.cursor ? "accent.control" : "fill.hover") display="flex" align-items="center" justify-content="center"
+                                      text `${option.number}` color=(option.cursor ? "accent.controlText" : "text.tertiary") font-size="11px"
                                     if option.selected
                                       image "symbol:checkmark" color="accent.controlFg"
-                                    text option.label font-size="13px" color=(option.decline ? "status.red" : "text.primary")
+                                    text option.label font-size="13px" color=(option.cursor ? "light-dark(#1d4ed8, #bcd3ff)" : "text.primary")
                                     if option.description != ""
                                       text option.description color="text.tertiary" font-size="12px"
                                     if option.tag != ""
                                       text option.tag color="text.tertiary" font-size="11px" testId=`option-tag-${option.key}`
+                                    column flex=1
                                     if option.sending
-                                      text "Sending…" color="text.tertiary" font-size="12px"
+                                      progress
+                                    else if option.cursor
+                                      text "↵" color="text.tertiary" font-size="12px"
                                 if requestCard.customOpen
                                   if requestCard.kind == "async"
                                     input value=requestCard.customText input=asyncCustom placeholder="Type your answer" aria-label="Your answer" testId="question-answer" color="text.primary" height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
@@ -2954,7 +2979,28 @@ component Koko
                                     if requestCard.primaryLabel != ""
                                       button press=requestPrimary testId="request-primary" disabled=not requestCard.primaryEnabled height="30px" border-radius="999px" background-color=(requestCard.primaryEnabled ? "accent.control" : "fill.hover") border="none" padding="0 14px"
                                         text requestCard.primaryLabel color=(requestCard.primaryEnabled ? "accent.controlText" : "text.tertiary") font-size="13px"
-                                if requestCard.hintLine != ""
+                                if requestCard.kind == "approval"
+                                  row display="flex" align-items="center" gap=5 testId="request-hints"
+                                    column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                      text "↑" font-family="family.mono" font-size="11px" color="text.secondary"
+                                    column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                      text "↓" font-family="family.mono" font-size="11px" color="text.secondary"
+                                    text "to move ·" color="text.tertiary" font-size="11px"
+                                    column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                      text "1" font-family="family.mono" font-size="11px" color="text.secondary"
+                                    text "–" color="text.tertiary" font-size="11px"
+                                    column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                      text `${requestCard.options.length}` font-family="family.mono" font-size="11px" color="text.secondary"
+                                    text "or" color="text.tertiary" font-size="11px"
+                                    column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                      text "Enter" font-family="family.mono" font-size="11px" color="text.secondary"
+                                    text "to choose" color="text.tertiary" font-size="11px"
+                                    column flex=1
+                                    button press=requestCancelTurn testId="request-cancel-turn" height="22px" background-color="transparent" border="none" padding="0 2px" display="flex" align-items="center" gap=5
+                                      text "Cancel turn" color="text.tertiary" font-size="11px"
+                                      column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                        text "esc" font-family="family.mono" font-size="11px" color="text.secondary"
+                                else if requestCard.hintLine != ""
                                   text requestCard.hintLine color="text.tertiary" font-size="11px" testId="request-hints"
                         if secretCatch.visible
                           column box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="status.warning" padding="10px 12px" gap=6 margin="0 0 8px 0" testId="secret-catch"
@@ -3929,7 +3975,7 @@ component Koko
                   button press=forkConfirm testId="fork-confirm" disabled=not shellFork.confirmEnabled or shellFork.sending height="30px" border-radius="999px" background-color=(shellFork.confirmEnabled ? "accent.control" : "fill.hover") border="none" padding="0 14px"
                     text shellFork.confirmLabel color=(shellFork.confirmEnabled ? "accent.controlText" : "text.tertiary") font-size="13px"
           if settingsState.open
-            column position="absolute" inset=0 background-color="surface.content" display="flex" flex-direction="row" testId="page-settings"
+            column position="absolute" top="47px" left="53px" right="9px" bottom="9px" border-radius="12px" border="0.6px solid" border-color="edge.card" overflow="hidden" background-color="surface.content" display="flex" flex-direction="row" testId="page-settings"
               column width="256px" box-sizing="border-box" background-color="surface.sidebar" border-right="0.6px solid" border-color="border.hairline" display="flex" flex-direction="column" padding="12px 8px" gap=8 testId="settings-rail"
                 button press=settingsClose testId="settings-back" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=6
                   image "symbol:back"
@@ -3945,11 +3991,10 @@ component Koko
                   column display="flex" flex-direction="column" gap=2
                     for tab in settingsTabs key=tab.id
                       if tab.group != ""
-                        text tab.group color="text.tertiary" font-size="11px" padding="10px 8px 2px 8px" testId=`settings-group-${tab.id}`
-                      button press=settingsTab(tab.id) testId=`settings-tab-${tab.id}` min-height="34px" border-radius="8px" border="none" padding="4px 8px" background-color=(tab.selected ? "fill.selected" : "transparent") display="flex" flex-direction="column" align-items="flex-start"
+                        text tab.group color="text.secondary" font-size="13px" padding="14px 8px 4px 8px" testId=`settings-group-${tab.id}`
+                      button press=settingsTab(tab.id) testId=`settings-tab-${tab.id}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(tab.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                        image tab.icon aria-hidden=true
                         text tab.title font-size="13px"
-                        if tab.subtitle != ""
-                          text tab.subtitle line-clamp=1 color="text.tertiary" font-size="11px"
                 row display="flex" align-items="center" gap=6 padding="4px 8px"
                   column width="6px" height="6px" border-radius="999px" background-color=(settingsState.envConnected ? "status.green" : "text.tertiary")
                   text settingsState.envName line-clamp=1 color="text.secondary" font-size="12px" testId="settings-env"
@@ -3986,37 +4031,41 @@ component Koko
                                 text section.accessory color="accent.controlFg" font-size="12px"
                             else
                               text section.accessory color="text.tertiary" font-size="12px"
-                        column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="4px 12px"
+                        column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="4px 16px"
                           for row in section.rows key=row.id
-                            column display="flex" flex-direction="column" padding="8px 0" border-bottom="0.6px solid" border-color="border.hairline" testId=`settings-row-${row.id}`
+                            column display="flex" flex-direction="column" padding="12px 0" border-bottom="0.6px solid" border-color="border.hairline" testId=`settings-row-${row.id}`
                               if row.control == "note"
-                                column gap=2
-                                  text row.title font-size="13px" font-weight=600
-                                  if row.description != ""
-                                    text row.description color="text.secondary" font-size="12px"
+                                row display="flex" align-items="center" gap=10
+                                  column flex=1 display="flex" flex-direction="column" gap=2
+                                    if row.title != ""
+                                      text row.title font-size="14px" font-weight=600
+                                    if row.description != ""
+                                      text row.description color="text.secondary" font-size="13px"
+                                  if row.value != ""
+                                    text row.value color="text.secondary" font-family=(row.mono ? "family.mono" : "family.text") font-size="13px"
                               else if row.control == "switch"
                                 row display="flex" align-items="center" gap=10
                                   column flex=1 display="flex" flex-direction="column" gap=1
-                                    text row.title font-size="13px"
+                                    text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
+                                      text row.description color="text.secondary" font-size="13px"
                                   button press=settingsRowSwitch(row) testId=row.testId disabled=row.disabled aria-label=row.title width="44px" height="26px" border-radius="999px" border="none" background-color=(row.flag ? "accent.control" : "fill.hover") display="flex" align-items="center" padding="0 3px" justify-content=(row.flag ? "flex-end" : "flex-start")
                                     column width="20px" height="20px" border-radius="999px" background-color="text.primary"
                               else if row.control == "check"
                                 button press=settingsRowSwitch(row) testId=row.testId disabled=row.disabled min-height="30px" border-radius="8px" border="none" padding="2px 4px" background-color="transparent" display="flex" align-items="center" gap=8
                                   image (row.flag ? "symbol:checkmark-circle" : "symbol:circle") color=(row.flag ? "accent.controlFg" : "text.tertiary")
                                   column flex=1 display="flex" flex-direction="column" align-items="flex-start"
-                                    text row.title font-size="13px"
+                                    text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
+                                      text row.description color="text.secondary" font-size="13px"
                               else if row.control == "select"
                                 row display="flex" align-items="center" gap=10
                                   column flex=1 display="flex" flex-direction="column" gap=1
-                                    text row.title font-size="13px"
+                                    text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
+                                      text row.description color="text.secondary" font-size="13px"
                                   button press=toggleSelect(row.id) testId=row.testId disabled=row.disabled height="30px" border-radius="8px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
-                                    text row.value font-size="13px"
+                                    text row.valueLabel font-size="13px"
                                     image "symbol:forward-chevron" rotate=90
                                 if selectOpen == row.id
                                   column background-color="surface.popover" border-radius="10px" border="0.6px solid" border-color="border.hairline" padding="4px" gap=1 margin="6px 0 0 0"
@@ -4029,64 +4078,82 @@ component Koko
                                         if option.value == row.value
                                           image "symbol:checkmark" color="accent.controlFg"
                               else if row.control == "segmented"
-                                column gap=6
-                                  column gap=1
-                                    text row.title font-size="13px"
+                                row display="flex" align-items="center" gap=10
+                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                    text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
-                                  row display="flex" align-items="center" gap=4 background-color="surface.content" border-radius="9px" padding="3px" testId=row.testId
+                                      text row.description color="text.secondary" font-size="13px"
+                                  row display="flex" align-items="center" gap=2 background-color="surface.content" border-radius="9px" padding="3px" testId=row.testId
                                     for option in row.options key=option.value
-                                      button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 height="26px" border-radius="7px" border="none" padding="0 8px" background-color=(option.value == row.value ? "fill.selected" : "transparent")
-                                        text option.label font-size="12px"
+                                      button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled height="26px" border-radius="7px" border="none" padding="0 10px" background-color=(option.value == row.value ? "fill.selected" : "transparent")
+                                        text option.label font-size="12px" color=(option.value == row.value ? "accent.controlFg" : "text.secondary")
                               else if row.control == "cards"
                                 column gap=6
-                                  column gap=1
-                                    text row.title font-size="13px"
-                                    if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
-                                  row display="flex" gap=8 testId=row.testId
-                                    for option in row.options key=option.value
-                                      button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 min-height="56px" border-radius="10px" background-color=(option.value == row.value ? "fill.selected" : "surface.content") border="0.6px solid" border-color=(option.value == row.value ? "accent.control" : "border.hairline") padding="8px" display="flex" flex-direction="column" align-items="flex-start" gap=2
-                                        text option.label font-size="13px" font-weight=600
-                                        if option.detail != ""
-                                          text option.detail color="text.secondary" font-size="11px"
-                              else if row.control == "slider"
-                                column gap=6
-                                  row display="flex" align-items="center" gap=10
-                                    column flex=1 display="flex" flex-direction="column" gap=1
-                                      text row.title font-size="13px"
+                                  if row.id != "theme"
+                                    column gap=1
+                                      text row.title font-size="14px" font-weight=600
                                       if row.description != ""
-                                        text row.description color="text.secondary" font-size="12px"
-                                    text `${row.number}${row.unit}` color="text.secondary" font-family="family.mono" font-size="12px"
-                                  input type="range" value=row.number input=settingsSlider(row) min=row.min max=row.max step=row.step testId=row.testId disabled=row.disabled aria-label=row.title flex=1 min-width=0
+                                        text row.description color="text.secondary" font-size="13px"
+                                  row display="flex" gap=12 testId=row.testId
+                                    for option in row.options key=option.value
+                                      if row.id == "theme"
+                                        button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 background-color="transparent" border="none" padding="0" display="flex" flex-direction="column" align-items="stretch" gap=6
+                                          column height="96px" border-radius="10px" overflow="hidden" border=(option.value == row.value ? "1.5px solid" : "0.6px solid") border-color=(option.value == row.value ? "accent.control" : "border.hairline") background-color=(option.value == "light" ? "#f4f4f2" : "#232323") display="flex" flex-direction="row"
+                                            column width="34%" padding="14px 10px" gap=7 border-right="0.6px solid" border-color=(option.value == "light" ? "#e2e2de" : "#333333")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
+                                              column height="5px" width="70%" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
+                                            column flex=1 padding="14px 12px" gap=8 background-color=(option.value == "system" ? "#232323" : "transparent")
+                                              column height="5px" width="55%" border-radius="999px" background-color=(option.value == "light" ? "#a9a9a2" : "#6a6a6a")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
+                                              column height="18px" border-radius="5px" border="0.6px solid" border-color=(option.value == "light" ? "#d8d8d2" : "#3d3d3d")
+                                              column height="5px" width="80%" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
+                                          row display="flex" align-items="center" gap=5 padding="0 2px"
+                                            image (option.value == "dark" ? "symbol:moon" : option.value == "system" ? "symbol:open-app" : "symbol:sparkles") aria-hidden=true
+                                            text option.label font-size="13px" color=(option.value == row.value ? "accent.controlFg" : "text.primary")
+                                      else
+                                        button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 min-height="56px" border-radius="10px" background-color=(option.value == row.value ? "fill.selected" : "surface.content") border="0.6px solid" border-color=(option.value == row.value ? "accent.control" : "border.hairline") padding="8px" display="flex" flex-direction="column" align-items="flex-start" gap=2
+                                          text option.label font-size="13px" font-weight=600
+                                          if option.detail != ""
+                                            text option.detail color="text.secondary" font-size="11px"
+                                  if row.id == "theme" and row.description != ""
+                                    text row.description color="text.secondary" font-size="13px" padding="2px 0 0 0"
+                              else if row.control == "slider"
+                                row display="flex" align-items="center" gap=10
+                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                    text row.title font-size="14px" font-weight=600
+                                    if row.description != ""
+                                      text row.description color="text.secondary" font-size="13px"
+                                  input type="range" value=row.number input=settingsSlider(row) min=row.min max=row.max step=row.step testId=row.testId disabled=row.disabled aria-label=row.title width="180px"
+                                  text (row.value != "" ? row.value : `${row.number}${row.unit}`) color="text.secondary" font-family="family.mono" font-size="12px" width="44px"
                               else if row.control == "number"
                                 row display="flex" align-items="center" gap=10
                                   column flex=1 display="flex" flex-direction="column" gap=1
-                                    text row.title font-size="13px"
+                                    text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
+                                      text row.description color="text.secondary" font-size="13px"
                                   input value=`${row.number}` input=settingsRowNumber(row) testId=row.testId disabled=row.disabled aria-label=row.title color="text.primary" width="96px" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family="family.mono" font-size="12px"
                                   if row.unit != ""
                                     text row.unit color="text.secondary" font-size="12px"
                               else if row.control == "text"
                                 row display="flex" align-items="center" gap=10
                                   column flex=1 display="flex" flex-direction="column" gap=1
-                                    text row.title font-size="13px"
+                                    text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
+                                      text row.description color="text.secondary" font-size="13px"
                                   input value=row.value input=settingsRowText(row) testId=row.testId disabled=row.disabled aria-label=row.title color="text.primary" width="220px" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family=(row.mono ? "family.mono" : "family.text") font-size="12px"
                               else if row.control == "button" or row.control == "link"
                                 row display="flex" align-items="center" gap=10
                                   column flex=1 display="flex" flex-direction="column" gap=1
-                                    text row.title font-size="13px"
+                                    text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="12px"
+                                      text row.description color="text.secondary" font-size="13px"
                                   button press=settingsRowButton(row) testId=row.testId disabled=row.disabled height="30px" border-radius="999px" background-color=(row.danger ? "status.red" : row.control == "link" ? "transparent" : "fill.hover") border="none" padding="0 14px"
                                     text (row.value != "" ? row.value : row.title) color=(row.danger ? "accent.controlText" : row.control == "link" ? "accent.controlFg" : "text.primary") font-size="13px"
                               else
                                 button press=settingsRowButton(row) testId=row.testId disabled=row.disabled min-height="36px" border-radius="8px" border="none" padding="4px 4px" background-color="transparent" display="flex" align-items="center" gap=10
                                   column flex=1 display="flex" flex-direction="column" align-items="flex-start" gap=1
-                                    text row.title font-size="13px" color=(row.danger ? "status.red" : "text.primary")
+                                    text row.title font-size="14px" font-weight=600 color=(row.danger ? "status.red" : "text.primary")
                                     if row.description != ""
                                       text row.description line-clamp=1 color="text.secondary" font-size="12px"
                                   if row.value != ""
