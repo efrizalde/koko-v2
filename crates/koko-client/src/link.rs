@@ -1361,6 +1361,7 @@ impl Link {
         out.events.push(LinkEvent::Failed { message, fatal });
     }
 
+    #[allow(clippy::too_many_lines)]
     fn on_response(&mut self, resp: koko_protocol::envelope::Response, out: &mut LinkOutput) {
         let RequestId::Number(id) = resp.id else {
             return;
@@ -1440,7 +1441,7 @@ impl Link {
             | Pending::RequestsProgress
             | Pending::RequestsAct { .. }
             | Pending::Revert { .. } => {
-                self.on_request_response(kind, result, out);
+                Self::on_request_response(kind, result, out);
             }
             Pending::CreateThread { .. }
             | Pending::SendMessage { .. }
@@ -1681,7 +1682,7 @@ impl Link {
     }
 
     /// Handles request-call responses.
-    fn on_request_response(&self, kind: Pending, result: Value, out: &mut LinkOutput) {
+    fn on_request_response(kind: Pending, result: Value, out: &mut LinkOutput) {
         use koko_protocol::requests as r;
         match kind {
             Pending::ApprovalRespond { approval_id } | Pending::RequestsAct { approval_id } => {
