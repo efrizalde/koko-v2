@@ -59,6 +59,66 @@ pub enum LinkEvent {
         /// The result.
         result: Box<koko_protocol::transcript::ThreadsToolOutputResult>,
     },
+    /// A request call was answered (approval/question/async/act).
+    RequestAnswered {
+        /// Approval id answered (async: request id).
+        approval_id: String,
+    },
+    /// A request call failed; the card stays and shows `message`.
+    RequestFailed {
+        /// Approval id that failed.
+        approval_id: String,
+        /// Human-readable failure.
+        message: String,
+    },
+    /// Live request-card progress (method result or notification).
+    RequestProgress {
+        /// The progress state.
+        progress: Box<koko_protocol::requests::RequestProgress>,
+    },
+    /// Unresolved approvals from `approvals.list`.
+    ApprovalsListed {
+        /// The approvals.
+        approvals: Vec<koko_protocol::transcript::ApprovalRequest>,
+    },
+    /// A revert finished.
+    Reverted {
+        /// Owning thread.
+        thread_id: String,
+        /// Turn reverted.
+        turn_id: String,
+        /// The result.
+        result: Box<koko_protocol::requests::ThreadsRevertResult>,
+    },
+    /// A revert failed.
+    RevertFailed {
+        /// Owning thread.
+        thread_id: String,
+        /// Turn whose revert failed.
+        turn_id: String,
+        /// Human-readable failure.
+        message: String,
+    },
+    /// A per-file patch for the edited-files card.
+    FilePatch {
+        /// Owning thread.
+        thread_id: String,
+        /// Turn diffed.
+        turn_id: String,
+        /// File path.
+        path: String,
+        /// The diff (patch text in `patch`).
+        diff: Box<koko_protocol::transcript::ThreadsDiffResult>,
+    },
+    /// A per-file patch fetch failed.
+    FilePatchFailed {
+        /// Owning thread.
+        thread_id: String,
+        /// Turn whose patch failed.
+        turn_id: String,
+        /// File path.
+        path: String,
+    },
     /// A turn diff for the edited-files card.
     TurnDiff {
         /// Owning thread.
@@ -282,6 +342,26 @@ enum Pending {
         tool_call_id: String,
     },
     TurnDiff {
+        thread_id: String,
+        turn_id: String,
+    },
+    FilePatch {
+        thread_id: String,
+        turn_id: String,
+        path: String,
+    },
+    ApprovalRespond {
+        approval_id: String,
+    },
+    ApprovalsList,
+    ThreadAnswer {
+        request_id: String,
+    },
+    RequestsProgress,
+    RequestsAct {
+        approval_id: String,
+    },
+    Revert {
         thread_id: String,
         turn_id: String,
     },
@@ -636,6 +716,137 @@ impl Link {
                     "turn_id": turn_id,
                     "include_patch": include_patch,
                 }),
+            );
+        }
+        out
+    }
+
+    /// Fetches one file's patch for the edited-files card.
+    pub fn file_patch(&mut self, thread_id: &str, turn_id: &str, path: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::FilePatch {
+                    thread_id: thread_id.to_string(),
+                    turn_id: turn_id.to_string(),
+                    path: path.to_string(),
+                },
+                methods::threads::DIFF,
+                json!({
+                    "thread_id": thread_id,
+                    "turn_id": turn_id,
+                    "include_patch": true,
+                    "path": path,
+                }),
+            );
+        }
+        out
+    }
+
+    /// Answers a pending approval/question.
+    pub fn approval_respond(
+        &mut self,
+        params: &koko_protocol::requests::ApprovalsRespondParams,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::ApprovalRespond {
+                    approval_id: params.approval_id.clone(),
+                },
+                methods::approvals::RESPOND,
+                serde_json::to_value(params).unwrap_or(Value::Null),
+            );
+        }
+        out
+    }
+
+    /// Lists unresolved approvals (optionally for one thread).
+    pub fn approvals_list(&mut self, thread_id: Option<&str>) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::ApprovalsList,
+                methods::approvals::LIST,
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        out
+    }
+
+    /// Answers async questions.
+    pub fn thread_answer(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        answers: &[String],
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::ThreadAnswer {
+                    request_id: request_id.to_string(),
+                },
+                methods::threads::ANSWER,
+                json!({
+                    "thread_id": thread_id,
+                    "request_id": request_id,
+                    "answers": answers,
+                }),
+            );
+        }
+        out
+    }
+
+    /// Fetches live request-card progress.
+    pub fn requests_progress(&mut self, thread_id: Option<&str>) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::RequestsProgress,
+                methods::requests::PROGRESS,
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        out
+    }
+
+    /// Drives one request-card step.
+    pub fn requests_act(
+        &mut self,
+        params: &koko_protocol::requests::RequestsActParams,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::RequestsAct {
+                    approval_id: params.approval_id.clone(),
+                },
+                methods::requests::ACT,
+                serde_json::to_value(params).unwrap_or(Value::Null),
+            );
+        }
+        out
+    }
+
+    /// Reverts a turn's workspace changes (edited-files Undo).
+    pub fn revert(&mut self, thread_id: &str, turn_id: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::Revert {
+                    thread_id: thread_id.to_string(),
+                    turn_id: turn_id.to_string(),
+                },
+                methods::threads::REVERT,
+                json!({ "thread_id": thread_id, "turn_id": turn_id }),
             );
         }
         out
@@ -1219,8 +1430,17 @@ impl Link {
             Pending::GetThread { .. }
             | Pending::ToolOutput { .. }
             | Pending::TurnDiff { .. }
+            | Pending::FilePatch { .. }
             | Pending::ThreadSubscribe { .. } => {
                 self.on_transcript_response(kind, result, out);
+            }
+            Pending::ApprovalRespond { .. }
+            | Pending::ApprovalsList
+            | Pending::ThreadAnswer { .. }
+            | Pending::RequestsProgress
+            | Pending::RequestsAct { .. }
+            | Pending::Revert { .. } => {
+                self.on_request_response(kind, result, out);
             }
             Pending::CreateThread { .. }
             | Pending::SendMessage { .. }
@@ -1255,6 +1475,7 @@ impl Link {
     /// failed hydration keeps the omitted row, a failed older page
     /// becomes the retry row. None of them is a connection failure.
     #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)]
     fn on_call_error(
         &mut self,
         kind: Pending,
@@ -1274,6 +1495,37 @@ impl Link {
                 out.events
                     .push(LinkEvent::TurnDiffFailed { thread_id, turn_id });
             }
+            Pending::FilePatch {
+                thread_id,
+                turn_id,
+                path,
+            } => {
+                out.events.push(LinkEvent::FilePatchFailed {
+                    thread_id,
+                    turn_id,
+                    path,
+                });
+            }
+            Pending::ApprovalRespond { approval_id } | Pending::RequestsAct { approval_id } => {
+                out.events.push(LinkEvent::RequestFailed {
+                    approval_id,
+                    message,
+                });
+            }
+            Pending::ThreadAnswer { request_id } => {
+                out.events.push(LinkEvent::RequestFailed {
+                    approval_id: request_id,
+                    message,
+                });
+            }
+            Pending::Revert { thread_id, turn_id } => {
+                out.events.push(LinkEvent::RevertFailed {
+                    thread_id,
+                    turn_id,
+                    message,
+                });
+            }
+            Pending::ApprovalsList | Pending::RequestsProgress => {}
             Pending::ToolOutput {
                 thread_id,
                 tool_call_id,
@@ -1396,6 +1648,22 @@ impl Link {
                     });
                 }
             }
+            Pending::FilePatch {
+                thread_id,
+                turn_id,
+                path,
+            } => {
+                if let Ok(diff) =
+                    serde_json::from_value::<koko_protocol::transcript::ThreadsDiffResult>(result)
+                {
+                    out.events.push(LinkEvent::FilePatch {
+                        thread_id,
+                        turn_id,
+                        path,
+                        diff: Box::new(diff),
+                    });
+                }
+            }
             Pending::ThreadSubscribe { thread_id } => {
                 if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result) {
                     self.thread_subscription =
@@ -1407,6 +1675,47 @@ impl Link {
                         snapshot: sub.snapshot,
                     });
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles request-call responses.
+    fn on_request_response(&self, kind: Pending, result: Value, out: &mut LinkOutput) {
+        use koko_protocol::requests as r;
+        match kind {
+            Pending::ApprovalRespond { approval_id } | Pending::RequestsAct { approval_id } => {
+                out.events.push(LinkEvent::RequestAnswered { approval_id });
+            }
+            Pending::ThreadAnswer { request_id } => {
+                out.events.push(LinkEvent::RequestAnswered {
+                    approval_id: request_id,
+                });
+            }
+            Pending::ApprovalsList => {
+                if let Ok(list) = serde_json::from_value::<r::ApprovalsListResult>(result) {
+                    out.events.push(LinkEvent::ApprovalsListed {
+                        approvals: list.approvals,
+                    });
+                }
+            }
+            Pending::RequestsProgress => {
+                if let Ok(progress) = serde_json::from_value::<r::RequestsProgressResult>(result) {
+                    for item in progress.items {
+                        out.events.push(LinkEvent::RequestProgress {
+                            progress: Box::new(item),
+                        });
+                    }
+                }
+            }
+            Pending::Revert { thread_id, turn_id } => {
+                let parsed =
+                    serde_json::from_value::<r::ThreadsRevertResult>(result).unwrap_or_default();
+                out.events.push(LinkEvent::Reverted {
+                    thread_id,
+                    turn_id,
+                    result: Box::new(parsed),
+                });
             }
             _ => {}
         }
@@ -1630,6 +1939,15 @@ impl Link {
                 }
             }
             notifications::EVENTS_LAGGED => out.events.push(LinkEvent::Lagged),
+            methods::requests::PROGRESS => {
+                if let Ok(progress) =
+                    serde_json::from_value::<koko_protocol::requests::RequestProgress>(params)
+                {
+                    out.events.push(LinkEvent::RequestProgress {
+                        progress: Box::new(progress),
+                    });
+                }
+            }
             notifications::WORKSPACE_PROGRESS => {
                 if let Ok(progress) = serde_json::from_value::<
                     koko_protocol::composer::ThreadsWorkspaceProgress,
