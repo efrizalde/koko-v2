@@ -1481,14 +1481,20 @@ fn approval_card_view(
             card.title.clone_from(&built.title);
             card.meta.clone_from(&built.meta);
             card.chip.clone_from(&built.chip);
-            card.well_kind = built.well.kind.to_string();
             let (lines, label) = clamped_well(&built.well, ui.well_open);
-            card.well_lines = lines;
-            card.well_expand_label = label;
-            card.well_file.clone_from(&built.well.file);
-            card.well_dir.clone_from(&built.well.dir);
-            card.well_added = built.well.added as f64;
-            card.well_removed = built.well.removed as f64;
+            // A well with no visible lines (e.g. an ACP edit that
+            // carries only a path) renders nothing, like the
+            // reference card.
+            let has_well = lines.iter().any(|line| !line.text.trim().is_empty());
+            if has_well {
+                card.well_kind = built.well.kind.to_string();
+                card.well_lines = lines;
+                card.well_expand_label = label;
+                card.well_file.clone_from(&built.well.file);
+                card.well_dir.clone_from(&built.well.dir);
+                card.well_added = built.well.added as f64;
+                card.well_removed = built.well.removed as f64;
+            }
             card.options = approval_options(&built, ui, sending);
             card.primary_label = String::new();
             card.secondary_label = String::new();

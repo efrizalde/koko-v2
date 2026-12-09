@@ -89,6 +89,7 @@ pub struct Koko {
     backoff: Backoff,
     attempt_started_ms: f64,
     machine_name: String,
+    daemon_version: String,
     // Sidebar UI state.
     selected_id: Option<String>,
     draft_project_id: Option<String>,
@@ -171,6 +172,7 @@ impl Default for Koko {
             backoff: Backoff::new(),
             attempt_started_ms: 0.0,
             machine_name: "This computer".to_string(),
+            daemon_version: String::new(),
             selected_id: None,
             draft_project_id: None,
             draft_chosen: false,
@@ -671,6 +673,7 @@ impl Koko {
             match event {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
+                    self.daemon_version = info.version.clone();
                     if !info.hostname.is_empty() {
                         // Loopback keeps the reference "This computer"
                         // label; remote machines show their hostname.
@@ -1130,6 +1133,25 @@ impl Koko {
             selected_thread_id: state.thread_id.clone(),
         };
         let mut missing = None;
+        // Find highlights: block jump-key -> (hit offsets, current
+        // offset). Rows of a hit block wrap matches in find atoms.
+        let find = &self.shell.find;
+        let find_active = find.open && !find.state.query.is_empty() && !find.state.hits.is_empty();
+        let mut find_blocks: HashMap<String, (Vec<usize>, Option<usize>)> = HashMap::new();
+        if find_active {
+            let current = find.state.current().cloned();
+            for hit in &find.state.hits {
+                let key = crate::shell_ui::find_jump_key(hit, &state.blocks);
+                let entry = find_blocks.entry(key).or_default();
+                entry.0.push(hit.offset as usize);
+                if current.as_ref() == Some(hit) {
+                    entry.1 = Some(hit.offset as usize);
+                }
+            }
+        }
+        let find_query = find.state.query.clone();
+        let find_case = find.state.case_sensitive;
+        let mut find_cursors: HashMap<String, usize> = HashMap::new();
         let rows = build_transcript_rows(state, &ctx)
             .into_iter()
             .map(|r| {
@@ -1190,10 +1212,33 @@ impl Koko {
                         extra = url.clone();
                     }
                 }
+                let text = if find_active && matches!(r.kind, "prose" | "user" | "thinking") {
+                    let block_key = find_blocks
+                        .keys()
+                        .find(|key| r.key == **key || r.key.starts_with(&format!("{key}:")));
+                    match block_key {
+                        Some(block_key) => {
+                            let (_, current_offset) = &find_blocks[block_key];
+                            let base = *find_cursors.get(block_key).unwrap_or(&0);
+                            let wrapped = find_highlight_text(
+                                &r.text,
+                                &find_query,
+                                find_case,
+                                *current_offset,
+                                base,
+                            );
+                            find_cursors.insert(block_key.clone(), base + r.text.chars().count());
+                            wrapped
+                        }
+                        None => r.text.clone(),
+                    }
+                } else {
+                    r.text.clone()
+                };
                 TranscriptRow {
                     kind: r.kind.to_string(),
                     key: r.key,
-                    text: r.text,
+                    text,
                     detail,
                     meta: r.meta,
                     toggle: r.toggle,
@@ -1341,6 +1386,49 @@ impl Koko {
             set.insert(id.to_string());
         }
     }
+}
+
+/// Wraps find matches in `text` as `find:`/`findcur:` atom links
+/// (the Contract paints them as highlight pills). `base_offset`
+/// is the char offset of this segment inside its block part; the
+/// range whose absolute start equals `current_offset` is the
+/// current hit. Ranges inside backtick code spans or holding
+/// link syntax are left plain.
+fn find_highlight_text(
+    text: &str,
+    query: &str,
+    case_sensitive: bool,
+    current_offset: Option<usize>,
+    base_offset: usize,
+) -> String {
+    let ranges = koko_core::find::highlight_ranges(text, query, case_sensitive);
+    if ranges.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len() + ranges.len() * 16);
+    let mut cursor = 0usize;
+    for (start, end) in ranges {
+        let matched: String = chars[start..end].iter().collect();
+        let in_code = chars[..start].iter().filter(|c| **c == '`').count() % 2 == 1;
+        if in_code || matched.contains(['[', ']', '(', ')']) {
+            continue;
+        }
+        out.extend(chars[cursor..start].iter());
+        let scheme = if current_offset == Some(base_offset + start) {
+            "findcur:"
+        } else {
+            "find:"
+        };
+        out.push('[');
+        out.push_str(&matched);
+        out.push_str("](");
+        out.push_str(scheme);
+        out.push(')');
+        cursor = end;
+    }
+    out.extend(chars[cursor..].iter());
+    out
 }
 
 fn glyph_name(g: GlyphState) -> &'static str {
@@ -2355,6 +2443,12 @@ impl DataSource for Koko {
             "secretCatch" => {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.secret_catch_value()))
+            }
+            "requestCancelTurn" => {
+                let frames = self.requests_key(store, "Escape");
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "requestKey" => {
                 let frames = self.requests_key(store, &arg_str(args, 0));

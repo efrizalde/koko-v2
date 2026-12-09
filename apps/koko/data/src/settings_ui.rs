@@ -159,6 +159,9 @@ pub struct SettingsRow {
     pub control: String,
     /// Current value (select/text/button label).
     pub value: String,
+    /// Display label for the current value (option label for
+    /// select rows; falls back to `value`).
+    pub value_label: String,
     /// Numeric value (number/slider rows).
     pub number: f64,
     /// Switch state.
@@ -249,6 +252,7 @@ impl SettingsRow {
             text(&self.description),
             text(&self.control),
             text(&self.value),
+            text(&self.value_label),
             num(self.number),
             flag(self.flag),
             Value::list(self.options.iter().map(SettingsOption::to_value).collect()),
@@ -320,6 +324,28 @@ impl SettingsSection {
     }
 }
 
+/// Rail glyph for a settings tab (platform symbol source).
+fn tab_icon(id: &str) -> &'static str {
+    match id {
+        "general" => "symbol:settings",
+        "appearance" => "symbol:moon",
+        "notifications" => "symbol:notifications",
+        "agents" => "symbol:sparkles",
+        "accounts" => "symbol:people",
+        "integrations" => "symbol:link",
+        "skills" => "symbol:book",
+        "plugins" => "symbol:adjust",
+        "projects" => "symbol:document",
+        "computer" => "symbol:open-app",
+        "machines" => "symbol:globe",
+        "devices" => "symbol:smartphone",
+        "background" => "symbol:timer",
+        "storage" => "symbol:package",
+        "about" => "symbol:info",
+        _ => "symbol:circle",
+    }
+}
+
 /// One rail tab row.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettingsTabRow {
@@ -335,6 +361,8 @@ pub struct SettingsTabRow {
     pub selected: bool,
     /// Header action beside the page title (`Add account`).
     pub header_action: String,
+    /// Rail glyph (platform symbol name).
+    pub icon: String,
 }
 
 impl SettingsTabRow {
@@ -348,6 +376,7 @@ impl SettingsTabRow {
             text(&self.group),
             flag(self.selected),
             text(&self.header_action),
+            text(&self.icon),
         ])
     }
 }
@@ -536,6 +565,8 @@ pub struct SettingsCtx {
     pub connected: bool,
     /// App version for the About tab.
     pub app_version: String,
+    /// Connected daemon version ("" before daemon.info).
+    pub daemon_version: String,
 }
 
 /// Which local files have unsaved edits.
@@ -689,6 +720,8 @@ pub struct SettingsUi {
     pub appearance_problem: String,
     /// Advanced disclosure per variant (session-only).
     pub advanced_dark: Option<bool>,
+    /// OMP project-overrides disclosure open.
+    pub omp_overrides_open: bool,
     /// Advanced disclosure for the light variant.
     pub advanced_light: Option<bool>,
     /// Network-view shared fields.
@@ -904,6 +937,7 @@ impl Default for SettingsUi {
             appearance_problem: String::new(),
             advanced_dark: None,
             advanced_light: None,
+            omp_overrides_open: false,
             network_fields: Vec::new(),
             network_machines: Vec::new(),
             network_loaded: false,
@@ -2335,16 +2369,24 @@ impl SettingsUi {
     #[must_use]
     pub fn tabs(&self) -> Vec<SettingsTabRow> {
         let visible = search_settings(&self.search);
+        let mut last_group = "";
         SETTINGS_TABS
             .iter()
             .filter(|info| visible.contains(&info.tab))
-            .map(|info| SettingsTabRow {
-                id: info.id.to_string(),
-                title: info.title.to_string(),
-                subtitle: info.subtitle.unwrap_or_default().to_string(),
-                group: info.group.label().to_string(),
-                selected: info.tab == self.tab,
-                header_action: info.tab.header_action().unwrap_or_default().to_string(),
+            .map(|info| {
+                // The group heading rides only the group's first tab.
+                let group = info.group.label();
+                let heading = if group == last_group { "" } else { group };
+                last_group = group;
+                SettingsTabRow {
+                    id: info.id.to_string(),
+                    title: info.title.to_string(),
+                    subtitle: info.subtitle.unwrap_or_default().to_string(),
+                    group: heading.to_string(),
+                    selected: info.tab == self.tab,
+                    header_action: info.tab.header_action().unwrap_or_default().to_string(),
+                    icon: tab_icon(info.id).to_string(),
+                }
             })
             .collect()
     }
@@ -2461,7 +2503,17 @@ impl SettingsUi {
         };
         for section in &mut sections {
             for row in &mut section.rows {
+                // Select-like rows display the chosen option's label.
+                row.value_label = row
+                    .options
+                    .iter()
+                    .find(|option| option.value == row.value)
+                    .map_or_else(|| row.value.clone(), |option| option.label.clone());
                 self.apply_mixed(row);
+                // The shared mark only shows with a multi-machine view.
+                if !row.mixed && self.network_fields.is_empty() {
+                    row.shared_path.clear();
+                }
                 if let Some(status) = self.row_status.get(&row.path) {
                     if row.status.is_empty() && !row.path.is_empty() {
                         row.status = status.clone();
@@ -3095,6 +3147,8 @@ impl SettingsUi {
         let mut daemon_row = SettingsRow::new("kokod", "", "kokod", "note");
         if ctx.local_daemon {
             daemon_row.description = "Bundled with the app and updated with it.".to_string();
+            daemon_row.value = ctx.daemon_version.clone();
+            daemon_row.mono = true;
         } else {
             daemon_row.description = match &self.daemon_update {
                 Some(status) => format!("{} \u{b7} {}", ctx.machine_name, status.current),
@@ -3169,24 +3223,39 @@ impl SettingsUi {
             row.status = format!("Profile name: {profile}");
         }
         let mut rows = vec![row];
-        for (id, name, path) in &ctx.projects {
-            let override_profile = omp
-                .and_then(|provider| provider.extra.get("project_profiles"))
-                .and_then(|profiles| profiles.get(path))
-                .and_then(Json::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let mut project_row = SettingsRow::new(
-                &format!("omp-project-{id}"),
-                "omp-project-overrides",
-                name,
-                "text",
-            )
-            .desc(path)
-            .at_path(&format!("providers.omp.project_profiles.{path}"));
-            project_row.value = override_profile;
-            project_row.mono = true;
-            rows.push(project_row);
+        let mut disclosure = SettingsRow::new(
+            "omp-overrides",
+            "omp-project-overrides-toggle",
+            "Project overrides",
+            "button",
+        )
+        .fires("settingsLocal", "ompOverrides");
+        disclosure.value = if self.omp_overrides_open {
+            "Hide".to_string()
+        } else {
+            "Show".to_string()
+        };
+        rows.push(disclosure);
+        if self.omp_overrides_open {
+            for (id, name, path) in &ctx.projects {
+                let override_profile = omp
+                    .and_then(|provider| provider.extra.get("project_profiles"))
+                    .and_then(|profiles| profiles.get(path))
+                    .and_then(Json::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let mut project_row = SettingsRow::new(
+                    &format!("omp-project-{id}"),
+                    "omp-project-overrides",
+                    name,
+                    "text",
+                )
+                .desc(path)
+                .at_path(&format!("providers.omp.project_profiles.{path}"));
+                project_row.value = override_profile;
+                project_row.mono = true;
+                rows.push(project_row);
+            }
         }
         rows.push(note_row(
             "omp-note",
@@ -5998,7 +6067,8 @@ impl Koko {
             local_daemon: true,
             editors: Vec::new(),
             connected: self.link.is_live(),
-            app_version: String::new(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            daemon_version: self.daemon_version.clone(),
         }
     }
 
@@ -6300,6 +6370,9 @@ impl Koko {
             "window" | "sidebarOnly" | "sidebarOpacity" | "contentOpacity" | "surfaceOpacity"
             | "blur" | "blurAuto" | "backdrop" | "resetAdvanced" => {
                 self.settings_local_material(name, variant, text, number, flag);
+            }
+            "ompOverrides" => {
+                self.settings.omp_overrides_open = !self.settings.omp_overrides_open;
             }
             "advancedToggle" => {
                 let material = if variant == "dark" {
@@ -7711,6 +7784,7 @@ mod tests {
             editors: vec!["Code".to_string()],
             connected: true,
             app_version: "1.0".to_string(),
+            daemon_version: "0.1.6".to_string(),
         }
     }
 
