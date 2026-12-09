@@ -23,6 +23,7 @@ pub mod daemon_update {
     pub const RUN: &str = "daemon_update.run";
 }
 
+/// Daemon methods.
 pub mod daemon {
     /// Post-connect probe: version, identity, scopes, features. Scope-free.
     pub const INFO: &str = "daemon.info";
@@ -167,6 +168,7 @@ pub mod spaces {
     pub const REORDER: &str = "spaces.reorder";
 }
 
+/// Project methods.
 pub mod projects {
     /// List projects.
     pub const LIST: &str = "projects.list";

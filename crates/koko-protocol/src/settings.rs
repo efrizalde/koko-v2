@@ -220,7 +220,7 @@ pub struct Settings {
     #[serde(default)]
     pub older_after: OlderAfter,
     /// Everything else (access, computer use, orchestration,
-    /// network, compaction, accounts_shared, thread_cleanup, …).
+    /// network, compaction, `accounts_shared`, `thread_cleanup`, …).
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
