@@ -117,6 +117,7 @@ component Koko
   mutation ticked as shape Reply refreshes trows
   state draftText = ""
   state transcriptAtTail = true
+  state transcriptPinTicks = 0
   state sidebarOpen = true
   state railPage = "home"
   state sidebarWidth = 256 persist
@@ -147,6 +148,8 @@ component Koko
   action pickRail(page: string)
     railPage = page
   action selectThread(id: string)
+    transcriptPinTicks = 30
+    transcriptAtTail = true
     send selected = selectThread(id)
   action newDraft(projectId: string)
     send draftedTo = newDraft(projectId)
@@ -201,6 +204,12 @@ component Koko
     send ticked = tick()
     let m = scrollMetrics("transcript")
     transcriptAtTail = match m { case some(v) => v.scrollTop + v.clientHeight >= v.scrollHeight - 4, case none => true }
+    if transcriptPinTicks > 0
+      transcriptPinTicks = transcriptPinTicks - 1
+      if !transcriptAtTail
+        scrollIntoView(`trow-${shell.transcriptTail}`, block="end")
+      else
+        transcriptPinTicks = 0
   action toggleDisclosure(key: string, expanded: bool)
     send toggled = toggleDisclosure(key, expanded)
   action loadOlder
