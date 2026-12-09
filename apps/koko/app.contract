@@ -3990,8 +3990,8 @@ component Koko
                     text "Open thread" color="accent.controlText" font-size="13px"
           if shellPalette.open
             column position="absolute" inset=0 background-color="surface.scrim" testId="palette-backdrop"
-            column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="flex-start" padding="120px 24px 24px 24px"
-              column width="640px" max-width="100%" max-height="70%" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="8px" gap=4 testId="palette"
+            column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="flex-start" padding="155px 24px 24px 24px"
+              column width="672px" max-width="100%" max-height="420px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="8px" gap=4 testId="palette"
                 row display="flex" align-items="center" gap=8 height="40px" padding="0 8px"
                   image "symbol:search" color="text.secondary"
                   input value=shellPalette.query input=paletteEdit key=paletteKey placeholder=shellPalette.placeholder aria-label="Command palette" testId="palette-input" color="text.primary" flex=1 height="40px" box-sizing="border-box" background-color="transparent" border="none"
@@ -4257,9 +4257,9 @@ component Koko
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
                                       text row.description color="text.secondary" font-size="13px"
-                                  row display="flex" align-items="center" gap=2 background-color="surface.content" border-radius="9px" padding="3px" testId=row.testId
+                                  row display="flex" align-items="center" gap=2 background-color="surface.popover" border-radius="9px" padding="3px" testId=row.testId
                                     for option in row.options key=option.value
-                                      button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled height="26px" border-radius="7px" border="none" padding="0 10px" background-color=(option.value == row.value ? "fill.selected" : "transparent")
+                                      button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled height="26px" border-radius="7px" border="none" padding="0 10px" background-color=(option.value == row.value ? "light-dark(#dbeafe, #2e4458)" : "transparent")
                                         text option.label font-size="12px" color=(option.value == row.value ? "accent.controlFg" : "text.secondary")
                               else if row.control == "cards"
                                 column gap=6
@@ -4272,7 +4272,7 @@ component Koko
                                     for option in row.options key=option.value
                                       if row.id == "theme"
                                         button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 background-color="transparent" border="none" padding="0" display="flex" flex-direction="column" align-items="stretch" gap=6
-                                          column height="96px" border-radius="10px" overflow="hidden" border=(option.value == row.value ? "1.5px solid" : "0.6px solid") border-color=(option.value == row.value ? "accent.control" : "border.hairline") background-color=(option.value == "light" ? "#f4f4f2" : "#232323") display="flex" flex-direction="row"
+                                          column height="108px" border-radius="10px" overflow="hidden" border=(option.value == row.value ? "1.5px solid" : "0.6px solid") border-color=(option.value == row.value ? "accent.control" : "border.hairline") background-color=(option.value == "light" ? "#f4f4f2" : "#232323") display="flex" flex-direction="row"
                                             column width="34%" padding="14px 10px" gap=7 border-right="0.6px solid" border-color=(option.value == "light" ? "#e2e2de" : "#333333")
                                               column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
                                               column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
