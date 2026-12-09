@@ -12,6 +12,8 @@ screenshots are reported as they land.
    performance numbers, M2 plan.
 2. **M2 — Thread list / sidebar.**
 3. **M3 — Transcript** (Markdown, code blocks, tool cards, images).
+   Done: parity log in `parity/transcript/LOG.md`, performance in
+   `docs/perf-m3.md`.
 4. **M4 — Composer** (text editing, IME, attachments, mentions).
 5. **M5 — Requests/approvals, settings, remaining surfaces.**
 6. **M6 — Mobile layouts** (iOS/Android) for the same surfaces.
