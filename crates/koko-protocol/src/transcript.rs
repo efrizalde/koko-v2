@@ -76,12 +76,12 @@ pub struct ThreadsGetResult {
     /// Unanswered async question cards (raw; M5 renders them).
     #[serde(default)]
     pub pending_questions: Vec<Value>,
-    /// Slash-command catalog (raw; M4 composer surface).
+    /// Slash-command catalog for the composer.
     #[serde(default)]
-    pub provider_commands: Vec<Value>,
-    /// Provider usage snapshot (raw).
+    pub provider_commands: Vec<crate::composer::ProviderCommand>,
+    /// Provider usage snapshot (context occupancy + limits).
     #[serde(default)]
-    pub provider_usage: Value,
+    pub provider_usage: Option<crate::composer::ProviderUsage>,
     /// Thread notes (raw).
     #[serde(default)]
     pub notes: Value,
@@ -280,21 +280,33 @@ pub enum ContentPart {
     Unknown,
 }
 
-/// Content-addressed media bytes stored outside the event log.
+/// Content-addressed media bytes stored outside the event log
+/// (fetched via `GET /assets/{hash}`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MediaRef {
-    /// Asset id (sha256).
+    /// Lowercase hex SHA-256 of the bytes.
     #[serde(default)]
-    pub id: String,
+    pub hash: String,
     /// MIME type.
     #[serde(default)]
-    pub media_type: String,
+    pub mime: String,
     /// Size in bytes.
     #[serde(default)]
     pub size: u64,
-    /// Inline base64 for small media (≤16 KiB).
+    /// How the replaced value was written (`base64` / `data_url`).
     #[serde(default)]
-    pub data: Option<String>,
+    pub encoding: MediaEncoding,
+}
+
+/// How a media value was written before content addressing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaEncoding {
+    /// Plain base64 of the bytes.
+    #[default]
+    Base64,
+    /// `data:<mime>;base64,<base64>`.
+    DataUrl,
 }
 
 /// A tool invocation.
@@ -1249,12 +1261,50 @@ pub enum TranscriptEvent {
         /// Previous effort.
         previous_effort: Option<String>,
     },
+    /// A follow-up entered the daemon queue.
+    MessageQueued {
+        /// The queued message.
+        message: crate::composer::QueuedMessage,
+    },
+    /// A queued follow-up was removed.
+    MessageRemoved {
+        /// Removed message id.
+        message_id: String,
+    },
+    /// A queued follow-up was edited.
+    MessageQueueUpdated {
+        /// The updated message.
+        message: crate::composer::QueuedMessage,
+    },
+    /// The harness's slash-command catalog changed.
+    ProviderCommandsUpdated {
+        /// The new catalog.
+        commands: Vec<crate::composer::ProviderCommand>,
+    },
+    /// Provider usage (context occupancy / limits) changed.
+    ProviderUsageUpdated {
+        /// The new usage snapshot.
+        usage: crate::composer::ProviderUsage,
+    },
+    /// The thread moved to another account/harness session.
+    SessionTransitioned {
+        /// Previous provider.
+        from: ProviderInstance,
+        /// New provider.
+        to: ProviderInstance,
+    },
+    /// The provider session was replaced by a fresh one.
+    ContextRotated {
+        /// The refresh failed and the old session carries on.
+        session_kept: bool,
+    },
     /// Kind this client does not fold (thread-wide or unknown).
     Unknown,
 }
 
 /// Decode a transcript event from a raw event body (`kind`-tagged).
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn decode_event(body: &Value) -> TranscriptEvent {
     match body.get("kind").and_then(Value::as_str).unwrap_or_default() {
         "turn_started" => TranscriptEvent::TurnStarted {
@@ -1326,6 +1376,28 @@ pub fn decode_event(body: &Value) -> TranscriptEvent {
                 task: decode(body, "task"),
             }
         }
+        "message_queued" => TranscriptEvent::MessageQueued {
+            message: decode(body, "message"),
+        },
+        "message_removed" => TranscriptEvent::MessageRemoved {
+            message_id: get_str(body, "message_id"),
+        },
+        "message_queue_updated" => TranscriptEvent::MessageQueueUpdated {
+            message: decode(body, "message"),
+        },
+        "provider_commands_updated" => TranscriptEvent::ProviderCommandsUpdated {
+            commands: decode(body, "commands"),
+        },
+        "provider_usage_updated" => TranscriptEvent::ProviderUsageUpdated {
+            usage: decode(body, "usage"),
+        },
+        "session_transitioned" => TranscriptEvent::SessionTransitioned {
+            from: decode(body, "from"),
+            to: decode(body, "to"),
+        },
+        "context_rotated" => TranscriptEvent::ContextRotated {
+            session_kept: get_bool(body, "session_kept"),
+        },
         "approval_requested"
         | "user_input_requested"
         | "approval_resolved"

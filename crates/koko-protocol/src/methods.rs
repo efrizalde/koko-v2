@@ -32,6 +32,8 @@ pub mod projects {
 pub mod threads {
     /// List threads with activity + `head_seq`.
     pub const LIST: &str = "threads.list";
+    /// Create a thread (optionally with a first message).
+    pub const CREATE: &str = "threads.create";
     /// Thread snapshot with transcript projection.
     pub const GET: &str = "threads.get";
     /// Full-text thread search.
@@ -42,10 +44,66 @@ pub mod threads {
     pub const DIFF: &str = "threads.diff";
     /// Interrupt the running turn.
     pub const INTERRUPT: &str = "threads.interrupt";
-    /// Send a user message (starts or steers a turn).
+    /// Send a user message to an idle thread (rejected while running).
     pub const SEND: &str = "threads.send";
+    /// Steer the running turn with a follow-up message.
+    pub const STEER: &str = "threads.steer";
+    /// Update thread fields (title, pin, permission mode).
+    pub const UPDATE: &str = "threads.update";
+    /// Read the next-message target + effective permission mode.
+    pub const TARGET_GET: &str = "threads.target.get";
+    /// Set the next-message target (provider/model/effort).
+    pub const TARGET_SET: &str = "threads.target.set";
+    /// Apply a pending permission-mode change.
+    pub const PERMISSIONS_APPLY: &str = "threads.permissions.apply";
+    /// Skip the rest of a worktree seeding step.
+    pub const WORKSPACE_SKIP: &str = "threads.workspace_skip";
+    /// Compact the thread's context (`/compact`).
+    pub const COMPACT: &str = "threads.compact";
+    /// Start a fresh provider session (`/clear`).
+    pub const SESSION_CLEAR: &str = "threads.session.clear";
     /// Revert the working tree to before a turn.
     pub const REVERT: &str = "threads.revert";
+}
+
+/// Daemon-owned follow-up queue methods.
+pub mod queue {
+    /// Enqueue a follow-up message.
+    pub const ADD: &str = "queue.add";
+    /// Replace a queued message.
+    pub const UPDATE: &str = "queue.update";
+    /// List queued messages (one thread, or all).
+    pub const LIST: &str = "queue.list";
+    /// Remove a queued message.
+    pub const REMOVE: &str = "queue.remove";
+}
+
+/// Provider/account catalog methods.
+pub mod providers {
+    /// Provider availability + model catalogs.
+    pub const LIST: &str = "providers.list";
+    /// One account's provider status + catalog.
+    pub const ACCOUNTS_CATALOG: &str = "providers.accounts.catalog";
+    /// Configured accounts with sign-in state.
+    pub const ACCOUNTS_LIST: &str = "providers.accounts.list";
+}
+
+/// Project file methods.
+pub mod files {
+    /// Fuzzy file search for @mentions.
+    pub const SEARCH: &str = "files.search";
+}
+
+/// Skill methods.
+pub mod skills {
+    /// Skills a provider can invoke in a project.
+    pub const LIST: &str = "skills.list";
+}
+
+/// Git methods.
+pub mod git {
+    /// Branch list for the draft checkout chip.
+    pub const BRANCHES: &str = "git.branches";
 }
 
 /// Event subscription methods.
@@ -64,4 +122,6 @@ pub mod notifications {
     pub const EVENTS_READY: &str = "events.ready";
     /// Consumer fell behind; resubscribe from last applied seq.
     pub const EVENTS_LAGGED: &str = "events.lagged";
+    /// Worktree preparation progress during `threads.create`.
+    pub const WORKSPACE_PROGRESS: &str = "threads.workspace_progress";
 }

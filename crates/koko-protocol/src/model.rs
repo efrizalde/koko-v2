@@ -188,7 +188,7 @@ pub enum ThreadStatus {
 
 /// A provider harness account (`kind` + instance id; `default` is the
 /// terminal login). `kind` stays text so new harnesses decode.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct ProviderInstance {
     /// Harness kind (`claude-code`, `codex`, ...).
     #[serde(default)]
@@ -245,6 +245,18 @@ pub struct ThreadSummary {
     /// Reasoning effort, when set.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Permission mode in force for the thread.
+    #[serde(default)]
+    pub permission_mode: crate::composer::PermissionMode,
+    /// Working directory on the daemon host.
+    #[serde(default)]
+    pub cwd: String,
+    /// Worktree record, when the thread runs in one (raw).
+    #[serde(default)]
+    pub worktree: Option<Value>,
+    /// Provider-native session id, when a session exists.
+    #[serde(default)]
+    pub provider_session_id: Option<String>,
     /// Lifecycle status.
     #[serde(default)]
     pub status: ThreadStatus,
@@ -372,11 +384,20 @@ pub struct ThreadsListResult {
 /// Params for `threads.search` (subset).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ThreadsSearchParams {
+    /// Scope to one project (composer @thread mentions).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     /// Search every project (not just one).
     pub all_projects: bool,
     /// Search text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// Include archived threads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_archived: bool,
+    /// Page cursor from a previous result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
     /// Maximum hits.
     pub limit: u32,
 }
