@@ -54,14 +54,15 @@ impl FindState {
     }
 
     /// Applies a `threads.find` result, landing on the first hit
-    /// at or after `reading_seq` (wrapping to the first hit).
-    pub fn apply_result(&mut self, result: ThreadsFindResult, reading_seq: Option<i64>) {
+    /// at or after the reading position `(seq, offset)` (wrapping
+    /// to the first hit).
+    pub fn apply_result(&mut self, result: ThreadsFindResult, reading: Option<(i64, u32)>) {
         self.hits = result.hits;
         self.truncated = result.truncated;
         self.through_seq = result.through_seq;
         self.loading = false;
         self.error = None;
-        self.index = self.first_index_from(reading_seq);
+        self.index = self.first_index_from(reading);
     }
 
     /// Records a failed search.
@@ -104,15 +105,21 @@ impl FindState {
         }
     }
 
-    /// First hit index at or after `reading_seq`, wrapping to the
-    /// first hit when none follows.
+    /// First hit index at or after the reading position
+    /// `(seq, offset)`, wrapping to the first hit when none
+    /// follows.
     #[must_use]
-    pub fn first_index_from(&self, reading_seq: Option<i64>) -> Option<usize> {
+    pub fn first_index_from(&self, reading: Option<(i64, u32)>) -> Option<usize> {
         if self.hits.is_empty() {
             return None;
         }
-        match reading_seq {
-            Some(seq) => Some(self.hits.iter().position(|hit| hit.seq >= seq).unwrap_or(0)),
+        match reading {
+            Some((seq, offset)) => Some(
+                self.hits
+                    .iter()
+                    .position(|hit| hit.seq > seq || (hit.seq == seq && hit.offset >= offset))
+                    .unwrap_or(0),
+            ),
             None => Some(0),
         }
     }
@@ -294,7 +301,7 @@ mod tests {
         find.begin_search("x");
         find.apply_result(
             result(vec![hit(1, 0), hit(5, 0), hit(9, 0)], false),
-            Some(6),
+            Some((6, 0)),
         );
         assert_eq!(find.index, Some(2));
         assert_eq!(find.next_hit().map(|h| h.seq), Some(1));
@@ -302,8 +309,14 @@ mod tests {
         assert_eq!(find.step(-2).map(|h| h.seq), Some(1));
         assert_eq!(find.step(1).map(|h| h.seq), Some(5));
         // Reading past the last hit wraps to the first.
-        find.apply_result(result(vec![hit(1, 0), hit(5, 0)], false), Some(50));
+        find.apply_result(result(vec![hit(1, 0), hit(5, 0)], false), Some((50, 0)));
         assert_eq!(find.index, Some(0));
+        // The offset within the reading block counts.
+        find.apply_result(
+            result(vec![hit(5, 2), hit(5, 9), hit(9, 0)], false),
+            Some((5, 4)),
+        );
+        assert_eq!(find.index, Some(1));
     }
 
     #[test]

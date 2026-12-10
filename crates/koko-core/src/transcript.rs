@@ -2394,9 +2394,10 @@ pub fn failure_card(
                 .title
                 .clone()
                 .unwrap_or_else(|| format!("{provider_label} stopped before it could answer")),
-            body:
+            body: problem.hint.clone().unwrap_or_else(|| {
                 "Send your message again. If it keeps happening, copy the details and report them."
-                    .to_string(),
+                    .to_string()
+            }),
             primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
@@ -2522,7 +2523,9 @@ fn access_failure_card(
         },
         _ => FailureCard {
             title: "Couldn't send your message".to_string(),
-            body: "Try again. If it keeps happening, copy the details and report them.".to_string(),
+            body: problem.hint.clone().unwrap_or_else(|| {
+                "Try again. If it keeps happening, copy the details and report them.".to_string()
+            }),
             primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
@@ -5218,6 +5221,22 @@ mod tests {
         assert_eq!(bare.title, "Couldn't finish this reply");
         assert!(bare.primary.is_none());
         assert_eq!(bare.tone, "danger");
+
+        // A daemon problem with its own title and hint (ACP session
+        // reopen failure) renders both verbatim.
+        let reopen: Problem = serde_json::from_value(json!({
+            "kind": "internal", "subject": "acp",
+            "title": "Echo couldn't reopen this conversation",
+            "hint": "Try again, or start a new thread if it keeps happening.",
+            "detail": "session/load echo-session-1: method not found: session/load"
+        }))
+        .unwrap();
+        let card = failure_card(Some(&reopen), "err", "Echo", None);
+        assert_eq!(card.title, "Echo couldn't reopen this conversation");
+        assert_eq!(
+            card.body,
+            "Try again, or start a new thread if it keeps happening."
+        );
     }
 
     fn test_ctx() -> RowContext {

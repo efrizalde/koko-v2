@@ -408,7 +408,7 @@ fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -
 /// Builds the approval card for a tool-approval request.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn approval_card(request: &ApprovalRequest, provider_kind: &str) -> ApprovalCard {
+pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) -> ApprovalCard {
     let kind = card_kind(request);
     let agent = agent_name(provider_kind);
     let input = &request.input;
@@ -514,7 +514,7 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str) -> Approval
     ApprovalCard {
         title,
         meta,
-        chip: chip_for(request, kind),
+        chip: chip_for(request, kind, cwd),
         options,
         well,
         reason_forwards: provider_kind == "claude-code" || request.tool_name.starts_with("koko_"),
@@ -545,20 +545,59 @@ fn grant_lines(input: &Value) -> Vec<String> {
     lines
 }
 
-fn chip_for(request: &ApprovalRequest, kind: CardKind) -> String {
+fn chip_for(request: &ApprovalRequest, kind: CardKind, cwd: &str) -> String {
     if kind == CardKind::Plan {
         return "Plan mode".to_string();
     }
-    let path = input_str(&request.input, &["file_path", "path", "cwd"]).unwrap_or_default();
-    if path.is_empty() {
+    // The folder chip names the workspace folder: the request's
+    // own cwd when it carries one, else the thread's workspace,
+    // else the folder of an absolute file path.
+    let input_cwd = input_str(&request.input, &["cwd"]).unwrap_or_default();
+    let folder = if !input_cwd.is_empty() {
+        input_cwd.to_string()
+    } else if !cwd.is_empty() {
+        cwd.to_string()
+    } else {
+        let path = input_str(&request.input, &["file_path", "path"])
+            .map(str::to_string)
+            .or_else(|| {
+                request
+                    .input
+                    .get("locations")
+                    .and_then(Value::as_array)
+                    .and_then(|locations| locations.first())
+                    .and_then(|location| location.get("path"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        if path.starts_with('/') {
+            split_path(&path).0.to_string()
+        } else {
+            String::new()
+        }
+    };
+    if folder.is_empty() {
         return String::new();
     }
-    let (dir, _) = split_path(path);
-    let tail = dir.rsplit('/').next().unwrap_or_default();
-    if tail.len() > 30 {
-        format!("…{}", &tail[tail.len() - 29..])
+    folder_label(&folder)
+}
+
+/// `$HOME`-relative folder label, tail-truncated to `…` plus 29
+/// chars when longer than 30 chars.
+fn folder_label(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    let relative = ["/home/", "/Users/"]
+        .iter()
+        .find_map(|prefix| trimmed.strip_prefix(prefix))
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(trimmed, |(_, rest)| rest);
+    let chars: Vec<char> = relative.chars().collect();
+    if chars.len() > 30 {
+        let tail: String = chars[chars.len() - 29..].iter().collect();
+        format!("…{tail}")
     } else {
-        tail.to_string()
+        relative.to_string()
     }
 }
 
@@ -876,6 +915,7 @@ mod tests {
                 serde_json::json!({"command": "git status && git diff"}),
             ),
             "claude-code",
+            "/home/test/project",
         );
         assert_eq!(card.title, "Run this command?");
         assert_eq!(card.options[0].label, "Run once");
@@ -885,6 +925,7 @@ mod tests {
         );
         assert_eq!(card.well.lines, vec!["git status", "git diff"]);
         assert!(card.reason_forwards);
+        assert_eq!(card.chip, "project");
     }
 
     #[test]
@@ -899,6 +940,7 @@ mod tests {
                 }),
             ),
             "codex",
+            "",
         );
         assert_eq!(card.title, "Apply this edit?");
         assert_eq!(card.well.file, "main.rs");
@@ -913,9 +955,11 @@ mod tests {
         let card = approval_card(
             &request("execute", serde_json::json!({"command": "ls"})),
             "acp",
+            "/home/test/workspace/koko-v2-work/seed-projects/alpha",
         );
         assert_eq!(card.options.len(), 3);
         assert_eq!(card.options[1].label, "Allow this for this session");
+        assert_eq!(card.chip, "…o-v2-work/seed-projects/alpha");
     }
 
     #[test]
