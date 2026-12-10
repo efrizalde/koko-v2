@@ -30,16 +30,26 @@ pub const IN_KOKO_BADGE: &str = "In Koko";
 pub const FOOTER_HINT: &str = "\u{2191} \u{2193} to browse \u{b7} \u{21b5} to resume";
 /// Footer line while opening.
 pub const OPENING_LINE: &str = "Opening the saved conversation\u{2026}";
-/// Loading line.
-pub const LOADING_LINE: &str = "Looking for saved sessions\u{2026}";
+/// Loading line while a search query is in flight.
+pub const LOADING_LINE: &str = "Searching sessions\u{2026}";
+/// Loading line for the first scan.
+pub const FINDING_LINE: &str = "Finding saved sessions\u{2026}";
 /// Empty-state title.
-pub const EMPTY_TITLE: &str = "No saved sessions";
-/// Empty-state body.
-pub const EMPTY_BODY: &str = "Sessions your agents save on this machine will show up here.";
-/// No-match title.
-pub const NO_MATCH_TITLE: &str = "No sessions match";
+pub const EMPTY_TITLE: &str = "No saved sessions here";
+/// Empty-state body when scoped to a project.
+pub const EMPTY_BODY_SCOPED: &str = "Look in all projects or start a conversation in your agent.";
+/// Empty-state body when unscoped.
+pub const EMPTY_BODY: &str = "Start a conversation in an installed agent, then refresh this list.";
+/// No-match body.
+pub const NO_MATCH_BODY: &str = "Try another title, folder, or session ID.";
 /// Error title.
-pub const ERROR_TITLE: &str = "Couldn\u{2019}t load saved sessions";
+pub const ERROR_TITLE: &str = "Sessions couldn\u{2019}t be loaded";
+/// Error body.
+pub const ERROR_BODY: &str = "Check the agent details below and try again.";
+/// Empty-state action clearing the project scope.
+pub const SHOW_ALL_PROJECTS_LABEL: &str = "Show all projects";
+/// Empty-state action clearing the search query.
+pub const CLEAR_SEARCH_LABEL: &str = "Clear search";
 /// Primary label while opening.
 pub const OPENING_LABEL: &str = "Opening\u{2026}";
 /// Primary label for an imported session.
@@ -296,6 +306,8 @@ pub struct SessionsDialog {
     pub selected: usize,
     /// Search text.
     pub query: String,
+    /// The dialog opened scoped to a project.
+    pub scoped: bool,
     /// A resume is in flight.
     pub opening: bool,
     /// Next-page cursor.
@@ -311,6 +323,7 @@ impl Default for SessionsDialog {
             rows: Vec::new(),
             selected: 0,
             query: String::new(),
+            scoped: false,
             opening: false,
             next_cursor: None,
             cursor_stack: Vec::new(),
@@ -381,15 +394,25 @@ impl SessionsDialog {
 
     /// Empty-state title for the current rows/query.
     #[must_use]
-    pub fn empty_title(&self) -> Option<&'static str> {
+    pub fn empty_title(&self) -> Option<String> {
         match &self.load {
-            SessionsLoadState::Loading => Some(LOADING_LINE),
-            SessionsLoadState::Failed(_) => Some(ERROR_TITLE),
+            SessionsLoadState::Loading => Some(
+                if self.query.trim().is_empty() {
+                    FINDING_LINE
+                } else {
+                    LOADING_LINE
+                }
+                .to_string(),
+            ),
+            SessionsLoadState::Failed(_) => Some(ERROR_TITLE.to_string()),
             SessionsLoadState::Ready if self.rows.is_empty() => {
                 if self.query.trim().is_empty() {
-                    Some(EMPTY_TITLE)
+                    Some(EMPTY_TITLE.to_string())
                 } else {
-                    Some(NO_MATCH_TITLE)
+                    Some(format!(
+                        "No sessions match \u{201c}{}\u{201d}",
+                        self.query.trim()
+                    ))
                 }
             }
             SessionsLoadState::Ready => None,
@@ -400,15 +423,34 @@ impl SessionsDialog {
     #[must_use]
     pub fn empty_body(&self) -> Option<String> {
         match &self.load {
-            SessionsLoadState::Failed(problem) => Some(problem.clone()),
+            SessionsLoadState::Failed(_) => Some(ERROR_BODY.to_string()),
             SessionsLoadState::Ready if self.rows.is_empty() && self.query.trim().is_empty() => {
-                Some(EMPTY_BODY.to_string())
+                Some(
+                    if self.scoped {
+                        EMPTY_BODY_SCOPED
+                    } else {
+                        EMPTY_BODY
+                    }
+                    .to_string(),
+                )
             }
-            SessionsLoadState::Ready if self.rows.is_empty() => Some(format!(
-                "Nothing matches \u{201c}{}\u{201d}.",
-                self.query.trim()
-            )),
+            SessionsLoadState::Ready if self.rows.is_empty() => Some(NO_MATCH_BODY.to_string()),
             _ => None,
+        }
+    }
+
+    /// Empty-state action label, when one applies.
+    #[must_use]
+    pub fn empty_action(&self) -> Option<&'static str> {
+        if !matches!(self.load, SessionsLoadState::Ready) || !self.rows.is_empty() {
+            return None;
+        }
+        if !self.query.trim().is_empty() {
+            Some(CLEAR_SEARCH_LABEL)
+        } else if self.scoped {
+            Some(SHOW_ALL_PROJECTS_LABEL)
+        } else {
+            None
         }
     }
 
@@ -568,7 +610,7 @@ mod tests {
     #[test]
     fn dialog_labels_and_paging() {
         let mut dialog = SessionsDialog::default();
-        assert_eq!(dialog.empty_title(), Some(LOADING_LINE));
+        assert_eq!(dialog.empty_title().as_deref(), Some(FINDING_LINE));
         let mut imported = session("codex", "a", "2026-12-01T00:00:00Z");
         imported.thread_id = Some("t1".to_string());
         dialog.set_rows(vec![imported], Some("cursor2".to_string()));
@@ -588,6 +630,15 @@ mod tests {
         );
         dialog.set_rows(Vec::new(), None);
         dialog.query = "nope".to_string();
-        assert_eq!(dialog.empty_title(), Some(NO_MATCH_TITLE));
+        assert_eq!(
+            dialog.empty_title().as_deref(),
+            Some("No sessions match \u{201c}nope\u{201d}")
+        );
+        assert_eq!(dialog.empty_action(), Some(CLEAR_SEARCH_LABEL));
+        dialog.query = String::new();
+        dialog.scoped = true;
+        assert_eq!(dialog.empty_title().as_deref(), Some(EMPTY_TITLE));
+        assert_eq!(dialog.empty_body().as_deref(), Some(EMPTY_BODY_SCOPED));
+        assert_eq!(dialog.empty_action(), Some(SHOW_ALL_PROJECTS_LABEL));
     }
 }

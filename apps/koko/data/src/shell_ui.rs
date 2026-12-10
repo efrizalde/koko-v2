@@ -2930,6 +2930,8 @@ pub struct SessionsView {
     pub empty_title: String,
     /// Empty-state body / failure line.
     pub empty_body: String,
+    /// Empty-state action label ("" = none).
+    pub empty_action: String,
     /// Per-provider failure lines.
     pub errors: Vec<String>,
     /// First load is in flight.
@@ -2962,6 +2964,7 @@ impl SessionsView {
             text(&self.footer_line),
             text(&self.empty_title),
             text(&self.empty_body),
+            text(&self.empty_action),
             Value::list(self.errors.iter().map(|line| text(line)).collect()),
             flag(self.loading),
             flag(self.opening),
@@ -5708,7 +5711,10 @@ impl Koko {
         self.shell.sessions.scoped = project_id.is_some();
         self.shell.sessions.project = project_id;
         self.shell.sessions.agent = None;
-        self.shell.sessions.dialog = SessionsDialog::default();
+        self.shell.sessions.dialog = SessionsDialog {
+            scoped: self.shell.sessions.scoped,
+            ..SessionsDialog::default()
+        };
         self.shell.sessions.error.clear();
         self.shell_sessions_fetch()
     }
@@ -8432,6 +8438,7 @@ impl Koko {
             } else {
                 sessions.error.clone()
             },
+            empty_action: dialog.empty_action().unwrap_or_default().to_string(),
             errors: sessions.errors.clone(),
             loading: matches!(dialog.load, SessionsLoadState::Loading),
             opening: dialog.opening,
@@ -9343,6 +9350,9 @@ impl Koko {
                     self.shell.confirm = Some(Confirm::ResetCoordinator { project_id });
                 }
             }
+            "sessionsOpenCurrent" => {
+                frames.extend(self.shell_sessions_open(self.composer_project()));
+            }
             "sessionsOpen" => {
                 let project = arg_str(args, 0);
                 frames.extend(self.shell_sessions_open(if project.is_empty() {
@@ -9371,6 +9381,19 @@ impl Koko {
                 frames.extend(self.shell_sessions_fetch());
             }
             "sessionsRefresh" => frames.extend(self.shell_sessions_fetch()),
+            "sessionsEmptyAction" => {
+                match self.shell.sessions.dialog.empty_action() {
+                    Some(koko_core::sessions::CLEAR_SEARCH_LABEL) => {
+                        self.shell.sessions.dialog.query.clear();
+                        frames.extend(self.shell_sessions_fetch());
+                    }
+                    Some(koko_core::sessions::SHOW_ALL_PROJECTS_LABEL) => {
+                        self.shell.sessions.project = None;
+                        frames.extend(self.shell_sessions_fetch());
+                    }
+                    _ => {}
+                }
+            }
             "sessionsMove" => {
                 self.shell
                     .sessions

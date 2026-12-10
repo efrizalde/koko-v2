@@ -572,7 +572,7 @@ fn chip_for(request: &ApprovalRequest, kind: CardKind, cwd: &str) -> String {
             })
             .unwrap_or_default();
         if path.starts_with('/') {
-            split_path(&path).0.to_string()
+            split_path(&path).0.clone()
         } else {
             String::new()
         }

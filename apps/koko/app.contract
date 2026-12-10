@@ -478,6 +478,7 @@ shape SessionsState
   footerLine: string
   emptyTitle: string
   emptyBody: string
+  emptyAction: string
   errors: string[]
   loading: bool
   opening: bool
@@ -1038,6 +1039,8 @@ component Koko
   state appliedAnchor = ""
   state selectOpen = ""
   state dockAddOpen = false
+  state sessionsAgentMenuOpen = false
+  state sessionsProjectMenuOpen = false
 
   task pulse mount
     every(20000, beat)
@@ -1296,6 +1299,8 @@ component Koko
     send shellChanged = coordinatorReset()
   action sessionsOpen(project: string)
     send shellChanged = sessionsOpen(project)
+  action sessionsOpenCurrent
+    send shellChanged = sessionsOpenCurrent()
   action sessionsClose
     send shellChanged = sessionsClose()
   action sessionsSearch(v: string)
@@ -1303,7 +1308,19 @@ component Koko
   action sessionsAgent(kind: string)
     send shellChanged = sessionsAgent(kind)
   action sessionsProject(project: string)
+    sessionsProjectMenuOpen = false
     send shellChanged = sessionsProject(project)
+  action sessionsAgentPick(kind: string)
+    sessionsAgentMenuOpen = false
+    send shellChanged = sessionsAgent(kind)
+  action sessionsEmptyAction
+    send shellChanged = sessionsEmptyAction()
+  action sessionsAgentMenuToggle
+    sessionsAgentMenuOpen = not sessionsAgentMenuOpen
+    sessionsProjectMenuOpen = false
+  action sessionsProjectMenuToggle
+    sessionsProjectMenuOpen = not sessionsProjectMenuOpen
+    sessionsAgentMenuOpen = false
   action sessionsRefresh
     send shellChanged = sessionsRefresh()
   action sessionsMove(delta: number)
@@ -2099,7 +2116,7 @@ component Koko
                   button press=newDraft("") testId="new-chat" height="28px" margin="10px 0 0 0" border-radius="8px" background-color=(shell.phase == "draft" && shell.draftLabel == "Free chat" ? "fill.selected" : "transparent") border="none" display="flex" align-items="center" gap=8 padding="0 8px"
                     image "symbol:compose"
                     text "New chat"
-                  button press=sessionsOpen("") testId="resume-session" height="28px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0 8px"
+                  button press=sessionsOpenCurrent testId="resume-session" height="28px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0 8px"
                     image "symbol:timer"
                     text "Resume session"
                   // Thread panel: one virtualized row list.
@@ -4078,39 +4095,57 @@ component Koko
           if shellSessions.open
             column position="absolute" inset=0 background-color="surface.scrim" testId="sessions-backdrop"
             column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px"
-              column width="672px" max-width="100%" max-height="80%" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="18px" gap=10 testId="sessions-dialog"
+              column width="672px" max-width="100%" height="470px" max-height="80%" box-sizing="border-box" position="relative" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="18px" gap=10 testId="sessions-dialog"
                 row display="flex" align-items="center" gap=8
                   column flex=1 display="flex" flex-direction="column"
                     text shellSessions.title font-size="16px" font-weight=700 testId="sessions-title"
                     text shellSessions.description color="text.secondary" font-size="12px"
-                  button press=sessionsRefresh testId="sessions-refresh" aria-label="Refresh sessions" width="26px" height="26px" background-color="transparent" border="none"
-                    image "symbol:refresh"
                   button press=sessionsClose aria-label="Close" width="24px" height="24px" background-color="transparent" border="none"
                     image "symbol:close"
-                input value=shellSessions.query input=sessionsSearch placeholder=shellSessions.searchPlaceholder aria-label="Search sessions" testId="sessions-search" color="text.primary" height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                 row display="flex" align-items="center" gap=6
-                  text shellSessions.agentLabel color="text.secondary" font-size="12px"
-                  for f in shellSessionAgents key=f.id
-                    button press=sessionsAgent(f.id) testId=`sessions-agent-${f.id}` height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(f.selected ? "fill.selected" : "transparent")
-                      text f.label font-size="12px"
-                if shellSessions.showProjectFilter
-                  row display="flex" align-items="center" gap=6
-                    text shellSessions.projectLabel color="text.secondary" font-size="12px"
+                  button press=sessionsAgentMenuToggle testId="sessions-agent" height="24px" border-radius="6px" border="none" background-color="transparent" padding="0 6px" display="flex" align-items="center" gap=4
+                    text shellSessions.agentLabel font-size="12px"
+                    image "symbol:forward-chevron" width="10px" height="10px" rotate=90
+                  if shellSessions.showProjectFilter
+                    button press=sessionsProjectMenuToggle testId="sessions-project" height="24px" border-radius="6px" border="none" background-color="transparent" padding="0 6px" display="flex" align-items="center" gap=4
+                      text shellSessions.projectLabel font-size="12px"
+                      image "symbol:forward-chevron" width="10px" height="10px" rotate=90
+                  column flex=1
+                  button press=sessionsRefresh testId="sessions-refresh" aria-label="Refresh sessions" width="26px" height="26px" background-color="transparent" border="none"
+                    image "symbol:refresh"
+                text "Search sessions" color="text.secondary" font-size="12px"
+                input value=shellSessions.query input=sessionsSearch placeholder=shellSessions.searchPlaceholder aria-label="Search sessions" testId="sessions-search" color="text.primary" height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                if sessionsAgentMenuOpen
+                  column position="absolute" top="112px" left="18px" width="230px" z-index=5 background-color="surface.popover" border="0.6px solid" border-color="border.hairline" border-radius="10px" padding="4px" testId="sessions-agent-menu"
+                    for f in shellSessionAgents key=f.id
+                      button press=sessionsAgentPick(f.id) testId=`sessions-agent-${f.id}` height="28px" border-radius="6px" border="none" padding="0 8px" background-color=(f.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=6
+                        if f.selected
+                          image "symbol:checkmark" width="12px" height="12px"
+                        text f.label font-size="12px"
+                        if f.detail != ""
+                          text f.detail color="text.tertiary" font-size="11px"
+                if sessionsProjectMenuOpen
+                  column position="absolute" top="112px" left="170px" width="230px" z-index=5 background-color="surface.popover" border="0.6px solid" border-color="border.hairline" border-radius="10px" padding="4px" testId="sessions-project-menu"
                     for f in shellSessionProjects key=f.id
-                      button press=sessionsProject(f.id) testId=`sessions-project-${f.id}` height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(f.selected ? "fill.selected" : "transparent")
+                      button press=sessionsProject(f.id) testId=`sessions-project-${f.id}` height="28px" border-radius="6px" border="none" padding="0 8px" background-color=(f.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=6
+                        if f.selected
+                          image "symbol:checkmark" width="12px" height="12px"
                         text f.label font-size="12px"
                 for err in shellSessions.errors key=err
                   text err color="status.red" font-size="12px"
                 scroll flex=1 min-height=0
-                  column display="flex" flex-direction="column" gap=2
+                  column display="flex" flex-direction="column" gap=2 min-height="100%"
                     if shellSessions.loading
                       row display="flex" align-items="center" gap=8 padding="12px 0"
                         progress
-                        text "Loading sessions…" color="text.secondary" font-size="13px"
+                        text shellSessions.emptyTitle color="text.secondary" font-size="13px"
                     if shellSessionRows.length == 0 and not shellSessions.loading
-                      column gap=4 padding="16px 0" testId="sessions-empty"
-                        text shellSessions.emptyTitle font-size="13px" font-weight=600
-                        text shellSessions.emptyBody color="text.secondary" font-size="12px"
+                      column flex=1 gap=6 padding="24px" align-items="center" justify-content="center" testId="sessions-empty"
+                        text shellSessions.emptyTitle font-size="13px" font-weight=600 text-align="center"
+                        text shellSessions.emptyBody color="text.secondary" font-size="12px" text-align="center"
+                        if shellSessions.emptyAction != ""
+                          button press=sessionsEmptyAction testId="sessions-empty-action" height="28px" border-radius="8px" border="0.6px solid" border-color="border.hairline" background-color="surface.content" padding="0 12px"
+                            text shellSessions.emptyAction font-size="12px"
                     for s, si in shellSessionRows key=s.id
                       button press=sessionsSelect(si) testId=`sessions-row-${s.id}` min-height="40px" border-radius="8px" border="none" padding="6px 8px" background-color=(s.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
                         column flex=1 display="flex" flex-direction="column" align-items="flex-start"
