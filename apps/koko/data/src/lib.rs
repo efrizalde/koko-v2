@@ -123,6 +123,13 @@ pub struct Koko {
     last_elapsed_announce_ms: f64,
     /// Local UTC offset in minutes, from the framework clock.
     utc_offset_min: i64,
+    /// Latest transcript scroll metrics from the shell tick
+    /// (CSS px): top, viewport height, content height. Find
+    /// uses them to land on the first hit at/after the reading
+    /// position.
+    transcript_scroll_top: f64,
+    transcript_client_height: f64,
+    transcript_scroll_height: f64,
     /// Monotonic counter mixed into generated client ids (M4).
     id_counter: u64,
     /// Optimistic sends awaiting real events (M4).
@@ -195,6 +202,9 @@ impl Default for Koko {
             last_transcript_announce_ms: 0.0,
             last_elapsed_announce_ms: 0.0,
             utc_offset_min: 0,
+            transcript_scroll_top: 0.0,
+            transcript_client_height: 0.0,
+            transcript_scroll_height: 0.0,
             id_counter: 0,
             pending_sends: koko_core::composer::PendingSends::default(),
             composer: composer::ComposerUi::default(),
@@ -1133,25 +1143,25 @@ impl Koko {
             selected_thread_id: state.thread_id.clone(),
         };
         let mut missing = None;
-        // Find highlights: block jump-key -> (hit offsets, current
-        // offset). Rows of a hit block wrap matches in find atoms.
+        // Find highlights: hit block seq -> current hit offset
+        // in that block. Rows of a hit block render word
+        // segments with painted matches (atoms do not paint on
+        // Linux/Windows/Android readers).
         let find = &self.shell.find;
         let find_active = find.open && !find.state.query.is_empty() && !find.state.hits.is_empty();
-        let mut find_blocks: HashMap<String, (Vec<usize>, Option<usize>)> = HashMap::new();
+        let mut find_blocks: HashMap<i64, Option<usize>> = HashMap::new();
         if find_active {
             let current = find.state.current().cloned();
             for hit in &find.state.hits {
-                let key = crate::shell_ui::find_jump_key(hit, &state.blocks);
-                let entry = find_blocks.entry(key).or_default();
-                entry.0.push(hit.offset as usize);
+                let entry = find_blocks.entry(hit.seq).or_default();
                 if current.as_ref() == Some(hit) {
-                    entry.1 = Some(hit.offset as usize);
+                    *entry = Some(hit.offset as usize);
                 }
             }
         }
         let find_query = find.state.query.clone();
         let find_case = find.state.case_sensitive;
-        let mut find_cursors: HashMap<String, usize> = HashMap::new();
+        let mut find_cursors: HashMap<i64, usize> = HashMap::new();
         let rows = build_transcript_rows(state, &ctx)
             .into_iter()
             .map(|r| {
@@ -1212,28 +1222,26 @@ impl Koko {
                         extra = url.clone();
                     }
                 }
-                let text = if find_active && matches!(r.kind, "prose" | "user" | "thinking") {
-                    let block_key = find_blocks
-                        .keys()
-                        .find(|key| r.key == **key || r.key.starts_with(&format!("{key}:")));
-                    match block_key {
-                        Some(block_key) => {
-                            let (_, current_offset) = &find_blocks[block_key];
-                            let base = *find_cursors.get(block_key).unwrap_or(&0);
-                            let wrapped = find_highlight_text(
+                let text = r.text.clone();
+                let find_segs = if find_active && matches!(r.kind, "prose" | "user") {
+                    match crate::shell_ui::find_row_seq(&r, &state.blocks) {
+                        Some(seq) if find_blocks.contains_key(&seq) => {
+                            let current_offset = find_blocks[&seq];
+                            let base = *find_cursors.get(&seq).unwrap_or(&0);
+                            let segs = find_segments(
                                 &r.text,
                                 &find_query,
                                 find_case,
-                                *current_offset,
+                                current_offset,
                                 base,
                             );
-                            find_cursors.insert(block_key.clone(), base + r.text.chars().count());
-                            wrapped
+                            find_cursors.insert(seq, base + r.text.chars().count());
+                            segs
                         }
-                        None => r.text.clone(),
+                        _ => String::new(),
                     }
                 } else {
-                    r.text.clone()
+                    String::new()
                 };
                 TranscriptRow {
                     kind: r.kind.to_string(),
@@ -1258,6 +1266,7 @@ impl Koko {
                     can_save: r.can_save,
                     clamped: r.clamped,
                     depth: r.depth as f64,
+                    find_segs,
                 }
                 .to_value()
             })
@@ -1394,7 +1403,12 @@ impl Koko {
 /// range whose absolute start equals `current_offset` is the
 /// current hit. Ranges inside backtick code spans or holding
 /// link syntax are left plain.
-fn find_highlight_text(
+/// Word segments for find highlighting: pieces joined by
+/// `\u{1}`, each prefixed by its kind digit (`0` plain, `1`
+/// hit, `2` current hit). Pieces break after spaces and at
+/// hit boundaries so a wrapping row of pieces flows like the
+/// paragraph. Matches inside backtick code spans stay plain.
+fn find_segments(
     text: &str,
     query: &str,
     case_sensitive: bool,
@@ -1403,32 +1417,44 @@ fn find_highlight_text(
 ) -> String {
     let ranges = koko_core::find::highlight_ranges(text, query, case_sensitive);
     if ranges.is_empty() {
-        return text.to_string();
+        return String::new();
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() + ranges.len() * 16);
+    let mut pieces: Vec<String> = Vec::new();
+    let push_run = |pieces: &mut Vec<String>, run: &[char], kind: char| {
+        let mut piece = String::new();
+        for c in run {
+            piece.push(*c);
+            if *c == ' ' || *c == '\n' {
+                pieces.push(format!("{kind}{piece}"));
+                piece = String::new();
+            }
+        }
+        if !piece.is_empty() {
+            pieces.push(format!("{kind}{piece}"));
+        }
+    };
     let mut cursor = 0usize;
     for (start, end) in ranges {
-        let matched: String = chars[start..end].iter().collect();
         let in_code = chars[..start].iter().filter(|c| **c == '`').count() % 2 == 1;
-        if in_code || matched.contains(['[', ']', '(', ')']) {
+        if in_code {
             continue;
         }
-        out.extend(chars[cursor..start].iter());
-        let scheme = if current_offset == Some(base_offset + start) {
-            "findcur:"
+        if start > cursor {
+            push_run(&mut pieces, &chars[cursor..start], '0');
+        }
+        let kind = if current_offset == Some(base_offset + start) {
+            '2'
         } else {
-            "find:"
+            '1'
         };
-        out.push('[');
-        out.push_str(&matched);
-        out.push_str("](");
-        out.push_str(scheme);
-        out.push(')');
+        push_run(&mut pieces, &chars[start..end], kind);
         cursor = end;
     }
-    out.extend(chars[cursor..].iter());
-    out
+    if cursor < chars.len() {
+        push_run(&mut pieces, &chars[cursor..], '0');
+    }
+    pieces.join("\u{1}")
 }
 
 fn glyph_name(g: GlyphState) -> &'static str {
@@ -2138,6 +2164,9 @@ impl DataSource for Koko {
                 // framework clock's UTC offset so row times render in
                 // local time; an offset change re-renders the rows.
                 let offset = arg_f64(args, 0) as i64;
+                self.transcript_scroll_top = arg_f64(args, 1);
+                self.transcript_client_height = arg_f64(args, 2);
+                self.transcript_scroll_height = arg_f64(args, 3);
                 if offset != self.utc_offset_min {
                     self.utc_offset_min = offset;
                     self.transcript_dirty = true;

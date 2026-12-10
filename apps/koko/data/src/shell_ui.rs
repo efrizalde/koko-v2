@@ -1900,6 +1900,9 @@ pub struct FindUi {
     pub pending_jump: bool,
     /// Bumps when the bar should take focus.
     pub focus_rev: u64,
+    /// Reading-position seq captured when the search started:
+    /// the first hit at/after it becomes current.
+    pub reading_seq: Option<i64>,
 }
 
 /// The jump target for a hit: the holding block's id (row keys
@@ -1918,21 +1921,23 @@ pub fn find_jump_key(hit: &koko_protocol::surfaces::ThreadFindHit, blocks: &[Blo
     }
 }
 
-/// The concrete row key holding a hit: walks the block's text
-/// rows with the same char cursor the highlight wrap uses and
-/// returns the row whose span covers `offset`. Falls back to the
-/// block's first row, then the block key itself. Pure.
+/// The concrete row key holding a hit: walks the hit block's
+/// text rows (matched by seq, so settled-answer `answer:`
+/// rows count) with the same char cursor the highlight
+/// segments use and returns the row whose span covers the
+/// hit offset. Falls back to the block's first row, then the
+/// block key itself. Pure.
 #[must_use]
 pub fn find_jump_row_key(
     rows: &[koko_core::transcript::TranscriptRow],
-    block_key: &str,
-    offset: usize,
+    hit: &koko_protocol::surfaces::ThreadFindHit,
+    blocks: &[Block],
 ) -> String {
-    let prefix = format!("{block_key}:");
+    let offset = hit.offset as usize;
     let mut first: Option<String> = None;
     let mut cursor = 0usize;
     for r in rows {
-        if r.key != block_key && !r.key.starts_with(&prefix) {
+        if find_row_seq(r, blocks) != Some(hit.seq) {
             continue;
         }
         if first.is_none() {
@@ -1946,7 +1951,145 @@ pub fn find_jump_row_key(
             cursor += len;
         }
     }
-    first.unwrap_or_else(|| block_key.to_string())
+    first.unwrap_or_else(|| find_jump_key(hit, blocks))
+}
+
+/// The seq a rendered row belongs to, for find's reading
+/// position: the longest block id the row key extends, else
+/// the turn a turn-keyed row names. Pure.
+#[must_use]
+pub fn find_row_seq(row: &koko_core::transcript::TranscriptRow, blocks: &[Block]) -> Option<i64> {
+    let turn_seq = |turn: &str, last: bool| {
+        let seqs = blocks
+            .iter()
+            .filter(|block| block.turn_id() == turn)
+            .map(|block| block.seq());
+        if last {
+            seqs.max()
+        } else {
+            seqs.min()
+        }
+    };
+    if let Some(rest) = row.key.strip_prefix("answer:") {
+        let message_id = rest.split(':').next().unwrap_or(rest);
+        if let Some(block) = blocks.iter().find(|block| match block {
+            Block::Assistant { id, .. } => id == message_id,
+            _ => false,
+        }) {
+            return Some(block.seq());
+        }
+    }
+    if let Some(message_id) = row.key.strip_prefix("thinking:") {
+        if let Some(block) = blocks.iter().find(|block| match block {
+            Block::Assistant { id, .. } => id == message_id,
+            _ => false,
+        }) {
+            return Some(block.seq());
+        }
+    }
+    match row.kind {
+        "work" | "thinking" if row.key.starts_with("thinking-live:") => {
+            return turn_seq(row.key.trim_start_matches("thinking-live:"), false);
+        }
+        "work" => return turn_seq(row.key.trim_start_matches("work:"), false),
+        "failure" => return turn_seq(row.key.trim_start_matches("failure:"), true),
+        "stopped" => return turn_seq(row.key.trim_start_matches("stopped:"), true),
+        "footer" => return turn_seq(row.key.trim_start_matches("footer:"), true),
+        "files" => return turn_seq(row.key.trim_start_matches("files:"), true),
+        "file" => {
+            let rest = row.key.trim_start_matches("file:");
+            let turn = rest.rsplit_once(':').map_or(rest, |(turn, _)| turn);
+            return turn_seq(turn, true);
+        }
+        "result" | "diffrun" => {
+            let rest = row.key.trim_start_matches("result:");
+            let call = rest.split('r').next().unwrap_or(rest);
+            if let Some(block) = blocks
+                .iter()
+                .find(|block| block.id() == format!("tool:{call}"))
+            {
+                return Some(block.seq());
+            }
+        }
+        _ => {}
+    }
+    let mut best: Option<(usize, i64)> = None;
+    for block in blocks {
+        let id = block.id();
+        if row.key == id {
+            return Some(block.seq());
+        }
+        let extends = row.key.strip_prefix(&id).is_some_and(|rest| {
+            rest.starts_with(':')
+                || rest.starts_with('p')
+                || rest.starts_with('t')
+                || rest.starts_with('c')
+                || rest.starts_with('i')
+                || rest.starts_with('r')
+                || rest.starts_with('l')
+        });
+        if extends && best.is_none_or(|(len, _)| id.len() > len) {
+            best = Option::from((id.len(), block.seq()));
+        }
+    }
+    best.map(|(_, seq)| seq)
+}
+
+/// Wrapped line count estimate for `text` at `chars_per_line`.
+#[must_use]
+pub fn find_wrapped_lines(text: &str, chars_per_line: usize) -> usize {
+    let mut lines = 0usize;
+    for part in text.split('\n') {
+        let len = part.chars().count();
+        lines += len.div_ceil(chars_per_line.max(1)).max(1);
+    }
+    lines.max(1)
+}
+
+/// Estimated rendered height (CSS px) of a transcript row,
+/// for find's reading-position centre. Pure.
+#[must_use]
+pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
+    let lines = |text: &str, cpl: usize| find_wrapped_lines(text, cpl) as f64;
+    match row.kind {
+        "spacer" => 196.0,
+        "earlier" => 48.0,
+        "date" => 49.0,
+        "empty" => 60.0,
+        "user" => 28.0 + lines(&row.text, 78) * 20.0,
+        "userfooter" => 28.0,
+        "userimage" => 74.0,
+        "prompttoggle" => 24.0,
+        "prose" => 6.0 + lines(&row.text, 92) * 20.0,
+        "thinking" => {
+            if row.expanded {
+                6.0 + lines(&row.text, 92) * 20.0
+            } else {
+                28.0
+            }
+        }
+        "code" => 24.0 + lines(&row.text, 88) * 18.0,
+        "diff" => 16.0 + lines(&row.detail_text, 88) * 18.0,
+        "tablerow" | "caption" => 28.0,
+        "work" => 32.0,
+        "tool" | "run" | "launchgroup" | "launchmember" => 30.0,
+        "result" | "diffrun" => {
+            if row.expanded {
+                12.0 + lines(&row.detail_text, 88) * 18.0
+            } else {
+                28.0
+            }
+        }
+        "failure" => 96.0 + lines(&row.detail, 88) * 18.0,
+        "stopped" | "footer" | "waiting" | "sendfailed" => 28.0,
+        "files" => 36.0,
+        "file" => 28.0,
+        "image" => 190.0,
+        "visual" => 260.0,
+        "approval" => 64.0,
+        "task" | "marker" | "notice" | "system" | "pr" => 40.0,
+        _ => 28.0,
+    }
 }
 
 /// The add-project folder browser.
@@ -6080,6 +6223,7 @@ impl Koko {
             return Vec::new();
         };
         self.shell.find.thread_id = thread_id.clone();
+        self.shell.find.reading_seq = self.find_reading_seq();
         let params = ThreadsFindParams {
             thread_id,
             query: self.shell.find.state.query.clone(),
@@ -6094,6 +6238,64 @@ impl Koko {
         self.link
             .surface_call("threads.find", methods::threads::FIND, value)
             .send
+    }
+
+    /// The reading-position seq for a new find search: the seq
+    /// of the row at the transcript viewport's centre, from the
+    /// shell's latest scroll metrics. Row heights are estimated
+    /// from row kinds/text and scaled to the measured content
+    /// height, so the centre lands on the row the reader is
+    /// looking at. `None` when metrics or rows are unavailable
+    /// (the first hit then becomes current).
+    fn find_reading_seq(&self) -> Option<i64> {
+        let state = self.transcript.as_ref()?;
+        if self.transcript_scroll_height <= 0.0 || self.transcript_client_height <= 0.0 {
+            return None;
+        }
+        let provider_label = self.selected_thread().map_or_else(String::new, |t| {
+            koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+        });
+        let thread_is_subagent = self
+            .selected_thread()
+            .is_some_and(|t| t.subagent.is_some() || t.parent_thread_id.is_some());
+        let pending = self
+            .pending_sends
+            .for_thread(&state.thread_id)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let ctx = RowContext {
+            now_ms: self.last_now_ms,
+            utc_offset_min: self.utc_offset_min,
+            provider_label,
+            machine: None,
+            pending,
+            thread_is_subagent,
+            selected_thread_id: state.thread_id.clone(),
+        };
+        let rows = build_transcript_rows(state, &ctx);
+        if rows.is_empty() {
+            return None;
+        }
+        let heights: Vec<f64> = rows.iter().map(find_row_height).collect();
+        let total: f64 = heights.iter().sum();
+        if total <= 0.0 {
+            return None;
+        }
+        let centre = self.transcript_scroll_top + self.transcript_client_height / 2.0;
+        let target = total * (centre / self.transcript_scroll_height).clamp(0.0, 1.0);
+        let mut last_seq = loaded_seq_range(&state.blocks).map(|(min, _)| min);
+        let mut acc = 0.0;
+        for (row, height) in rows.iter().zip(heights.iter()) {
+            if let Some(seq) = find_row_seq(row, &state.blocks) {
+                last_seq = Some(seq);
+            }
+            acc += height;
+            if acc >= target {
+                return last_seq;
+            }
+        }
+        last_seq
     }
 
     /// Steps to the next/previous hit (wrapping).
@@ -6153,7 +6355,6 @@ impl Koko {
             })
             .unwrap_or_default();
         if let Some(state) = &mut self.transcript {
-            let block_key = find_jump_key(&hit, &state.blocks);
             if let Some(block) = state.blocks.iter().find(|block| block.seq() == hit.seq) {
                 let turn = block.turn_id().to_string();
                 state.disclosures.insert(format!("work:{turn}"), true);
@@ -6176,7 +6377,7 @@ impl Koko {
                 selected_thread_id: state.thread_id.clone(),
             };
             let rows = build_transcript_rows(state, &ctx);
-            self.shell.find.jump_key = find_jump_row_key(&rows, &block_key, hit.offset as usize);
+            self.shell.find.jump_key = find_jump_row_key(&rows, &hit, &state.blocks);
         }
         self.shell.find.jump_rev += 1;
         frames
@@ -6482,11 +6683,7 @@ impl Koko {
             }
             "threads.find" => {
                 if let Ok(found) = serde_json::from_value::<ThreadsFindResult>(result.clone()) {
-                    let reading = self
-                        .transcript
-                        .as_ref()
-                        .and_then(|state| loaded_seq_range(&state.blocks))
-                        .map(|(min, _)| min);
+                    let reading = self.shell.find.reading_seq;
                     self.shell.find.state.apply_result(found, reading);
                     frames.extend(self.shell_find_jump());
                 }
@@ -7089,7 +7286,14 @@ impl Koko {
             "dock.diff" => {
                 self.shell.changes.loading = false;
                 self.shell.changes.loaded = true;
-                self.shell.changes.diff_error = message.to_string();
+                if message.contains("no checkpoints") {
+                    // A thread with no checkpoints has no diff
+                    // yet: the panel's empty state, not an error.
+                    self.shell.changes.files.clear();
+                    self.shell.changes.diff_error.clear();
+                } else {
+                    self.shell.changes.diff_error = message.to_string();
+                }
             }
             "dock.checkpoints" => {
                 if self.shell.changes.scope == ChangesScope::Turn {
@@ -7099,10 +7303,13 @@ impl Koko {
                 }
             }
             "dock.gitlog" => {
+                // No commit list (older daemon, empty repo):
+                // the Commit scope settles on its empty state.
+                self.shell.changes.commits.clear();
+                self.shell.changes.commit.clear();
                 if self.shell.changes.scope == ChangesScope::Commit {
                     self.shell.changes.loading = false;
                     self.shell.changes.loaded = true;
-                    self.shell.changes.diff_error = message.to_string();
                 }
             }
             "dock.patch" => {
@@ -9659,15 +9866,50 @@ mod tests {
             depth: 0,
         };
         let rows = vec![
-            mk("b1:p0s0", "prose", "hello "),
-            mk("b1:p0s1", "prose", "world"),
-            mk("b2", "user", "other"),
+            mk("answer:b1:p0s0", "prose", "hello "),
+            mk("answer:b1:p0s1", "prose", "world"),
+            mk("user:b2", "user", "other"),
         ];
-        assert_eq!(find_jump_row_key(&rows, "b1", 2), "b1:p0s0");
-        assert_eq!(find_jump_row_key(&rows, "b1", 8), "b1:p0s1");
-        assert_eq!(find_jump_row_key(&rows, "b1", 99), "b1:p0s0");
-        assert_eq!(find_jump_row_key(&rows, "b2", 0), "b2");
-        assert_eq!(find_jump_row_key(&rows, "nope", 0), "nope");
+        let blocks = vec![
+            Block::Assistant {
+                id: "b1".to_string(),
+                segment: 0,
+                turn_id: "t1".to_string(),
+                seq: 10,
+                at: String::new(),
+                text: "hello world".to_string(),
+                thinking: None,
+                thinking_complete: true,
+                complete: true,
+            },
+            Block::User {
+                id: "b2".to_string(),
+                turn_id: "t2".to_string(),
+                seq: 20,
+                at: String::new(),
+                message: koko_protocol::transcript::UserMessage::default(),
+            },
+        ];
+        let hit = |seq: i64, offset: u32| koko_protocol::surfaces::ThreadFindHit {
+            seq,
+            part: "message".to_string(),
+            item_id: "b1".to_string(),
+            offset,
+        };
+        assert_eq!(
+            find_jump_row_key(&rows, &hit(10, 2), &blocks),
+            "answer:b1:p0s0"
+        );
+        assert_eq!(
+            find_jump_row_key(&rows, &hit(10, 8), &blocks),
+            "answer:b1:p0s1"
+        );
+        assert_eq!(
+            find_jump_row_key(&rows, &hit(10, 99), &blocks),
+            "answer:b1:p0s0"
+        );
+        assert_eq!(find_jump_row_key(&rows, &hit(20, 0), &blocks), "user:b2");
+        assert_eq!(find_jump_row_key(&rows, &hit(99, 0), &blocks), "user:b1");
     }
 
     #[test]
