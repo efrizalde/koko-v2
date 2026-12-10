@@ -613,6 +613,9 @@ pub struct RequestCardView {
     pub decline_note: String,
     /// Decline note placeholder.
     pub decline_placeholder: String,
+    /// Decline footer route copy (`to send your note` /
+    /// `to send it as your next message`; empty = closed).
+    pub decline_hint: String,
     /// Primary button label.
     pub primary_label: String,
     /// Primary button enabled.
@@ -702,6 +705,7 @@ impl RequestCardView {
             Value::Bool(self.decline_open),
             Value::str(&self.decline_note),
             Value::str(&self.decline_placeholder),
+            Value::str(&self.decline_hint),
             Value::str(&self.primary_label),
             Value::Bool(self.primary_enabled),
             Value::str(&self.secondary_label),
@@ -1032,6 +1036,58 @@ fn hint_line(sending: bool) -> String {
     }
 }
 
+/// Estimates the rendered card height from its view fields, for
+/// the transcript bottom spacer (the card floats over the tail).
+#[must_use]
+pub fn card_height_estimate(card: &RequestCardView) -> f64 {
+    // Card padding (14*2) + title row (24).
+    let mut height = 40.0;
+    if !card.meta.is_empty() {
+        height += 28.0;
+    }
+    if !card.body.is_empty() {
+        let lines = (card.body.chars().count() as f64 / 68.0).ceil()
+            + card.body.matches('\n').count() as f64;
+        height += 10.0 + (lines * 20.0).clamp(20.0, 220.0);
+    }
+    if !card.body_hint.is_empty() {
+        height += 26.0;
+    }
+    if !card.well_kind.is_empty() {
+        height += 26.0;
+        if !card.well_file.is_empty() {
+            height += 19.0;
+        }
+        height += card.well_lines.len() as f64 * 17.0;
+        if !card.well_expand_label.is_empty() {
+            height += 24.0;
+        }
+    }
+    if !card.progress_phase.is_empty()
+        || !card.progress_url.is_empty()
+        || !card.progress_code.is_empty()
+        || !card.progress_error.is_empty()
+    {
+        height += 70.0;
+    }
+    if !card.options.is_empty() {
+        let n = card.options.len() as f64;
+        height += 10.0 + n * 36.0 + (n - 1.0) * 4.0;
+        if card.decline_open {
+            height += 27.0;
+        }
+    }
+    if !card.primary_label.is_empty() || !card.secondary_label.is_empty() {
+        height += 40.0;
+    }
+    if !card.error.is_empty() {
+        height += 26.0;
+    }
+    // Hints footer (approval/question kinds always render one).
+    height += 22.0;
+    height
+}
+
 /// Builds the stack chrome for the current pending list.
 #[must_use]
 pub fn stack_view(
@@ -1101,6 +1157,7 @@ fn base_card(item: &StackItem, ui: &RequestsUi, provider_kind: &str) -> RequestC
         decline_open: ui.decline_open,
         decline_note: ui.decline_note.clone(),
         decline_placeholder: format!("Tell {} what to do instead", agent_name(provider_kind)),
+        decline_hint: String::new(),
         primary_label: String::new(),
         primary_enabled: false,
         secondary_label: String::new(),
@@ -1274,6 +1331,7 @@ pub fn card_view(
     ui: &RequestsUi,
     item: &StackItem,
     provider_kind: &str,
+    cwd: &str,
     now_ms: i64,
 ) -> RequestCardView {
     let mut card = base_card(item, ui, provider_kind);
@@ -1347,7 +1405,7 @@ pub fn card_view(
             card
         }
         StackItem::Approval(request) => {
-            approval_card_view(&mut card, ui, request, provider_kind);
+            approval_card_view(&mut card, ui, request, provider_kind, cwd);
             card
         }
     }
@@ -1359,6 +1417,7 @@ fn approval_card_view(
     ui: &RequestsUi,
     request: &ApprovalRequest,
     provider_kind: &str,
+    cwd: &str,
 ) {
     let kind = card_kind(request);
     let sending = card.sending;
@@ -1484,7 +1543,7 @@ fn approval_card_view(
             card.secondary_label = "Decline".to_string();
         }
         _ => {
-            let built = approval_card(request, provider_kind);
+            let built = approval_card(request, provider_kind, cwd);
             card.title.clone_from(&built.title);
             card.meta.clone_from(&built.meta);
             card.chip.clone_from(&built.chip);
@@ -1503,6 +1562,13 @@ fn approval_card_view(
                 card.well_removed = built.well.removed as f64;
             }
             card.options = approval_options(&built, ui, sending);
+            if ui.decline_open {
+                card.decline_hint = if built.reason_forwards {
+                    "to send your note".to_string()
+                } else {
+                    "to send it as your next message".to_string()
+                };
+            }
             card.primary_label = String::new();
             card.secondary_label = String::new();
         }
@@ -1798,17 +1864,57 @@ impl Koko {
     pub fn requests_card_value(&mut self) -> Value {
         let _ = self.requests_sync();
         let provider = self.provider_kind();
+        let cwd = self.thread_cwd();
         if let Some(item) = self.active_item() {
-            card_view(&self.requests, &item, &provider, self.last_now_ms).to_value()
+            card_view(&self.requests, &item, &provider, &cwd, self.last_now_ms).to_value()
         } else {
             let empty = StackItem::Async(Box::default());
-            let mut view = card_view(&self.requests, &empty, &provider, self.last_now_ms);
+            let mut view = card_view(&self.requests, &empty, &provider, &cwd, self.last_now_ms);
             view.kind = String::new();
             view.key = String::new();
             view.title = String::new();
             view.options.clear();
             view.to_value()
         }
+    }
+
+    /// The selected thread's workspace folder (project root).
+    #[must_use]
+    pub fn thread_cwd(&self) -> String {
+        let Some(thread) = self.selected_thread() else {
+            return String::new();
+        };
+        self.projects
+            .iter()
+            .find(|project| project.id == thread.project_id)
+            .map(|project| project.path.clone())
+            .unwrap_or_default()
+    }
+
+    /// Extra transcript bottom room the floating request stack and
+    /// queue tray need beyond the plain composer spacer, so the
+    /// tail scrolls clear of both overlays.
+    #[must_use]
+    pub fn composer_overlay_extra(&self) -> f64 {
+        let items = stack_items(self);
+        let provider = self.provider_kind();
+        let stack = stack_view(&self.requests, &items, &provider, self.last_now_ms);
+        let mut extra = 0.0;
+        if stack.visible {
+            if stack.held || stack.collapsed {
+                extra += 44.0;
+            } else if let Some(item) = self.active_item() {
+                let cwd = self.thread_cwd();
+                let card = card_view(&self.requests, &item, &provider, &cwd, self.last_now_ms);
+                extra += card_height_estimate(&card) + 8.0;
+                extra += stack.slivers * 10.0;
+            }
+        }
+        let queued = self.composer.queue.items.len() as f64;
+        if queued > 0.0 {
+            extra += 66.0 + queued * 26.0;
+        }
+        extra.min(720.0)
     }
 
     /// Records a composer keystroke for the typing guard.
@@ -1914,7 +2020,7 @@ impl Koko {
         let mut frames = Vec::new();
         match &item {
             StackItem::Approval(request) => {
-                let forwards = approval_card(request, &self.provider_kind()).reason_forwards;
+                let forwards = approval_card(request, &self.provider_kind(), "").reason_forwards;
                 let note = note.filter(|n| !n.trim().is_empty());
                 if forwards {
                     frames
@@ -1980,7 +2086,7 @@ impl Koko {
 
     fn option_count(&self, item: &StackItem) -> usize {
         let provider = self.provider_kind();
-        card_view(&self.requests, item, &provider, self.last_now_ms)
+        card_view(&self.requests, item, &provider, "", self.last_now_ms)
             .options
             .len()
     }
@@ -2068,7 +2174,7 @@ impl Koko {
             CardKind::Login | CardKind::Permission => {
                 let provider = self.provider_kind();
                 let item = StackItem::Approval(Box::new(request.clone()));
-                let view = card_view(&self.requests, &item, &provider, self.last_now_ms);
+                let view = card_view(&self.requests, &item, &provider, "", self.last_now_ms);
                 let Some(row) = view.options.get(index) else {
                     return Vec::new();
                 };
@@ -2083,7 +2189,7 @@ impl Koko {
             }
             CardKind::Secret | CardKind::Askpass | CardKind::Pick => Vec::new(),
             _ => {
-                let built = approval_card(request, &self.provider_kind());
+                let built = approval_card(request, &self.provider_kind(), &self.thread_cwd());
                 let Some(option) = built.options.get(index) else {
                     return Vec::new();
                 };
@@ -3033,7 +3139,7 @@ mod tests {
             "Bash",
             serde_json::json!({"command": "a && b; c | d && e && f && g && h"}),
         );
-        let card = card_view(&ui, &item, "claude-code", 0);
+        let card = card_view(&ui, &item, "claude-code", "/home/test/project", 0);
         assert_eq!(card.title, "Run this command?");
         assert_eq!(card.options[0].test_id, "approval-row-1");
         assert_eq!(card.options[0].label, "Run once");
@@ -3081,7 +3187,7 @@ mod tests {
             ..Default::default()
         }));
         ui.ensure_active(Some(&item));
-        let card = card_view(&ui, &item, "claude-code", 0);
+        let card = card_view(&ui, &item, "claude-code", "/home/test/project", 0);
         assert_eq!(card.title, "Layout?");
         assert_eq!(card.body, "Pick one.");
         assert_eq!(card.step_label, "Layout · 1 of 2");
@@ -3093,7 +3199,7 @@ mod tests {
             state.step = 2;
             state.picked[1] = vec!["Workspace".to_string()];
         }
-        let card = card_view(&ui, &item, "claude-code", 0);
+        let card = card_view(&ui, &item, "claude-code", "/home/test/project", 0);
         assert!(card.review);
         assert_eq!(card.title, "Review your answers");
         assert_eq!(card.options[0].description, "Grid");
@@ -3146,7 +3252,7 @@ mod tests {
         assert_eq!(card.accepted_paths(), vec!["lead_autonomy"]);
         let mut ui = RequestsUi::default();
         ui.ensure_active(Some(&item));
-        let view = card_view(&ui, &item, "claude-code", 0);
+        let view = card_view(&ui, &item, "claude-code", "", 0);
         assert_eq!(view.kind, "coordinator");
         assert_eq!(view.changes[0].test_id, "coordinator-setting-lead_autonomy");
         assert_eq!(view.changes[0].detail, "Act → Propose large");

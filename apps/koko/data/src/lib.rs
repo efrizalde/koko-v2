@@ -130,6 +130,11 @@ pub struct Koko {
     transcript_scroll_top: f64,
     transcript_client_height: f64,
     transcript_scroll_height: f64,
+    /// First visible transcript row key (list scroll event):
+    /// the find reading position.
+    transcript_first_key: String,
+    /// Px from that row's start to the viewport top.
+    transcript_first_offset: f64,
     /// Monotonic counter mixed into generated client ids (M4).
     id_counter: u64,
     /// Optimistic sends awaiting real events (M4).
@@ -205,6 +210,8 @@ impl Default for Koko {
             transcript_scroll_top: 0.0,
             transcript_client_height: 0.0,
             transcript_scroll_height: 0.0,
+            transcript_first_key: String::new(),
+            transcript_first_offset: 0.0,
             id_counter: 0,
             pending_sends: koko_core::composer::PendingSends::default(),
             composer: composer::ComposerUi::default(),
@@ -1143,6 +1150,9 @@ impl Koko {
             selected_thread_id: state.thread_id.clone(),
         };
         let mut missing = None;
+        // Bottom spacer room: the composer floats over the tail;
+        // the request stack and queue tray float with it.
+        let spacer_height = 196.0 + self.composer_overlay_extra();
         // Find highlights: hit block seq -> current hit offset
         // in that block. Rows of a hit block render word
         // segments with painted matches (atoms do not paint on
@@ -1267,6 +1277,11 @@ impl Koko {
                     clamped: r.clamped,
                     depth: r.depth as f64,
                     find_segs,
+                    height: if r.kind == "spacer" {
+                        spacer_height
+                    } else {
+                        0.0
+                    },
                 }
                 .to_value()
             })
@@ -2167,6 +2182,8 @@ impl DataSource for Koko {
                 self.transcript_scroll_top = arg_f64(args, 1);
                 self.transcript_client_height = arg_f64(args, 2);
                 self.transcript_scroll_height = arg_f64(args, 3);
+                self.transcript_first_key = arg_str(args, 4);
+                self.transcript_first_offset = arg_f64(args, 5);
                 if offset != self.utc_offset_min {
                     self.utc_offset_min = offset;
                     self.transcript_dirty = true;

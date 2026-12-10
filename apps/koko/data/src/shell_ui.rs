@@ -1900,9 +1900,10 @@ pub struct FindUi {
     pub pending_jump: bool,
     /// Bumps when the bar should take focus.
     pub focus_rev: u64,
-    /// Reading-position seq captured when the search started:
-    /// the first hit at/after it becomes current.
-    pub reading_seq: Option<i64>,
+    /// Reading position `(seq, offset)` captured when the
+    /// search started: the first hit at/after it becomes
+    /// current.
+    pub reading: Option<(i64, u32)>,
 }
 
 /// The jump target for a hit: the holding block's id (row keys
@@ -2056,11 +2057,11 @@ pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
         "earlier" => 48.0,
         "date" => 49.0,
         "empty" => 60.0,
-        "user" => 28.0 + lines(&row.text, 78) * 20.0,
+        "user" => 32.0 + lines(&row.text, 78) * 20.0,
         "userfooter" => 28.0,
         "userimage" => 74.0,
         "prompttoggle" => 24.0,
-        "prose" => 6.0 + lines(&row.text, 92) * 20.0,
+        "prose" => 8.0 + lines(&row.text, 92) * 20.0,
         "thinking" => {
             if row.expanded {
                 6.0 + lines(&row.text, 92) * 20.0
@@ -2071,7 +2072,7 @@ pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
         "code" => 24.0 + lines(&row.text, 88) * 18.0,
         "diff" => 16.0 + lines(&row.detail_text, 88) * 18.0,
         "tablerow" | "caption" => 28.0,
-        "work" => 32.0,
+        "work" => 36.0,
         "tool" | "run" | "launchgroup" | "launchmember" => 30.0,
         "result" | "diffrun" => {
             if row.expanded {
@@ -6223,7 +6224,7 @@ impl Koko {
             return Vec::new();
         };
         self.shell.find.thread_id = thread_id.clone();
-        self.shell.find.reading_seq = self.find_reading_seq();
+        self.shell.find.reading = self.find_reading_position();
         let params = ThreadsFindParams {
             thread_id,
             query: self.shell.find.state.query.clone(),
@@ -6240,18 +6241,16 @@ impl Koko {
             .send
     }
 
-    /// The reading-position seq for a new find search: the seq
-    /// of the row at the transcript viewport's centre, from the
-    /// shell's latest scroll metrics. Row heights are estimated
-    /// from row kinds/text and scaled to the measured content
-    /// height, so the centre lands on the row the reader is
-    /// looking at. `None` when metrics or rows are unavailable
-    /// (the first hit then becomes current).
-    fn find_reading_seq(&self) -> Option<i64> {
+    /// The reading position for a new find search: the row at
+    /// the viewport centre, as `(seq, char offset in its
+    /// block)`, located from the list's first-visible row
+    /// (scroll event) plus estimated row heights. Falls back
+    /// to a whole-transcript centre estimate from scroll
+    /// metrics when no first-visible key is known. `None` when
+    /// neither is available (the first hit then becomes
+    /// current).
+    fn find_reading_position(&self) -> Option<(i64, u32)> {
         let state = self.transcript.as_ref()?;
-        if self.transcript_scroll_height <= 0.0 || self.transcript_client_height <= 0.0 {
-            return None;
-        }
         let provider_label = self.selected_thread().map_or_else(String::new, |t| {
             koko_core::sidebar::provider_label(&t.provider.kind).to_string()
         });
@@ -6277,6 +6276,47 @@ impl Koko {
         if rows.is_empty() {
             return None;
         }
+        if !self.transcript_first_key.is_empty() && self.transcript_client_height > 0.0 {
+            if let Some(first) = rows
+                .iter()
+                .position(|row| row.key == self.transcript_first_key)
+            {
+                // The reading position is the row at the viewport
+                // centre: walk estimated row heights from the
+                // first visible row (exact) to the centre. The
+                // composer floats over the port's bottom ~124px
+                // (plus any request-card extra), so the visible
+                // centre sits above the port centre.
+                let visible_height =
+                    self.transcript_client_height - 124.0 - self.composer_overlay_extra();
+                let mut remaining = self.transcript_first_offset + visible_height.max(0.0) / 2.0;
+                let mut centre = first;
+                for (index, row) in rows.iter().enumerate().skip(first) {
+                    let height = find_row_height(row);
+                    if remaining < height {
+                        centre = index;
+                        break;
+                    }
+                    remaining -= height;
+                    centre = index;
+                }
+                if let Some(seq) = find_row_seq(&rows[centre], &state.blocks) {
+                    let offset: u32 = rows[..centre]
+                        .iter()
+                        .filter(|row| {
+                            matches!(row.kind, "prose" | "user" | "thinking")
+                                && find_row_seq(row, &state.blocks) == Some(seq)
+                        })
+                        .map(|row| row.text.chars().count() as u32)
+                        .sum();
+                    let _ = remaining;
+                    return Some((seq, offset));
+                }
+            }
+        }
+        if self.transcript_scroll_height <= 0.0 || self.transcript_client_height <= 0.0 {
+            return None;
+        }
         let heights: Vec<f64> = rows.iter().map(find_row_height).collect();
         let total: f64 = heights.iter().sum();
         if total <= 0.0 {
@@ -6292,10 +6332,10 @@ impl Koko {
             }
             acc += height;
             if acc >= target {
-                return last_seq;
+                return last_seq.map(|seq| (seq, 0));
             }
         }
-        last_seq
+        last_seq.map(|seq| (seq, 0))
     }
 
     /// Steps to the next/previous hit (wrapping).
@@ -6683,7 +6723,7 @@ impl Koko {
             }
             "threads.find" => {
                 if let Ok(found) = serde_json::from_value::<ThreadsFindResult>(result.clone()) {
-                    let reading = self.shell.find.reading_seq;
+                    let reading = self.shell.find.reading;
                     self.shell.find.state.apply_result(found, reading);
                     frames.extend(self.shell_find_jump());
                 }
@@ -7363,6 +7403,9 @@ impl Koko {
     #[allow(clippy::too_many_lines)]
     pub fn shell_dock_rows(&self) -> Vec<DockRow> {
         let mut rows: Vec<DockRow> = Vec::new();
+        if self.shell.dock.panels.is_empty() {
+            return rows;
+        }
         let Some(selected) = self.selected_id.clone() else {
             return rows;
         };
@@ -9359,7 +9402,7 @@ impl Koko {
             }
             "dockToggle" => {
                 self.shell.dock.open = !self.shell.dock.open;
-                if self.shell.dock.open {
+                if self.shell.dock.open && !self.shell.dock.panels.is_empty() {
                     let panel = self.shell.dock.active_panel;
                     frames.extend(self.shell_dock_choose_panel(panel));
                 }

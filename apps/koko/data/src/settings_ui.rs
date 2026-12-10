@@ -3232,14 +3232,10 @@ impl SettingsUi {
             "omp-overrides",
             "omp-project-overrides-toggle",
             "Project overrides",
-            "button",
+            "disclosure",
         )
         .fires("settingsLocal", "ompOverrides");
-        disclosure.value = if self.omp_overrides_open {
-            "Hide".to_string()
-        } else {
-            "Show".to_string()
-        };
+        disclosure.flag = self.omp_overrides_open;
         rows.push(disclosure);
         if self.omp_overrides_open {
             for (id, name, path) in &ctx.projects {
