@@ -115,6 +115,7 @@ shape TranscriptRow
   clamped: bool
   depth: number
   findSegs: string
+  height: number
 
 shape ComposerState
   restoreText: string
@@ -277,6 +278,7 @@ shape RequestCardView
   declineOpen: bool
   declineNote: string
   declinePlaceholder: string
+  declineHint: string
   primaryLabel: string
   primaryEnabled: bool
   secondaryLabel: string
@@ -882,8 +884,8 @@ shape AddProjectView
 routes nav
   home "/"
 
-atom findhit link="find:" background-color="light-dark(#bcd3ff, #33507e)" padding-inline="0" border-radius="2px"
-atom findcur link="findcur:" background-color="light-dark(#ffd76e, #8a6d1f)" padding-inline="0" border-radius="2px"
+atom findhit link="find:" background-color="light-dark(#ced0f0, #34375b)" padding-inline="0" border-radius="2px"
+atom findcur link="findcur:" background-color="light-dark(#a9affd, #6066b5)" padding-inline="0" border-radius="2px"
 
 component Koko
   resource link = link() as shape LinkState
@@ -1014,6 +1016,8 @@ component Koko
   state transcriptScrollTop = 0
   state transcriptClientHeight = 0
   state transcriptScrollHeight = 0
+  state transcriptFirstKey = ""
+  state transcriptFirstOffset = 0
   state transcriptPinTicks = 0
   state transcriptPinSettled = 0
   state transcriptTailConfirmed = false
@@ -1030,6 +1034,7 @@ component Koko
   state lightboxZoom = 1
   state copiedKey = ""
   state appliedJumpRev = 0
+  state refindRev = 0
   state appliedAnchor = ""
   state selectOpen = ""
   state dockAddOpen = false
@@ -1048,6 +1053,8 @@ component Koko
     after(1, applyAttach)
   task findJumpTask when shellFind.jumpRev != appliedJumpRev key=shellFind.jumpRev
     after(1, applyFindJump)
+  task findRefindTask when shellFind.jumpRev != refindRev key=shellFind.jumpRev
+    after(140, refindJump)
   task settingsAnchorTask when settingsState.anchor != appliedAnchor key=settingsState.anchor
     after(1, applySettingsAnchor)
 
@@ -1117,6 +1124,13 @@ component Koko
     send requestChanged = requestDeclineSubmit()
   action requestDeclineCancel
     send requestChanged = requestDeclineCancel()
+  action declineNoteKey(k: string, e: KeyboardEvent)
+    if k == "Enter"
+      preventDefault()
+      send requestChanged = requestDeclineSubmit()
+    else if k == "Escape"
+      preventDefault()
+      send requestChanged = requestDeclineCancel()
   action requestToggleWell
     send requestChanged = requestToggleWell()
   action requestOpen
@@ -1569,6 +1583,13 @@ component Koko
     appliedJumpRev = shellFind.jumpRev
     if shellFind.jumpKey != ""
       scrollIntoView("transcript", shellFind.jumpKey, block="center")
+  action refindJump
+    refindRev = shellFind.jumpRev
+    if shellFind.jumpKey != ""
+      if transcriptClientHeight > 0
+        scrollIntoView("transcript", shellFind.jumpKey, offset=0 - (transcriptClientHeight / 2 - 60))
+      else
+        scrollIntoView("transcript", shellFind.jumpKey, block="center")
   action applySettingsAnchor
     appliedAnchor = settingsState.anchor
     if settingsState.anchor != ""
@@ -1931,6 +1952,13 @@ component Koko
     send filtered = setFilter("all", "")
   action resizeSidebar(dx: number, dy: number)
     sidebarWidth = sidebarWidth + dx < 208 ? 208 : sidebarWidth + dx > 480 ? 480 : sidebarWidth + dx
+  action transcriptScrolled(x: number, y: number, e: ScrollEvent)
+    transcriptFirstOffset = e.firstVisibleOffset
+    match e.firstVisibleKey
+      case some(k)
+        transcriptFirstKey = k
+      case none
+        transcriptFirstKey = ""
   action tickTranscript
     let m = scrollMetrics("transcript")
     transcriptTailConfirmed = false
@@ -1949,7 +1977,7 @@ component Koko
         transcriptClientHeight = 0
         transcriptScrollHeight = 0
         transcriptAtTail = true
-    send ticked = tick(clock.utcOffset, transcriptScrollTop, transcriptClientHeight, transcriptScrollHeight)
+    send ticked = tick(clock.utcOffset, transcriptScrollTop, transcriptClientHeight, transcriptScrollHeight, transcriptFirstKey, transcriptFirstOffset)
     if transcriptPinTicks > 0
       transcriptPinTicks = transcriptPinTicks - 1
       if transcriptTailConfirmed
@@ -2308,7 +2336,7 @@ component Koko
                     if shellFind.open
                       row position="absolute" top="54px" right="18px" z-index=5 display="flex" align-items="center" gap=6 height="40px" padding="0 8px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" testId="thread-find-bar"
                         image "symbol:search" color="text.secondary"
-                        input value=shellFind.query input=findEdit key=findKey placeholder="Find" aria-label="Find in thread" testId="thread-find-field" color="text.primary" width="220px" height="28px" box-sizing="border-box" background-color="transparent" border="none"
+                        input value=shellFind.query input=findEdit key=findKey placeholder="Find" aria-label="Find in thread" testId="thread-find-field" color="text.primary" width="220px" height="28px" box-sizing="border-box" background-color="transparent" border="none" outline="none"
                         if shellFind.query != ""
                           button press=findEdit("") testId="thread-find-clear" aria-label="Clear find" width="22px" height="22px" background-color="transparent" border="none"
                             image "symbol:close"
@@ -2324,7 +2352,7 @@ component Koko
                           image "symbol:forward-chevron" rotate=90
                         button press=findClose testId="thread-find-close" aria-label="Close find" width="26px" height="26px" background-color="transparent" border="none"
                           image "symbol:close"
-                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
+                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true scroll=transcriptScrolled reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
                         for r in trows key=r.key
                           column display="flex" flex-direction="column" align-items="center" padding="0 24px"
                             column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" padding-left=(r.indent ? "22px" : "0px") id=`trow-${r.key}` testId=`trow-${r.key}` hover=rowHover(r.key)
@@ -2337,7 +2365,7 @@ component Koko
                                     button press=transcriptAction("retry-earlier", "", r.key) testId="earlier-retry" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                                       text r.extra font-size="12px"
                               else if r.kind == "spacer"
-                                column height="196px"
+                                column height=(r.height > 0 ? `${r.height}px` : "196px")
                               else if r.kind == "date"
                                 row display="flex" align-items="center" gap=12 padding="16px 0" testId="date-sep"
                                   column flex=1 height="1px" background-color="border.hairline"
@@ -2370,7 +2398,7 @@ component Koko
                                     if r.findSegs != ""
                                       row display="flex" flex-wrap="wrap" testId="user-text"
                                         for seg, si in r.findSegs.split("\u0001") key=si
-                                          text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#ffd76e, #8a6d1f)" : seg.slice(0, 1) == "1" ? "light-dark(#bcd3ff, #3a4a7a)" : "transparent") border-radius="2px" padding="0 1px" white-space="pre-wrap" user-select="text"
+                                          text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap" user-select="text"
                                     else
                                       text r.text user-select="text" testId="user-text"
                               else if r.kind == "userfooter"
@@ -2557,7 +2585,7 @@ component Koko
                                 if r.findSegs != ""
                                   row display="flex" flex-wrap="wrap" padding="4px 0" testId="prose"
                                     for seg, si in r.findSegs.split("\u0001") key=si
-                                      text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#ffd76e, #8a6d1f)" : seg.slice(0, 1) == "1" ? "light-dark(#bcd3ff, #3a4a7a)" : "transparent") border-radius="2px" padding="0 1px" white-space="pre-wrap" user-select="text"
+                                      text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap" user-select="text"
                                 else
                                   text r.text markup="markdown" padding="4px 0" user-select="text" testId="prose"
                               else if r.kind == "image"
@@ -3010,34 +3038,30 @@ component Koko
                                     if requestCard.visualDraft != ""
                                       text requestCard.visualDraft font-size="13px" testId="visual-draft"
                                 for option, oi in requestCard.options key=option.key
-                                  button press=requestChoose(oi) testId=option.testId disabled=option.disabled height="36px" border-radius="10px" background-color=(option.cursor ? "light-dark(#dbeafe, #274a75)" : "transparent") border="none" padding="0 10px" display="flex" align-items="center" gap=8
-                                    column width="18px" height="18px" border-radius="5px" background-color=(option.cursor ? "accent.control" : "fill.hover") display="flex" align-items="center" justify-content="center"
-                                      text `${option.number}` color=(option.cursor ? "accent.controlText" : "text.tertiary") font-size="11px"
-                                    if option.selected
-                                      image "symbol:checkmark" color="accent.controlFg"
-                                    text option.label font-size="13px" color=(option.cursor ? "light-dark(#1d4ed8, #bcd3ff)" : "text.primary")
-                                    if option.description != ""
-                                      text option.description color="text.tertiary" font-size="12px"
-                                    if option.tag != ""
-                                      text option.tag color="text.tertiary" font-size="11px" testId=`option-tag-${option.key}`
-                                    column flex=1
-                                    if option.sending
-                                      progress
-                                    else if option.cursor
-                                      text "↵" color="text.tertiary" font-size="12px"
+                                  column border-radius="10px" background-color=(option.cursor ? "light-dark(#dbeafe, #274a75)" : "transparent")
+                                    button press=requestChoose(oi) testId=option.testId disabled=option.disabled height="36px" border-radius="10px" background-color="transparent" border="none" padding="0 10px" display="flex" align-items="center" gap=8
+                                      column width="18px" height="18px" border-radius="5px" background-color=(option.cursor ? "accent.control" : "fill.hover") display="flex" align-items="center" justify-content="center"
+                                        text `${option.number}` color=(option.cursor ? "accent.controlText" : "text.tertiary") font-size="11px"
+                                      if option.selected
+                                        image "symbol:checkmark" color="accent.controlFg"
+                                      text option.label font-size="13px" color=(option.cursor ? "light-dark(#1d4ed8, #bcd3ff)" : "text.primary")
+                                      if option.description != ""
+                                        text option.description color="text.tertiary" font-size="12px"
+                                      if option.tag != ""
+                                        text option.tag color="text.tertiary" font-size="11px" testId=`option-tag-${option.key}`
+                                      column flex=1
+                                      if option.sending
+                                        progress
+                                      else if option.cursor and not (option.decline and requestCard.declineOpen)
+                                        text "↵" color="text.tertiary" font-size="12px"
+                                    if option.decline and requestCard.declineOpen
+                                      column padding="0 10px 10px 36px"
+                                        input value=requestCard.declineNote input=requestDeclineNote key=declineNoteKey placeholder=requestCard.declinePlaceholder aria-label="Decline note" testId="approval-note" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-size="13px"
                                 if requestCard.customOpen
                                   if requestCard.kind == "async"
                                     input value=requestCard.customText input=asyncCustom placeholder="Type your answer" aria-label="Your answer" testId="question-answer" color="text.primary" height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                                   else
                                     input value=requestCard.customText input=questionCustom placeholder="Type your answer" aria-label="Your answer" testId="question-answer" color="text.primary" height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
-                                if requestCard.declineOpen
-                                  column gap=6
-                                    textarea value=requestCard.declineNote input=requestDeclineNote placeholder=requestCard.declinePlaceholder aria-label="Decline note" testId="approval-note" color="text.primary" width="100%" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="10px" padding="8px 10px" rows=2 font-size="13px"
-                                    row display="flex" align-items="center" gap=8
-                                      button press=requestDeclineSubmit testId="approval-note-send" height="28px" border-radius="999px" background-color="accent.control" border="none" padding="0 12px"
-                                        text "Send" color="accent.controlText" font-size="12px"
-                                      button press=requestDeclineCancel testId="approval-note-cancel" height="28px" border-radius="999px" background-color="transparent" border="none" padding="0 12px"
-                                        text "Cancel" color="text.secondary" font-size="12px"
                                 if requestCard.deadlineLabel != ""
                                   row display="flex" align-items="center" gap=8
                                     text requestCard.deadlineLabel color="text.secondary" font-size="12px" testId="question-deadline"
@@ -3055,7 +3079,16 @@ component Koko
                                     if requestCard.primaryLabel != ""
                                       button press=requestPrimary testId="request-primary" disabled=not requestCard.primaryEnabled height="30px" border-radius="999px" background-color=(requestCard.primaryEnabled ? "accent.control" : "fill.hover") border="none" padding="0 14px"
                                         text requestCard.primaryLabel color=(requestCard.primaryEnabled ? "accent.controlText" : "text.tertiary") font-size="13px"
-                                if requestCard.kind == "approval"
+                                if requestCard.kind == "approval" and requestCard.declineOpen
+                                  row display="flex" align-items="center" gap=5 testId="request-hints"
+                                    column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                      text "Enter" font-family="family.mono" font-size="11px" color="text.secondary"
+                                    text requestCard.declineHint color="text.tertiary" font-size="11px"
+                                    text "·" color="text.tertiary" font-size="11px"
+                                    column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
+                                      text "esc" font-family="family.mono" font-size="11px" color="text.secondary"
+                                    text "to go back" color="text.tertiary" font-size="11px"
+                                else if requestCard.kind == "approval"
                                   row display="flex" align-items="center" gap=5 testId="request-hints"
                                     column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
                                       text "↑" font-family="family.mono" font-size="11px" color="text.secondary"
@@ -3185,8 +3218,9 @@ component Koko
                               button press=togglePermission testId="thread-composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color=(permissionOpen ? "fill.selected" : "transparent") border="none"
                                 row display="flex" align-items="center" gap=4
                                   image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
-                                  text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="thread-composer-permission-label"
-                                  image "symbol:forward-chevron" rotate=90
+                                  if not shellDock.open
+                                    text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="thread-composer-permission-label"
+                                    image "symbol:forward-chevron" rotate=90
                               column flex=1
                               if composer.hasContext
                                 button press=toggleContext testId="thread-composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
@@ -3203,8 +3237,9 @@ component Koko
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
                                   image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
-                                  text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
-                                  image "symbol:forward-chevron" rotate=90
+                                  if not shellDock.open
+                                    text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
+                                    image "symbol:forward-chevron" rotate=90
                               if composer.running
                                 button press=toggleSteerMode testId="thread-composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="center" gap=4
@@ -3560,8 +3595,9 @@ component Koko
                               button press=togglePermission testId="composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color=(permissionOpen ? "fill.selected" : "transparent") border="none"
                                 row display="flex" align-items="center" gap=4
                                   image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
-                                  text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="composer-permission-label"
-                                  image "symbol:forward-chevron" rotate=90
+                                  if not shellDock.open
+                                    text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="composer-permission-label"
+                                    image "symbol:forward-chevron" rotate=90
                               column flex=1
                               if composer.hasContext
                                 button press=toggleContext testId="composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
@@ -3578,8 +3614,9 @@ component Koko
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
                                   image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
-                                  text composer.modelLabel font-size="13px" testId="composer-model-label"
-                                  image "symbol:forward-chevron" rotate=90
+                                  if not shellDock.open
+                                    text composer.modelLabel font-size="13px" testId="composer-model-label"
+                                    image "symbol:forward-chevron" rotate=90
                               if composer.running
                                 button press=toggleSteerMode testId="composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="center" gap=4
@@ -3622,8 +3659,9 @@ component Koko
                     for p in shellDockPanels key=p.id
                       if p.open
                         row display="flex" align-items="center" gap=2
-                          button press=dockPanel(p.id) testId=`dock-tab-panel-${p.id}` height="26px" border-radius="7px" border="none" padding="0 8px" background-color=(p.active ? "fill.selected" : "transparent")
-                            text p.label line-clamp=1 font-size="12px" color=(p.active ? "text.primary" : "text.secondary")
+                          button press=dockPanel(p.id) testId=`dock-tab-panel-${p.id}` height="26px" border-radius="7px" border="none" padding="0 6px" background-color="transparent" display="flex" align-items="center" gap=5
+                            image (p.id == "agents" ? "symbol:people" : p.id == "project" ? "symbol:document" : p.id == "map" ? "symbol:location" : p.id == "activity" ? "symbol:activity" : p.id == "artifacts" ? "symbol:photo" : p.id == "explorer" ? "symbol:list" : p.id == "notes" ? "symbol:book" : p.id == "tasks" ? "symbol:select" : "symbol:layers") color=(p.active ? "text.primary" : "text.secondary")
+                            text p.label line-clamp=1 font-size="13px" color=(p.active ? "text.primary" : "text.secondary")
                           button press=dockPanelClose(p.id) testId=`dock-panel-close-${p.id}` aria-label="Close panel" width="20px" height="20px" background-color="transparent" border="none"
                             image "symbol:close"
                     for t in shellDockTabs key=t.key
@@ -3634,13 +3672,11 @@ component Koko
                           if t.closable
                             button press=dockTabClose(t.key) testId=`dock-tab-close-${t.key}` aria-label="Close tab" width="20px" height="20px" background-color="transparent" border="none"
                               image "symbol:close"
+                    column flex=1
                     button press=dockAddToggle testId="dock-add" aria-label="Open panel" width="26px" height="26px" background-color=(dockAddOpen ? "fill.selected" : "transparent") border="none" border-radius="7px"
                       image "symbol:add"
-                    column flex=1
                     button press=envToggle testId="dock-env" aria-label="Environment" width="26px" height="26px" background-color=(shellDock.environmentOpen ? "fill.selected" : "transparent") border="none" border-radius="7px"
                       image "symbol:layers"
-                    button press=dockToggle testId="dock-close" aria-label="Close panel" width="26px" height="26px" background-color="transparent" border="none"
-                      image "symbol:close"
                   if shellDock.activePanel == "explorer"
                     row display="flex" align-items="center" gap=6 padding="8px" border-bottom="0.6px solid" border-color="border.hairline"
                       image "symbol:search" color="text.secondary"
@@ -3670,35 +3706,34 @@ component Koko
                   else
                     column flex=1 min-height=0 display="flex" flex-direction="column"
                       if shellDock.activePanel == "changes"
-                        column padding="10px 12px" gap=8 border-bottom="0.6px solid" border-color="border.hairline" testId="changes-header"
-                          text "Environment" font-size="12px" font-weight=600 color="text.secondary"
+                        column padding="12px" gap=7 border-bottom="0.6px solid" border-color="border.hairline" testId="changes-header"
+                          text "Environment" font-size="13px" color="text.tertiary"
                           row display="flex" align-items="center" gap=8
                             image "symbol:open-app" color="text.secondary"
-                            text shellChanges.projectName line-clamp=1 font-size="13px"
+                            text shellChanges.projectName line-clamp=1 font-size="14px"
                             column flex=1
                             text shellChanges.runningIn color="text.secondary" font-size="12px" testId="changes-running-in"
                           if shellChanges.isGit
                             row display="flex" align-items="center" gap=8
                               image "symbol:layers" color="text.secondary"
-                              text shellChanges.branch line-clamp=1 font-family="family.mono" font-size="12px" testId="changes-branch"
+                              text shellChanges.branch line-clamp=1 font-size="14px" testId="changes-branch"
                               column flex=1
                               if shellChanges.branchDetail != ""
                                 text shellChanges.branchDetail color="text.secondary" font-size="12px"
                             button press=changesCommit testId="changes-commit" disabled=not shellChanges.commitEnabled height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
                               image "symbol:send" color="text.secondary"
-                              text "Commit and push" font-size="13px"
+                              text "Commit and push" font-size="14px"
                               column flex=1
                               if shellChanges.commitBusy
                                 progress
                               else if shellChanges.commitCount > 0
-                                column min-width="20px" height="18px" border-radius="999px" background-color="fill.hover" display="flex" align-items="center" justify-content="center" padding="0 6px"
-                                  text `${shellChanges.commitCount}` font-size="11px" color="text.secondary"
+                                text `${shellChanges.commitCount}` font-size="13px" color="text.secondary"
                           else if shellChanges.issue != ""
                             text shellChanges.issue color="text.secondary" font-size="12px" testId="changes-issue"
-                          text "Pull request" font-size="12px" font-weight=600 color="text.secondary"
+                          text "Pull request" font-size="13px" color="text.tertiary"
                           button press=changesPrCreate testId="changes-pr" disabled=shellChanges.prBusy height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
                             image "symbol:layers" color="text.secondary"
-                            text (shellChanges.prNumber > 0 ? shellChanges.prLabel : "Create pull request") line-clamp=1 font-size="13px"
+                            text (shellChanges.prNumber > 0 ? shellChanges.prLabel : "Create pull request") line-clamp=1 font-size="14px"
                             column flex=1
                             if shellChanges.prBusy
                               progress
@@ -3721,9 +3756,14 @@ component Koko
                           if shellChanges.error != ""
                             text shellChanges.error color="status.red" font-size="12px" testId="changes-error"
                       scroll flex=1 min-height=0 testId="dock-scroll"
-                        column display="flex" flex-direction="column" padding="6px"
-                          if shellDockRows.length == 0
-                            text shellDock.emptyText color="text.tertiary" font-size="13px" padding="16px 8px" testId="dock-empty"
+                        column display="flex" flex-direction="column" padding="6px" min-height="100%" box-sizing="border-box"
+                          if shellDock.emptyText != ""
+                            column display="flex" flex-direction="column" align-items="center" gap=8 padding="24px 16px" testId="dock-empty"
+                              for p in shellDockPanels key=p.id
+                                button press=dockPanel(p.id) testId=`dock-empty-${p.id}` height="30px" border-radius="999px" background-color="fill.hover" border="none" padding="0 14px"
+                                  text `Open ${p.label} panel` font-size="13px"
+                          else if shellDockRows.length == 0 and shellDock.activePanel != "changes"
+                            text "Nothing here yet." color="text.tertiary" font-size="13px" padding="16px 8px" testId="dock-empty"
                           for d in shellDockRows key=d.id
                             button press=dockContentAction(d.id, d.action, d.value) testId=d.testId min-height="30px" border-radius="8px" background-color=((d.kind == "turn" and d.value == shellChanges.turnId) or (d.kind == "commit" and d.value == shellChanges.commit) ? "fill.selected" : "transparent") border="none" padding=`4px 8px 4px ${8 + d.depth * 16}px` display="flex" align-items="center" gap=8
                               column flex=1 display="flex" flex-direction="column" align-items="flex-start"
@@ -4191,10 +4231,10 @@ component Koko
                   text settingsState.envName line-clamp=1 color="text.secondary" font-size="12px" testId="settings-env"
               scroll id="settings-scroll" flex=1 min-height=0
                 column display="flex" flex-direction="column" align-items="center" padding="28px 24px 40px 24px"
-                  column width="680px" max-width="100%" display="flex" flex-direction="column" gap=16
+                  column width="680px" max-width="100%" display="flex" flex-direction="column" gap=24
                     row display="flex" align-items="flex-start" gap=8
                       column flex=1 display="flex" flex-direction="column" gap=2
-                        text settingsState.title font-size="20px" font-weight=700 testId="settings-title"
+                        text settingsState.title font-size="28px" font-weight=700 testId="settings-title"
                         if settingsState.subtitle != ""
                           text settingsState.subtitle color="text.secondary" font-size="13px" testId="settings-subtitle"
                       if settingsState.headerAction != ""
@@ -4212,7 +4252,7 @@ component Koko
                         button press=settingsRetry testId="settings-retry" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 12px" align-self="flex-start"
                           text settingsState.retryLabel font-size="12px"
                     for section in settingsSections key=section.id
-                      column display="flex" flex-direction="column" gap=4 id=`settings-section-${section.id}` testId=`settings-section-${section.id}`
+                      column display="flex" flex-direction="column" gap=8 id=`settings-section-${section.id}` testId=`settings-section-${section.id}`
                         row display="flex" align-items="center" gap=8
                           text section.title font-size="15px" font-weight=600
                           column flex=1
@@ -4222,24 +4262,24 @@ component Koko
                                 text section.accessory color="accent.controlFg" font-size="12px"
                             else
                               text section.accessory color="text.tertiary" font-size="12px"
-                        column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="4px 16px"
+                        column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="8px 16px"
                           for row in section.rows key=row.id
-                            column display="flex" flex-direction="column" padding="12px 0" border-bottom="0.6px solid" border-color="border.hairline" testId=`settings-row-${row.id}`
+                            column display="flex" flex-direction="column" padding="15px 0" border-bottom="0.6px solid" border-color="border.hairline" testId=`settings-row-${row.id}`
                               if row.control == "note"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=2
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=2
                                     if row.title != ""
                                       text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   if row.value != ""
                                     text row.value color="text.secondary" font-family=(row.mono ? "family.mono" : "family.text") font-size="13px"
                               else if row.control == "switch"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=1
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   button press=settingsRowSwitch(row) testId=row.testId disabled=row.disabled aria-label=row.title width="44px" height="26px" border-radius="999px" border="none" background-color=(row.flag ? "accent.control" : "fill.hover") display="flex" align-items="center" padding="0 3px" justify-content=(row.flag ? "flex-end" : "flex-start")
                                     column width="20px" height="20px" border-radius="999px" background-color="text.primary"
                               else if row.control == "check"
@@ -4248,13 +4288,13 @@ component Koko
                                   column flex=1 display="flex" flex-direction="column" align-items="flex-start"
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                               else if row.control == "select"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=1
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   button press=toggleSelect(row.id) testId=row.testId disabled=row.disabled height="30px" border-radius="8px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
                                     text row.valueLabel font-size="13px"
                                     image "symbol:forward-chevron" rotate=90
@@ -4270,11 +4310,11 @@ component Koko
                                           image "symbol:checkmark" color="accent.controlFg"
                               else if row.control == "segmented"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=1
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
-                                  row display="flex" align-items="center" gap=2 background-color="surface.popover" border-radius="9px" padding="3px" testId=row.testId
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
+                                  row display="flex" align-items="center" gap=2 flex-shrink=0 background-color="surface.popover" border-radius="9px" padding="3px" testId=row.testId
                                     for option in row.options key=option.value
                                       button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled height="26px" border-radius="7px" border="none" padding="0 10px" background-color=(option.value == row.value ? "light-dark(#dbeafe, #2e4458)" : "transparent")
                                         text option.label font-size="12px" color=(option.value == row.value ? "accent.controlFg" : "text.secondary")
@@ -4284,16 +4324,16 @@ component Koko
                                     column gap=1
                                       text row.title font-size="14px" font-weight=600
                                       if row.description != ""
-                                        text row.description color="text.secondary" font-size="13px"
+                                        text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   row display="flex" gap=12 testId=row.testId
                                     for option in row.options key=option.value
                                       if row.id == "theme"
                                         button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 background-color="transparent" border="none" padding="0" display="flex" flex-direction="column" align-items="stretch" gap=6
                                           column height="108px" border-radius="10px" overflow="hidden" border=(option.value == row.value ? "1.5px solid" : "0.6px solid") border-color=(option.value == row.value ? "accent.control" : "border.hairline") background-color=(option.value == "light" ? "#f4f4f2" : "#232323") display="flex" flex-direction="row"
-                                            column width="34%" padding="14px 10px" gap=7 border-right="0.6px solid" border-color=(option.value == "light" ? "#e2e2de" : "#333333")
-                                              column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
-                                              column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
-                                              column height="5px" width="70%" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
+                                            column width=(option.value == "system" ? "52%" : "34%") padding="14px 10px" gap=7 border-right="0.6px solid" border-color=(option.value == "dark" ? "#333333" : "#e2e2de") background-color=(option.value == "system" ? "#f4f4f2" : "transparent")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "dark" ? "#4a4a4a" : "#cfcfc9")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "dark" ? "#4a4a4a" : "#cfcfc9")
+                                              column height="5px" width="70%" border-radius="999px" background-color=(option.value == "dark" ? "#4a4a4a" : "#cfcfc9")
                                             column flex=1 padding="14px 12px" gap=8 background-color=(option.value == "system" ? "#232323" : "transparent")
                                               column height="5px" width="55%" border-radius="999px" background-color=(option.value == "light" ? "#a9a9a2" : "#6a6a6a")
                                               column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
@@ -4308,37 +4348,48 @@ component Koko
                                           if option.detail != ""
                                             text option.detail color="text.secondary" font-size="11px"
                                   if row.id == "theme" and row.description != ""
-                                    text row.description color="text.secondary" font-size="13px" padding="2px 0 0 0"
+                                    text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px" padding="2px 0 0 0"
                               else if row.control == "slider"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=1
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
-                                  input type="range" value=row.number input=settingsSlider(row) min=row.min max=row.max step=row.step testId=row.testId disabled=row.disabled aria-label=row.title width="180px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
+                                  column width="150px" display="flex" flex-direction="column" gap=3
+                                    input type="range" value=row.number input=settingsSlider(row) min=row.min max=row.max step=row.step testId=row.testId disabled=row.disabled aria-label=row.title width="150px"
+                                    if row.step > 0 and (row.max - row.min) / row.step == 7
+                                      row display="flex" justify-content="space-between" padding="0 6px"
+                                        column width="1px" height="4px" background-color="text.tertiary"
+                                        column width="1px" height="4px" background-color="text.tertiary"
+                                        column width="1px" height="4px" background-color="text.tertiary"
+                                        column width="1px" height="4px" background-color="text.tertiary"
+                                        column width="1px" height="4px" background-color="text.tertiary"
+                                        column width="1px" height="4px" background-color="text.tertiary"
+                                        column width="1px" height="4px" background-color="text.tertiary"
+                                        column width="1px" height="4px" background-color="text.tertiary"
                                   text (row.value != "" ? row.value : `${row.number}${row.unit}`) color="text.secondary" font-family="family.mono" font-size="12px" width="44px"
                               else if row.control == "number"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=1
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   input value=`${row.number}` input=settingsRowNumber(row) testId=row.testId disabled=row.disabled aria-label=row.title color="text.primary" width="96px" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family="family.mono" font-size="12px"
                                   if row.unit != ""
                                     text row.unit color="text.secondary" font-size="12px"
                               else if row.control == "text"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=1
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   input value=row.value input=settingsRowText(row) testId=row.testId disabled=row.disabled aria-label=row.title color="text.primary" width="220px" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family=(row.mono ? "family.mono" : "family.text") font-size="12px"
                               else if row.control == "button" or row.control == "link"
                                 row display="flex" align-items="center" gap=10
-                                  column flex=1 display="flex" flex-direction="column" gap=1
+                                  column flex=1 min-width=0 display="flex" flex-direction="column" gap=1
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
-                                      text row.description color="text.secondary" font-size="13px"
+                                      text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   button press=settingsRowButton(row) testId=row.testId disabled=row.disabled height="30px" border-radius="999px" background-color=(row.danger ? "status.red" : row.control == "link" ? "transparent" : "fill.hover") border="none" padding="0 14px"
                                     text (row.value != "" ? row.value : row.title) color=(row.danger ? "accent.controlText" : row.control == "link" ? "accent.controlFg" : "text.primary") font-size="13px"
                               else
@@ -4349,7 +4400,7 @@ component Koko
                                       text row.description line-clamp=1 color="text.secondary" font-size="12px"
                                   if row.value != ""
                                     text row.value color="text.secondary" font-size="12px"
-                                  image "symbol:forward-chevron"
+                                  image "symbol:forward-chevron" rotate=(row.control == "disclosure" ? row.flag ? -90 : 90 : 0)
                               if row.mixed
                                 column gap=4 padding="6px 0 0 0" testId=`settings-mixed-${row.id}`
                                   if row.mixedWaiting != ""
