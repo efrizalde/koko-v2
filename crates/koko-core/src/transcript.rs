@@ -107,6 +107,8 @@ pub enum Block {
         decision: Option<ApprovalDecision>,
         /// Auto-allowed by permission mode.
         auto: bool,
+        /// Delegating agent that answered, when not the user.
+        answered_by: Option<koko_protocol::requests::RequestAnswerer>,
     },
     /// A notice.
     Notice {
@@ -332,6 +334,17 @@ pub struct TurnDiffState {
     pub diff: Option<koko_protocol::transcript::ThreadsDiffResult>,
 }
 
+/// Lazy per-file patch state.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatchState {
+    /// Fetch in flight.
+    Loading,
+    /// Patch text loaded.
+    Loaded(String),
+    /// Fetch failed.
+    Failed,
+}
+
 /// Per-open-thread transcript state.
 #[derive(Debug, Default)]
 pub struct TranscriptState {
@@ -347,8 +360,12 @@ pub struct TranscriptState {
     pub through_seq: i64,
     /// Unanswered approvals (blocking cards, M5).
     pub pending_approvals: Vec<ApprovalRequest>,
-    /// Unanswered async questions (raw, M5).
-    pub pending_questions: Vec<Value>,
+    /// Unanswered async questions.
+    pub pending_questions: Vec<koko_protocol::requests::AsyncQuestionRequest>,
+    /// Turns reverted via Undo (files card hides, marker shows).
+    pub reverted_turns: std::collections::HashSet<String>,
+    /// Per-file patches keyed `{turn}:{path}`.
+    pub patches: HashMap<String, PatchState>,
     /// Disclosure overrides keyed `work:{turn}` / `tool:{id}` /
     /// `thinking:{id}` / `files:{turn}` / `result:{id}`.
     pub disclosures: HashMap<String, bool>,
@@ -358,6 +375,8 @@ pub struct TranscriptState {
     pub page_in_flight: Option<i64>,
     /// Cursor whose last page fetch failed (explicit retry only).
     pub page_failed: Option<i64>,
+    /// Error text for the failed older-page fetch, when known.
+    pub page_error: Option<String>,
     /// Tool calls with a hydration fetch in flight.
     pub hydrating: HashSet<String>,
 }
@@ -396,6 +415,7 @@ impl TranscriptState {
             .clone_from(&snapshot.pending_questions);
         self.page_in_flight = None;
         self.page_failed = None;
+        self.page_error = None;
     }
 
     /// Merges an older page: page blocks prepend, existing blocks
@@ -425,6 +445,45 @@ impl TranscriptState {
         self.next_before_seq = snapshot.next_before_seq;
         self.page_in_flight = None;
         self.page_failed = None;
+        self.page_error = None;
+    }
+
+    /// Marks an older-page fetch as in flight for `cursor`.
+    pub fn note_page_started(&mut self, cursor: i64) {
+        self.page_in_flight = Some(cursor);
+        if self.page_failed == Some(cursor) {
+            self.page_failed = None;
+            self.page_error = None;
+        }
+    }
+
+    /// Marks an older-page fetch as failed (explicit retry only).
+    pub fn note_page_failed(&mut self, cursor: i64, error: impl Into<String>) {
+        if self.page_in_flight == Some(cursor) {
+            self.page_in_flight = None;
+        }
+        self.page_failed = Some(cursor);
+        self.page_error = Some(error.into());
+    }
+
+    /// Whether the next older page is currently loading.
+    #[must_use]
+    pub fn page_loading(&self) -> bool {
+        self.next_before_seq.is_some() && self.page_in_flight == self.next_before_seq
+    }
+
+    /// Error text for the next older page, when its last fetch failed.
+    #[must_use]
+    pub fn page_error_text(&self) -> Option<&str> {
+        if self.next_before_seq.is_some() && self.page_failed == self.next_before_seq {
+            Some(
+                self.page_error
+                    .as_deref()
+                    .unwrap_or("Couldn't load earlier messages."),
+            )
+        } else {
+            None
+        }
     }
 
     /// Folds one live event. Returns true when state changed.
@@ -515,6 +574,8 @@ impl TranscriptState {
             TranscriptEvent::ApprovalRequested { .. }
             | TranscriptEvent::ApprovalResolved { .. }
             | TranscriptEvent::ApprovalAutoAllowed { .. }
+            | TranscriptEvent::AsyncQuestionsRequested { .. }
+            | TranscriptEvent::AsyncQuestionsAnswered { .. }
             | TranscriptEvent::ProviderNotice { .. } => {
                 self.apply_request_event(&turn, seq, at, event);
             }
@@ -726,25 +787,37 @@ impl TranscriptState {
                     approval: approval.clone(),
                     decision: None,
                     auto: false,
+                    answered_by: None,
                 });
             }
             TranscriptEvent::ApprovalResolved {
                 approval_id,
                 decision,
+                answered_by,
             } => {
                 self.pending_approvals.retain(|a| a.id != *approval_id);
                 for block in self.blocks.iter_mut().rev() {
                     if let Block::Approval {
                         approval,
                         decision: slot,
+                        answered_by: by_slot,
                         ..
                     } = block
                         && approval.id == *approval_id
                     {
                         slot.clone_from(decision);
+                        by_slot.clone_from(answered_by);
                         break;
                     }
                 }
+            }
+            TranscriptEvent::AsyncQuestionsRequested { request } => {
+                if !self.pending_questions.iter().any(|q| q.id == request.id) {
+                    self.pending_questions.push(request.clone());
+                }
+            }
+            TranscriptEvent::AsyncQuestionsAnswered { request_id, .. } => {
+                self.pending_questions.retain(|q| q.id != *request_id);
             }
             TranscriptEvent::ApprovalAutoAllowed { approval } => {
                 self.blocks.push(Block::Approval {
@@ -753,6 +826,7 @@ impl TranscriptState {
                     approval: approval.clone(),
                     decision: Some(ApprovalDecision::AllowOnce),
                     auto: true,
+                    answered_by: None,
                 });
             }
             TranscriptEvent::ProviderNotice {
@@ -779,7 +853,8 @@ impl TranscriptState {
     fn apply_marker_event(&mut self, turn: &str, seq: i64, at: &str, event: &TranscriptEvent) {
         let turn = turn.to_string();
         match event {
-            TranscriptEvent::WorkspaceReverted { commit } => {
+            TranscriptEvent::WorkspaceReverted { commit, to_turn_id } => {
+                self.reverted_turns.insert(to_turn_id.clone());
                 self.blocks.push(Block::Marker {
                     turn_id: turn,
                     seq,
@@ -1071,6 +1146,7 @@ pub fn entry_to_block(entry: &TranscriptEntry) -> Option<Block> {
             approval: approval.clone(),
             decision: decision.clone(),
             auto: *auto,
+            answered_by: None,
         },
         TranscriptEntry::TurnSummary {
             turn_id,
@@ -2179,6 +2255,26 @@ pub fn tool_result_language(call: &ToolCall) -> String {
 // Failure card copy
 // ---------------------------------------------------------------------------
 
+/// One failure-card action.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailureAction {
+    /// Action id (`retry`, `sign_in`, ...).
+    pub id: String,
+    /// Button label.
+    pub label: String,
+    /// Action params (daemon-supplied, when any).
+    pub params: Option<Value>,
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn action(id: &str, label: impl Into<String>) -> Option<FailureAction> {
+    Some(FailureAction {
+        id: id.to_string(),
+        label: label.into(),
+        params: None,
+    })
+}
+
 /// A rendered failure card.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FailureCard {
@@ -2186,10 +2282,10 @@ pub struct FailureCard {
     pub title: String,
     /// Card body.
     pub body: String,
-    /// Primary action id + label.
-    pub primary: Option<(String, String)>,
-    /// Secondary action label (retry variants).
-    pub secondary: Option<String>,
+    /// Primary action (id, label, params).
+    pub primary: Option<FailureAction>,
+    /// Secondary action.
+    pub secondary: Option<FailureAction>,
     /// Technical detail for "Show details".
     pub detail: String,
     /// Card tone (`info`/`warning`/`neutral`/`danger`).
@@ -2244,10 +2340,20 @@ pub fn failure_card(
         };
     };
     let subject = problem.subject.as_deref().unwrap_or_default();
+    let daemon_primary = problem.action.as_ref().map(|a| FailureAction {
+        id: a.id.clone(),
+        label: a.label.clone(),
+        params: a.params.clone(),
+    });
+    let daemon_secondary = problem.secondary.as_ref().map(|a| FailureAction {
+        id: a.id.clone(),
+        label: a.label.clone(),
+        params: a.params.clone(),
+    });
     let where_ = machine.unwrap_or("this computer");
     let on_machine = machine.map_or_else(String::new, |m| format!(" on {m}"));
     let label = tool_label(subject);
-    match problem.kind.as_str() {
+    let mut card = match problem.kind.as_str() {
         "tool_missing" => tool_missing_card(problem, subject, &label, where_, detail),
         "signed_out" | "permission" | "offline" | "update_needed" | "not_found" => {
             access_failure_card(
@@ -2278,7 +2384,7 @@ pub fn failure_card(
             body: problem.hint.clone().unwrap_or_else(|| {
                 "Something changed at the same time. Refresh, then try again.".to_string()
             }),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "warning",
@@ -2288,15 +2394,23 @@ pub fn failure_card(
                 .title
                 .clone()
                 .unwrap_or_else(|| format!("{provider_label} stopped before it could answer")),
-            body:
+            body: problem.hint.clone().unwrap_or_else(|| {
                 "Send your message again. If it keeps happening, copy the details and report them."
-                    .to_string(),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+                    .to_string()
+            }),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "danger",
         },
+    };
+    if daemon_primary.is_some() {
+        card.primary = daemon_primary;
     }
+    if daemon_secondary.is_some() {
+        card.secondary = daemon_secondary;
+    }
+    card
 }
 
 /// Tool-missing failure card (install the agent's CLI).
@@ -2319,7 +2433,7 @@ fn tool_missing_card(
                 )
             }),
             primary: None,
-            secondary: Some("Check again".to_string()),
+            secondary: action("retry", "Check again"),
             detail,
             tone: "info",
         }
@@ -2327,8 +2441,8 @@ fn tool_missing_card(
         FailureCard {
             title: format!("Install {label} to send your message"),
             body: format!("{label} isn't installed on {where_}, or Koko can't find it."),
-            primary: Some(("install_tool".to_string(), format!("Install {label}"))),
-            secondary: Some("Check again".to_string()),
+            primary: action("install_tool", format!("Install {label}")),
+            secondary: action("retry", "Check again"),
             detail,
             tone: "info",
         }
@@ -2349,8 +2463,8 @@ fn access_failure_card(
         "signed_out" => FailureCard {
             title: format!("{label} is signed out{on_machine}"),
             body: "Sign in, then send your message again.".to_string(),
-            primary: Some(("sign_in".to_string(), "Sign in".to_string())),
-            secondary: Some("Use another account".to_string()),
+            primary: action("sign_in", "Sign in".to_string()),
+            secondary: action("use_another_account", "Use another account"),
             detail,
             tone: "warning",
         },
@@ -2358,7 +2472,7 @@ fn access_failure_card(
         "offline" => FailureCard {
             title: format!("Couldn't reach {provider_label}{on_machine}"),
             body: "Check the connection, then send your message again.".to_string(),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "neutral",
@@ -2368,8 +2482,8 @@ fn access_failure_card(
             body: format!(
                 "The installed {label} is older than Koko needs. Update it, then send your message again."
             ),
-            primary: Some(("update_agent".to_string(), format!("Update {label}"))),
-            secondary: Some("Check again".to_string()),
+            primary: action("update_agent", format!("Update {label}")),
+            secondary: action("retry", "Check again"),
             detail,
             tone: "info",
         },
@@ -2379,7 +2493,7 @@ fn access_failure_card(
                 .hint
                 .clone()
                 .unwrap_or_else(|| format!("This needs a newer Koko on {where_}.")),
-            primary: Some(("update".to_string(), "Update".to_string())),
+            primary: action("update", "Update".to_string()),
             secondary: None,
             detail,
             tone: "info",
@@ -2390,10 +2504,7 @@ fn access_failure_card(
             FailureCard {
                 title: format!("{label} couldn't use this model"),
                 body: "Choose another model, then send your message again.".to_string(),
-                primary: Some((
-                    "choose_model".to_string(),
-                    "Choose another model".to_string(),
-                )),
+                primary: action("choose_model", "Choose another model"),
                 secondary: None,
                 detail,
                 tone: "neutral",
@@ -2405,15 +2516,17 @@ fn access_failure_card(
                 .hint
                 .clone()
                 .unwrap_or_else(|| "Koko couldn't find that.".to_string()),
-            primary: Some(("retry".to_string(), "Refresh".to_string())),
+            primary: action("retry", "Refresh".to_string()),
             secondary: None,
             detail,
             tone: "neutral",
         },
         _ => FailureCard {
             title: "Couldn't send your message".to_string(),
-            body: "Try again. If it keeps happening, copy the details and report them.".to_string(),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            body: problem.hint.clone().unwrap_or_else(|| {
+                "Try again. If it keeps happening, copy the details and report them.".to_string()
+            }),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "danger",
@@ -2442,10 +2555,7 @@ fn permission_card(
                     "{}Wait for the limit to reset, or use another account or model, then send your message again.",
                     reset.unwrap_or_default()
                 ),
-                primary: Some((
-                    "use_another_account".to_string(),
-                    "Use another account".to_string(),
-                )),
+                primary: action("use_another_account", "Use another account"),
                 secondary: None,
                 detail,
                 tone: "warning",
@@ -2456,7 +2566,7 @@ fn permission_card(
             body: problem.hint.clone().unwrap_or_else(|| {
                 "Access was refused. Check the permissions, then try again.".to_string()
             }),
-            primary: Some(("retry".to_string(), "Try again".to_string())),
+            primary: action("retry", "Try again".to_string()),
             secondary: None,
             detail,
             tone: "warning",
@@ -2527,6 +2637,24 @@ pub struct TranscriptRow {
     pub tone: &'static str,
     /// Member of an expanded work run (indented under its summary).
     pub indent: bool,
+    /// Primary action id (failure cards, files Undo).
+    pub action_id: String,
+    /// Primary action params (JSON, when daemon-supplied).
+    pub action_params: String,
+    /// Secondary action id (failure cards).
+    pub secondary_id: String,
+    /// Technical detail for the failure details box / file patch.
+    pub detail_text: String,
+    /// Row appears only while its bubble is hovered/focused.
+    pub hover_only: bool,
+    /// Copy action is available for this row.
+    pub can_copy: bool,
+    /// Save-to-note action is available for this row.
+    pub can_save: bool,
+    /// Prompt text is currently clamped.
+    pub clamped: bool,
+    /// Nesting depth under a group row (0 = top level).
+    pub depth: u32,
 }
 
 fn row(kind: &'static str, key: String) -> TranscriptRow {
@@ -2544,6 +2672,15 @@ fn row(kind: &'static str, key: String) -> TranscriptRow {
         extra: String::new(),
         tone: "",
         indent: false,
+        action_id: String::new(),
+        action_params: String::new(),
+        secondary_id: String::new(),
+        detail_text: String::new(),
+        hover_only: false,
+        can_copy: false,
+        can_save: false,
+        clamped: false,
+        depth: 0,
     }
 }
 
@@ -2560,17 +2697,29 @@ pub struct RowContext {
     pub machine: Option<String>,
     /// Optimistic sends for this thread (M4).
     pub pending: Vec<crate::composer::PendingSend>,
+    /// The open thread is a subagent/delegated child thread.
+    pub thread_is_subagent: bool,
+    /// Selected thread id (the open thread, when known).
+    pub selected_thread_id: String,
 }
 
 /// Builds the rendered rows for the open thread.
 #[must_use]
 pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRow> {
     let mut rows = Vec::new();
-    if state.blocks.is_empty() && ctx.pending.is_empty() {
+    if state.blocks.is_empty() && ctx.pending.is_empty() && state.next_before_seq.is_none() {
         let mut r = row("empty", "empty".to_string());
         r.text = "Send a message to start the conversation.".to_string();
         rows.push(r);
         return rows;
+    }
+    if state.next_before_seq.is_some() {
+        rows.push(earlier_row(state));
+    }
+    if state.blocks.is_empty() && ctx.pending.is_empty() {
+        let mut r = row("empty", "empty".to_string());
+        r.text = "Send a message to start the conversation.".to_string();
+        rows.push(r);
     }
     let groups = group_turns(&state.blocks);
     let mut last_day: Option<String> = None;
@@ -2608,6 +2757,27 @@ pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRo
     rows
 }
 
+/// Earlier-page status row shown at the top while older history
+/// remains unloaded.
+fn earlier_row(state: &TranscriptState) -> TranscriptRow {
+    let cursor = state.next_before_seq.unwrap_or_default();
+    let mut r = row("earlier", "earlier-status".to_string());
+    r.meta = cursor.to_string();
+    r.icon = "earlier";
+    if state.page_loading() {
+        r.text = "Loading earlier messages…".to_string();
+        r.live = true;
+    } else if let Some(error) = state.page_error_text() {
+        r.text = error.to_string();
+        r.error = true;
+        r.action_id = "retry-earlier".to_string();
+        r.extra = "Retry".to_string();
+    } else {
+        r.text = "Scroll up for earlier messages".to_string();
+    }
+    r
+}
+
 fn build_turn_rows(
     state: &TranscriptState,
     ctx: &RowContext,
@@ -2615,7 +2785,7 @@ fn build_turn_rows(
     rows: &mut Vec<TranscriptRow>,
 ) {
     let blocks = &state.blocks;
-    prompt_rows(group, blocks, rows);
+    prompt_rows(state, ctx, group, rows);
     // Work header + work rows.
     let has_work =
         !group.work.is_empty() || group.answer.as_ref().is_some_and(|a| a.thinking.is_some());
@@ -2640,7 +2810,7 @@ fn build_turn_rows(
         r.expanded = expanded;
         rows.push(r);
         if expanded {
-            emit_work_chunks(state, group, false, rows);
+            emit_work_chunks(state, ctx, group, false, rows);
         }
     }
     // Answer.
@@ -2711,17 +2881,141 @@ fn running_rows(
         t.live = true;
         rows.push(t);
     }
-    emit_work_chunks(state, group, true, rows);
+    emit_work_chunks(state, ctx, group, true, rows);
 }
 
-/// Renders the turn prompt (or its system row).
-fn prompt_rows(group: &TurnGroup, blocks: &[Block], rows: &mut Vec<TranscriptRow>) {
-    // Prompt.
+/// Renders the turn prompt (or its system row), its subagent
+/// prompt clamp toggle, and its hover footer.
+fn prompt_rows(
+    state: &TranscriptState,
+    ctx: &RowContext,
+    group: &TurnGroup,
+    rows: &mut Vec<TranscriptRow>,
+) {
     if let Some(idx) = group.prompt
-        && let Block::User { message, .. } = &blocks[idx]
+        && let Block::User { message, at, .. } = &state.blocks[idx]
     {
-        push_user_rows(message, &blocks[idx].id(), "user", rows);
+        push_prompt_rows(state, ctx, &state.blocks[idx], message, at, rows);
     }
+}
+
+/// Copy text for a user bubble: text parts only, falling back to
+/// the rendered bubble text (mentions/skills) when there are none.
+#[must_use]
+pub fn user_copy_text(message: &UserMessage) -> String {
+    let mut text = String::new();
+    for part in &message.parts {
+        if let ContentPart::Text { text: part_text } = part {
+            text.push_str(part_text);
+        }
+    }
+    if text.trim().is_empty() {
+        user_text(message)
+    } else {
+        text
+    }
+}
+
+const PROMPT_CLAMP_LINES: usize = 6;
+const PROMPT_CLAMP_CHARS: usize = 540;
+
+fn prompt_needs_clamp(text: &str) -> bool {
+    text.lines().count() > PROMPT_CLAMP_LINES || text.chars().count() > PROMPT_CLAMP_CHARS
+}
+
+fn clamped_prompt_text(text: &str) -> String {
+    if text.lines().count() > PROMPT_CLAMP_LINES {
+        return text
+            .lines()
+            .take(PROMPT_CLAMP_LINES)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    let kept: String = text.chars().take(PROMPT_CLAMP_CHARS).collect();
+    format!("{}…", kept.trim_end())
+}
+
+fn prompt_clamp_key(block: &Block) -> String {
+    if block.at().is_empty() {
+        format!("prompt:{}", block.id())
+    } else {
+        format!("prompt:{}", block.at())
+    }
+}
+
+/// Prompt bubble rows with the subagent-thread clamp and the
+/// hover-only footer (time, Copy, Save to note).
+fn push_prompt_rows(
+    state: &TranscriptState,
+    ctx: &RowContext,
+    block: &Block,
+    message: &UserMessage,
+    at: &str,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    let key = block.id();
+    if let Some(system) = system_row_text(message) {
+        let mut r = row("system", key);
+        r.text = system;
+        rows.push(r);
+        return;
+    }
+    for (i, source) in user_images(message).into_iter().enumerate() {
+        let mut img = row("userimage", format!("{key}:img{i}"));
+        img.extra = source;
+        img.text = "Loading image…".to_string();
+        rows.push(img);
+    }
+    let full_text = user_text(message);
+    let clamp_key = prompt_clamp_key(block);
+    let needs_clamp = ctx.thread_is_subagent && prompt_needs_clamp(&full_text);
+    let expanded = state.disclosure(&clamp_key, false);
+    let clamped = needs_clamp && !expanded;
+    let mut r = row("user", key.clone());
+    r.text = if clamped {
+        clamped_prompt_text(&full_text)
+    } else {
+        full_text
+    };
+    r.clamped = clamped;
+    if !clamped {
+        let attachments = user_attachments(message);
+        if !attachments.is_empty() {
+            r.detail = attachments
+                .iter()
+                .map(|(name, _, _)| name.clone())
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+    }
+    rows.push(r);
+    if needs_clamp {
+        let mut toggle = row("prompttoggle", format!("{key}:clamp"));
+        toggle.text = if expanded {
+            "Show less".to_string()
+        } else {
+            "Show full prompt".to_string()
+        };
+        toggle.toggle = clamp_key;
+        toggle.expanded = expanded;
+        rows.push(toggle);
+    }
+    let copy_text = user_copy_text(message);
+    let can_copy = !copy_text.trim().is_empty();
+    let mut footer = row("userfooter", format!("{key}:footer"));
+    footer.text = copy_text;
+    footer.meta = clock_time(at, ctx.utc_offset_min);
+    footer.hover_only = true;
+    footer.can_copy = can_copy;
+    footer.can_save = can_copy;
+    footer.toggle = key;
+    if can_copy {
+        footer.action_id = "copy".to_string();
+        footer.extra = "Copy".to_string();
+        footer.secondary_id = "save-note".to_string();
+        footer.detail = "Save to note".to_string();
+    }
+    rows.push(footer);
 }
 
 /// User bubble rows (thumbnails + bubble) for one message.
@@ -2824,7 +3118,7 @@ fn settlement_rows(
             r.text = card.title;
             r.detail = card.body;
             r.tone = card.tone;
-            r.icon = match card.primary.as_ref().map(|(id, _)| id.as_str()) {
+            r.icon = match card.primary.as_ref().map(|a| a.id.as_str()) {
                 Some("install_tool") => "install",
                 Some("sign_in") => "signin",
                 Some("update_agent" | "update") => "update",
@@ -2833,13 +3127,20 @@ fn settlement_rows(
                 Some(_) => "retry",
                 None => "none",
             };
-            r.extra = card.primary.map(|(_, label)| label).unwrap_or_default();
-            r.meta = card.secondary.unwrap_or_default();
+            if let Some(primary) = &card.primary {
+                r.extra.clone_from(&primary.label);
+                r.action_id.clone_from(&primary.id);
+                if let Some(params) = &primary.params {
+                    r.action_params = params.to_string();
+                }
+            }
+            if let Some(secondary) = &card.secondary {
+                r.meta.clone_from(&secondary.label);
+                r.secondary_id.clone_from(&secondary.id);
+            }
+            r.detail_text.clone_from(&card.detail);
             r.toggle = format!("details:{}", group.turn_id);
             r.expanded = state.disclosure(&r.toggle, false);
-            if r.expanded && !card.detail.is_empty() {
-                r.detail = format!("{}\n\n{}", r.detail, card.detail);
-            }
             r.error = true;
             rows.push(r);
         } else if *stop_reason == StopReason::Interrupted {
@@ -2949,10 +3250,17 @@ fn work_block_rows(
             approval,
             decision,
             auto,
+            answered_by,
             ..
         } => {
             let mut r = row("approval", block.id());
-            r.text = approval_row_text(approval, decision.as_ref(), *auto);
+            r.text = crate::requests::record_text(
+                approval,
+                decision.as_ref(),
+                *auto,
+                answered_by.as_ref(),
+            );
+            r.live = decision.is_none();
             r.error = matches!(decision, Some(ApprovalDecision::Deny { .. }));
             r.icon = if decision.is_some() {
                 "check"
@@ -2977,10 +3285,7 @@ fn work_block_rows(
             rows.push(r);
         }
         Block::Visual { visual, .. } => {
-            let mut r = row("visual", block.id());
-            r.text.clone_from(&visual.title);
-            r.icon = "visual";
-            rows.push(r);
+            rows.push(visual_row(block, visual));
         }
         Block::TurnEnd { .. } | Block::Marker { .. } => {}
     }
@@ -2999,6 +3304,34 @@ enum WorkMember {
 enum WorkChunk {
     Single(WorkMember),
     Run(Vec<WorkMember>),
+    LaunchGroup {
+        kind: LaunchKind,
+        launches: Vec<WorkMember>,
+        leading: Vec<WorkMember>,
+    },
+}
+
+/// Which launch family a launch member belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchKind {
+    Subagents,
+    Delegations,
+}
+
+impl LaunchKind {
+    fn key_prefix(self) -> &'static str {
+        match self {
+            Self::Subagents => "subagents",
+            Self::Delegations => "delegations",
+        }
+    }
+
+    fn title(self, count: usize) -> String {
+        match self {
+            Self::Subagents => format!("{count} subagents"),
+            Self::Delegations => format!("{count} delegated agents"),
+        }
+    }
 }
 
 fn member_id(state: &TranscriptState, group: &TurnGroup, member: WorkMember) -> String {
@@ -3061,23 +3394,323 @@ fn member_stands_alone(state: &TranscriptState, member: WorkMember) -> bool {
     }
 }
 
+/// The launch family of a member, when it launches a subagent or a
+/// delegated agent.
+fn launch_kind(state: &TranscriptState, member: WorkMember) -> Option<LaunchKind> {
+    let WorkMember::Block(idx) = member else {
+        return None;
+    };
+    match &state.blocks[idx] {
+        Block::Tool { call, complete, .. } => {
+            let leaf = leaf_name(&call.name);
+            if leaf == "kokoagentdelegate" || normalized(&call.name).contains("kokoagentdelegate") {
+                return Some(LaunchKind::Delegations);
+            }
+            if tool_line(call, *complete).kind == "delegate" {
+                return Some(LaunchKind::Subagents);
+            }
+            None
+        }
+        Block::RuntimeTask { task, .. } if task.kind == "agent" => Some(LaunchKind::Subagents),
+        _ => None,
+    }
+}
+
+/// A thinking-only member (reasoning with no narration yet).
+fn member_is_thinking_only(state: &TranscriptState, member: WorkMember) -> bool {
+    match member {
+        WorkMember::AssistantThinking(_) | WorkMember::AnswerThinking => true,
+        WorkMember::AssistantText(_) => false,
+        WorkMember::Block(idx) => match &state.blocks[idx] {
+            Block::Assistant { text, .. } => text.is_empty(),
+            _ => false,
+        },
+    }
+}
+
 fn chunk_members(state: &TranscriptState, members: Vec<WorkMember>) -> Vec<WorkChunk> {
+    fn flush_run(run: &mut Vec<WorkMember>, chunks: &mut Vec<WorkChunk>) {
+        if !run.is_empty() {
+            chunks.push(WorkChunk::Run(std::mem::take(run)));
+        }
+    }
+
+    fn flush_launch(
+        launch_group: &mut Option<(LaunchKind, Vec<WorkMember>, Vec<WorkMember>)>,
+        chunks: &mut Vec<WorkChunk>,
+    ) {
+        if let Some((kind, launches, leading)) = launch_group.take() {
+            if launches.len() >= 2 {
+                chunks.push(WorkChunk::LaunchGroup {
+                    kind,
+                    launches,
+                    leading,
+                });
+            } else {
+                if !leading.is_empty() {
+                    chunks.push(WorkChunk::Run(leading));
+                }
+                for launch in launches {
+                    chunks.push(WorkChunk::Single(launch));
+                }
+            }
+        }
+    }
+
     let mut chunks = Vec::new();
     let mut run: Vec<WorkMember> = Vec::new();
+    let mut launch_group: Option<(LaunchKind, Vec<WorkMember>, Vec<WorkMember>)> = None;
+    let mut held_thinking: Vec<WorkMember> = Vec::new();
     for member in members {
+        if let Some(kind) = launch_kind(state, member) {
+            flush_run(&mut run, &mut chunks);
+            match &mut launch_group {
+                Some((group_kind, launches, leading)) if *group_kind == kind => {
+                    // Thinking held between same-kind launches is
+                    // absorbed above the group.
+                    leading.append(&mut held_thinking);
+                    launches.push(member);
+                }
+                Some(_) => {
+                    // Kind switch flushes the current group; held
+                    // thinking rides above the next group.
+                    flush_launch(&mut launch_group, &mut chunks);
+                    launch_group = Some((kind, vec![member], std::mem::take(&mut held_thinking)));
+                }
+                None => {
+                    launch_group = Some((kind, vec![member], std::mem::take(&mut held_thinking)));
+                }
+            }
+            continue;
+        }
+        if member_is_thinking_only(state, member) && launch_group.is_some() {
+            held_thinking.push(member);
+            continue;
+        }
         if member_stands_alone(state, member) {
-            if !run.is_empty() {
-                chunks.push(WorkChunk::Run(std::mem::take(&mut run)));
+            flush_run(&mut run, &mut chunks);
+            flush_launch(&mut launch_group, &mut chunks);
+            if !held_thinking.is_empty() {
+                chunks.push(WorkChunk::Run(std::mem::take(&mut held_thinking)));
             }
             chunks.push(WorkChunk::Single(member));
         } else {
+            if launch_group.is_some() {
+                flush_launch(&mut launch_group, &mut chunks);
+                if !held_thinking.is_empty() {
+                    chunks.push(WorkChunk::Run(std::mem::take(&mut held_thinking)));
+                }
+            }
             run.push(member);
         }
     }
-    if !run.is_empty() {
-        chunks.push(WorkChunk::Run(run));
+    flush_run(&mut run, &mut chunks);
+    flush_launch(&mut launch_group, &mut chunks);
+    if !held_thinking.is_empty() {
+        chunks.push(WorkChunk::Run(held_thinking));
     }
     chunks
+}
+
+/// Launch lifecycle phase (`working`/`done`/`failed`/`stopped`).
+fn launch_phase(state: &TranscriptState, member: WorkMember) -> &'static str {
+    let WorkMember::Block(idx) = member else {
+        return "done";
+    };
+    match &state.blocks[idx] {
+        Block::Tool {
+            complete,
+            is_error,
+            output,
+            ..
+        } => {
+            if *is_error {
+                return "failed";
+            }
+            if let Some(status) = output
+                .as_ref()
+                .and_then(|o| input_string(o, &["status", "phase", "state"]))
+            {
+                return match status.to_lowercase().as_str() {
+                    "failed" | "error" => "failed",
+                    "stopped" | "cancelled" | "canceled" | "interrupted" => "stopped",
+                    "completed" | "done" | "complete" => "done",
+                    _ => "working",
+                };
+            }
+            if *complete { "done" } else { "working" }
+        }
+        Block::RuntimeTask { task, .. } => match task.status.to_lowercase().as_str() {
+            "failed" | "error" => "failed",
+            "stopped" | "cancelled" | "canceled" | "interrupted" => "stopped",
+            "completed" | "done" | "complete" => "done",
+            _ => "working",
+        },
+        _ => "done",
+    }
+}
+
+fn launch_phase_label(phase: &str) -> &'static str {
+    match phase {
+        "working" => "Working",
+        "failed" => "Failed",
+        "stopped" => "Stopped",
+        _ => "Done",
+    }
+}
+
+/// (title, provider) for one launch member row.
+fn launch_member_info(
+    state: &TranscriptState,
+    ctx: &RowContext,
+    member: WorkMember,
+    kind: LaunchKind,
+) -> (String, String) {
+    let fallback_title = match kind {
+        LaunchKind::Subagents => "Subagent",
+        LaunchKind::Delegations => "Delegated agent",
+    };
+    let WorkMember::Block(idx) = member else {
+        return (fallback_title.to_string(), ctx.provider_label.clone());
+    };
+    match &state.blocks[idx] {
+        Block::Tool { call, complete, .. } => {
+            let detail = tool_line(call, *complete).detail;
+            let title = input_string(&call.input, &["description", "prompt", "title", "task"])
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if detail.trim().is_empty() {
+                        fallback_title.to_string()
+                    } else {
+                        detail
+                    }
+                });
+            let provider = input_string(
+                &call.input,
+                &[
+                    "provider",
+                    "provider_kind",
+                    "agent",
+                    "agent_kind",
+                    "model",
+                    "subagent_type",
+                    "subagentType",
+                ],
+            )
+            .unwrap_or_else(|| ctx.provider_label.clone());
+            (cut(&title, 120), provider)
+        }
+        Block::RuntimeTask { task, .. } => {
+            let title = if task.title.trim().is_empty() {
+                task.detail
+                    .clone()
+                    .filter(|d| !d.trim().is_empty())
+                    .unwrap_or_else(|| fallback_title.to_string())
+            } else {
+                task.title.clone()
+            };
+            (cut(&title, 120), ctx.provider_label.clone())
+        }
+        _ => (fallback_title.to_string(), ctx.provider_label.clone()),
+    }
+}
+
+/// Status segments for a launch group: working/done/failed/stopped.
+fn launch_status_segments(
+    state: &TranscriptState,
+    launches: &[WorkMember],
+) -> (String, usize, usize) {
+    let mut working = 0usize;
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    let mut stopped = 0usize;
+    for &member in launches {
+        match launch_phase(state, member) {
+            "working" => working += 1,
+            "failed" => failed += 1,
+            "stopped" => stopped += 1,
+            _ => done += 1,
+        }
+    }
+    let mut segments = Vec::new();
+    if working > 0 {
+        segments.push(format!("{working} working"));
+    }
+    if done > 0 {
+        segments.push(format!("{done} done"));
+    }
+    if failed > 0 {
+        segments.push(format!("{failed} failed"));
+    }
+    if stopped > 0 {
+        segments.push(format!("{stopped} stopped"));
+    }
+    (segments.join(" · "), working, failed)
+}
+
+fn launch_member_rows(
+    state: &TranscriptState,
+    ctx: &RowContext,
+    member: WorkMember,
+    kind: LaunchKind,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    let phase = launch_phase(state, member);
+    let (title, provider) = launch_member_info(state, ctx, member, kind);
+    let WorkMember::Block(idx) = member else {
+        return;
+    };
+    let block = &state.blocks[idx];
+    let mut r = row("launchmember", format!("{}:launch", block.id()));
+    r.text = title;
+    r.detail = launch_phase_label(phase).to_string();
+    r.meta = provider;
+    r.icon = phase;
+    r.live = phase == "working";
+    r.error = phase == "failed";
+    r.indent = true;
+    r.depth = 1;
+    r.extra = kind.key_prefix().to_string();
+    if let Block::RuntimeTask { task, .. } = block {
+        r.detail_text = task.detail.clone().unwrap_or_default();
+    }
+    // A launch tool's settled result stays reachable from its
+    // member row, indented one level deeper.
+    let mut result_rows = Vec::new();
+    if let Block::Tool {
+        call,
+        output,
+        stream,
+        output_omitted,
+        stream_omitted,
+        is_error,
+        ..
+    } = block
+    {
+        let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
+        if has_result {
+            let key = format!("tool:{}", call.id);
+            let expanded = state.disclosure(&key, false);
+            r.toggle = key;
+            r.expanded = expanded;
+            if expanded {
+                tool_result_rows(
+                    call,
+                    output.as_ref(),
+                    stream,
+                    *output_omitted || *stream_omitted,
+                    *is_error,
+                    &mut result_rows,
+                );
+            }
+        }
+    }
+    rows.push(r);
+    for mut rr in result_rows {
+        rr.indent = true;
+        rr.depth = 2;
+        rows.push(rr);
+    }
 }
 
 fn emit_member(
@@ -3130,9 +3763,11 @@ fn emit_member(
 }
 
 /// Emits the turn's work area: runs folded into summary rows,
-/// standalone members as their own rows.
+/// launch groups with their member rows, standalone members as
+/// their own rows.
 fn emit_work_chunks(
     state: &TranscriptState,
+    ctx: &RowContext,
     group: &TurnGroup,
     running: bool,
     rows: &mut Vec<TranscriptRow>,
@@ -3162,6 +3797,42 @@ fn emit_work_chunks(
                     }
                     for r in &mut rows[start..] {
                         r.indent = true;
+                        r.depth = r.depth.max(1);
+                    }
+                }
+            }
+            WorkChunk::LaunchGroup {
+                kind,
+                launches,
+                leading,
+            } => {
+                for member in leading {
+                    emit_member(state, group, member, running, rows);
+                }
+                let (segments, working, failed) = launch_status_segments(state, &launches);
+                let key = format!(
+                    "{}:{}",
+                    kind.key_prefix(),
+                    member_id(state, group, launches[0])
+                );
+                let default_open = if working > 0 {
+                    working <= 3
+                } else {
+                    failed > 0
+                };
+                let expanded = state.disclosure(&key, default_open);
+                let mut r = row("launchgroup", key.clone());
+                r.text = kind.title(launches.len());
+                r.detail = segments;
+                r.toggle = key;
+                r.expanded = expanded;
+                r.live = working > 0;
+                r.error = failed > 0;
+                r.icon = kind.key_prefix();
+                rows.push(r);
+                if expanded {
+                    for member in launches {
+                        launch_member_rows(state, ctx, member, kind, rows);
                     }
                 }
             }
@@ -3742,30 +4413,64 @@ fn files_row(
     diff: &koko_protocol::transcript::ThreadsDiffResult,
     rows: &mut Vec<TranscriptRow>,
 ) {
+    if state.reverted_turns.contains(&group.turn_id) {
+        return;
+    }
     let key = format!("files:{}", group.turn_id);
     let expanded = state.disclosure(&key, true);
+    let show_all = state.disclosure(&format!("files-all:{}", group.turn_id), false);
     let mut r = row("files", key.clone());
     r.text = format!(
         "Edited {} file{}",
         diff.files.len(),
         if diff.files.len() == 1 { "" } else { "s" }
     );
-    r.meta = format!("+{} −{}", diff.total_additions(), diff.total_deletions());
+    r.meta = format!("+{} -{}", diff.total_additions(), diff.total_deletions());
     r.toggle = key;
     r.expanded = expanded;
+    let is_last = state.blocks.iter().rev().find_map(|b| match b {
+        Block::TurnEnd { turn_id, .. } => Some(turn_id.as_str()),
+        _ => None,
+    }) == Some(group.turn_id.as_str());
+    if is_last {
+        r.action_id = "undo".to_string();
+    }
     if diff.files.len() > 5 && expanded {
-        r.extra = format!("Show all {} files", diff.files.len());
+        r.extra = if show_all {
+            "Show less".to_string()
+        } else {
+            format!(
+                "Show {} more file{}",
+                diff.files.len() - 5,
+                if diff.files.len() - 5 == 1 { "" } else { "s" }
+            )
+        };
     }
     rows.push(r);
     if expanded {
-        for (i, f) in diff.files.iter().take(5).enumerate() {
+        let take = if show_all { diff.files.len() } else { 5 };
+        for (i, f) in diff.files.iter().take(take).enumerate() {
             let mut fr = row("file", format!("file:{}:{i}", group.turn_id));
             fr.text.clone_from(&f.path);
-            fr.meta = format!("+{} −{}", f.additions, f.deletions);
+            fr.meta = format!("+{} -{}", f.additions, f.deletions);
             fr.detail = format!("+{}", f.additions);
-            fr.extra = format!("−{}", f.deletions);
+            fr.extra = format!("-{}", f.deletions);
+            fr.toggle = format!("patch:{}:{}", group.turn_id, f.path);
+            fr.expanded = state.disclosure(&fr.toggle, false);
+            if fr.expanded {
+                fr.detail_text = patch_text(state, &group.turn_id, &f.path);
+            }
             rows.push(fr);
         }
+    }
+}
+
+/// Inline patch text for one edited file (lazy per-file diff).
+fn patch_text(state: &TranscriptState, turn_id: &str, path: &str) -> String {
+    match state.patches.get(&format!("{turn_id}:{path}")) {
+        Some(PatchState::Loaded(text)) => text.clone(),
+        Some(PatchState::Failed) => "Unable to load this file's changes.".to_string(),
+        _ => "Loading changes…".to_string(),
     }
 }
 
@@ -3839,11 +4544,290 @@ fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
         MarkerKind::PullRequest { link } => {
             r.kind = "pr";
             r.text = format!("{}/{} #{}", link.owner, link.repo, link.number);
+            r.detail = format!("{}/{}", link.owner, link.repo);
             r.extra.clone_from(&link.url);
-            r.meta.clone_from(&link.reason);
+            r.meta = match link.reason.as_str() {
+                "created" => "Opened".to_string(),
+                "pushed" => "Pushed".to_string(),
+                other => other.to_string(),
+            };
+            r.action_id = "open-pr".to_string();
+            r.secondary_id = "pr-detail".to_string();
+            r.action_params = link.number.to_string();
             r.icon = "pr";
         }
     }
+    r
+}
+
+/// Static-fallback presentation for an HTML visual (the live
+/// sandboxed surface is a platform capability; the picture +
+/// open-in-browser fallback is always available).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisualPresentation {
+    /// Display title.
+    pub title: String,
+    /// Status word (`Live visual` / `Static preview`).
+    pub status: String,
+    /// Render mode (`live` / `static`).
+    pub mode: &'static str,
+    /// Height cap in CSS px (0 = auto).
+    pub height: u32,
+    /// Whether "Open in browser" is offered.
+    pub can_open_browser: bool,
+}
+
+/// Presentation data for one visual.
+#[must_use]
+pub fn visual_presentation(visual: &HtmlVisual, live_supported: bool) -> VisualPresentation {
+    VisualPresentation {
+        title: if visual.title.trim().is_empty() {
+            "Visual".to_string()
+        } else {
+            visual.title.clone()
+        },
+        status: if live_supported {
+            "Live visual".to_string()
+        } else {
+            "Static preview".to_string()
+        },
+        mode: if live_supported { "live" } else { "static" },
+        height: visual.height,
+        can_open_browser: true,
+    }
+}
+
+fn visual_row(block: &Block, visual: &HtmlVisual) -> TranscriptRow {
+    let presentation = visual_presentation(visual, false);
+    let mut r = row("visual", block.id());
+    r.text = presentation.title;
+    r.detail = presentation.status;
+    r.meta = if presentation.height > 0 {
+        format!("{}px", presentation.height)
+    } else {
+        String::new()
+    };
+    r.extra = presentation.mode.to_string();
+    r.action_id = "open-browser".to_string();
+    r.action_params.clone_from(&visual.id);
+    r.toggle.clone_from(&visual.id);
+    r.icon = "visual";
+    r
+}
+
+/// Pull-request presentation derived from `github.pr.detail`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PullRequestPresentation {
+    /// PR number.
+    pub number: u64,
+    /// Display title.
+    pub title: String,
+    /// State word (`Open`/`Draft`/`Has conflicts`/`Merged`/`Closed`).
+    pub state_word: String,
+    /// Checks summary label.
+    pub checks_label: String,
+    /// Review summary label.
+    pub review_label: String,
+    /// `+adds -dels` (hyphen-minus).
+    pub diffstat: String,
+    /// Head branch.
+    pub head: String,
+    /// Base branch.
+    pub base: String,
+    /// `head → base` when both are known.
+    pub branch_label: String,
+    /// Whether merge is currently offered.
+    pub can_merge: bool,
+    /// Why merge is unavailable (empty when it is).
+    pub merge_block_reason: String,
+    /// Web URL.
+    pub url: String,
+}
+
+fn pr_state_word(detail: &koko_protocol::surfaces::PullRequestDetail) -> String {
+    match detail.state.to_lowercase().as_str() {
+        "merged" => "Merged".to_string(),
+        "closed" => "Closed".to_string(),
+        "open" => {
+            let merge_state = detail.merge_state_status.to_lowercase();
+            if merge_state == "dirty" || merge_state == "conflicting" {
+                "Has conflicts".to_string()
+            } else if detail.draft {
+                "Draft".to_string()
+            } else {
+                "Open".to_string()
+            }
+        }
+        "" => "Open".to_string(),
+        other => upper_first(other),
+    }
+}
+
+fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> String {
+    fn counts_label(passed: u64, failed: u64, pending: u64, total: u64) -> String {
+        if total == 0 {
+            return "No checks".to_string();
+        }
+        if failed > 0 {
+            return format!("{failed} failing");
+        }
+        if pending > 0 {
+            return format!("{pending} pending");
+        }
+        format!("{passed}/{total} checks passing")
+    }
+    match &detail.checks {
+        Value::String(text) => match text.to_lowercase().as_str() {
+            "success" | "passing" | "passed" => "Checks passing".to_string(),
+            "failure" | "failing" | "failed" => "Checks failing".to_string(),
+            "pending" | "running" => "Checks pending".to_string(),
+            "" => "No checks".to_string(),
+            _ => text.clone(),
+        },
+        Value::Object(map) => {
+            let num = |keys: &[&str]| -> u64 {
+                keys.iter()
+                    .find_map(|k| map.get(*k).and_then(Value::as_u64))
+                    .unwrap_or(0)
+            };
+            let passed = num(&["passed", "success", "successful", "succeeded"]);
+            let failed = num(&["failed", "failure", "failures"]);
+            let pending = num(&["pending", "running", "queued"]);
+            let total = num(&["total"]).max(passed + failed + pending);
+            if total > 0 {
+                return counts_label(passed, failed, pending, total);
+            }
+            match map
+                .get("state")
+                .or_else(|| map.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase()
+                .as_str()
+            {
+                "success" | "passing" => "Checks passing".to_string(),
+                "failure" | "failing" => "Checks failing".to_string(),
+                "pending" | "running" => "Checks pending".to_string(),
+                _ => "No checks".to_string(),
+            }
+        }
+        Value::Array(items) => {
+            let mut passed = 0u64;
+            let mut failed = 0u64;
+            let mut pending = 0u64;
+            for item in items {
+                let word = item
+                    .get("conclusion")
+                    .or_else(|| item.get("status"))
+                    .or_else(|| item.get("state"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_lowercase();
+                match word.as_str() {
+                    "success" | "passed" | "passing" => passed += 1,
+                    "failure" | "failed" | "cancelled" | "canceled" | "timed_out" => failed += 1,
+                    _ => pending += 1,
+                }
+            }
+            counts_label(passed, failed, pending, items.len() as u64)
+        }
+        _ => "No checks".to_string(),
+    }
+}
+
+fn pr_review_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> String {
+    match detail.review_decision.to_lowercase().as_str() {
+        "approved" => "Approved".to_string(),
+        "changes_requested" => "Changes requested".to_string(),
+        "commented" => "Commented".to_string(),
+        "dismissed" => "Review dismissed".to_string(),
+        "review_required" | "needs_review" => "Needs review".to_string(),
+        "" => {
+            if detail.state.eq_ignore_ascii_case("open") {
+                "Needs review".to_string()
+            } else {
+                String::new()
+            }
+        }
+        other => upper_first(&other.replace('_', " ")),
+    }
+}
+
+/// Presentation data for one pull request.
+#[must_use]
+pub fn pull_request_presentation(
+    detail: &koko_protocol::surfaces::PullRequestDetail,
+) -> PullRequestPresentation {
+    let state_word = pr_state_word(detail);
+    let merge_state = detail.merge_state_status.to_lowercase();
+    let merge_block_reason = if state_word == "Merged" {
+        "Already merged".to_string()
+    } else if state_word == "Closed" {
+        "Closed".to_string()
+    } else if detail.draft {
+        "Draft pull request".to_string()
+    } else if merge_state == "dirty" || merge_state == "conflicting" {
+        "Has conflicts".to_string()
+    } else if merge_state == "blocked" {
+        "Blocked by branch protection".to_string()
+    } else if merge_state == "behind" {
+        "Branch is behind base".to_string()
+    } else {
+        String::new()
+    };
+    PullRequestPresentation {
+        number: detail.number,
+        title: if detail.title.trim().is_empty() {
+            format!("#{}", detail.number)
+        } else {
+            detail.title.clone()
+        },
+        state_word,
+        checks_label: pr_checks_label(detail),
+        review_label: pr_review_label(detail),
+        diffstat: format!("+{} -{}", detail.additions, detail.deletions),
+        head: detail.head.clone(),
+        base: detail.base.clone(),
+        branch_label: if !detail.head.is_empty() && !detail.base.is_empty() {
+            format!("{} → {}", detail.head, detail.base)
+        } else {
+            String::new()
+        },
+        can_merge: merge_block_reason.is_empty(),
+        merge_block_reason,
+        url: detail.url.clone(),
+    }
+}
+
+/// A transcript row for a fetched pull-request detail.
+#[must_use]
+pub fn pull_request_detail_row(
+    detail: &koko_protocol::surfaces::PullRequestDetail,
+) -> TranscriptRow {
+    let p = pull_request_presentation(detail);
+    let mut r = row("pr", format!("pr:{}", p.number));
+    r.text.clone_from(&p.title);
+    r.detail.clone_from(&p.state_word);
+    r.meta.clone_from(&p.diffstat);
+    r.extra.clone_from(&p.url);
+    r.detail_text = [
+        p.checks_label.clone(),
+        p.review_label.clone(),
+        p.branch_label.clone(),
+    ]
+    .into_iter()
+    .filter(|part| !part.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    r.action_params = p.number.to_string();
+    r.secondary_id = "open-pr".to_string();
+    if p.can_merge {
+        r.action_id = "merge".to_string();
+    } else {
+        r.tone = "neutral";
+    }
+    r.error = p.state_word == "Has conflicts" || p.checks_label.ends_with("failing");
+    r.icon = "pr";
     r
 }
 
@@ -4035,12 +5019,33 @@ mod tests {
             provider_label: "Claude Code".to_string(),
             machine: None,
             pending: Vec::new(),
+            thread_is_subagent: false,
+            selected_thread_id: "t1".to_string(),
         };
         let rows = build_rows(&state, &ctx);
         let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, ["date", "user", "work", "prose", "footer", "spacer"]);
-        assert_eq!(rows[2].text, "Worked for 4s");
-        assert_eq!(rows[0].text, "Today · Wednesday, Dec 9, 2026");
+        assert_eq!(
+            kinds,
+            [
+                "earlier",
+                "date",
+                "user",
+                "userfooter",
+                "work",
+                "prose",
+                "footer",
+                "spacer"
+            ]
+        );
+        assert_eq!(rows[0].text, "Scroll up for earlier messages");
+        assert_eq!(rows[4].text, "Worked for 4s");
+        assert_eq!(rows[1].text, "Today · Wednesday, Dec 9, 2026");
+        let footer = &rows[3];
+        assert_eq!(footer.text, "hi");
+        assert_eq!(footer.meta, "6:00 AM");
+        assert!(footer.hover_only && footer.can_copy && footer.can_save);
+        assert_eq!(footer.action_id, "copy");
+        assert_eq!(footer.secondary_id, "save-note");
     }
 
     #[test]
@@ -4082,6 +5087,8 @@ mod tests {
             provider_label: "Claude Code".to_string(),
             machine: None,
             pending: Vec::new(),
+            thread_is_subagent: false,
+            selected_thread_id: "t1".to_string(),
         };
         state.toggle_disclosure("work:turn1", false);
         let rows = build_rows(&state, &ctx);
@@ -4208,12 +5215,210 @@ mod tests {
             card.body,
             "Claude Code isn't installed on this computer, or Koko can't find it."
         );
-        assert_eq!(card.primary.unwrap().1, "Install Claude Code");
+        assert_eq!(card.primary.unwrap().label, "Install Claude Code");
         assert_eq!(card.tone, "info");
         let bare = failure_card(None, "boom", "Claude Code", None);
         assert_eq!(bare.title, "Couldn't finish this reply");
         assert!(bare.primary.is_none());
         assert_eq!(bare.tone, "danger");
+
+        // A daemon problem with its own title and hint (ACP session
+        // reopen failure) renders both verbatim.
+        let reopen: Problem = serde_json::from_value(json!({
+            "kind": "internal", "subject": "acp",
+            "title": "Echo couldn't reopen this conversation",
+            "hint": "Try again, or start a new thread if it keeps happening.",
+            "detail": "session/load echo-session-1: method not found: session/load"
+        }))
+        .unwrap();
+        let card = failure_card(Some(&reopen), "err", "Echo", None);
+        assert_eq!(card.title, "Echo couldn't reopen this conversation");
+        assert_eq!(
+            card.body,
+            "Try again, or start a new thread if it keeps happening."
+        );
+    }
+
+    fn test_ctx() -> RowContext {
+        RowContext {
+            now_ms: crate::sidebar::parse_rfc3339_ms("2026-12-09T06:05:00Z").unwrap(),
+            utc_offset_min: 0,
+            provider_label: "Claude Code".to_string(),
+            machine: None,
+            pending: Vec::new(),
+            thread_is_subagent: false,
+            selected_thread_id: "t1".to_string(),
+        }
+    }
+
+    #[test]
+    fn earlier_row_loading_and_error_states() {
+        let mut state = TranscriptState::new("t1");
+        state.seed(&snapshot(
+            &[
+                json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 4,
+                       "message": {"parts": [{"type": "text", "text": "hi"}]},
+                       "at": "2026-12-09T06:00:00Z"}),
+            ],
+            4,
+        ));
+        state.note_page_started(3);
+        let rows = build_rows(&state, &test_ctx());
+        assert_eq!(rows[0].kind, "earlier");
+        assert_eq!(rows[0].text, "Loading earlier messages…");
+        assert!(rows[0].live);
+        state.note_page_failed(3, "Network down");
+        let rows = build_rows(&state, &test_ctx());
+        assert_eq!(rows[0].text, "Network down");
+        assert!(rows[0].error);
+        assert_eq!(rows[0].action_id, "retry-earlier");
+        assert_eq!(rows[0].extra, "Retry");
+    }
+
+    #[test]
+    fn subagent_prompt_clamp_toggles() {
+        let prompt = (1..=8)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let snap = snapshot(
+            &[
+                json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
+                       "message": {"parts": [{"type": "text", "text": prompt}]},
+                       "at": "2026-12-09T06:00:00Z"}),
+            ],
+            1,
+        );
+        let mut state = TranscriptState::new("t1");
+        state.seed(&snap);
+        let mut ctx = test_ctx();
+        ctx.thread_is_subagent = true;
+        let rows = build_rows(&state, &ctx);
+        let user = rows.iter().find(|r| r.kind == "user").unwrap();
+        assert!(user.clamped);
+        assert_eq!(user.text.lines().count(), 6);
+        let toggle = rows.iter().find(|r| r.kind == "prompttoggle").unwrap();
+        assert_eq!(toggle.text, "Show full prompt");
+        assert_eq!(toggle.toggle, "prompt:2026-12-09T06:00:00Z");
+        state.toggle_disclosure(&toggle.toggle.clone(), false);
+        let rows = build_rows(&state, &ctx);
+        let user = rows.iter().find(|r| r.kind == "user").unwrap();
+        assert!(!user.clamped);
+        assert_eq!(user.text.lines().count(), 8);
+        let toggle = rows.iter().find(|r| r.kind == "prompttoggle").unwrap();
+        assert_eq!(toggle.text, "Show less");
+        // Non-subagent threads never clamp.
+        let rows = build_rows(&state, &test_ctx());
+        assert!(!rows.iter().any(|r| r.kind == "prompttoggle"));
+    }
+
+    #[test]
+    fn launch_groups_fold_consecutive_launches() {
+        let snap = snapshot(
+            &[
+                json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
+                       "message": {"parts": [{"type": "text", "text": "go"}]},
+                       "at": "2026-12-09T06:00:00Z"}),
+                json!({"role": "tool_call", "turn_id": "turn1", "seq": 2,
+                       "call": {"id": "c1", "name": "Task",
+                                "input": {"description": "Search the repo", "provider": "codex"}},
+                       "output": "done", "is_error": false, "complete": true,
+                       "at": "2026-12-09T06:00:01Z"}),
+                json!({"role": "assistant", "id": "a1", "turn_id": "turn1", "seq": 3,
+                       "segment": 0, "text": "", "thinking": "planning", "complete": true,
+                       "at": "2026-12-09T06:00:02Z"}),
+                json!({"role": "tool_call", "turn_id": "turn1", "seq": 4,
+                       "call": {"id": "c2", "name": "Task",
+                                "input": {"description": "Write tests"}},
+                       "output": "done", "is_error": false, "complete": true,
+                       "at": "2026-12-09T06:00:03Z"}),
+                json!({"role": "tool_call", "turn_id": "turn1", "seq": 5,
+                       "call": {"id": "c3", "name": "koko_agent_delegate",
+                                "input": {"description": "Review", "provider": "claude-code"}},
+                       "output": "done", "is_error": false, "complete": true,
+                       "at": "2026-12-09T06:00:04Z"}),
+                json!({"role": "tool_call", "turn_id": "turn1", "seq": 6,
+                       "call": {"id": "c4", "name": "koko_agent_delegate",
+                                "input": {"description": "Verify"}},
+                       "output": "boom", "is_error": true, "complete": true,
+                       "at": "2026-12-09T06:00:05Z"}),
+                json!({"role": "assistant", "id": "a2", "turn_id": "turn1", "seq": 7,
+                       "segment": 0, "text": "done", "complete": true,
+                       "at": "2026-12-09T06:00:06Z"}),
+                json!({"role": "turn_summary", "turn_id": "turn1", "seq": 8,
+                       "stop_reason": "completed", "usage": {}, "duration_ms": 9000,
+                       "terminal_message_id": "a2", "at": "2026-12-09T06:00:07Z"}),
+            ],
+            8,
+        );
+        let mut state = TranscriptState::new("t1");
+        state.seed(&snap);
+        state.toggle_disclosure("work:turn1", false);
+        let rows = build_rows(&state, &test_ctx());
+        let groups: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "launchgroup").collect();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].text, "2 subagents");
+        assert_eq!(groups[0].key, "subagents:tool:c1");
+        assert_eq!(groups[0].detail, "2 done");
+        assert!(!groups[0].expanded);
+        assert_eq!(groups[1].text, "2 delegated agents");
+        assert_eq!(groups[1].key, "delegations:tool:c3");
+        assert_eq!(groups[1].detail, "1 done · 1 failed");
+        assert!(groups[1].expanded); // failed opens by default
+        // Held thinking renders above the subagent group.
+        let thinking_at = rows.iter().position(|r| r.kind == "thinking").unwrap();
+        let group_at = rows.iter().position(|r| r.kind == "launchgroup").unwrap();
+        assert!(thinking_at < group_at);
+        let members: Vec<&TranscriptRow> =
+            rows.iter().filter(|r| r.kind == "launchmember").collect();
+        assert_eq!(members.len(), 2); // only the open delegation group
+        assert_eq!(members[0].text, "Review");
+        assert_eq!(members[0].meta, "claude-code");
+        assert!(members.iter().all(|r| r.indent && r.depth == 1));
+        assert_eq!(members[1].detail, "Failed");
+        // Explicit disclosure opens the subagent group too.
+        state.toggle_disclosure("subagents:tool:c1", false);
+        let rows = build_rows(&state, &test_ctx());
+        let members: Vec<&TranscriptRow> =
+            rows.iter().filter(|r| r.kind == "launchmember").collect();
+        assert_eq!(members.len(), 4);
+        assert_eq!(members[0].text, "Search the repo");
+        assert_eq!(members[0].meta, "codex");
+    }
+
+    #[test]
+    fn pull_request_and_visual_presentation() {
+        let detail: koko_protocol::surfaces::PullRequestDetail = serde_json::from_value(json!({
+            "number": 42, "title": "Fix checkout", "state": "open", "draft": false,
+            "head": "fix/checkout", "base": "main", "additions": 10, "deletions": 3,
+            "merge_state_status": "dirty", "review_decision": "changes_requested",
+            "checks": {"passed": 3, "failed": 1, "pending": 0, "total": 4},
+            "url": "https://example.test/pr/42"
+        }))
+        .unwrap();
+        let p = pull_request_presentation(&detail);
+        assert_eq!(p.state_word, "Has conflicts");
+        assert_eq!(p.checks_label, "1 failing");
+        assert_eq!(p.review_label, "Changes requested");
+        assert_eq!(p.diffstat, "+10 -3");
+        assert_eq!(p.branch_label, "fix/checkout → main");
+        assert!(!p.can_merge);
+        assert_eq!(p.merge_block_reason, "Has conflicts");
+        let r = pull_request_detail_row(&detail);
+        assert_eq!(r.kind, "pr");
+        assert_eq!(r.action_params, "42");
+        assert_eq!(r.action_id, "");
+
+        let visual = HtmlVisual {
+            id: "v1".to_string(),
+            title: String::new(),
+            height: 320,
+        };
+        let vp = visual_presentation(&visual, false);
+        assert_eq!(vp.title, "Visual");
+        assert_eq!(vp.status, "Static preview");
+        assert_eq!(vp.mode, "static");
+        assert!(vp.can_open_browser);
     }
 
     #[test]

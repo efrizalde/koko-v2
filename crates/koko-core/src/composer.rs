@@ -1245,6 +1245,93 @@ impl LocalCommand {
     }
 }
 
+/// A dock panel a local command can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockPanel {
+    /// Agents and background processes.
+    Activity,
+    /// Helper agents.
+    Agents,
+    /// Changed files / diff.
+    Changes,
+    /// Project file explorer.
+    Explorer,
+}
+
+/// What running a local command does (M5 surface routing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalCommandAction {
+    /// Open the Resume session dialog.
+    OpenSessionsDialog,
+    /// Compact the thread's context (`threads.compact`).
+    CompactContext,
+    /// Start a fresh agent session (`threads.session.clear`).
+    ClearSession,
+    /// Start a new draft.
+    NewDraft,
+    /// Release the idle agent (`threads.release`) and toast.
+    ReleaseAgent,
+    /// Interrupt the running turn (`threads.interrupt`).
+    StopTurn,
+    /// Open a dock panel.
+    OpenDock(DockPanel),
+    /// Open the file picker.
+    AttachFiles,
+    /// Create a terminal (`terminals.create`, 100×24).
+    CreateTerminal,
+    /// Create a pull request (`github.pr.create`).
+    CreatePullRequest,
+    /// Archive the thread (with the Undo toast).
+    ArchiveThread,
+    /// Open Settings.
+    OpenSettings,
+    /// Open the Usage page.
+    OpenUsage,
+}
+
+impl LocalCommand {
+    /// The surface action this command routes to.
+    #[must_use]
+    pub fn surface_action(self) -> LocalCommandAction {
+        match self {
+            Self::Resume | Self::Sessions => LocalCommandAction::OpenSessionsDialog,
+            Self::Compact => LocalCommandAction::CompactContext,
+            Self::Clear => LocalCommandAction::ClearSession,
+            Self::New => LocalCommandAction::NewDraft,
+            Self::Reconnect => LocalCommandAction::ReleaseAgent,
+            Self::Stop => LocalCommandAction::StopTurn,
+            Self::Activity => LocalCommandAction::OpenDock(DockPanel::Activity),
+            Self::Agents => LocalCommandAction::OpenDock(DockPanel::Agents),
+            Self::Attach => LocalCommandAction::AttachFiles,
+            Self::Terminal => LocalCommandAction::CreateTerminal,
+            Self::Changes | Self::Environment => LocalCommandAction::OpenDock(DockPanel::Changes),
+            Self::Files => LocalCommandAction::OpenDock(DockPanel::Explorer),
+            Self::PullRequest => LocalCommandAction::CreatePullRequest,
+            Self::Archive => LocalCommandAction::ArchiveThread,
+            Self::Settings => LocalCommandAction::OpenSettings,
+            Self::Usage => LocalCommandAction::OpenUsage,
+        }
+    }
+
+    /// Toast shown after the command lands, when one applies.
+    #[must_use]
+    pub fn completion_toast(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Reconnect => Some((
+                "Agent released",
+                "Your next message resumes the saved conversation.",
+            )),
+            Self::PullRequest => Some(("Pull request opened", "It is linked in the transcript.")),
+            _ => None,
+        }
+    }
+}
+
+/// Terminal size `/terminal` creates.
+pub const TERMINAL_COLS: u32 = 100;
+/// Terminal rows `/terminal` creates.
+pub const TERMINAL_ROWS: u32 = 24;
+
 /// Names a harness may also define; its own short name prefixes
 /// collisions so both stay reachable.
 pub const LOCAL_COMMAND_NAMES: [&str; 17] = [
@@ -2421,6 +2508,17 @@ pub fn default_model(status: &ProviderStatus) -> Option<&ProviderModel> {
         .or_else(|| status.models.first())
 }
 
+/// The model the chip resolves to: the explicit pick, else the
+/// catalog-marked default. No first-model fallback — an unmarked
+/// catalog leaves the chip on the provider name.
+#[must_use]
+pub fn resolved_model<'a>(
+    status: &'a ProviderStatus,
+    selector: Option<&str>,
+) -> Option<&'a ProviderModel> {
+    find_model(status, selector).or_else(|| status.models.iter().find(|m| m.is_default))
+}
+
 /// Efforts the target can pick: variant → model → status.
 #[must_use]
 pub fn effort_options(
@@ -2504,6 +2602,1118 @@ pub fn clamp_permission_mode(
     }
 }
 
+/// Fewer inserted characters than this are never a pasted secret.
+pub const SECRET_MIN_INSERT: usize = 16;
+/// Send-gate reason while a caught secret awaits a choice.
+pub const SECRET_GATE_REASON: &str = "Choose what to do with the key first.";
+/// Detection strip title.
+pub const SECRET_DETECTED_TITLE: &str = "Looks like an API key.";
+/// Detection strip line when no workspace can store the key.
+pub const SECRET_NO_WORKSPACE_LINE: &str = "Open a project to store it privately";
+/// Keep-as-text button label.
+pub const SECRET_KEEP_LABEL: &str = "Keep as text";
+/// Store-privately button label.
+pub const SECRET_STORE_LABEL: &str = "Store privately";
+/// Name-form title.
+pub const SECRET_FORM_TITLE: &str = "Store the key privately";
+/// Name-form reassurance line.
+pub const SECRET_FORM_LINE: &str = "The agent gets the name, never the value";
+/// Invalid variable-name line.
+pub const SECRET_NAME_INVALID: &str =
+    "Use letters, digits and underscores, and start with a letter.";
+/// Env files the store form offers.
+pub const SECRET_FILES: [&str; 2] = [".env.local", ".env"];
+
+/// A caught secret. Ranges are UTF-16 offsets (editor offsets);
+/// `start..end` covers an assignment prefix and quotes when
+/// present, `value_start..value_end` is the secret itself. The
+/// value lives only in memory until the user chooses; `Debug`
+/// redacts it and no error or gate reason ever carries it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretMatch {
+    /// Replacement range start (UTF-16).
+    pub start: usize,
+    /// Replacement range end (UTF-16).
+    pub end: usize,
+    /// Secret value start (UTF-16).
+    pub value_start: usize,
+    /// Secret value end (UTF-16).
+    pub value_end: usize,
+    /// The secret itself.
+    pub value: String,
+    /// Provider label (`Anthropic`, `a key`, ...).
+    pub provider: &'static str,
+    /// Variable name to store under.
+    pub name: String,
+}
+
+impl std::fmt::Debug for SecretMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretMatch")
+            .field("start", &self.start)
+            .field("end", &self.end)
+            .field("value_start", &self.value_start)
+            .field("value_end", &self.value_end)
+            .field("value", &"<redacted>")
+            .field("provider", &self.provider)
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+impl SecretMatch {
+    /// Detection strip second line.
+    #[must_use]
+    pub fn detected_line(&self, has_workspace: bool) -> String {
+        if has_workspace {
+            let mut provider = self.provider.to_string();
+            if let Some(first) = provider.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+            format!("{provider}, pasted just now")
+        } else {
+            SECRET_NO_WORKSPACE_LINE.to_string()
+        }
+    }
+
+    /// The `$NAME` token the stored secret becomes.
+    #[must_use]
+    pub fn stored_token(&self, name: &str) -> String {
+        format!("${name}")
+    }
+
+    /// Replaces the caught range in `text` with the stored
+    /// `$NAME` token, padding with spaces where neighbours are
+    /// not whitespace.
+    #[must_use]
+    pub fn replace_with_stored(&self, text: &str, name: &str) -> String {
+        let start_byte = utf16_to_byte(text, self.start);
+        let end_byte = utf16_to_byte(text, self.end);
+        let token = self.stored_token(name);
+        let lead = if start_byte > 0 && !text[..start_byte].ends_with(|c: char| c.is_whitespace()) {
+            " "
+        } else {
+            ""
+        };
+        let trail = if text[end_byte..].starts_with(|c: char| c.is_whitespace()) {
+            ""
+        } else {
+            " "
+        };
+        format!(
+            "{}{lead}{token}{trail}{}",
+            &text[..start_byte],
+            &text[end_byte..]
+        )
+    }
+}
+
+/// Shannon entropy in bits per character.
+#[must_use]
+pub fn secret_entropy(text: &str) -> f64 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let mut counts: BTreeMap<char, u32> = BTreeMap::new();
+    let mut total = 0u32;
+    for ch in text.chars() {
+        *counts.entry(ch).or_default() += 1;
+        total += 1;
+    }
+    counts.values().fold(0.0, |bits, count| {
+        let p = f64::from(*count) / f64::from(total);
+        bits - p * p.log2()
+    })
+}
+
+fn is_sha(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_uuid(value: &str) -> bool {
+    let parts: Vec<&str> = value.split('-').collect();
+    parts.len() == 5
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(&parts)
+            .all(|(len, part)| part.len() == *len && part.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+fn is_test_key(value: &str) -> bool {
+    let lower = value.to_lowercase();
+    lower.starts_with("sk_test_")
+        || lower.starts_with("pk_test_")
+        || lower.starts_with("pk_live_")
+        || lower.starts_with("rk_test_")
+        || lower.starts_with("sk-test")
+}
+
+/// A long value that looks random: hex above 3 bits/char,
+/// anything else above 4. Paths, URLs, SHAs and UUIDs never are.
+#[must_use]
+pub fn secret_looks_random(value: &str) -> bool {
+    if is_sha(value) || is_uuid(value) || is_test_key(value) {
+        return false;
+    }
+    let lower = value.to_lowercase();
+    if lower.contains("://") || value.starts_with(['~', '.', '\\']) {
+        return false;
+    }
+    let base64ish = !value.is_empty()
+        && value
+            .trim_end_matches('=')
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+        && value.len() - value.trim_end_matches('=').len() <= 2;
+    if value.contains('/') && !base64ish {
+        return false;
+    }
+    let hex = value.chars().all(|c| c.is_ascii_hexdigit());
+    secret_entropy(value) >= if hex { 3.0 } else { 4.0 }
+}
+
+/// A valid variable name from anything name-like (`apiKey` →
+/// `API_KEY`). None when nothing usable remains.
+#[must_use]
+pub fn to_env_name(raw: &str) -> Option<String> {
+    let mut spaced = String::new();
+    let mut previous: Option<char> = None;
+    for ch in raw.chars() {
+        if ch.is_ascii_uppercase()
+            && previous.is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit())
+        {
+            spaced.push('_');
+        }
+        spaced.push(ch);
+        previous = Some(ch);
+    }
+    let mut name = String::new();
+    let mut last_underscore = true;
+    for ch in spaced.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            name.push(ch.to_ascii_uppercase());
+            last_underscore = ch == '_';
+        } else if !last_underscore {
+            name.push('_');
+            last_underscore = true;
+        }
+    }
+    let name = name.trim_matches('_').to_string();
+    if name.is_empty() || name.len() > 128 {
+        return None;
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        Some(format!("_{name}"))
+    } else {
+        Some(name)
+    }
+}
+
+/// Whether `name` is a valid stored variable name.
+#[must_use]
+pub fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+struct SecretCandidate {
+    value_start: usize,
+    value_end: usize,
+    provider: &'static str,
+    name: String,
+    assignment_start: Option<usize>,
+    assignment_name: Option<String>,
+}
+
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn boundary_ok(text: &str, at: usize) -> bool {
+    text[..at]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !is_token_char(c))
+}
+
+fn consume_token(text: &str, from: usize, extra: impl Fn(char) -> bool) -> usize {
+    let mut end = from;
+    for (offset, ch) in text[from..].char_indices() {
+        if extra(ch) {
+            end = from + offset + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn generic_env_name(name: &str) -> bool {
+    let stripped = name.strip_prefix("API_").unwrap_or(name);
+    matches!(
+        stripped,
+        "KEY" | "TOKEN" | "SECRET" | "PASSWORD" | "PASSWD" | "CREDENTIAL" | "CREDENTIALS"
+    )
+}
+
+/// The `NAME=` (or `export NAME: "`) right before `at`, with
+/// where it starts; None when the value stands alone.
+fn assignment_before(text: &str, at: usize) -> Option<(Option<String>, usize)> {
+    let window_start = text[..at]
+        .char_indices()
+        .rev()
+        .nth(199)
+        .map_or(0, |(index, _)| index);
+    let lead = &text[window_start..at];
+    let trimmed = lead.trim_end_matches(['"', '\'']);
+    let separator_at = trimmed.rfind(['=', ':'])?;
+    let separator = trimmed[separator_at..].chars().next()?;
+    let after_separator = &trimmed[separator_at + separator.len_utf8()..];
+    if !after_separator.trim().is_empty() {
+        return None;
+    }
+    let before = &trimmed[..separator_at];
+    let name_end = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !c.is_whitespace())
+        .map(|(index, c)| index + c.len_utf8())?;
+    let name_start = before[..name_end]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+        .map_or(0, |(index, c)| index + c.len_utf8());
+    let raw = &before[name_start..name_end];
+    if raw.is_empty() || !raw.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let lower = raw.to_lowercase();
+    let looks_like_variable = raw.contains(['_', '.', '-'])
+        || [
+            "key",
+            "token",
+            "secret",
+            "passw",
+            "credential",
+            "auth",
+            "api",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
+        || (separator == '='
+            && raw.len() >= 3
+            && raw
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()));
+    if !looks_like_variable {
+        return None;
+    }
+    let mut start = window_start + name_start;
+    let export_prefix = &before[..name_start];
+    if export_prefix.trim_end().ends_with("export")
+        && let Some(export_at) = export_prefix.rfind("export")
+    {
+        start = window_start + export_at;
+    }
+    let name = to_env_name(raw).filter(|name| !generic_env_name(name));
+    Some((name, start))
+}
+
+fn prefix_candidates(text: &str) -> Vec<SecretCandidate> {
+    let mut out: Vec<SecretCandidate> = Vec::new();
+    let mut push = |start: usize, end: usize, provider: &'static str, name: &str| {
+        if end > start && boundary_ok(text, start) && !is_test_key(&text[start..end]) {
+            out.push(SecretCandidate {
+                value_start: start,
+                value_end: end,
+                provider,
+                name: name.to_string(),
+                assignment_start: None,
+                assignment_name: None,
+            });
+        }
+    };
+    for (index, _) in text.char_indices() {
+        let rest = &text[index..];
+        if let Some(after) = rest.strip_prefix("sk-ant-") {
+            let end = consume_token(text, index + "sk-ant-".len(), is_token_char);
+            if after.len() >= 80 && end - index >= "sk-ant-".len() + 80 {
+                push(index, end, "Anthropic", "ANTHROPIC_API_KEY");
+            }
+        } else if rest.starts_with("sk-") && !rest.starts_with("sk-test") {
+            let mut body_at = index + 3;
+            for prefix in ["proj-", "svcacct-", "admin-"] {
+                if rest[3..].starts_with(prefix) {
+                    body_at += prefix.len();
+                    break;
+                }
+            }
+            let end = consume_token(text, body_at, is_token_char);
+            if end - body_at >= 40 {
+                push(index, end, "OpenAI", "OPENAI_API_KEY");
+            }
+        }
+        if rest.len() >= 4
+            && rest.starts_with("gh")
+            && rest[3..].starts_with('_')
+            && matches!(rest.as_bytes()[2], b'p' | b'o' | b'u' | b's' | b'r')
+        {
+            let end = consume_token(text, index + 4, |c| c.is_ascii_alphanumeric());
+            if end - (index + 4) >= 36 {
+                push(index, end, "GitHub", "GITHUB_TOKEN");
+            }
+        }
+        if rest.starts_with("github_pat_") {
+            let end = consume_token(text, index + 11, |c| c.is_ascii_alphanumeric() || c == '_');
+            if end - (index + 11) >= 60 {
+                push(index, end, "GitHub", "GITHUB_TOKEN");
+            }
+        }
+        if rest.starts_with("AKIA") || rest.starts_with("ASIA") {
+            let end = index + 20;
+            if end <= text.len()
+                && text[index + 4..end]
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+                && text[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric())
+            {
+                push(index, end, "AWS", "AWS_ACCESS_KEY_ID");
+            }
+        }
+        more_prefix_candidates(text, index, rest, &mut push);
+    }
+    out
+}
+
+fn more_prefix_candidates(
+    text: &str,
+    index: usize,
+    rest: &str,
+    push: &mut impl FnMut(usize, usize, &'static str, &str),
+) {
+    if rest.starts_with("xox")
+        && rest.len() >= 5
+        && rest[4..].starts_with('-')
+        && matches!(rest.as_bytes()[3], b'a' | b'b' | b'p' | b'o' | b's' | b'r')
+    {
+        let end = consume_token(text, index + 5, |c| c.is_ascii_alphanumeric() || c == '-');
+        if end - (index + 5) >= 10 {
+            push(index, end, "Slack", "SLACK_BOT_TOKEN");
+        }
+    }
+    if rest.starts_with("glpat-") {
+        let end = consume_token(text, index + 6, is_token_char);
+        if end - (index + 6) >= 20 {
+            push(index, end, "GitLab", "GITLAB_TOKEN");
+        }
+    }
+    if rest.starts_with("sk_live_") {
+        let end = consume_token(text, index + 8, |c| c.is_ascii_alphanumeric());
+        if end - (index + 8) >= 24 {
+            push(index, end, "Stripe", "STRIPE_SECRET_KEY");
+        }
+    }
+    if rest.starts_with("rk_live_") {
+        let end = consume_token(text, index + 8, |c| c.is_ascii_alphanumeric());
+        if end - (index + 8) >= 24 {
+            push(index, end, "Stripe", "STRIPE_RESTRICTED_KEY");
+        }
+    }
+    if rest.starts_with("AIza") {
+        let end = index + 39;
+        if end <= text.len()
+            && text[index + 4..end].chars().all(is_token_char)
+            && text[end..].chars().next().is_none_or(|c| !is_token_char(c))
+        {
+            push(index, end, "Google", "GOOGLE_API_KEY");
+        }
+    }
+}
+
+fn pem_candidate(text: &str) -> Option<SecretCandidate> {
+    let begin = text.find("-----BEGIN ")?;
+    let header_end = text[begin..].find("PRIVATE KEY-----")? + begin + "PRIVATE KEY-----".len();
+    let end = text[header_end..]
+        .find("-----END ")
+        .and_then(|offset| {
+            let end_start = header_end + offset;
+            text[end_start..]
+                .find("PRIVATE KEY-----")
+                .map(|inner| end_start + inner + "PRIVATE KEY-----".len())
+        })
+        .unwrap_or(text.len());
+    let value = text[begin..end].trim_end();
+    Some(SecretCandidate {
+        value_start: begin,
+        value_end: begin + value.len(),
+        provider: "a private key",
+        name: "PRIVATE_KEY".to_string(),
+        assignment_start: None,
+        assignment_name: None,
+    })
+}
+
+fn jwt_candidate(text: &str) -> Option<SecretCandidate> {
+    for (index, _) in text.match_indices("eyJ") {
+        if !boundary_ok(text, index) {
+            continue;
+        }
+        let mut segments = Vec::new();
+        let mut cursor = index;
+        for _ in 0..3 {
+            let end = consume_token(text, cursor, is_token_char);
+            segments.push(&text[cursor..end]);
+            cursor = end;
+            if segments.len() < 3 {
+                if text[cursor..].starts_with('.') {
+                    cursor += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if segments.len() == 3
+            && segments[0].len() >= 13
+            && segments[1].starts_with("eyJ")
+            && segments[1].len() >= 13
+            && segments[2].len() >= 10
+            && cursor - index >= 100
+        {
+            return Some(SecretCandidate {
+                value_start: index,
+                value_end: cursor,
+                provider: "a JWT",
+                name: "JWT".to_string(),
+                assignment_start: None,
+                assignment_name: None,
+            });
+        }
+    }
+    None
+}
+
+fn placeholder_password(password: &str) -> bool {
+    let decoded = percent_decode(password);
+    let lower = decoded.to_lowercase();
+    matches!(
+        lower.as_str(),
+        "password"
+            | "passwd"
+            | "pass"
+            | "secret"
+            | "changeme"
+            | "change-me"
+            | "example"
+            | "redacted"
+            | "user"
+            | "test"
+    ) || (lower.len() >= 3 && lower.chars().all(|c| c == 'x'))
+        || (!lower.is_empty() && lower.chars().all(|c| c == '*'))
+        || (lower.starts_with('<') && lower.ends_with('>'))
+        || (lower.starts_with("${") && lower.ends_with('}'))
+        || (lower.starts_with("{{") && lower.ends_with("}}"))
+        || lower.starts_with("your")
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[index + 1..index + 3])
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn url_candidate(text: &str) -> Option<SecretCandidate> {
+    for (scheme_end, _) in text.match_indices("://") {
+        let scheme_start = text[..scheme_end]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
+            .map_or(0, |(index, c)| index + c.len_utf8());
+        let scheme = &text[scheme_start..scheme_end];
+        if scheme.is_empty()
+            || !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !boundary_ok(text, scheme_start)
+        {
+            continue;
+        }
+        let rest = &text[scheme_end + 3..];
+        let url_len = rest
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(rest.len(), |(index, _)| index);
+        let url = &rest[..url_len];
+        let Some(at) = url.rfind('@') else { continue };
+        let Some(colon) = url[..at].find(':') else {
+            continue;
+        };
+        let password = &url[colon + 1..at];
+        if password.is_empty() || placeholder_password(password) {
+            continue;
+        }
+        let name = if matches!(
+            scheme.to_lowercase().as_str(),
+            "postgres" | "postgresql" | "mysql" | "mongodb" | "redis" | "amqp"
+        ) {
+            "DATABASE_URL"
+        } else {
+            "SERVICE_URL"
+        };
+        return Some(SecretCandidate {
+            value_start: scheme_start,
+            value_end: scheme_end + 3 + url_len,
+            provider: "a service URL",
+            name: name.to_string(),
+            assignment_start: None,
+            assignment_name: None,
+        });
+    }
+    None
+}
+
+fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
+    const SUFFIXES: [&str; 7] = [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "CREDENTIALS",
+    ];
+    for (index, _) in text.char_indices() {
+        if !boundary_ok(text, index) {
+            continue;
+        }
+        let rest = &text[index..];
+        let name_len = rest
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .map_or(rest.len(), |(offset, _)| offset);
+        if name_len == 0 {
+            continue;
+        }
+        let raw_name = &rest[..name_len];
+        let upper = raw_name.to_uppercase();
+        if !SUFFIXES.iter().any(|suffix| upper.ends_with(suffix)) {
+            continue;
+        }
+        let mut cursor = index + name_len;
+        cursor += text[cursor..]
+            .char_indices()
+            .find(|(_, c)| !c.is_whitespace())
+            .map_or(text.len() - cursor, |(offset, _)| offset);
+        let Some(separator) = text[cursor..].chars().next() else {
+            continue;
+        };
+        if separator != '=' && separator != ':' {
+            continue;
+        }
+        cursor += separator.len_utf8();
+        cursor += text[cursor..]
+            .char_indices()
+            .find(|(_, c)| !c.is_whitespace())
+            .map_or(text.len() - cursor, |(offset, _)| offset);
+        let quote = text[cursor..]
+            .chars()
+            .next()
+            .filter(|c| *c == '"' || *c == '\'');
+        let value_start = cursor + quote.map_or(0, char::len_utf8);
+        let value_end = consume_token(text, value_start, |c| {
+            !c.is_whitespace() && c != '"' && c != '\''
+        });
+        let value = &text[value_start..value_end];
+        if value.len() < 32 || !secret_looks_random(value) {
+            continue;
+        }
+        let name = to_env_name(raw_name).unwrap_or_else(|| "API_KEY".to_string());
+        return Some(SecretCandidate {
+            value_start,
+            value_end,
+            provider: "a key",
+            name: name.clone(),
+            assignment_start: Some(index),
+            assignment_name: Some(name),
+        });
+    }
+    None
+}
+
+/// The first secret in `text` whose value overlaps the UTF-16
+/// range `[from, to)`, or None. Prefix rules decide; entropy
+/// is only a second signal right after a key-like assignment.
+#[must_use]
+pub fn find_secret_in_range(text: &str, from: usize, to: usize) -> Option<SecretMatch> {
+    let mut candidates = prefix_candidates(text);
+    if let Some(candidate) = pem_candidate(text) {
+        candidates.push(candidate);
+    }
+    if let Some(candidate) = jwt_candidate(text) {
+        candidates.push(candidate);
+    }
+    if let Some(candidate) = url_candidate(text) {
+        candidates.push(candidate);
+    }
+    if let Some(candidate) = assignment_candidate(text) {
+        candidates.push(candidate);
+    }
+    let mut matches: Vec<SecretMatch> = Vec::new();
+    for candidate in candidates {
+        let value_start16 = byte_to_utf16(text, candidate.value_start);
+        let value_end16 = byte_to_utf16(text, candidate.value_end);
+        if value_end16 <= from || value_start16 >= to {
+            continue;
+        }
+        let (assignment_name, assignment_start) = match candidate.assignment_start {
+            Some(start) => (candidate.assignment_name.clone(), Some(start)),
+            None => match assignment_before(text, candidate.value_start) {
+                Some((name, start)) => (name, Some(start)),
+                None => (None, None),
+            },
+        };
+        let start_byte = assignment_start.unwrap_or(candidate.value_start);
+        let mut end_byte = candidate.value_end;
+        if assignment_start.is_some()
+            && let Some(quote) = text[..candidate.value_start]
+                .chars()
+                .next_back()
+                .filter(|c| *c == '"' || *c == '\'')
+            && text[end_byte..].starts_with(quote)
+        {
+            end_byte += quote.len_utf8();
+        }
+        matches.push(SecretMatch {
+            start: byte_to_utf16(text, start_byte),
+            end: byte_to_utf16(text, end_byte),
+            value_start: value_start16,
+            value_end: value_end16,
+            value: text[candidate.value_start..candidate.value_end].to_string(),
+            provider: candidate.provider,
+            name: assignment_name.unwrap_or(candidate.name),
+        });
+    }
+    matches.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
+    matches.into_iter().next()
+}
+
+/// The first secret anywhere in `text`.
+#[must_use]
+pub fn find_secret(text: &str) -> Option<SecretMatch> {
+    find_secret_in_range(text, 0, utf16_len(text))
+}
+
+/// What `next` inserted compared to `previous`, as a UTF-16
+/// range; None for deletions and no-ops.
+#[must_use]
+pub fn inserted_range(previous: &str, next: &str) -> Option<(usize, usize)> {
+    let previous_chars: Vec<char> = previous.chars().collect();
+    let next_chars: Vec<char> = next.chars().collect();
+    let max = previous_chars.len().min(next_chars.len());
+    let mut start = 0;
+    while start < max && previous_chars[start] == next_chars[start] {
+        start += 1;
+    }
+    let mut tail = 0;
+    while tail < max - start
+        && previous_chars[previous_chars.len() - 1 - tail]
+            == next_chars[next_chars.len() - 1 - tail]
+    {
+        tail += 1;
+    }
+    let end = next_chars.len() - tail;
+    if end <= start {
+        return None;
+    }
+    let start16: usize = next_chars[..start].iter().map(|c| c.len_utf16()).sum();
+    let end16: usize = next_chars[..end].iter().map(|c| c.len_utf16()).sum();
+    Some((start16, end16))
+}
+
+/// A secret inserted by the edit from `previous` to `next`.
+/// Small edits (typing, short pastes) are never scanned.
+#[must_use]
+pub fn scan_insert(previous: &str, next: &str) -> Option<SecretMatch> {
+    let (start, end) = inserted_range(previous, next)?;
+    if end - start < SECRET_MIN_INSERT {
+        return None;
+    }
+    find_secret_in_range(next, start, end)
+}
+
+/// Which phase the secret strip is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretCatchPhase {
+    /// "Looks like an API key." with Keep / Store.
+    Detected,
+    /// The name-and-file form.
+    Name,
+}
+
+/// The caught-secret state above the composer. While it is
+/// pending, sends and draft persistence are blocked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretCatch {
+    /// The caught match.
+    pub secret: SecretMatch,
+    /// Strip phase.
+    pub phase: SecretCatchPhase,
+    /// Values the user already chose to keep as text.
+    pub kept_values: BTreeSet<String>,
+}
+
+impl SecretCatch {
+    /// Catches an inserted secret, unless its value was kept before.
+    #[must_use]
+    pub fn scan(previous: &str, next: &str, kept_values: &BTreeSet<String>) -> Option<Self> {
+        let secret = scan_insert(previous, next)?;
+        if kept_values.contains(&secret.value) {
+            return None;
+        }
+        Some(Self {
+            secret,
+            phase: SecretCatchPhase::Detected,
+            kept_values: kept_values.clone(),
+        })
+    }
+
+    /// Re-locates the secret after an edit; None when it left.
+    #[must_use]
+    pub fn relocate(&self, text: &str) -> Option<Self> {
+        let again = find_secret(text)?;
+        if again.value != self.secret.value {
+            return None;
+        }
+        Some(Self {
+            secret: again,
+            phase: self.phase,
+            kept_values: self.kept_values.clone(),
+        })
+    }
+
+    /// "Keep as text": remember the value, clear the strip.
+    #[must_use]
+    pub fn keep_as_text(self) -> BTreeSet<String> {
+        let mut kept = self.kept_values;
+        kept.insert(self.secret.value);
+        kept
+    }
+
+    /// "Store privately": open the name form.
+    pub fn open_name_form(&mut self) {
+        self.phase = SecretCatchPhase::Name;
+    }
+
+    /// Back from the name form to the detection line.
+    pub fn cancel_name_form(&mut self) {
+        self.phase = SecretCatchPhase::Detected;
+    }
+
+    /// Whether sends/persistence are blocked.
+    #[must_use]
+    pub fn blocks_send(&self) -> bool {
+        true
+    }
+}
+
+/// Env-file target check outcome (from `secrets.target`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct SecretTargetCheck {
+    /// The file exists.
+    pub exists: bool,
+    /// Git ignores the file.
+    pub ignored: bool,
+    /// Git tracks the file (cannot hold a key).
+    pub tracked: bool,
+    /// The variable already exists there.
+    pub replaces: bool,
+}
+
+impl SecretTargetCheck {
+    /// Whether storing is blocked.
+    #[must_use]
+    pub fn blocked(&self) -> bool {
+        self.tracked
+    }
+
+    /// Confirm button label.
+    #[must_use]
+    pub fn confirm_label(&self) -> &'static str {
+        if self.replaces { "Replace" } else { "Store" }
+    }
+
+    /// Message line for the form.
+    #[must_use]
+    pub fn message(&self, file: &str, name: &str) -> String {
+        if self.tracked {
+            format!("Git tracks `{file}`, so it can't hold a key. Choose another file.")
+        } else if self.replaces {
+            format!("`{file}` already has {name}. Storing replaces it.")
+        } else if !self.ignored {
+            format!("Git doesn't ignore `{file}` yet; Koko adds it to `.gitignore`.")
+        } else {
+            format!("Saved to `{file}`, which Git ignores.")
+        }
+    }
+}
+
+/// Feedback line after a secret is stored.
+#[must_use]
+pub fn secret_stored_feedback(name: &str, file: &str, gitignore_updated: bool) -> String {
+    if gitignore_updated {
+        format!("Stored {name} in {file} and added it to .gitignore")
+    } else {
+        format!("Stored {name} in {file}")
+    }
+}
+
+/// Stash capacity.
+pub const STASH_LIMIT: usize = 100;
+/// Full-stash error line.
+pub const STASH_FULL_ERROR: &str =
+    "The stash is full (100 prompts). Restore or delete one, then stash again.";
+/// Feedback after stashing.
+pub const STASHED_FEEDBACK: &str = "Prompt stashed";
+/// Feedback after restoring.
+pub const STASH_RESTORED_FEEDBACK: &str = "Stashed prompt restored";
+
+/// One stashed prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashEntry {
+    /// Entry id.
+    pub id: String,
+    /// When it was stashed (ISO 8601).
+    pub at: String,
+    /// Draft text.
+    pub text: String,
+    /// Draft attachments.
+    pub attachments: Vec<DraftAttachment>,
+    /// Draft quote chips.
+    pub quotes: Vec<QuoteChip>,
+    /// Picker references.
+    pub refs: DraftRefs,
+    /// Thread the draft was written in.
+    pub thread_id: Option<String>,
+    /// Machine its attachments upload to ("" = this machine).
+    pub machine: String,
+}
+
+impl StashEntry {
+    /// One line for the stash list.
+    #[must_use]
+    pub fn preview(&self) -> String {
+        let collapsed = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            let chars: Vec<char> = collapsed.chars().collect();
+            if chars.len() > 80 {
+                let head: String = chars[..79].iter().collect();
+                return format!("{head}\u{2026}");
+            }
+            return collapsed;
+        }
+        if !self.attachments.is_empty() {
+            return self
+                .attachments
+                .iter()
+                .map(|attachment| attachment.name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        if let Some(quote) = self.quotes.first() {
+            let collapsed = quote.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                return collapsed;
+            }
+        }
+        "Empty prompt".to_string()
+    }
+
+    /// The draft this entry restores.
+    #[must_use]
+    pub fn draft(&self) -> ComposerDraft {
+        ComposerDraft {
+            text: self.text.clone(),
+            attachments: self.attachments.clone(),
+            quotes: self.quotes.clone(),
+        }
+    }
+}
+
+/// Stash list label for a count.
+#[must_use]
+pub fn stash_list_label(count: usize) -> String {
+    if count == 0 {
+        "Stashed prompts".to_string()
+    } else {
+        format!("Stashed prompts ({count})")
+    }
+}
+
+/// Feedback when the stash toggle is pressed with an empty stash.
+#[must_use]
+pub fn stash_empty_feedback(shortcut: &str) -> String {
+    format!("No stashed prompts yet \u{2014} {shortcut} stashes the current draft")
+}
+
+/// The prompt stash: drafts set aside on purpose, bounded at
+/// 100 and never silently pruned — a full stash refuses the
+/// next draft until one is restored or deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptStash {
+    entries: Vec<StashEntry>,
+}
+
+impl PromptStash {
+    /// A stash over persisted entries (oldest first).
+    #[must_use]
+    pub fn new(entries: Vec<StashEntry>) -> Self {
+        Self { entries }
+    }
+
+    /// Entries oldest first (persisted order).
+    #[must_use]
+    pub fn entries(&self) -> &[StashEntry] {
+        &self.entries
+    }
+
+    /// Entries newest first, for the list.
+    #[must_use]
+    pub fn list(&self) -> Vec<&StashEntry> {
+        self.entries.iter().rev().collect()
+    }
+
+    /// One entry by id.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&StashEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    /// Entry count.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the stash is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Adds an entry. False when full: nothing is dropped.
+    pub fn add(&mut self, entry: StashEntry) -> bool {
+        if self.entries.len() >= STASH_LIMIT {
+            return false;
+        }
+        self.entries.push(entry);
+        true
+    }
+
+    /// Removes an entry. True when one was removed.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.id != id);
+        self.entries.len() != before
+    }
+
+    /// Stashes the current draft. On success the composer
+    /// clears: returns the cleared draft/refs to install.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`STASH_FULL_ERROR`] when the stash is full.
+    pub fn stash_draft(
+        &mut self,
+        id: String,
+        at: String,
+        draft: &ComposerDraft,
+        refs: &DraftRefs,
+        thread_id: Option<String>,
+        machine: String,
+    ) -> Result<(ComposerDraft, DraftRefs), &'static str> {
+        let entry = StashEntry {
+            id,
+            at,
+            text: draft.text.clone(),
+            attachments: draft.attachments.clone(),
+            quotes: draft.quotes.clone(),
+            refs: refs.clone(),
+            thread_id,
+            machine,
+        };
+        if self.add(entry) {
+            Ok((ComposerDraft::default(), DraftRefs::default()))
+        } else {
+            Err(STASH_FULL_ERROR)
+        }
+    }
+
+    /// Restores an entry: it leaves the stash, and a draft in
+    /// the way is stashed first so nothing is lost. Returns
+    /// the restored draft/refs plus the auto-stashed entry
+    /// id, when one was made.
+    pub fn restore(
+        &mut self,
+        id: &str,
+        current: &ComposerDraft,
+        current_refs: &DraftRefs,
+        context: StashRestoreContext,
+    ) -> Option<(ComposerDraft, DraftRefs, Option<String>)> {
+        let entry = self.get(id)?.clone();
+        self.remove(id);
+        let auto_stashed = if current.is_empty() {
+            None
+        } else if self
+            .stash_draft(
+                context.auto_id.clone(),
+                context.at,
+                current,
+                current_refs,
+                context.thread_id,
+                context.machine,
+            )
+            .is_ok()
+        {
+            Some(context.auto_id)
+        } else {
+            None
+        };
+        Some((entry.draft(), entry.refs.clone(), auto_stashed))
+    }
+}
+
+/// Where a restore happens (for the auto-stashed draft).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashRestoreContext {
+    /// Thread the current draft belongs to.
+    pub thread_id: Option<String>,
+    /// Machine the current draft's attachments upload to.
+    pub machine: String,
+    /// Id for the auto-stashed entry.
+    pub auto_id: String,
+    /// Timestamp for the auto-stashed entry (ISO 8601).
+    pub at: String,
+}
+
 /// Why send is disabled, in the reference's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendGate {
@@ -2517,6 +3727,8 @@ pub struct SendGate {
 #[derive(Debug, Clone, Copy, Default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct SendGateInputs {
+    /// A caught secret awaits the user's choice.
+    pub secret_pending: bool,
     /// The link is live.
     pub connected: bool,
     /// The surface is read-only (subagent mirror etc.).
@@ -2540,7 +3752,9 @@ pub struct SendGateInputs {
 /// The send gate, reasons in the reference's priority order.
 #[must_use]
 pub fn send_gate(inputs: SendGateInputs) -> SendGate {
-    let reason = if !inputs.connected {
+    let reason = if inputs.secret_pending {
+        Some(SECRET_GATE_REASON.to_string())
+    } else if !inputs.connected {
         Some("Reconnect to send a message.".to_string())
     } else if inputs.read_only {
         Some("This conversation is read-only.".to_string())
@@ -2877,5 +4091,188 @@ mod tests {
         assert!(names.contains(&"Claude:archive"));
         assert!(names.contains(&"Review"));
         assert!(names.contains(&"Compact"));
+    }
+
+    fn fake_key(length: usize, seed: u32) -> String {
+        let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        let mut x = seed;
+        let mut out = String::new();
+        for _ in 0..length {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+            out.push(alphabet[(x >> 8) as usize % alphabet.len()] as char);
+        }
+        out
+    }
+
+    #[test]
+    fn secret_prefix_rules_and_assignments() {
+        let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+        let text = format!("here it is: {anthropic} thanks");
+        let found = find_secret(&text).expect("anthropic");
+        assert_eq!(found.provider, "Anthropic");
+        assert_eq!(found.name, "ANTHROPIC_API_KEY");
+        assert_eq!(found.value, anthropic);
+        assert_eq!(
+            &text[utf16_to_byte(&text, found.start)..utf16_to_byte(&text, found.end)],
+            anthropic
+        );
+
+        let assigned = format!("MY_SERVICE_KEY={anthropic}");
+        let found = find_secret(&assigned).expect("assigned");
+        assert_eq!(found.name, "MY_SERVICE_KEY");
+        assert_eq!(found.start, 0);
+        assert_eq!(found.end, utf16_len(&assigned));
+
+        let github = format!("ghp_{}", fake_key(36, 5));
+        let found = find_secret(&format!("key: {github}")).expect("github");
+        assert_eq!(found.name, "GITHUB_TOKEN");
+
+        let entropy_value = fake_key(40, 21);
+        let found = find_secret(&format!("ACME_API_TOKEN={entropy_value}")).expect("entropy");
+        assert_eq!(found.provider, "a key");
+        assert_eq!(found.name, "ACME_API_TOKEN");
+        assert!(find_secret(&format!("some random text {entropy_value}")).is_none());
+    }
+
+    #[test]
+    fn secret_non_secrets_and_insert_scanning() {
+        for text in [
+            "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+            "REQUEST_KEY=123e4567-e89b-12d3-a456-426614174000",
+            "https://github.com/efrizalde/ade/pull/123/files?diff=split&w=1",
+            "postgres://user:password@localhost:5432/main",
+            "sk-learn is a library",
+        ] {
+            assert!(find_secret(text).is_none(), "{text}");
+        }
+        let stripe_test = format!("sk_test_{}", fake_key(30, 8));
+        assert!(find_secret(&stripe_test).is_none());
+        let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+        assert!(scan_insert("", "sk-").is_none());
+        assert!(
+            scan_insert(
+                "please use this: ",
+                &format!("please use this: {anthropic}")
+            )
+            .is_some()
+        );
+        assert!(scan_insert(&format!("{anthropic} extra"), &anthropic).is_none());
+        assert_eq!(inserted_range("ab cd", "ab XYZ cd"), Some((3, 7)));
+        assert_eq!(to_env_name("apiKey").as_deref(), Some("API_KEY"));
+        assert_eq!(to_env_name("9lives").as_deref(), Some("_9LIVES"));
+        assert!(valid_env_name("ANTHROPIC_API_KEY"));
+        assert!(!valid_env_name("anthropic"));
+        // Debug never leaks the value.
+        let found = find_secret(&anthropic).expect("match");
+        assert!(!format!("{found:?}").contains(&anthropic));
+        let in_text = find_secret(&format!("use {anthropic} now")).expect("in text");
+        let replaced =
+            in_text.replace_with_stored(&format!("use {anthropic} now"), "ANTHROPIC_API_KEY");
+        assert_eq!(replaced, "use $ANTHROPIC_API_KEY now");
+    }
+
+    #[test]
+    fn secret_gate_wins() {
+        let gate = send_gate(SendGateInputs {
+            secret_pending: true,
+            connected: false,
+            empty: true,
+            ..SendGateInputs::default()
+        });
+        assert!(!gate.enabled);
+        assert_eq!(gate.reason.as_deref(), Some(SECRET_GATE_REASON));
+    }
+
+    #[test]
+    fn stash_round_trip_and_cap() {
+        let mut stash = PromptStash::default();
+        let draft = ComposerDraft {
+            text: "  fix   the\nlogin  ".to_string(),
+            ..ComposerDraft::default()
+        };
+        let (cleared, _) = stash
+            .stash_draft(
+                "a".to_string(),
+                "2026-01-01T00:00:00Z".to_string(),
+                &draft,
+                &DraftRefs::default(),
+                None,
+                String::new(),
+            )
+            .expect("stash");
+        assert!(cleared.is_empty());
+        assert_eq!(stash.list()[0].preview(), "fix the login");
+        let current = ComposerDraft {
+            text: "other work".to_string(),
+            ..ComposerDraft::default()
+        };
+        let (restored, _, auto) = stash
+            .restore(
+                "a",
+                &current,
+                &DraftRefs::default(),
+                StashRestoreContext {
+                    thread_id: None,
+                    machine: String::new(),
+                    auto_id: "auto".to_string(),
+                    at: "2026-01-01T00:01:00Z".to_string(),
+                },
+            )
+            .expect("restore");
+        assert_eq!(restored.text, draft.text);
+        assert_eq!(auto.as_deref(), Some("auto"));
+        assert_eq!(stash.list()[0].id, "auto");
+        assert_eq!(stash_list_label(1), "Stashed prompts (1)");
+        for index in 0..STASH_LIMIT {
+            assert!(
+                stash.add(StashEntry {
+                    id: format!("e{index}"),
+                    at: String::new(),
+                    text: String::new(),
+                    attachments: Vec::new(),
+                    quotes: Vec::new(),
+                    refs: DraftRefs::default(),
+                    thread_id: None,
+                    machine: String::new(),
+                }) || index >= STASH_LIMIT - 1
+            );
+        }
+        assert_eq!(stash.len(), STASH_LIMIT);
+        assert!(!stash.add(StashEntry {
+            id: "overflow".to_string(),
+            at: String::new(),
+            text: String::new(),
+            attachments: Vec::new(),
+            quotes: Vec::new(),
+            refs: DraftRefs::default(),
+            thread_id: None,
+            machine: String::new(),
+        }));
+    }
+
+    #[test]
+    fn local_command_surface_routing() {
+        assert_eq!(
+            LocalCommand::Resume.surface_action(),
+            LocalCommandAction::OpenSessionsDialog
+        );
+        assert_eq!(
+            LocalCommand::Environment.surface_action(),
+            LocalCommandAction::OpenDock(DockPanel::Changes)
+        );
+        assert_eq!(
+            LocalCommand::Terminal.surface_action(),
+            LocalCommandAction::CreateTerminal
+        );
+        assert_eq!(
+            LocalCommand::Reconnect
+                .completion_toast()
+                .map(|toast| toast.0),
+            Some("Agent released")
+        );
+        assert_eq!(
+            LocalCommand::Settings.surface_action(),
+            LocalCommandAction::OpenSettings
+        );
     }
 }
