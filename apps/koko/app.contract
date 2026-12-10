@@ -114,6 +114,7 @@ shape TranscriptRow
   canSave: bool
   clamped: bool
   depth: number
+  findSegs: string
 
 shape ComposerState
   restoreText: string
@@ -1010,6 +1011,9 @@ component Koko
   state modelSearchText = ""
   state reattachLabel = ""
   state transcriptAtTail = true
+  state transcriptScrollTop = 0
+  state transcriptClientHeight = 0
+  state transcriptScrollHeight = 0
   state transcriptPinTicks = 0
   state transcriptPinSettled = 0
   state transcriptTailConfirmed = false
@@ -1564,7 +1568,7 @@ component Koko
   action applyFindJump
     appliedJumpRev = shellFind.jumpRev
     if shellFind.jumpKey != ""
-      scrollIntoView("transcript", `trow-${shellFind.jumpKey}`, block="center")
+      scrollIntoView("transcript", shellFind.jumpKey, block="center")
   action applySettingsAnchor
     appliedAnchor = settingsState.anchor
     if settingsState.anchor != ""
@@ -1928,18 +1932,24 @@ component Koko
   action resizeSidebar(dx: number, dy: number)
     sidebarWidth = sidebarWidth + dx < 208 ? 208 : sidebarWidth + dx > 480 ? 480 : sidebarWidth + dx
   action tickTranscript
-    send ticked = tick(clock.utcOffset)
     let m = scrollMetrics("transcript")
     transcriptTailConfirmed = false
     match m
       case some(v)
+        transcriptScrollTop = v.scrollTop
+        transcriptClientHeight = v.clientHeight
+        transcriptScrollHeight = v.scrollHeight
         if v.scrollHeight > v.clientHeight + 50
           transcriptAtTail = v.scrollTop + v.clientHeight >= v.scrollHeight - 4
           transcriptTailConfirmed = transcriptAtTail
         else
           transcriptAtTail = true
       case none
+        transcriptScrollTop = 0
+        transcriptClientHeight = 0
+        transcriptScrollHeight = 0
         transcriptAtTail = true
+    send ticked = tick(clock.utcOffset, transcriptScrollTop, transcriptClientHeight, transcriptScrollHeight)
     if transcriptPinTicks > 0
       transcriptPinTicks = transcriptPinTicks - 1
       if transcriptTailConfirmed
@@ -2296,7 +2306,7 @@ component Koko
                 else if shell.phase == "thread"
                   column flex=1 min-height=0 display="flex" flex-direction="column" position="relative" testId="phase-thread"
                     if shellFind.open
-                      row position="absolute" top="54px" right="18px" display="flex" align-items="center" gap=6 height="40px" padding="0 8px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" testId="thread-find-bar"
+                      row position="absolute" top="54px" right="18px" z-index=5 display="flex" align-items="center" gap=6 height="40px" padding="0 8px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" testId="thread-find-bar"
                         image "symbol:search" color="text.secondary"
                         input value=shellFind.query input=findEdit key=findKey placeholder="Find" aria-label="Find in thread" testId="thread-find-field" color="text.primary" width="220px" height="28px" box-sizing="border-box" background-color="transparent" border="none"
                         if shellFind.query != ""
@@ -2357,8 +2367,10 @@ component Koko
                                           image "symbol:document"
                                           text name font-size="12px"
                                   column max-width="80%" background-color="surface.composer" border-radius="12.8px" padding="6px 12px" testId="user-bubble"
-                                    if shellFind.open
-                                      text r.text markup="markdown" atoms="findhit findcur" user-select="text" testId="user-text"
+                                    if r.findSegs != ""
+                                      row display="flex" flex-wrap="wrap" testId="user-text"
+                                        for seg, si in r.findSegs.split("\u0001") key=si
+                                          text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#ffd76e, #8a6d1f)" : seg.slice(0, 1) == "1" ? "light-dark(#bcd3ff, #3a4a7a)" : "transparent") border-radius="2px" padding="0 1px" white-space="pre-wrap" user-select="text"
                                     else
                                       text r.text user-select="text" testId="user-text"
                               else if r.kind == "userfooter"
@@ -2542,7 +2554,12 @@ component Koko
                                     column flex=1 padding="6px 10px 6px 0"
                                       text cell markup="markdown" font-size="14px" font-weight=(r.extra == "header" ? 600 : 400)
                               else if r.kind == "prose"
-                                text r.text markup="markdown" atoms="findhit findcur" padding="4px 0" user-select="text" testId="prose"
+                                if r.findSegs != ""
+                                  row display="flex" flex-wrap="wrap" padding="4px 0" testId="prose"
+                                    for seg, si in r.findSegs.split("\u0001") key=si
+                                      text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#ffd76e, #8a6d1f)" : seg.slice(0, 1) == "1" ? "light-dark(#bcd3ff, #3a4a7a)" : "transparent") border-radius="2px" padding="0 1px" white-space="pre-wrap" user-select="text"
+                                else
+                                  text r.text markup="markdown" padding="4px 0" user-select="text" testId="prose"
                               else if r.kind == "image"
                                 column margin="6px 0" testId="image-card"
                                   if r.icon == "ready"
