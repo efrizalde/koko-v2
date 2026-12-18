@@ -1,11 +1,16 @@
 // Koko shell (Milestones 1-2): window chrome, nav rail, workspace
 // card with the thread sidebar (M2: projects, thread rows, search,
-// filter, resize), && the Draft content surface. All state comes
+// filter, resize), and the Draft content surface. All state comes
 // from the Rust data crate; presentation is stated explicitly to
 // match the reference design 1:1 (see parity/). Colours are forma
 // tokens (app.forma); geometry is the reference shell's: 46px
 // titlebar, 52px rail, sidebar 208-480px (256 default), 12px card
 // inset 8px right/bottom, 28px rows with 6px list inset.
+
+// Daemon images arrive as data: URLs from the Rust data crate; this
+// authored fetch declares the local daemon origin for Linux admission.
+source daemonOrigin() -> string:
+  url "http://127.0.0.1/daemon"
 
 font "Geist"
   400 = "assets/fonts/Geist-Regular.ttf"
@@ -221,6 +226,7 @@ atom findhit link="find:" background-color="light-dark(#ced0f0, #34375b)" paddin
 atom findcur link="findcur:" background-color="light-dark(#a9affd, #6066b5)" padding-inline="0" border-radius="2px"
 
 component Koko
+  resource daemonOrigin = daemonOrigin() as shape string
   resource link = link() as shape LinkState
   resource shell = shellState() as shape ShellState
   resource rows = sidebarRows() as shape SidebarRow[]
