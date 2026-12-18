@@ -133,7 +133,7 @@ pub struct ExpiredDraft {
 /// All request-stack interaction state. The parent adds one
 /// `requests: RequestsUi` field to `Koko`.
 #[derive(Debug, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct RequestsUi {
     /// Request id the interaction state below belongs to.
     pub active_id: String,
@@ -492,7 +492,7 @@ fn git_action(input: &serde_json::Value) -> GitAction {
 
 /// Stack chrome: visibility, slivers, typing hint, collapse.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct RequestStackView {
     /// The stack renders at all.
     pub visible: bool,
@@ -531,7 +531,7 @@ impl RequestStackView {
 
 /// One numbered option row (`approval-row-N` / `question-option-N`).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct RequestOptionView {
     /// Stable key.
     pub key: String,
@@ -628,7 +628,7 @@ impl RequestChangeView {
 
 /// The active card, ready to render.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct RequestCardView {
     /// Stack kind word (`approval`/`question`/`async`/`secret`/
     /// `login`/`permission`/`coordinator`/`visual`/`form`/`pick`).
@@ -1473,7 +1473,7 @@ pub fn card_view(
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
 fn approval_card_view(
     card: &mut RequestCardView,
     ui: &RequestsUi,

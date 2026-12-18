@@ -12,7 +12,10 @@ pub const MAX_ANSWER_ATTACHMENTS: usize = 6;
 
 /// One question of a request, whatever harness asked it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct UserInputQuestion {
     /// The key the answer goes under.
     #[serde(default)]

@@ -1632,7 +1632,10 @@ impl Link {
         out.events.push(LinkEvent::Failed { message, fatal });
     }
 
-    #[allow(clippy::too_many_lines)] // one arm per pending kind, by design
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )] // one arm per pending kind, by design
     fn on_response(&mut self, resp: koko_protocol::envelope::Response, out: &mut LinkOutput) {
         let RequestId::Number(id) = resp.id else {
             return;
@@ -1798,7 +1801,10 @@ impl Link {
     /// silently, like the reference: a failed diff is no card, a
     /// failed hydration keeps the omitted row, a failed older page
     /// becomes the retry row. None of them is a connection failure.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     fn on_call_error(
         &mut self,
         kind: Pending,
@@ -2069,7 +2075,10 @@ impl Link {
     }
 
     /// Handles composer-call responses (split from `on_response`).
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     fn on_composer_response(&mut self, kind: Pending, result: Value, out: &mut LinkOutput) {
         use koko_protocol::composer as c;
         match kind {
@@ -2264,7 +2273,10 @@ impl Link {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // one arm per notification, by design
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )] // one arm per notification, by design
     fn on_notification(&mut self, method: &str, params: Value, out: &mut LinkOutput) {
         match method {
             notifications::EVENT => {

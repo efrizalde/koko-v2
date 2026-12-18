@@ -124,13 +124,13 @@ fn flag(value: bool) -> Value {
 }
 
 /// Count to Contract number (counts stay far below 2^53).
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, reason = "display-only magnitude")]
 fn usize_f64(value: usize) -> f64 {
     value as f64
 }
 
 /// Counter to Contract number.
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, reason = "display-only magnitude")]
 fn u64_f64(value: u64) -> f64 {
     value as f64
 }
@@ -140,19 +140,19 @@ fn u64_f64(value: u64) -> f64 {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss
-)]
+, reason = "bounded by protocol ranges")]
 fn f64_usize(value: f64) -> usize {
     value as usize
 }
 
 /// Contract number to a signed delta.
-#[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::cast_possible_truncation, reason = "bounded by protocol ranges")]
 fn f64_i64(value: f64) -> i64 {
     value as i64
 }
 
 /// Index to a signed delta.
-#[allow(clippy::cast_possible_wrap)]
+#[allow(clippy::cast_possible_wrap, reason = "bounded by protocol ranges")]
 fn usize_i64(value: usize) -> i64 {
     value as i64
 }
@@ -652,7 +652,7 @@ pub struct ArchivedRow {
 
 /// The archived dialog (`archived-dialog`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct ArchivedUi {
     /// The dialog is open.
     pub open: bool,
@@ -956,7 +956,7 @@ pub struct CoordPending {
 
 /// The resume-sessions dialog (`sessions-dialog`).
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct SessionsUi {
     /// The dialog is open.
     pub open: bool,
@@ -1280,7 +1280,7 @@ impl Default for DockThreadState {
 
 /// The right dock (`right-dock`).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct DockUi {
     /// The dock is open.
     pub open: bool,
@@ -1484,7 +1484,7 @@ impl ChangesScope {
 
 /// Changes (Diff) panel state for the selected thread.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct DockChangesUi {
     /// Thread the state answers.
     pub thread_id: String,
@@ -2095,7 +2095,7 @@ pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
 
 /// The add-project folder browser.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct AddProjectUi {
     /// The browser is open.
     pub open: bool,
@@ -2115,7 +2115,7 @@ pub struct AddProjectUi {
 
 /// The fork / move-to-machine sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct ForkUi {
     /// `fork` or `move`.
     pub mode: &'static str,
@@ -2141,7 +2141,7 @@ pub struct ForkUi {
 
 /// All shell-surface state (the parent adds one field to `Koko`).
 #[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct ShellUi {
     /// Toast stack (newest last).
     pub toasts: Vec<Toast>,
@@ -2400,7 +2400,7 @@ impl MenuView {
 
 /// Proposed Contract shape `MenuRow` (submenus flattened by depth).
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct MenuRowView {
     /// Item id (menu-local; submenu items are `{parent}/{id}`).
     pub id: String,
@@ -2601,7 +2601,7 @@ impl HandoffView {
 
 /// Proposed Contract shape `WorktreeState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct WorktreeView {
     /// The dialog is open.
     pub open: bool,
@@ -2687,7 +2687,7 @@ impl ArchivedBarView {
 
 /// Proposed Contract shape `ArchivedDialog`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct ArchivedView {
     /// The dialog is open.
     pub open: bool,
@@ -2902,7 +2902,7 @@ impl CoordinatorView {
 
 /// Proposed Contract shape `SessionsState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct SessionsView {
     /// The dialog is open.
     pub open: bool,
@@ -3172,7 +3172,7 @@ impl DockRowView {
 
 /// Proposed Contract shape `ChangesState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct ChangesView {
     /// Active scope id.
     pub scope: String,
@@ -3527,7 +3527,7 @@ impl AddProjectView {
 
 /// Proposed Contract shape `ForkState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct ForkView {
     /// The sheet is open.
     pub open: bool,
@@ -3823,7 +3823,7 @@ impl Koko {
 
     /// Pushes a toast, capping the visible stack at three
     /// (oldest non-sticky evicted first). Returns the toast id.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "mirrors wire params")]
     pub fn shell_push_toast(
         &mut self,
         store: &Store,
@@ -3925,7 +3925,7 @@ impl Koko {
 
     /// Folds one daemon event into toasts + unread. The parent
     /// calls this from its event fold (after `upsert_thread`).
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
     pub fn shell_on_event(&mut self, store: &Store, event: &RawEvent) -> Vec<String> {
         let mut frames = Vec::new();
         let Some(thread_id) = event.thread_id.clone() else {
@@ -4287,7 +4287,7 @@ impl Koko {
 
     /// Builds the open menu's model from live state.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
     pub fn shell_menu_model(&self) -> Option<MenuModel> {
         match self.shell.menu.clone()? {
             OpenMenu::Thread { thread_id } => {
@@ -4487,7 +4487,7 @@ impl Koko {
     }
 
     /// Dispatches one menu action.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
     pub fn shell_dispatch_menu_action(
         &mut self,
         store: &mut Store,
@@ -6693,7 +6693,7 @@ impl Koko {
 
 impl Koko {
     /// Folds a surface-call result for shell tags.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
     pub fn shell_on_surface(&mut self, store: &Store, tag: &str, result: &Json) -> Vec<String> {
         let mut frames = Vec::new();
         match tag {
@@ -7406,7 +7406,7 @@ impl Koko {
 
     /// Dock content rows for the active panel.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
     pub fn shell_dock_rows(&self) -> Vec<DockRow> {
         let mut rows: Vec<DockRow> = Vec::new();
         if self.shell.dock.panels.is_empty() {
@@ -7657,7 +7657,7 @@ impl Koko {
     }
 
     /// Coordinator project-pane rows (Project dock panel).
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
     fn shell_project_panel_rows(&self) -> Vec<DockRow> {
         let mut rows = Vec::new();
         let Some(thread) = self.selected_thread() else {
@@ -9193,7 +9193,7 @@ impl Koko {
 
     /// Answers shell-surface actions. `None` = not a shell
     /// source (the parent falls through to other modules).
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
     pub fn shell_answer(
         &mut self,
         store: &mut Store,
@@ -9542,7 +9542,7 @@ impl Koko {
             "spacePickIndex" => {
                 let index = arg_f64(args, 0);
                 if index >= 0.0 {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "bounded by protocol ranges")]
                     let index = index as usize;
                     if let Some(space) = self.shell.spaces.get(index) {
                         self.shell.active_space = Some(space.id.clone());

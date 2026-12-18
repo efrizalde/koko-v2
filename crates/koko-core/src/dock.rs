@@ -185,7 +185,10 @@ pub enum PullSort {
 
 /// All dock state for one thread/project context.
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct DockState {
     /// Visible panel.
     pub tab: DockTab,
@@ -561,7 +564,10 @@ fn readiness_rank(pr: &PullRequest) -> u8 {
 }
 
 /// Reduce one intent. Returns effects for the shell to execute.
-#[allow(clippy::too_many_lines)] // one match arm per intent, by design
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)] // one match arm per intent, by design
 pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
     match intent {
         DockIntent::SetOpen(open, tab) => {

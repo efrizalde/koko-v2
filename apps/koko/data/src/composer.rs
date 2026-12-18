@@ -1571,7 +1571,9 @@ impl Koko {
             self.clear_draft(&key);
             return frames;
         }
-        let thread_id = self.selected_id.clone().expect("thread surface");
+        let Some(thread_id) = self.selected_id.clone() else {
+            return frames;
+        };
         let target = self.composer.target.clone();
         let delivery = delivery_for(self.composer_running(), steer, &target.provider.kind);
         let message_id = self.next_id(store);
@@ -2192,9 +2194,13 @@ impl Koko {
                 } else {
                     message.clone()
                 };
-                if let Some(create) = &self.composer.create_pending {
-                    if create.message_id == *message_id {
-                        let create = self.composer.create_pending.take().expect("checked");
+                if self
+                    .composer
+                    .create_pending
+                    .as_ref()
+                    .is_some_and(|create| create.message_id == *message_id)
+                {
+                    if let Some(create) = self.composer.create_pending.take() {
                         self.pending_sends.remove(message_id);
                         let (draft, refs) = draft_from_parts(&create.parts);
                         let text = draft.text.clone();
@@ -3036,7 +3042,7 @@ fn epoch_time(epoch_ms: i64) -> String {
 }
 
 // Keep SessionTarget import used by target plumbing docs.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "kept for the next surface")]
 fn _session_target(target: &ComposerTarget) -> SessionTarget {
     target.session_target()
 }

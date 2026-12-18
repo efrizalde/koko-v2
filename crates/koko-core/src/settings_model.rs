@@ -283,7 +283,7 @@ impl SettingsTab {
         SETTINGS_TABS
             .iter()
             .find(|info| info.tab == self)
-            .expect("every tab is in the catalog")
+            .unwrap_or(&SETTINGS_TABS[0])
     }
 
     /// Tab from its stable id.

@@ -138,7 +138,10 @@ pub enum MenuAction {
 
 /// One menu row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct MenuItem {
     /// Stable item id (menu-local).
     pub id: String,
@@ -243,7 +246,10 @@ pub struct MenuModel {
 
 /// Inputs for the sidebar thread-row menu.
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ThreadMenuInput {
     /// Thread id.
     pub thread_id: String,
@@ -271,7 +277,10 @@ pub struct ThreadMenuInput {
 
 /// The sidebar thread-row context menu (`thread-menu`).
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn thread_menu(input: &ThreadMenuInput) -> MenuModel {
     let id = &input.thread_id;
     let mut items = vec![
@@ -403,7 +412,10 @@ pub fn thread_menu(input: &ThreadMenuInput) -> MenuModel {
 
 /// Inputs for the titlebar thread-actions menu.
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct TitlebarMenuInput {
     /// The thread pane is part of a split.
     pub in_split: bool,
@@ -435,7 +447,10 @@ pub struct TitlebarMenuInput {
 
 /// The titlebar thread-actions menu (`thread-actions`).
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn titlebar_menu(input: &TitlebarMenuInput) -> MenuModel {
     let mut items = Vec::new();
     let mut right = MenuItem::new(
@@ -590,7 +605,10 @@ pub struct SpaceChoice {
 
 /// Inputs for the project menu.
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ProjectMenuInput {
     /// Project id.
     pub project_id: String,
@@ -611,7 +629,10 @@ pub struct ProjectMenuInput {
 /// The project context menu (`project-menu`). Removing a project
 /// is immediate — no confirmation stands in front of it.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn project_menu(input: &ProjectMenuInput) -> MenuModel {
     let id = &input.project_id;
     let mut items = vec![

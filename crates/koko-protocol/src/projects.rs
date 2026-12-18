@@ -150,7 +150,10 @@ pub mod notifications {
 /// Deserializes a present field (value or `null`) as `Some(..)`;
 /// pair with `#[serde(default)]` so absent stays `None`. This is
 /// how the daemon encodes "leave it" vs "clear it".
-#[allow(clippy::option_option)] // absent vs null vs value is the wire contract
+#[allow(
+    clippy::option_option,
+    reason = "absent vs explicitly null on the wire"
+)] // absent vs null vs value is the wire contract
 fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -301,7 +304,10 @@ pub struct RepoIdentity {
 /// from the same `projects.list` payload when the multi-folder /
 /// group fields matter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct ProjectDetail {
     /// Project id.
     pub id: String,
@@ -439,7 +445,10 @@ pub struct ProjectsAddParams {
 /// `coordinator: Some(None)` removes every override (both encode
 /// as JSON `null`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct ProjectsUpdateParams {
     /// Project to update.
     pub project_id: String,
@@ -1020,7 +1029,10 @@ pub struct ThreadRootSummary {
 /// this from the same thread JSON object; every field defaults,
 /// so pre-M8 payloads parse as unorganized.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct ThreadOrg {
     /// Thread id (join key with the summary).
     #[serde(default)]
@@ -1085,7 +1097,10 @@ impl ThreadOrg {
 /// indefinite snooze). Setting a deadline and
 /// `snooze_indefinitely: Some(true)` together is refused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct ThreadsUpdateOrgParams {
     /// Thread to update.
     pub thread_id: String,
@@ -1178,7 +1193,10 @@ pub const THREAD_SEARCH_DEFAULT_LIMIT: u32 = 50;
 /// [`crate::model::ThreadsSearchParams`]): palette tabs, date
 /// range, changed-files filter, and cursor paging (#703).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct HistorySearchParams {
     /// Scope to one project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1368,7 +1386,10 @@ pub struct GitLogParams {
 /// `incoming`/`through`/`outgoing` are the lanes crossing this
 /// row, `lane` is the commit's own lane.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitLogEntry {
     /// Full commit hash.
     pub hash: String,
@@ -1550,7 +1571,10 @@ pub enum ScheduleMissed {
 /// The editable schedule shape (`schedules.create` params, and
 /// inside `schedules.update`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct ScheduleDraft {
     /// Display name.
     #[serde(default)]
@@ -1599,7 +1623,10 @@ pub struct ScheduleDraft {
 }
 
 impl ScheduleDelivery {
-    #[allow(clippy::trivially_copy_pass_by_ref)] // serde skip_serializing_if signature
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "uniform handler signature"
+    )] // serde skip_serializing_if signature
     fn is_queue(&self) -> bool {
         *self == Self::Queue
     }
@@ -1792,7 +1819,10 @@ fn one_u32() -> u32 {
 
 /// A schedule as listed/stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct Schedule {
     /// Schedule id.
     pub id: String,
@@ -2241,7 +2271,10 @@ pub struct StaleInfo {
 
 /// One note row (pinned galleries list these).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct NoteSummary {
     /// Note id.
     pub id: String,
@@ -2989,7 +3022,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::option_option)] // absent vs null vs value is the wire contract
+    #[allow(
+        clippy::option_option,
+        reason = "absent vs explicitly null on the wire"
+    )] // absent vs null vs value is the wire contract
     fn present_or_null_distinguishes_absent_from_clear() {
         let absent: ProjectsUpdateParams =
             serde_json::from_value(json!({"project_id": "p1"})).unwrap();

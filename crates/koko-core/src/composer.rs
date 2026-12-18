@@ -519,7 +519,10 @@ fn add_reference(
 /// first at a shared start). A token text shared by two
 /// different picks is ambiguous and stays plain text.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn structured_tokens(
     text: &str,
     draft: &ComposerDraft,
@@ -1785,7 +1788,10 @@ fn skill_items_scored(
 
 /// Context the `/` list depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct CommandContext {
     /// Draft surface (no thread yet).
     pub draft: bool,
@@ -1819,7 +1825,10 @@ fn local_row(query: &str, free_chat: bool, cmd: LocalCommand) -> Option<(i64, Co
 /// commands and skills rank together (cap 16), the
 /// better-matching group first.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn command_items(
     query: &str,
     ctx: CommandContext,
@@ -1966,7 +1975,10 @@ fn local_command_icon(cmd: LocalCommand) -> &'static str {
 /// then Threads / Files / Plugins sections. Under All each
 /// kind caps at 3 rows; a filter shows its kind in full.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn mention_items(
     query: &str,
     filter: AtFilter,
@@ -2382,7 +2394,7 @@ impl UsageProjection {
         if context.window_tokens == 0 {
             return None;
         }
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss, reason = "display-only magnitude")]
         Some(context.used_tokens as f64 / context.window_tokens as f64 * 100.0)
     }
 
@@ -3489,7 +3501,10 @@ impl SecretCatch {
 
 /// Env-file target check outcome (from `secrets.target`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct SecretTargetCheck {
     /// The file exists.
     pub exists: bool,
@@ -3778,7 +3793,10 @@ pub struct SendGate {
 
 /// Inputs to the send gate.
 #[derive(Debug, Clone, Copy, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct SendGateInputs {
     /// A caught secret awaits the user's choice.
     pub secret_pending: bool,

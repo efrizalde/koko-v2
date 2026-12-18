@@ -1322,7 +1322,10 @@ pub enum TranscriptEvent {
 
 /// Decode a transcript event from a raw event body (`kind`-tagged).
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn decode_event(body: &Value) -> TranscriptEvent {
     match body.get("kind").and_then(Value::as_str).unwrap_or_default() {
         "turn_started" => TranscriptEvent::TurnStarted {

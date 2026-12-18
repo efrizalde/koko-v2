@@ -404,7 +404,10 @@ pub struct ProviderCommand {
 
 /// Availability + selectable capabilities of one provider.
 #[derive(Debug, Clone, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ProviderStatus {
     /// Harness kind (`claude-code`, `codex`, ...).
     #[serde(default)]

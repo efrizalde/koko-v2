@@ -571,7 +571,7 @@ pub struct SettingsCtx {
 
 /// Which local files have unsaved edits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct PrefsDirty {
     /// Appearance file.
     pub appearance: bool,
@@ -680,7 +680,7 @@ pub enum StoragePhase {
 
 /// All settings-side state.
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
 pub struct SettingsUi {
     /// The page is open.
     pub open: bool,

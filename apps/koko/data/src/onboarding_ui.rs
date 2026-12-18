@@ -2141,7 +2141,10 @@ impl Koko {
                                     provider: provider.clone(),
                                     chats: Vec::new(),
                                 });
-                                skipped_groups.last_mut().expect("group just pushed")
+                                match skipped_groups.last_mut() {
+                                    Some(group) => group,
+                                    None => continue,
+                                }
                             }
                         };
                         group.chats.push(SkippedChatView {

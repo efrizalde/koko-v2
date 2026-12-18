@@ -148,7 +148,10 @@ pub enum PreviewProbeError {
 
 /// Params of `git.status` / stash list/action base.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitStatusParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -159,7 +162,10 @@ pub struct GitStatusParams {
 
 /// One changed file: which side of the index its change sits on (#616/#617).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitFileStatus {
     /// `path`.
     pub path: String,
@@ -182,7 +188,10 @@ pub struct GitFileStatus {
 
 /// Result of `git.status` and of stage/unstage/discard/stash writes (fresh status).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitStatus {
     /// `is_git`.
     #[serde(default)]
@@ -236,7 +245,10 @@ pub struct GitStatus {
 
 /// One member's git state in a group thread; `git` fields flatten on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct RepoGitStatus {
     /// `repo`.
     #[serde(default)]
@@ -254,7 +266,10 @@ pub struct RepoGitStatus {
 
 /// Params of `git.log`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitLogParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -274,7 +289,10 @@ pub struct GitLogParams {
 
 /// One commit row, with branch-graph lanes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitLogEntry {
     /// `hash`.
     #[serde(default)]
@@ -319,7 +337,10 @@ pub struct GitLogEntry {
 
 /// Result of `git.log` (newest first).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitLogResult {
     /// `commits`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -334,7 +355,10 @@ pub struct GitLogResult {
 
 /// Params of `git.commit`; omit message to generate, `include_unstaged` false = staged only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitCommitParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -351,7 +375,10 @@ pub struct GitCommitParams {
 
 /// One member committed in a group thread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct RepoCommit {
     /// `repo`.
     #[serde(default)]
@@ -366,7 +393,10 @@ pub struct RepoCommit {
 
 /// Result of `git.commit`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitCommitResult {
     /// `commit`.
     #[serde(default)]
@@ -384,7 +414,10 @@ pub struct GitCommitResult {
 
 /// Params of `git.commit_draft`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitCommitDraftParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -395,7 +428,10 @@ pub struct GitCommitDraftParams {
 
 /// Result of `git.commit_draft`: editable draft, nothing committed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitCommitDraftResult {
     /// `message`.
     #[serde(default)]
@@ -404,7 +440,10 @@ pub struct GitCommitDraftResult {
 
 /// Params of `git.push`; force needs `confirm_branch+confirm_remote` naming the target.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitPushParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -424,7 +463,10 @@ pub struct GitPushParams {
 
 /// One member pushed in a group thread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct RepoPush {
     /// `repo`.
     #[serde(default)]
@@ -439,7 +481,10 @@ pub struct RepoPush {
 
 /// Result of `git.push`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitPushResult {
     /// `branch`.
     #[serde(default)]
@@ -460,7 +505,10 @@ pub struct GitPushResult {
 
 /// Params of `git.stage`/`git.unstage`/`git.discard`: repo-relative paths, per-file or bulk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitPathsParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -473,7 +521,10 @@ pub struct GitPathsParams {
 
 /// Params of `git.stash_create`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitStashCreateParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -487,7 +538,10 @@ pub struct GitStashCreateParams {
 
 /// One stash entry (`stash@{index}`, shifts as entries change).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitStash {
     /// `index`.
     #[serde(default)]
@@ -502,7 +556,10 @@ pub struct GitStash {
 
 /// Result of `git.stash_list`, newest first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitStashListResult {
     /// `stashes`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -511,7 +568,10 @@ pub struct GitStashListResult {
 
 /// Params of `git.stash_apply`/`pop`/`drop`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct GitStashActionParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -521,7 +581,10 @@ pub struct GitStashActionParams {
 
 /// Armed auto-merge on a pull request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrAutoMerge {
     /// `enabled_by`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -533,7 +596,10 @@ pub struct PrAutoMerge {
 
 /// Merge-queue entry: 1-based position and state (#805).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrMergeQueue {
     /// `position`.
     #[serde(default)]
@@ -551,7 +617,10 @@ pub struct PrMergeQueue {
 
 /// A person on a pull request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrPerson {
     /// `login`.
     #[serde(default)]
@@ -566,7 +635,10 @@ pub struct PrPerson {
 
 /// A pull-request label; color is hex without '#'.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrLabel {
     /// `name`.
     #[serde(default)]
@@ -578,7 +650,10 @@ pub struct PrLabel {
 
 /// Checks rollup for list rows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrChecksSummary {
     /// `total`.
     #[serde(default)]
@@ -599,7 +674,10 @@ pub struct PrChecksSummary {
 
 /// A pull request as list/status reads carry it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PullRequest {
     /// `number`.
     #[serde(default)]
@@ -671,7 +749,10 @@ pub struct PullRequest {
 
 /// Params of `github.pr.create`; omit title/body to generate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrCreateParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -694,7 +775,10 @@ pub struct PrCreateParams {
 
 /// Params of `github.pr.create_group`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrCreateGroupParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -711,7 +795,10 @@ pub struct PrCreateGroupParams {
 
 /// One member's created pull request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct RepoPullRequest {
     /// `repo`.
     #[serde(default)]
@@ -723,7 +810,10 @@ pub struct RepoPullRequest {
 
 /// Result of `github.pr.create_group`; skipped members carry reasons (raw).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrCreateGroupResult {
     /// `pull_requests`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -735,7 +825,10 @@ pub struct PrCreateGroupResult {
 
 /// Params of `github.pr.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrListParams {
     /// `project_id`.
     pub project_id: String,
@@ -749,7 +842,10 @@ pub struct PrListParams {
 
 /// One member repo in a group `github.pr.list` answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrListRepo {
     /// `repo`.
     #[serde(default)]
@@ -770,7 +866,10 @@ pub struct PrListRepo {
 
 /// Result of `github.pr.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrListResult {
     /// `pull_requests`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -782,7 +881,10 @@ pub struct PrListResult {
 
 /// Params of `github.pr.detail`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrDetailParams {
     /// `project_id`.
     pub project_id: String,
@@ -795,7 +897,10 @@ pub struct PrDetailParams {
 
 /// One check run / commit status, conclusion never folded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrCheck {
     /// `name`.
     #[serde(default)]
@@ -828,7 +933,10 @@ pub struct PrCheck {
 
 /// What the signed-in account may do on a pull request (#503/#515/#524).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrViewer {
     /// `can_merge`.
     #[serde(default)]
@@ -876,7 +984,10 @@ pub struct PrViewer {
 
 /// Result of `github.pr.detail` (subset fields typed; timeline/reviews stay raw).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrDetailResult {
     /// `pull_request`.
     #[serde(default)]
@@ -942,7 +1053,10 @@ pub struct PrDetailResult {
 
 /// One inline review comment (side RIGHT/LEFT).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrInlineComment {
     /// `path`.
     pub path: String,
@@ -956,7 +1070,10 @@ pub struct PrInlineComment {
 
 /// Params of `github.pr.action`; `head_sha` guards checkout/review/merge.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PrActionParams {
     /// `project_id`.
     pub project_id: String,
@@ -995,7 +1112,10 @@ pub struct PrActionParams {
 
 /// One directory entry for the file explorer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FileEntry {
     /// `name`.
     #[serde(default)]
@@ -1013,7 +1133,10 @@ pub struct FileEntry {
 
 /// Params of `files.list` (empty path = root).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesListParams {
     /// `project_id`.
     pub project_id: String,
@@ -1030,7 +1153,10 @@ pub struct FilesListParams {
 
 /// Result of `files.list`: directories first, then files by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesListResult {
     /// `entries`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1039,7 +1165,10 @@ pub struct FilesListResult {
 
 /// Params of `files.read`; `if_version/encoding` per main (legacy decode #1006).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesReadParams {
     /// `project_id`.
     pub project_id: String,
@@ -1061,7 +1190,10 @@ pub struct FilesReadParams {
 
 /// Result of `files.read`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesReadResult {
     /// `content`.
     #[serde(default)]
@@ -1091,7 +1223,10 @@ pub struct FilesReadResult {
 
 /// Params of `files.write` (autosave #360 sends `expected_version+encoding`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesWriteParams {
     /// `project_id`.
     pub project_id: String,
@@ -1115,7 +1250,10 @@ pub struct FilesWriteParams {
 
 /// Result of `files.write`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesWriteResult {
     /// `version`.
     #[serde(default)]
@@ -1127,7 +1265,10 @@ pub struct FilesWriteResult {
 
 /// Params of `threads.files.read`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct ThreadFileReadParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -1146,7 +1287,10 @@ pub struct ThreadFileReadParams {
 
 /// Params of `threads.files.write`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct ThreadFileWriteParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -1167,7 +1311,10 @@ pub struct ThreadFileWriteParams {
 
 /// Params of `files.send` (dest raw: outbox shape).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesSendParams {
     /// `project_id`.
     pub project_id: String,
@@ -1182,7 +1329,10 @@ pub struct FilesSendParams {
 
 /// Result of `files.send` (item raw).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct FilesSendResult {
     /// `item`.
     #[serde(default)]
@@ -1200,7 +1350,10 @@ pub struct FilesSendResult {
 
 /// One terminal session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalInfo {
     /// `id`.
     #[serde(default)]
@@ -1233,7 +1386,10 @@ pub struct TerminalInfo {
 
 /// Params of `terminals.create`; command overrides shell (#613).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsCreateParams {
     /// `terminal_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1260,7 +1416,10 @@ pub struct TerminalsCreateParams {
 
 /// Params of `terminals.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsListParams {
     /// `thread_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1269,7 +1428,10 @@ pub struct TerminalsListParams {
 
 /// Result of `terminals.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsListResult {
     /// `terminals`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1278,7 +1440,10 @@ pub struct TerminalsListResult {
 
 /// Params of `terminals.input` (data base64).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsInputParams {
     /// `terminal_id`.
     pub terminal_id: String,
@@ -1288,7 +1453,10 @@ pub struct TerminalsInputParams {
 
 /// Params of `terminals.resize`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsResizeParams {
     /// `terminal_id`.
     pub terminal_id: String,
@@ -1300,7 +1468,10 @@ pub struct TerminalsResizeParams {
 
 /// Params of `terminals.close`/`unsubscribe`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsCloseParams {
     /// `terminal_id`.
     pub terminal_id: String,
@@ -1308,7 +1479,10 @@ pub struct TerminalsCloseParams {
 
 /// Params of `terminals.subscribe` (replay scrollback).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsSubscribeParams {
     /// `terminal_id`.
     pub terminal_id: String,
@@ -1319,7 +1493,10 @@ pub struct TerminalsSubscribeParams {
 
 /// Params of `terminals.visibility`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsVisibilityParams {
     /// `visible`.
     pub visible: bool,
@@ -1327,7 +1504,10 @@ pub struct TerminalsVisibilityParams {
 
 /// Result of `terminals.visibility`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsVisibilityResult {
     /// `paused`.
     #[serde(default)]
@@ -1336,7 +1516,10 @@ pub struct TerminalsVisibilityResult {
 
 /// Params of `terminals.activity.set`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsActivitySetParams {
     /// `enabled`.
     pub enabled: bool,
@@ -1344,7 +1527,10 @@ pub struct TerminalsActivitySetParams {
 
 /// One recorded command (#184/#327); `display_command` is masked when `secret_like`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct CommandHistoryEntry {
     /// `id`.
     #[serde(default)]
@@ -1386,7 +1572,10 @@ pub struct CommandHistoryEntry {
 
 /// Params of `terminals.history.list` (searchable history).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsHistoryListParams {
     /// `query`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1407,7 +1596,10 @@ pub struct TerminalsHistoryListParams {
 
 /// Result of `terminals.history.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsHistoryListResult {
     /// `entries`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1422,7 +1614,10 @@ pub struct TerminalsHistoryListResult {
 
 /// Result of `terminals.history.clear`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalsHistoryClearResult {
     /// `cleared`.
     #[serde(default)]
@@ -1431,7 +1626,10 @@ pub struct TerminalsHistoryClearResult {
 
 /// Params of `terminal.output` (data base64).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalOutputNotification {
     /// `terminal_id`.
     #[serde(default)]
@@ -1443,7 +1641,10 @@ pub struct TerminalOutputNotification {
 
 /// Params of `terminal.exited`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalExitedNotification {
     /// `terminal_id`.
     #[serde(default)]
@@ -1455,7 +1656,10 @@ pub struct TerminalExitedNotification {
 
 /// Params of `terminal.activity`: finish/fail notifications, never output text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct TerminalActivityNotification {
     /// `terminal_id`.
     #[serde(default)]
@@ -1482,7 +1686,10 @@ pub struct TerminalActivityNotification {
 
 /// Params of `previews.open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewOpenParams {
     /// `thread_id`.
     pub thread_id: String,
@@ -1498,7 +1705,10 @@ pub struct PreviewOpenParams {
 
 /// Folder grant a preview needs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewFolderRequest {
     /// `folder`.
     #[serde(default)]
@@ -1510,7 +1720,10 @@ pub struct PreviewFolderRequest {
 
 /// Result of `previews.open`/`previews.server.open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewOpenResult {
     /// `target`.
     #[serde(default)]
@@ -1528,7 +1741,10 @@ pub struct PreviewOpenResult {
 
 /// Params of `previews.server.open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewServerOpenParams {
     /// `url`.
     pub url: String,
@@ -1539,7 +1755,10 @@ pub struct PreviewServerOpenParams {
 
 /// Params of `previews.close`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewCloseParams {
     /// `ticket`.
     pub ticket: String,
@@ -1547,7 +1766,10 @@ pub struct PreviewCloseParams {
 
 /// Params of `previews.probe`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewProbeParams {
     /// `url`.
     pub url: String,
@@ -1555,7 +1777,10 @@ pub struct PreviewProbeParams {
 
 /// Frame-blocking header found by probe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewFrameBlock {
     /// `header`.
     #[serde(default)]
@@ -1567,7 +1792,10 @@ pub struct PreviewFrameBlock {
 
 /// Result of `previews.probe`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewProbeResult {
     /// `reachable`.
     #[serde(default)]
@@ -1591,7 +1819,10 @@ pub struct PreviewProbeResult {
 
 /// Params of `previews.servers.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewServersListParams {
     /// `thread_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1600,7 +1831,10 @@ pub struct PreviewServersListParams {
 
 /// One detected dev server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewServer {
     /// `url`.
     #[serde(default)]
@@ -1636,7 +1870,10 @@ pub struct PreviewServer {
 
 /// Result of `previews.servers.list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewServersListResult {
     /// `servers`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1651,7 +1888,10 @@ pub struct PreviewServersListResult {
 
 /// Params of `previews.open_requested`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PreviewOpenRequestedNotification {
     /// `thread_id`.
     #[serde(default)]
@@ -1669,7 +1909,10 @@ pub struct PreviewOpenRequestedNotification {
 
 /// Params of `ports.forward` (origin raw string: manual/preview).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PortsForwardParams {
     /// `machine`.
     pub machine: String,
@@ -1688,7 +1931,10 @@ pub struct PortsForwardParams {
 
 /// One port forward (certificate fields raw/omitted typed subset).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PortForward {
     /// `id`.
     #[serde(default)]
@@ -1724,7 +1970,10 @@ pub struct PortForward {
 
 /// Result of `ports.list`/`ports.stop`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PortsListResult {
     /// `forwards`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1733,7 +1982,10 @@ pub struct PortsListResult {
 
 /// Params of `ports.stop`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PortsStopParams {
     /// `id`.
     pub id: String,
@@ -1741,7 +1993,10 @@ pub struct PortsStopParams {
 
 /// Params of `ports.keep` (renew preview forward leases).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PortsKeepParams {
     /// `ids`.
     pub ids: Vec<String>,
@@ -1749,7 +2004,10 @@ pub struct PortsKeepParams {
 
 /// Result of `ports.keep`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[allow(clippy::struct_excessive_bools)] // wire shape mirrors daemon
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // wire shape mirrors daemon
 pub struct PortsKeepResult {
     /// `kept`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -487,7 +487,10 @@ impl TranscriptState {
     }
 
     /// Folds one live event. Returns true when state changed.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     pub fn apply_event(
         &mut self,
         seq: i64,
@@ -2266,7 +2269,7 @@ pub struct FailureAction {
     pub params: Option<Value>,
 }
 
-#[allow(clippy::unnecessary_wraps)]
+#[allow(clippy::unnecessary_wraps, reason = "uniform handler signature")]
 fn action(id: &str, label: impl Into<String>) -> Option<FailureAction> {
     Some(FailureAction {
         id: id.to_string(),
@@ -2606,7 +2609,10 @@ pub fn clock_duration(ms: i64) -> String {
 /// One rendered transcript row (shaped for the shell by the data
 /// crate).
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)] // a view row: flags are its API
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)] // a view row: flags are its API
 pub struct TranscriptRow {
     /// Row kind (`date`, `user`, `work`, `thinking`, `tool`,
     /// `prose`, `code`, `image`, `notice`, `approval`, `task`,

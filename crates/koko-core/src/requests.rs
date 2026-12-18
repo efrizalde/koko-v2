@@ -408,7 +408,10 @@ fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -
 
 /// Builds the approval card for a tool-approval request.
 #[must_use]
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) -> ApprovalCard {
     if is_computer_consent(request) {
         return computer_consent_card(request, provider_kind);

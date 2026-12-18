@@ -284,7 +284,7 @@ pub fn attention_kind(
 /// Every thread that needs attention, most urgent first, then most
 /// recently updated.
 #[must_use]
-#[allow(clippy::implicit_hasher)]
+#[allow(clippy::implicit_hasher, reason = "callers pass the default hasher")]
 pub fn attention_items(
     threads: &[ThreadSummary],
     activity: &HashMap<String, ThreadActivitySummary>,
@@ -344,7 +344,7 @@ pub fn next_attention_thread_id<'a>(
 /// Signals after marking a thread unread: the mark is set and any
 /// dismissal for it is lifted, so it asks again.
 #[must_use]
-#[allow(clippy::implicit_hasher)]
+#[allow(clippy::implicit_hasher, reason = "callers pass the default hasher")]
 pub fn mark_unread_signals(
     unread: &HashSet<String>,
     dismissals: &HashMap<String, i64>,
@@ -360,7 +360,7 @@ pub fn mark_unread_signals(
 /// Signals after dismiss-all: each item's `last_seq` is recorded
 /// and every unread mark is cleared.
 #[must_use]
-#[allow(clippy::implicit_hasher)]
+#[allow(clippy::implicit_hasher, reason = "callers pass the default hasher")]
 pub fn dismiss_attention_signals(
     items: &[AttentionItem],
     dismissals: &HashMap<String, i64>,
@@ -1066,7 +1066,10 @@ pub enum SidebarRow {
 }
 
 /// Builds the flat sidebar row list.
-#[allow(clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 pub fn build_rows(input: &SidebarInput) -> Vec<SidebarRow> {
     let searching = !input.search.trim().is_empty();
     let filtering = input.filter.is_filtering() || searching;
@@ -1378,7 +1381,11 @@ fn child_root_in_older(
 /// Rows for one project: header, coordinator affordance, capped
 /// recent threads with nested children, Older group, empty and
 /// archived rows.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "mirrors wire params"
+)]
 fn project_rows(
     rows: &mut Vec<SidebarRow>,
     input: &SidebarInput,
@@ -1892,7 +1899,7 @@ mod tests {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "mirrors wire params")]
     fn input<'a>(
         projects: &'a [ProjectSummary],
         threads: &'a [ThreadSummary],

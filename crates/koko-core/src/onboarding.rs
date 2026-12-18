@@ -13,7 +13,10 @@ pub const ONBOARDING_COMPLETED_KEY: &str = "koko.onboarding.completed";
 
 /// Inputs to the onboarding gate.
 #[derive(Debug, Clone, Copy, Default)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct OnboardingGateInputs {
     /// Project/thread lists have loaded.
     pub lists_loaded: bool,
@@ -282,7 +285,10 @@ impl AgentTileState {
 
 /// Transient per-agent activity the client tracks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct AgentTransient {
     /// Detection still running.
     pub checking: bool,

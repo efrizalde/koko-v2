@@ -337,7 +337,10 @@ impl Default for AskDeadlineSettings {
 
 /// The daemon settings document.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct Settings {
     /// Provider for new threads.
     #[serde(default = "default_provider")]
@@ -603,7 +606,10 @@ pub struct ProviderInstance {
 }
 
 /// Params of `usage.limits`. The bools are the wire shape, not state.
-#[allow(clippy::struct_excessive_bools)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageLimitsParams {
     /// Providers excluded from usage tracking.

@@ -101,7 +101,9 @@ impl Transport {
                         resolve(&pending_reader, resp).await;
                     }
                     Ok(Inbound::Notification(notif)) => {
-                        let _ = notif_reader.send(notif);
+                        if notif_reader.send(notif).is_err() {
+                            break;
+                        }
                     }
                     Err(_) => {
                         // Unparseable frames are ignored; the heartbeat
@@ -112,7 +114,8 @@ impl Transport {
             // Socket closed: fail everything in flight.
             let mut map = pending_reader.lock().await;
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err(ClientError::ConnectionLost));
+                // Receiver may already be gone; nothing to fail then.
+                drop(tx.send(Err(ClientError::ConnectionLost)));
             }
         });
 
@@ -170,5 +173,6 @@ async fn resolve(pending: &Pending, resp: Response) {
         }),
         (None, None) => Ok(Value::Null),
     };
-    let _ = tx.send(result);
+    // Caller may have hung up; the result has nowhere to go then.
+    drop(tx.send(result));
 }
