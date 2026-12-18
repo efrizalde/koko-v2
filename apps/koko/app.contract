@@ -1197,7 +1197,6 @@ component Koko
   mutation settingsRefreshed as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList
-  mutation notificationsSet as shape Reply refreshes settingsPanel
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, m8, hits
   mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, shellDockRows, shellChanges
@@ -2194,8 +2193,6 @@ component Koko
     send settingsRefreshed = settingsRefresh()
   action togglePrivacyMask
     send privacyMaskSet = setPrivacyMask(not settingsPanel.privacyMask)
-  action toggleNotifications
-    send notificationsSet = setNotifications(not settingsPanel.notifications)
   action pickIconPack(id: string)
     send iconPackPicked = pickIconPack(id)
   action selectThread(id: string)

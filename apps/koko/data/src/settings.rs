@@ -2,25 +2,24 @@
 //! for the settings surface, kept pure so they test without a daemon
 //! or the Exact host.
 //!
-//! Mounted (local integration prep): `lib.rs` delegates the settings
-//! resources/mutations here, and `app.contract` carries a delimited
-//! M6 section (search, privacy mask, notifications, icon packs,
-//! accounts, rail usage, usage summary) behind the rail settings and
-//! usage buttons. Verified with the pinned Exact checkout
-//! (`EXACT=<checkout> bun exact.mjs verify`); parity captures are
-//! still owed before any parity claim.
+//! Mounted: privacy masking and icon set render in the settings
+//! page Appearance tab, masked accounts and usage-left in Accounts.
+//! The settings document has one owner, the M5 page store
+//! (`settings_ui::SettingsUi::store`); this module never issues
+//! `settings.get`/`settings.update` and keeps no document copy.
+//! Parity captures are still owed before any parity claim.
 
 use std::collections::BTreeSet;
 
 use koko_core::settings::{
-    account_rows, rail_usage, search_settings, usage_row_caption, IconSelection, PrivacyMask,
-    SettingsState, PREDOWNLOADED_PACKS,
+    IconSelection, PREDOWNLOADED_PACKS, PrivacyMask, account_rows, rail_usage, search_settings,
+    usage_row_caption,
 };
 use koko_protocol::settings::{
-    methods, AccountsListResult, SettingsUpdateParams, UsageLimitsParams, UsageLimitsResult,
-    UsageSummaryParams, UsageSummaryResult,
+    AccountsListResult, UsageLimitsParams, UsageLimitsResult, UsageSummaryParams,
+    UsageSummaryResult, methods,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// One RPC the data layer should send: method + params.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,23 +28,6 @@ pub struct RpcCall {
     pub method: &'static str,
     /// JSON params.
     pub params: Value,
-}
-
-/// `settings.get` — the whole document.
-#[must_use]
-pub fn settings_get_call() -> RpcCall {
-    RpcCall { method: methods::SETTINGS_GET, params: json!({}) }
-}
-
-/// `settings.update` from the edited state, or `None` when clean.
-/// The caller reports the outcome via `SettingsState::loaded` /
-/// `SettingsState::rejected` so a refusal keeps the draft.
-pub fn settings_update_call(state: &mut SettingsState) -> Option<RpcCall> {
-    let params: SettingsUpdateParams = state.begin_save()?;
-    Some(RpcCall {
-        method: methods::SETTINGS_UPDATE,
-        params: serde_json::to_value(params).unwrap_or(Value::Null),
-    })
 }
 
 /// `usage.limits` for the rail card / Settings: cached-first (stale
@@ -201,7 +183,6 @@ pub fn icon_pack_rows(selection: &IconSelection) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koko_protocol::settings::SettingsDocument;
 
     #[test]
     fn rail_call_matches_main_read_shape() {
@@ -211,19 +192,6 @@ mod tests {
         assert_eq!(call.params["all_accounts"], true);
         assert_eq!(call.params["pooled"], true);
         assert_eq!(call.params["untracked_providers"][0], "pi");
-    }
-
-    #[test]
-    fn update_call_only_when_dirty() {
-        let mut state = SettingsState::default();
-        assert!(settings_update_call(&mut state).is_none());
-        state.loaded(SettingsDocument::from_value(json!({"notifications": true})));
-        assert!(settings_update_call(&mut state).is_none());
-        state.set("notifications", json!(false));
-        let call = settings_update_call(&mut state).expect("dirty");
-        assert_eq!(call.method, "settings.update");
-        assert_eq!(call.params["settings"]["notifications"], false);
-        assert_eq!(call.params["base"]["notifications"], true);
     }
 
     #[test]
@@ -237,21 +205,17 @@ mod tests {
     }
 }
 
-// ---- mounted surface (local integration prep) ----
+// ---- mounted surface ----
 //
-// The panel is mounted in `app.contract` (delimited M6 section) and
-// fed through the link's generic surface calls (PR #5's names, so the
-// branches merge cleanly). Privacy masking and the icon selection are
-// per-device client state, persisted to app storage like the sidebar
-// UI state; everything else is daemon state read on open and folded
-// from `settings.changed` / `usage.limits.changed` notifications.
-
-use exact_runner::{Answer, DataError, Outcome, Store, Value as ExactValue};
-use koko_client::link::LinkEvent;
-use koko_protocol::settings::SettingsDocument;
+// Privacy masking and the icon selection are per-device client
+// state, persisted to app storage like the sidebar UI state.
+// Usage/accounts are daemon state read on open; the settings
+// document itself is owned by the M5 page store.
 
 use crate::shapes::{self, ContractValue};
 use crate::{Koko, arg_str};
+use exact_runner::{Answer, DataError, Outcome, Store, Value as ExactValue};
+use koko_client::link::LinkEvent;
 
 /// App-storage file holding per-device settings UI state.
 pub const SETTINGS_UI_STATE_PATH: &str = "app:/data/settings-ui.json";
@@ -259,8 +223,6 @@ pub const SETTINGS_UI_STATE_PATH: &str = "app:/data/settings-ui.json";
 /// All settings-panel state.
 #[derive(Debug, Default)]
 pub struct SettingsUi {
-    /// Daemon settings document load/edit state.
-    pub state: SettingsState,
     /// Per-device privacy-mask switch.
     pub privacy: PrivacyMask,
     /// Per-device icon-set selection.
@@ -318,17 +280,20 @@ impl SettingsUi {
             json!({ "path": SETTINGS_UI_STATE_PATH, "text": self.prefs_json() }),
         ))
     }
-
-    fn untracked(&self) -> BTreeSet<String> {
-        self.state
-            .draft()
-            .map(SettingsDocument::untracked_providers)
-            .unwrap_or_default()
-    }
 }
 
 impl Koko {
-    /// Panel reads: settings document, rail limits, usage summary,
+    /// Providers excluded from usage tracking, from the one
+    /// settings document (M5 store).
+    fn untracked_providers(&self) -> BTreeSet<String> {
+        self.settings
+            .store
+            .as_ref()
+            .map(|store| store.current().to_document().untracked_providers())
+            .unwrap_or_default()
+    }
+
+    /// Panel reads: rail limits, usage summary,
     /// accounts. Cached-first limits; `refresh` re-reads live.
     fn settings_open(&mut self, refresh: bool) -> Vec<String> {
         if !self.link.is_live() {
@@ -337,10 +302,9 @@ impl Koko {
         }
         self.settings_ui.loading = true;
         self.settings_ui.error.clear();
-        let untracked = self.settings_ui.untracked();
+        let untracked = self.untracked_providers();
         let offset = i32::try_from(self.utc_offset_min).unwrap_or(0);
         let calls = [
-            settings_get_call(),
             rail_limits_call(&untracked, refresh),
             usage_summary_call(offset),
             accounts_list_call(refresh),
@@ -359,30 +323,9 @@ impl Koko {
     /// composer's. Returns nothing: reads are user-driven.
     pub(crate) fn fold_settings(&mut self, event: &LinkEvent) {
         match event {
-            LinkEvent::SettingsChanged { settings } => {
-                self.settings_ui
-                    .state
-                    .loaded(SettingsDocument::from_value(settings.clone()));
-                self.announce();
-            }
             LinkEvent::Surface { tag, result } => {
                 let ui = &mut self.settings_ui;
                 match tag.as_str() {
-                    methods::SETTINGS_GET => {
-                        ui.state
-                            .loaded(SettingsDocument::from_value(result.clone()));
-                        ui.loading = false;
-                    }
-                    methods::SETTINGS_UPDATE => {
-                        // The daemon answers with the saved document;
-                        // an empty reply confirms the draft as-is.
-                        let doc = SettingsDocument::from_value(result.clone());
-                        if doc.to_value().as_object().is_some_and(|o| !o.is_empty()) {
-                            ui.state.loaded(doc);
-                        } else if let Some(draft) = ui.state.draft().cloned() {
-                            ui.state.loaded(draft);
-                        }
-                    }
                     methods::USAGE_LIMITS | methods::USAGE_LIMITS_CHANGED => {
                         if let Ok(limits) =
                             serde_json::from_value::<UsageLimitsResult>(result.clone())
@@ -406,6 +349,7 @@ impl Koko {
                     }
                     _ => return,
                 }
+                ui.loading = false;
                 self.announce();
             }
             LinkEvent::SurfaceFailed { tag, message } => {
@@ -413,19 +357,11 @@ impl Koko {
                 // surfaces report on their own pages.
                 if !matches!(
                     tag.as_str(),
-                    methods::SETTINGS_GET
-                        | methods::SETTINGS_UPDATE
-                        | methods::USAGE_SUMMARY
-                        | methods::USAGE_LIMITS
-                        | methods::ACCOUNTS_LIST
+                    methods::USAGE_SUMMARY | methods::USAGE_LIMITS | methods::ACCOUNTS_LIST
                 ) {
                     return;
                 }
                 let ui = &mut self.settings_ui;
-                if tag == methods::SETTINGS_UPDATE {
-                    // Draft kept, daemon reason surfaced (core rule).
-                    ui.state.rejected(message.clone());
-                }
                 ui.error = message.clone();
                 ui.loading = false;
                 self.announce();
@@ -437,21 +373,15 @@ impl Koko {
     /// Settings panel header state value.
     pub(crate) fn settings_panel_value(&self) -> ExactValue {
         let ui = &self.settings_ui;
-        let draft = ui.state.draft();
+        let store = self.settings.store.as_ref();
         shapes::SettingsPanelState {
-            loaded: draft.is_some(),
+            loaded: store.is_some(),
             loading: ui.loading,
-            error: if ui.error.is_empty() {
-                ui.state.last_error.clone().unwrap_or_default()
-            } else {
-                ui.error.clone()
-            },
+            error: ui.error.clone(),
             privacy_mask: ui.privacy.enabled(),
-            notifications: draft
-                .and_then(|d| d.bool_at("notifications"))
-                .unwrap_or(true),
-            dirty: ui.state.is_dirty(),
-            saving: ui.state.saving,
+            notifications: store.map_or(true, |store| store.current().notifications),
+            dirty: false,
+            saving: store.is_some_and(|store| store.write_in_flight()),
             icon_set: ui.icons.selected().to_string(),
         }
         .to_value()
@@ -462,7 +392,7 @@ impl Koko {
         let ui = &self.settings_ui;
         let rows = match &ui.limits {
             None => Vec::new(),
-            Some(limits) => rail_usage_rows(limits, &ui.untracked())
+            Some(limits) => rail_usage_rows(limits, &self.untracked_providers())
                 .into_iter()
                 .map(|row| {
                     let windows = row["windows"]
@@ -644,17 +574,6 @@ impl Koko {
             "pickIconPack" => {
                 self.settings_ui.icons.select(&arg_str(args, 0));
                 Ok(self.settings_ui.persist_prefs())
-            }
-            "setNotifications" => {
-                let next = matches!(args.get(0), Some(ExactValue::Bool(true)));
-                self.settings_ui.state.set("notifications", json!(next));
-                if let Some(call) = settings_update_call(&mut self.settings_ui.state) {
-                    let out = self
-                        .link
-                        .surface_call(call.method, call.method, call.params);
-                    self.send_frames(store, &out.send);
-                }
-                reply()
             }
             _ => Err(DataError::UnknownSource(source.into())),
         }

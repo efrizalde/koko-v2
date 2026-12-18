@@ -2767,8 +2767,7 @@ impl DataSource for Koko {
                     .iter()
                     .any(|t| t.save == koko_core::dock::SaveState::Dirty)
                 {
-                    let frames =
-                        self.apply_dock_intent(koko_core::dock::DockIntent::EditorTick);
+                    let frames = self.apply_dock_intent(koko_core::dock::DockIntent::EditorTick);
                     self.send_frames(store, &frames);
                 }
                 if self.shell_tick(store) {
@@ -3635,8 +3634,7 @@ impl DataSource for Koko {
             | "settingsRefresh"
             | "settingsPanelSearch"
             | "setPrivacyMask"
-            | "pickIconPack"
-            | "setNotifications" => self.m6_settings_answer(store, source, args),
+            | "pickIconPack" => self.m6_settings_answer(store, source, args),
             _ => {
                 const ONBOARDING: &[&str] = &[
                     "onboarding",
