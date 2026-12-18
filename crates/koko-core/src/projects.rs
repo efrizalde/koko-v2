@@ -279,7 +279,7 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
                 provider_kind: t.provider.kind.clone(),
                 glyph: glyph_state(t, input.activity.get(&t.id), input.unread.contains(&t.id)),
                 selected: input.selected_id == Some(t.id.as_str()),
-                tags: org.map(|o| o.tags.clone()).unwrap_or_default(),
+                tags: org.map_or_default(|o| o.tags.clone()),
                 side_chat: org.is_some_and(ThreadOrg::is_side_chat),
                 snoozed_until: org.and_then(|o| o.snoozed_until.clone()),
             });
@@ -1438,7 +1438,7 @@ pub fn search_rows<S: std::hash::BuildHasher>(
                 matched_at: hit.matched_at.clone(),
                 updated_at: t.updated_at.clone(),
                 archived: t.status == ThreadStatus::Archived,
-                tags: org.get(&t.id).map(|o| o.tags.clone()).unwrap_or_default(),
+                tags: org.get(&t.id).map_or_default(|o| o.tags.clone()),
                 selected: index == selected,
             }
         })

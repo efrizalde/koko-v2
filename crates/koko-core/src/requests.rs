@@ -766,10 +766,7 @@ impl QuestionState {
                 if q.multi_select {
                     Vec::new()
                 } else {
-                    q.options
-                        .first()
-                        .map(|o| vec![o.label.clone()])
-                        .unwrap_or_default()
+                    q.options.first().map_or_default(|o| vec![o.label.clone()])
                 }
             })
             .collect();
@@ -841,11 +838,7 @@ impl QuestionState {
             .enumerate()
             .map(|(i, q)| {
                 let mut texts = self.picked.get(i).cloned().unwrap_or_default();
-                let custom = self
-                    .custom
-                    .get(i)
-                    .map(|c| c.trim().to_string())
-                    .unwrap_or_default();
+                let custom = self.custom.get(i).map_or_default(|c| c.trim().to_string());
                 if !custom.is_empty() {
                     if q.multi_select {
                         texts.push(custom);
@@ -905,7 +898,7 @@ impl AsyncState {
     pub fn joined(&self, request: &AsyncQuestionRequest) -> Option<Vec<String>> {
         let mut out = Vec::new();
         for (i, _) in request.questions.iter().enumerate() {
-            let custom = self.custom.get(i).map(|c| c.trim()).unwrap_or_default();
+            let custom = self.custom.get(i).map_or_default(|c| c.trim());
             if !custom.is_empty() {
                 out.push(custom.to_string());
             } else if let Some(Some(pick)) = self.picked.get(i) {
@@ -951,8 +944,7 @@ pub fn question_restore_lines(
             let custom = state
                 .custom
                 .get(i)
-                .map(|text| text.trim().to_string())
-                .unwrap_or_default();
+                .map_or_default(|text| text.trim().to_string());
             if !custom.is_empty() {
                 values.push(custom);
             }
@@ -984,8 +976,7 @@ pub fn async_restore_lines(request: &AsyncQuestionRequest, state: &AsyncState) -
             let custom = state
                 .custom
                 .get(i)
-                .map(|text| text.trim().to_string())
-                .unwrap_or_default();
+                .map_or_default(|text| text.trim().to_string());
             let value = if custom.is_empty() {
                 state.picked.get(i).cloned().flatten()?
             } else {

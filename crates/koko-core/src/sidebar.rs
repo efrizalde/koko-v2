@@ -662,8 +662,7 @@ pub fn filter_empty_text(filter: &SidebarFilter) -> String {
     let agent = filter
         .agent
         .as_deref()
-        .map(|k| format!("{} ", provider_label(k)))
-        .unwrap_or_default();
+        .map_or_default(|k| format!("{} ", provider_label(k)));
     match filter.threads {
         ThreadFilterKind::Pinned => format!("No pinned {agent}threads"),
         ThreadFilterKind::Working => format!("No {agent}threads are working"),
@@ -1649,7 +1648,7 @@ fn thread_row(
         badge: attention.badge,
         selected: input.selected_id == Some(t.id.as_str()),
         pinned: t.pinned,
-        tags: org.map(|o| o.tags.clone()).unwrap_or_default(),
+        tags: org.map_or_default(|o| o.tags.clone()),
         side_chat: org.is_some_and(ThreadOrg::is_side_chat),
         snoozed: is_snoozed(org, input.now_ms),
         unread: attention.unread,

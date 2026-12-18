@@ -287,13 +287,12 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
     let shown: Vec<Option<&str>> = question
         .get("options")
         .and_then(Value::as_array)
-        .map(|options| {
+        .map_or_default(|options| {
             options
                 .iter()
                 .map(|option| option.get("label").and_then(Value::as_str))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     let presented: Vec<Option<&str>> = option_labels
         .iter()
         .map(|label| Some(label.as_str()))

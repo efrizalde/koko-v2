@@ -13,7 +13,7 @@
   `bun exact.mjs lock`); re-capture it in the same commit whenever app
   dependencies change.
 - Toolchain: the framework generates `apps/koko/rust-toolchain.toml`
-  (gitignored); the repo root pins 1.99.1 for the workspace crates.
+  (gitignored); the repo root pins 1.100.1 for the workspace crates.
 - Framework-generated files committed as-is: `apps/koko/exact.mjs`
   (launcher), `apps/koko/package.json` (scripts only, zero
   dependencies), `apps/koko/AGENTS.md` / `CLAUDE.md` (generated

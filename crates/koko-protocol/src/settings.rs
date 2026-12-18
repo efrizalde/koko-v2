@@ -161,13 +161,12 @@ impl SettingsDocument {
     pub fn untracked_providers(&self) -> BTreeSet<String> {
         self.get_path("usage.untracked_providers")
             .and_then(Value::as_array)
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|v| v.as_str().map(str::to_string))
                     .collect()
             })
-            .unwrap_or_default()
     }
 }
 

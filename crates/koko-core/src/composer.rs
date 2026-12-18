@@ -158,8 +158,7 @@ impl QuoteChip {
             .text
             .lines()
             .find(|l| !l.trim().is_empty())
-            .map(str::trim)
-            .unwrap_or_default();
+            .map_or_default(str::trim);
         if line.chars().count() > 64 {
             let cut: String = line.chars().take(63).collect();
             format!("{cut}…")
@@ -366,7 +365,7 @@ pub fn thread_token(title: &str, project_name: Option<&str>, taken: &BTreeSet<St
     if !taken.contains(&plain) {
         return plain;
     }
-    let project = project_name.map(collapse_ws).unwrap_or_default();
+    let project = project_name.map_or_default(collapse_ws);
     if !project.is_empty() {
         let with_project = format!("@{}", json_quote(&format!("{label} · {project}")));
         if !taken.contains(&with_project) {

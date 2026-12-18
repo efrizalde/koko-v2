@@ -1452,13 +1452,12 @@ fn decode_request_event(body: &Value) -> TranscriptEvent {
             answers: body
                 .get("answers")
                 .and_then(Value::as_array)
-                .map(|items| {
+                .map_or_default(|items| {
                     items
                         .iter()
                         .filter_map(|v| v.as_str().map(str::to_string))
                         .collect()
-                })
-                .unwrap_or_default(),
+                }),
             message_id: get_str(body, "message_id"),
         },
         "approval_auto_allowed" => TranscriptEvent::ApprovalAutoAllowed {

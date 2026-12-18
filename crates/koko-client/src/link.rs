@@ -2357,8 +2357,7 @@ impl Link {
                 >(params)
                 {
                     let text = base64_decode(&n.data)
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                        .unwrap_or_default();
+                        .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
                     out.events.push(LinkEvent::TerminalOutput {
                         terminal_id: n.terminal_id,
                         text,
@@ -2445,8 +2444,7 @@ fn decode_org_list(result: &Value) -> Vec<koko_protocol::projects::ThreadOrg> {
     result
         .get("threads")
         .and_then(Value::as_array)
-        .map(|rows| rows.iter().map(decode_org).collect())
-        .unwrap_or_default()
+        .map_or_default(|rows| rows.iter().map(decode_org).collect())
 }
 
 /// Decodes one typed M8 answer into its event. Unknown/mutation

@@ -483,8 +483,7 @@ impl DockState {
         let mut rows: Vec<_> = self
             .git
             .as_ref()
-            .map(|g| g.files.iter().collect())
-            .unwrap_or_default();
+            .map_or_default(|g| g.files.iter().collect());
         rows.sort_by(|a, b| b.conflicted.cmp(&a.conflicted).then(a.path.cmp(&b.path)));
         rows
     }
@@ -606,8 +605,7 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             let live: BTreeSet<String> = state
                 .git
                 .as_ref()
-                .map(|g| g.files.iter().map(|f| f.path.clone()).collect())
-                .unwrap_or_default();
+                .map_or_default(|g| g.files.iter().map(|f| f.path.clone()).collect());
             state.checked.retain(|p| live.contains(p));
             Vec::new()
         }

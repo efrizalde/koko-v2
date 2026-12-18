@@ -932,8 +932,7 @@ impl TranscriptState {
     fn latest_turn_id(&self) -> String {
         self.blocks
             .last()
-            .map(|b| b.turn_id().to_string())
-            .unwrap_or_default()
+            .map_or_default(|b| b.turn_id().to_string())
     }
 
     fn tool_block_mut(&mut self, tool_call_id: &str) -> Option<&mut Block> {
@@ -2106,18 +2105,16 @@ fn search_tool_line(leaf: &str, input: &Value, complete: bool) -> Option<ToolLin
             (Some(q), false) => format!("for {q} in {path}"),
             (Some(q), true) => format!("for {q}"),
             (None, false) => format!("in {path}"),
-            (None, true) => input_string(input, &["title"])
-                .map(|t| {
-                    t.split_once(char::is_whitespace)
-                        .filter(|(w, _)| {
-                            matches!(
-                                w.to_lowercase().as_str(),
-                                "search" | "searching" | "searched" | "find"
-                            )
-                        })
-                        .map_or_else(|| t.clone(), |(_, rest)| rest.trim().to_string())
-                })
-                .unwrap_or_default(),
+            (None, true) => input_string(input, &["title"]).map_or_default(|t| {
+                t.split_once(char::is_whitespace)
+                    .filter(|(w, _)| {
+                        matches!(
+                            w.to_lowercase().as_str(),
+                            "search" | "searching" | "searched" | "find"
+                        )
+                    })
+                    .map_or_else(|| t.clone(), |(_, rest)| rest.trim().to_string())
+            }),
         };
         return Some(line("search", detail, complete));
     }
