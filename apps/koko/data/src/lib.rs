@@ -1339,6 +1339,18 @@ impl Koko {
         frames
     }
 
+    fn export_value(&self) -> Value {
+        let title = self
+            .selected_thread()
+            .map_or_else(String::new, |t| t.title.clone());
+        shapes::ExportState {
+            markdown: self.transcript.as_ref().map_or_else(String::new, |state| {
+                koko_core::transcript::export_markdown(state, &title)
+            }),
+        }
+        .to_value()
+    }
+
     fn m7_dock_value(&self) -> Value {
         shapes::M7DockState {
             branch: self
@@ -2354,6 +2366,7 @@ impl DataSource for Koko {
             "m7ChangeRows" | "m7StashRows" | "m7FileRows" | "m7EditorTabRows" | "m7HistoryRows"
             | "m7PullRows" | "m7PreviewRows" => Ok(Value::list(vec![])),
             "m7Editor" => Ok(self.m7_editor_value()),
+            "exportState" => Ok(self.export_value()),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -3579,6 +3592,10 @@ impl DataSource for Koko {
                 self.request_toasts.retain(|toast| toast.key != key);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "exportState" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.export_value()))
             }
             "m7Dock" => {
                 store.observe_topic(TOPIC);

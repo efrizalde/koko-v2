@@ -2703,6 +2703,59 @@ pub struct RowContext {
     pub selected_thread_id: String,
 }
 
+/// Exports the loaded transcript as Markdown (M9 export/share):
+/// title, then user/assistant turns in seq order. Tool calls and
+/// notices are named, not dumped; thinking is omitted. Only
+/// loaded blocks export, so a paged thread exports what is loaded.
+#[must_use]
+pub fn export_markdown(state: &TranscriptState, title: &str) -> String {
+    let mut out = String::new();
+    if !title.trim().is_empty() {
+        out.push_str("# ");
+        out.push_str(title.trim());
+        out.push_str("\n\n");
+    }
+    for block in &state.blocks {
+        match block {
+            Block::User { message, .. } => {
+                out.push_str("## You\n\n");
+                for part in &message.parts {
+                    match part {
+                        ContentPart::Text { text } => {
+                            out.push_str(text.trim());
+                            out.push_str("\n\n");
+                        }
+                        ContentPart::Image { .. } | ContentPart::Media { .. } => {
+                            out.push_str("[image]\n\n");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Block::Assistant { text, .. } if !text.trim().is_empty() => {
+                out.push_str("## Assistant\n\n");
+                out.push_str(text.trim());
+                out.push_str("\n\n");
+            }
+            Block::Tool { call, is_error, .. } => {
+                out.push_str("> Tool: ");
+                out.push_str(&call.name);
+                if *is_error {
+                    out.push_str(" (failed)");
+                }
+                out.push_str("\n\n");
+            }
+            Block::Notice { text, .. } if !text.trim().is_empty() => {
+                out.push_str("> ");
+                out.push_str(text.trim());
+                out.push_str("\n\n");
+            }
+            _ => {}
+        }
+    }
+    out.trim_end().to_string() + "\n"
+}
+
 /// Builds the rendered rows for the open thread.
 #[must_use]
 pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRow> {
@@ -5426,5 +5479,40 @@ mod tests {
         let entry = decode_entry(&json!({"role": "future_thing", "seq": 9, "turn_id": "t"}));
         assert!(matches!(entry, TranscriptEntry::Unknown { .. }));
         assert_eq!(entry.seq(), 9);
+    }
+
+    #[test]
+    fn export_markdown_names_turns_and_tools() {
+        let mut state = TranscriptState::new("t1");
+        state.blocks = vec![
+            Block::User {
+                id: "u1".into(),
+                turn_id: "turn-1".into(),
+                seq: 1,
+                at: String::new(),
+                message: UserMessage {
+                    parts: vec![ContentPart::Text {
+                        text: "Fix it".into(),
+                    }],
+                },
+            },
+            Block::Assistant {
+                id: "a1".into(),
+                segment: 0,
+                turn_id: "turn-1".into(),
+                seq: 2,
+                at: String::new(),
+                text: "Done.".into(),
+                thinking: Some("secret reasoning".into()),
+                thinking_complete: true,
+                complete: true,
+            },
+        ];
+        let md = export_markdown(&state, "Fix the test");
+        assert_eq!(
+            md,
+            "# Fix the test\n\n## You\n\nFix it\n\n## Assistant\n\nDone.\n"
+        );
+        assert!(!md.contains("secret reasoning"));
     }
 }
