@@ -939,8 +939,7 @@ shape AddProjectView
   primaryLabel: string
   canAdd: bool
   entries: BrowseEntryView[]
-// M6 settings/usage/privacy (delimited section; PR #5 settings_ui
-// replaces/extends this panel at integration).
+// M6 settings/usage/privacy rows, mounted inside the settings page.
 shape SettingsPanelState
   loaded: bool
   loading: bool
@@ -1107,10 +1106,10 @@ component Koko
   mutation composerTicked as shape Reply refreshes composer
   mutation requestChanged as shape Reply refreshes requestStack, requestCard, requestToasts, secretCatch, composer, trows
   mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue
-  mutation settingsChanged as shape Reply refreshes settingsState, settingsTabs, settingsSections, settingsToasts, shell, composer, shellShell
+  mutation settingsChanged as shape Reply refreshes settingsState, settingsTabs, settingsSections, settingsToasts, settingsPanel, railUsage, usageSummary, accountList, iconPacks, settingsSearch, shell, composer, shellShell
   mutation onboardingChanged as shape Reply refreshes onboardingState, onboardingTiles, onboardingProjects, onboardingChips, onboardingPrefs, onboardingSkipped, onboardingToasts, welcomeState, addProjectState, shell, rows, composer, settingsState, settingsSections
   mutation transcriptActioned as shape Reply refreshes trows, shellDock, shellDockTabs, shellDockRows, shellChanges, shellConfirm, shellToasts, composer
-  mutation settingsOpened as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList, iconPacks
+  mutation settingsOpened as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList, iconPacks, settingsSearch
   mutation settingsRefreshed as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList
@@ -1143,7 +1142,6 @@ component Koko
   state transcriptPinSettled = 0
   state transcriptTailConfirmed = false
   state sidebarOpen = true
-  state railPage = "home"
   state sidebarWidth = 256 persist
   state hoveredRow = ""
   state searchOpen = false
@@ -1161,7 +1159,6 @@ component Koko
   state dockAddOpen = false
   state sessionsAgentMenuOpen = false
   state sessionsProjectMenuOpen = false
-  state settingsSearchText = ""
   state sidebarView = "projects"
   state searchTab = "active"
 
@@ -1587,6 +1584,7 @@ component Koko
     send settingsChanged = settingsTab(tab)
   action settingsSearch(v: string)
     send settingsChanged = settingsSearch(v)
+    send settingsSearchEdited = settingsPanelSearch(v)
   action settingsSearchKey(k: string, e: KeyboardEvent)
     if k == "Enter"
       preventDefault()
@@ -1596,6 +1594,7 @@ component Koko
       send settingsChanged = settingsClose()
   action settingsClearSearch
     send settingsChanged = settingsClearSearch()
+    send settingsSearchEdited = settingsPanelSearch("")
   action settingsRetry
     send settingsChanged = settingsRetry()
   action settingsFire(action: string, arg: string, text: string, number: number, flag: bool)
@@ -2037,7 +2036,6 @@ component Koko
   action toggleSidebar
     sidebarOpen = not sidebarOpen
   action pickRail(page: string)
-    railPage = page
     send m8Changed = refreshM8()
   action pickSidebarView(view: string)
     sidebarView = view
@@ -2060,16 +2058,10 @@ component Koko
   action threadOrg(id: string, action: string)
     send m8Changed = threadOrgAction(id, action)
   action openSettings
-    railPage = "settings"
-    send settingsOpened = settingsPanelOpen()
-  action openUsage
-    railPage = "usage"
+    send settingsChanged = settingsOpen("general", "")
     send settingsOpened = settingsPanelOpen()
   action refreshSettings
     send settingsRefreshed = settingsRefresh()
-  action editSettingsSearch(v: string)
-    settingsSearchText = v
-    send settingsSearchEdited = settingsPanelSearch(v)
   action togglePrivacyMask
     send privacyMaskSet = setPrivacyMask(not settingsPanel.privacyMask)
   action toggleNotifications
@@ -2247,9 +2239,7 @@ component Koko
               for space in shellSpaces key=space.id
                 button press=spacePick(space.id) testId=`space-${space.id}` aria-label=space.name width="28px" height="28px" border-radius="999px" border="none" background-color=(space.active ? "fill.selected" : "transparent") display="flex" align-items="center" justify-content="center"
                   column width="10px" height="10px" border-radius="999px" background-color=(space.color != "" ? space.color : "accent.control")
-              button press=settingsOpen("general", "") testId="rail-settings" aria-label="Settings" width="36px" height="36px" border-radius="9px" background-color="transparent" border="none"
-              button press=openSettings testId="rail-settings-panel" aria-label="Settings panel" width="36px" height="36px" border-radius="9px" border="none" background-color=(railPage == "settings" ? "fill.hover" : "transparent")
-                image "symbol:settings"
+              button press=openSettings testId="rail-settings" aria-label="Settings" width="36px" height="36px" border-radius="9px" background-color=(settingsState.open ? "fill.hover" : "transparent") border="none"
                 image "symbol:settings"
             // Workspace card.
             row flex=1 min-width=0 margin="1px 9px 9px 1px" border-radius="12px" border="0.6px solid" border-color="edge.card" overflow="hidden" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
@@ -2581,69 +2571,6 @@ component Koko
                             column flex=1
                             if d.badge != ""
                               text d.badge color="text.tertiary" font-size="11px"
-                else if railPage == "settings"
-                  // M6 settings/usage/privacy panel (delimited).
-                  column flex=1 min-height=0 display="flex" flex-direction="column" padding="20px 24px" gap=14 testId="settings-panel"
-                    row display="flex" align-items="center" gap=8
-                      text "Settings panel" font-size="20px" font-weight=700 testId="settings-panel-title"
-                      column flex=1
-                      if settingsPanel.loading
-                        progress testId="settings-loading"
-                      button press=refreshSettings testId="settings-refresh" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 12px"
-                        text "Refresh" font-size="12px"
-                    if settingsPanel.error != ""
-                      text settingsPanel.error color="status.red" font-size="12px" testId="settings-error"
-                    input value=settingsSearchText input=editSettingsSearch placeholder="Search settings" aria-label="Search settings" testId="settings-panel-search" color="text.primary" height="32px" box-sizing="border-box" background-color="fill.hover" border="none" border-radius="8px" padding="0 10px"
-                    for hit in settingsSearch key=hit.controlId
-                      row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`settings-hit-${hit.controlId}`
-                        text hit.title font-size="13px"
-                        column flex=1
-                        text hit.section color="text.tertiary" font-size="12px"
-                    row display="flex" align-items="center" gap=8 height="32px" testId="privacy-mask-row"
-                      column flex=1
-                        text "Privacy masking" font-size="13px"
-                        text "Mask emails and secrets in this app" color="text.tertiary" font-size="12px"
-                      button press=togglePrivacyMask testId="privacy-mask-toggle" height="24px" border-radius="999px" border="none" padding="0 12px" background-color=(settingsPanel.privacyMask ? "accent.brand" : "fill.hover")
-                        text (settingsPanel.privacyMask ? "On" : "Off") font-size="12px"
-                    row display="flex" align-items="center" gap=8 height="32px" testId="notifications-row"
-                      column flex=1
-                        text "Notifications" font-size="13px"
-                        text (settingsPanel.loaded ? "Agent notifications" : "Loading settings…") color="text.tertiary" font-size="12px"
-                      button press=toggleNotifications testId="notifications-toggle" height="24px" border-radius="999px" border="none" padding="0 12px" background-color=(settingsPanel.notifications ? "accent.brand" : "fill.hover")
-                        text (settingsPanel.notifications ? "On" : "Off") font-size="12px"
-                    text "Accounts" font-weight=600 font-size="13px" testId="accounts-title"
-                    for account in accountList key=account.key
-                      row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`account-${account.key}`
-                        text account.name font-size="13px"
-                        if account.isDefault
-                          text "Default" color="text.tertiary" font-size="11px"
-                        column flex=1
-                        text account.detail color="text.secondary" font-size="12px"
-                        text account.status color="text.tertiary" font-size="12px"
-                    text "Usage left" font-weight=600 font-size="13px" testId="rail-usage-title"
-                    for usage in railUsage key=usage.key
-                      column gap=2 padding="2px 6px" testId=`rail-usage-${usage.key}`
-                        row display="flex" align-items="center" gap=8
-                          text usage.label font-size="13px"
-                          column flex=1
-                          text (usage.hasRemaining ? `${usage.remaining}% left` : "Unknown") color="text.secondary" font-size="12px"
-                        if usage.windows != ""
-                          text usage.windows color="text.tertiary" font-size="12px"
-                        if usage.caption != ""
-                          text usage.caption color="text.tertiary" font-size="12px"
-                    for summary in usageSummary key=summary.key
-                      row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`usage-summary-${summary.key}`
-                        text summary.label font-size="13px"
-                        column flex=1
-                        text summary.caption color="text.secondary" font-size="12px"
-                    text "Icon set" font-weight=600 font-size="13px" testId="icon-packs-title"
-                    for pack in iconPacks key=pack.id
-                      button press=pickIconPack(pack.id) testId=`icon-pack-${pack.id}` height="32px" border-radius="8px" border="none" padding="0 10px" background-color=(pack.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
-                        text pack.name font-size="13px"
-                        text pack.subtitle color="text.tertiary" font-size="12px"
-                        column flex=1
-                        if pack.selected
-                          text "Selected" color="text.secondary" font-size="12px"
                 else if shell.phase == "connecting"
                   column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=12 testId="phase-connecting"
                     svg width="40px" height="40px" viewBox="0 0 120 120"
@@ -4585,6 +4512,11 @@ component Koko
                       text settingsState.clearSearchLabel color="accent.controlFg" font-size="12px"
                 if settingsState.noMatch != ""
                   text settingsState.noMatch color="text.secondary" font-size="12px" padding="4px 8px" testId="settings-no-match"
+                for hit in settingsSearch key=hit.controlId
+                  button press=settingsOpen(hit.tab, hit.section) testId=`settings-hit-${hit.controlId}` height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
+                    text hit.title font-size="13px"
+                    column flex=1
+                    text hit.section color="text.tertiary" font-size="12px"
                 scroll flex=1 min-height=0
                   column display="flex" flex-direction="column" gap=2
                     for tab in settingsTabs key=tab.id
@@ -4783,6 +4715,61 @@ component Koko
                                 text "Shared across machines" color="text.tertiary" font-size="11px" padding="4px 0 0 0"
                               if row.status != ""
                                 text row.status color="status.red" font-size="12px" padding="4px 0 0 0" testId=`settings-status-${row.id}`
+                    if settingsState.tabId == "appearance"
+                      column display="flex" flex-direction="column" gap=8 testId="settings-privacy-section"
+                        text "Privacy" font-size="15px" font-weight=600
+                        column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="8px 16px" gap=8
+                          if settingsPanel.error != ""
+                            text settingsPanel.error color="status.red" font-size="12px" testId="settings-error"
+                          row display="flex" align-items="center" gap=8 height="32px" testId="privacy-mask-row"
+                            column flex=1
+                              text "Privacy masking" font-size="13px"
+                              text "Mask emails and secrets in this app" color="text.tertiary" font-size="12px"
+                            button press=togglePrivacyMask testId="privacy-mask-toggle" aria-label="Privacy masking" height="24px" border-radius="999px" border="none" padding="0 12px" background-color=(settingsPanel.privacyMask ? "accent.brand" : "fill.hover")
+                              text (settingsPanel.privacyMask ? "On" : "Off") font-size="12px"
+                          text "Icon set" font-weight=600 font-size="13px" testId="icon-packs-title"
+                          for pack in iconPacks key=pack.id
+                            button press=pickIconPack(pack.id) testId=`icon-pack-${pack.id}` height="32px" border-radius="8px" border="none" padding="0 10px" background-color=(pack.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                              text pack.name font-size="13px"
+                              text pack.subtitle color="text.tertiary" font-size="12px"
+                              column flex=1
+                              if pack.selected
+                                text "Selected" color="text.secondary" font-size="12px"
+                    if settingsState.tabId == "accounts"
+                      column display="flex" flex-direction="column" gap=8 testId="settings-usage-section"
+                        row display="flex" align-items="center" gap=8
+                          text "Usage left" font-size="15px" font-weight=600 testId="rail-usage-title"
+                          column flex=1
+                          if settingsPanel.loading
+                            progress testId="settings-loading"
+                          button press=refreshSettings testId="settings-refresh" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 12px"
+                            text "Refresh" font-size="12px"
+                        column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="8px 16px" gap=8
+                          if settingsPanel.error != ""
+                            text settingsPanel.error color="status.red" font-size="12px" testId="settings-error"
+                          for account in accountList key=account.key
+                            row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`account-${account.key}`
+                              text account.name font-size="13px"
+                              if account.isDefault
+                                text "Default" color="text.tertiary" font-size="11px"
+                              column flex=1
+                              text account.detail color="text.secondary" font-size="12px"
+                              text account.status color="text.tertiary" font-size="12px"
+                          for usage in railUsage key=usage.key
+                            column gap=2 padding="2px 6px" testId=`rail-usage-${usage.key}`
+                              row display="flex" align-items="center" gap=8
+                                text usage.label font-size="13px"
+                                column flex=1
+                                text (usage.hasRemaining ? `${usage.remaining}% left` : "Unknown") color="text.secondary" font-size="12px"
+                              if usage.windows != ""
+                                text usage.windows color="text.tertiary" font-size="12px"
+                              if usage.caption != ""
+                                text usage.caption color="text.tertiary" font-size="12px"
+                          for summary in usageSummary key=summary.key
+                            row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`usage-summary-${summary.key}`
+                              text summary.label font-size="13px"
+                              column flex=1
+                              text summary.caption color="text.secondary" font-size="12px"
             if settingsState.addAccountOpen
               column position="absolute" inset=0 background-color="surface.scrim" testId="add-account-backdrop"
               column position="absolute" inset=0 display="flex" flex-direction="column" align-items="center" justify-content="center" padding="0 24px"

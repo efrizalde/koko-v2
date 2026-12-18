@@ -409,6 +409,18 @@ impl Koko {
                 self.announce();
             }
             LinkEvent::SurfaceFailed { tag, message } => {
+                // Only failures from calls this surface issued; other
+                // surfaces report on their own pages.
+                if !matches!(
+                    tag.as_str(),
+                    methods::SETTINGS_GET
+                        | methods::SETTINGS_UPDATE
+                        | methods::USAGE_SUMMARY
+                        | methods::USAGE_LIMITS
+                        | methods::ACCOUNTS_LIST
+                ) {
+                    return;
+                }
                 let ui = &mut self.settings_ui;
                 if tag == methods::SETTINGS_UPDATE {
                     // Draft kept, daemon reason surfaced (core rule).

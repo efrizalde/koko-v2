@@ -33,9 +33,11 @@ test "the sidebar toggle collapses and restores the sidebar"
 
 test "rail selection moves the active page"
   tap "rail-tasks"
-  expect state railPage == "tasks"
+  clock data
+  expect tree has "page-tasks"
   tap "rail-home"
-  expect state railPage == "home"
+  clock data
+  expect tree has "sidebar"
 
 test "typing in the composer updates draft state"
   clock data
@@ -276,17 +278,22 @@ test "a failed send offers retry and edit"
   clock data
   expect tree has "failure-card"
 
-test "rail settings opens the M6 settings panel"
-  tap "rail-settings-panel"
-  expect state railPage == "settings"
-  expect tree has "settings-panel"
+test "rail settings opens settings with privacy and icon rows"
+  tap "rail-settings"
+  clock data
+  expect tree has "page-settings"
+  tap "settings-tab-appearance"
+  clock data
   expect tree has "privacy-mask-toggle"
   expect tree has "icon-packs-title"
+  tap "settings-back"
+  clock data
   tap "rail-usage"
-  expect state railPage == "usage"
-  expect tree has "rail-usage-title"
+  clock data
+  expect tree has "usage-title"
   tap "rail-home"
-  expect state railPage == "home"
+  clock data
+  expect tree has "sidebar"
 test "m8 rail pages render schedules notes and tasks"
   clock data
   clock +2000 real
