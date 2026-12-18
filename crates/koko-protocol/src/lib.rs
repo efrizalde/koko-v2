@@ -9,6 +9,7 @@
 //! bounded and malformed input yields typed errors, never panics.
 
 pub mod composer;
+pub mod dock;
 pub mod envelope;
 pub mod error;
 pub mod methods;
