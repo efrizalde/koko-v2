@@ -351,3 +351,19 @@ test "dock changes panel mounts the M7 working tree section"
   expect tree has "m7-changes"
   expect tree has "m7-refresh"
   expect tree has "m7-commit-draft"
+
+test "dock explorer mounts files and pulls sections render"
+  clock data
+  clock +2000 real
+  clock data
+  tap "panel-toggle"
+  clock data
+  tap "dock-add"
+  tap "dock-add-explorer"
+  clock data
+  expect tree has "m7-files"
+  tap "dock-add"
+  tap "dock-add-changes"
+  clock data
+  expect tree has "m7-pulls-title"
+  expect tree has "m7-previews-title"

@@ -373,6 +373,12 @@ pub enum DockIntent {
         /// `action`.
         action: PrActionKind,
     },
+    /// Navigate the explorer to a folder (empty = root).
+    OpenFolder(String),
+    /// Open a file in the editor (focuses its tab when already open).
+    OpenFile(String),
+    /// Ask the daemon to draft a commit message.
+    RequestCommitDraft,
     /// A dock daemon call failed.
     Failed(String),
 }
@@ -443,6 +449,18 @@ pub enum DockEffect {
         /// `merge_method`.
         merge_method: Option<String>,
     },
+    /// `files.list` this folder.
+    ListFiles(String),
+    /// `files.read` this path.
+    ReadFile(String),
+    /// `terminals.list`
+    ListTerminals,
+    /// `previews.servers.list`
+    ListPreviewServers,
+    /// `github.pr.list`
+    ListPulls,
+    /// `git.commit_draft`
+    CommitDraft,
     /// Announce a background terminal finish/fail to the user.
     NotifyTerminal {
         /// `terminal_id`.
@@ -561,9 +579,18 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             state.tab = tab;
             state.open = true;
             match tab {
-                DockTab::Changes => vec![DockEffect::RefreshGitStatus, DockEffect::RefreshStashes],
-                DockTab::Terminal => vec![DockEffect::RefreshHistory],
-                _ => Vec::new(),
+                DockTab::Changes => vec![
+                    DockEffect::RefreshGitStatus,
+                    DockEffect::RefreshStashes,
+                    DockEffect::ListPulls,
+                    DockEffect::ListPreviewServers,
+                ],
+                DockTab::Files => vec![DockEffect::ListFiles(state.folder.clone())],
+                DockTab::Terminal => {
+                    vec![DockEffect::ListTerminals, DockEffect::RefreshHistory]
+                }
+                DockTab::Preview => vec![DockEffect::ListPreviewServers],
+                DockTab::Pulls => vec![DockEffect::ListPulls],
             }
         }
         DockIntent::GitStatusLoaded(status) => {
@@ -849,6 +876,19 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
                 merge_method,
             }]
         }
+        DockIntent::OpenFolder(folder) => {
+            state.folder.clone_from(&folder);
+            vec![DockEffect::ListFiles(folder)]
+        }
+        DockIntent::OpenFile(path) => {
+            if let Some(i) = state.editor_tabs.iter().position(|t| t.path == path) {
+                state.active_editor = i;
+                Vec::new()
+            } else {
+                vec![DockEffect::ReadFile(path)]
+            }
+        }
+        DockIntent::RequestCommitDraft => vec![DockEffect::CommitDraft],
         DockIntent::Failed(error) => {
             state.error = Some(error);
             Vec::new()

@@ -1345,8 +1345,144 @@ impl Koko {
                 .map(|paths| paths.join(", "))
                 .unwrap_or_default(),
             error: self.dock.error.clone().unwrap_or_default(),
+            folder: self.dock.folder.clone(),
+            history_query: self.dock.history_query.clone(),
+            history_failures_only: self.dock.history_failures_only,
+            merge_method: if self.dock.merge_method.is_empty() {
+                "squash".to_string()
+            } else {
+                self.dock.merge_method.clone()
+            },
+            preview_target: self.dock.preview_target.clone().unwrap_or_default(),
         }
         .to_value()
+    }
+
+    fn m7_file_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .entries
+                .iter()
+                .map(|e| {
+                    shapes::M7FileRow {
+                        key: e.path.clone(),
+                        name: e.name.clone(),
+                        path: e.path.clone(),
+                        is_dir: matches!(e.kind, koko_protocol::dock::FileEntryKind::Directory),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn m7_editor_value(&self) -> Value {
+        let tab = self.dock.editor_tabs.get(self.dock.active_editor);
+        shapes::M7EditorState {
+            path: tab.map(|t| t.path.clone()).unwrap_or_default(),
+            content: tab.map(|t| t.content.clone()).unwrap_or_default(),
+            read_only: tab.is_some_and(|t| t.read_only),
+            save_state: match tab.map(|t| t.save) {
+                Some(koko_core::dock::SaveState::Dirty) => "dirty",
+                Some(koko_core::dock::SaveState::Saving) => "saving",
+                Some(koko_core::dock::SaveState::Conflict) => "conflict",
+                Some(koko_core::dock::SaveState::Failed) => "failed",
+                _ => "clean",
+            }
+            .to_string(),
+        }
+        .to_value()
+    }
+
+    fn m7_editor_tab_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .editor_tabs
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    shapes::M7EditorTabRow {
+                        key: t.path.clone(),
+                        path: t.path.clone(),
+                        active: i == self.dock.active_editor,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn m7_history_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .history_rows()
+                .into_iter()
+                .map(|e| {
+                    shapes::M7HistoryRow {
+                        key: format!("history-{}", e.id),
+                        command: e.display_command.clone(),
+                        cwd: e.cwd.clone(),
+                        exit_code: e.exit_code.map_or(-1.0, f64::from),
+                        secret_like: e.secret_like,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn m7_pull_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .pull_rows()
+                .into_iter()
+                .map(|pr| {
+                    shapes::M7PullRow {
+                        key: format!("pr-{}", pr.number),
+                        number: pr.number as f64,
+                        title: pr.title.clone(),
+                        url: pr.url.clone(),
+                        is_draft: pr.is_draft,
+                        head: pr.head.clone(),
+                        base: pr.base.clone(),
+                        queue_label: koko_core::dock::DockState::queue_label(pr)
+                            .unwrap_or_default(),
+                        checks_label: pr.checks_summary.as_ref().map_or_else(String::new, |c| {
+                            format!(
+                                "{}/{} checks{}",
+                                c.passed,
+                                c.total,
+                                if c.failed > 0 {
+                                    format!(", {} failed", c.failed)
+                                } else {
+                                    String::new()
+                                }
+                            )
+                        }),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn m7_preview_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .preview_servers
+                .iter()
+                .map(|srv| {
+                    shapes::M7PreviewRow {
+                        key: srv.url.clone(),
+                        url: srv.url.clone(),
+                        port: f64::from(srv.port),
+                        title: srv.title.clone().unwrap_or_default(),
+                        framework: srv.framework.clone().unwrap_or_default(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
     }
 
     fn m7_change_rows_value(&self) -> Value {
@@ -2196,7 +2332,9 @@ impl DataSource for Koko {
             | "iconPackRows" => Ok(Value::list(vec![])),
             "m8State" => Ok(self.m8_state_value()),
             "m7Dock" => Ok(self.m7_dock_value()),
-            "m7ChangeRows" | "m7StashRows" => Ok(Value::list(vec![])),
+            "m7ChangeRows" | "m7StashRows" | "m7FileRows" | "m7EditorTabRows" | "m7HistoryRows"
+            | "m7PullRows" | "m7PreviewRows" => Ok(Value::list(vec![])),
+            "m7Editor" => Ok(self.m7_editor_value()),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -2621,6 +2759,18 @@ impl DataSource for Koko {
             }
             "tick" => {
                 self.last_now_ms = exact_data::time::unix_ms(store) as i64;
+                // Editor autosave debounce (M7): only ticks while a
+                // buffer is dirty, so idle stays event-driven.
+                if self
+                    .dock
+                    .editor_tabs
+                    .iter()
+                    .any(|t| t.save == koko_core::dock::SaveState::Dirty)
+                {
+                    let frames =
+                        self.apply_dock_intent(koko_core::dock::DockIntent::EditorTick);
+                    self.send_frames(store, &frames);
+                }
                 if self.shell_tick(store) {
                     self.announce();
                 }
@@ -3373,6 +3523,30 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.m7_stash_rows_value()))
             }
+            "m7FileRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_file_rows_value()))
+            }
+            "m7Editor" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_editor_value()))
+            }
+            "m7EditorTabRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_editor_tab_rows_value()))
+            }
+            "m7HistoryRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_history_rows_value()))
+            }
+            "m7PullRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_pull_rows_value()))
+            }
+            "m7PreviewRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_preview_rows_value()))
+            }
             "dockM7Panel"
             | "dockM7Refresh"
             | "dockM7ToggleChecked"
@@ -3385,17 +3559,25 @@ impl DataSource for Koko {
             | "dockM7StashAction"
             | "dockM7CommitDraft"
             | "dockM7Commit"
-            | "dockM7Push" => {
+            | "dockM7Push"
+            | "dockM7OpenFolder"
+            | "dockM7OpenFile"
+            | "dockM7EditorEdited"
+            | "dockM7EditorClose"
+            | "dockM7HistoryFilter"
+            | "dockM7PullAction"
+            | "dockM7MergeMethod"
+            | "dockM7PreviewOpen"
+            | "dockM7Draft" => {
                 use koko_core::dock::{DockIntent, DockTab, StashAction};
                 let path = arg_str(args, 0);
                 let some_path = (!path.is_empty()).then_some(path.clone());
                 let intent = match source {
-                    "dockM7Panel" => {
-                        if path != "changes" {
-                            return Ok(Answer::Now(Reply { ok: true }.to_value()));
-                        }
-                        DockIntent::SelectTab(DockTab::Changes)
-                    }
+                    "dockM7Panel" => match path.as_str() {
+                        "changes" => DockIntent::SelectTab(DockTab::Changes),
+                        "explorer" => DockIntent::SelectTab(DockTab::Files),
+                        _ => return Ok(Answer::Now(Reply { ok: true }.to_value())),
+                    },
                     "dockM7Refresh" => DockIntent::SelectTab(DockTab::Changes),
                     "dockM7ToggleChecked" => DockIntent::ToggleChecked(path),
                     "dockM7Stage" => DockIntent::Stage(some_path),
@@ -3418,6 +3600,25 @@ impl DataSource for Koko {
                     "dockM7Commit" => DockIntent::Commit {
                         include_unstaged: matches!(args.get(0), Some(Value::Bool(true))),
                     },
+                    "dockM7OpenFolder" => DockIntent::OpenFolder(path),
+                    "dockM7OpenFile" => DockIntent::OpenFile(path),
+                    "dockM7EditorEdited" => DockIntent::EditorEdited(path),
+                    "dockM7EditorClose" => DockIntent::EditorClosed(path),
+                    "dockM7HistoryFilter" => DockIntent::SetHistoryFilter {
+                        query: path,
+                        failures_only: matches!(args.get(1), Some(Value::Bool(true))),
+                    },
+                    "dockM7PullAction" => DockIntent::PullAction {
+                        number: arg_f64(args, 0) as u64,
+                        action: match arg_str(args, 1).as_str() {
+                            "approve" => koko_protocol::dock::PrActionKind::Approve,
+                            "enqueue" => koko_protocol::dock::PrActionKind::Enqueue,
+                            _ => koko_protocol::dock::PrActionKind::Merge,
+                        },
+                    },
+                    "dockM7MergeMethod" => DockIntent::SetMergeMethod(path),
+                    "dockM7PreviewOpen" => DockIntent::PreviewOpened(path),
+                    "dockM7Draft" => DockIntent::RequestCommitDraft,
                     _ => DockIntent::Push { force: false },
                 };
                 let frames = self.apply_dock_intent(intent);

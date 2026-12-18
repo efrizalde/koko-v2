@@ -6,20 +6,23 @@
 //! link's typed dock pendings (`Link::dock_call`); results return
 //! as `LinkEvent::Dock`/`DockFailed` and [`dock_intent`] folds
 //! them into `koko_core::dock` intents. `lib.rs` owns the
-//! `DockState` and runs this on every link event. Rendering the
-//! dock surface in Contract is still the remaining UI slice;
-//! nothing here fabricates daemon state.
+//! `DockState` and runs this on every link event. The changes,
+//! files/editor, terminal-history, preview-server, and pulls
+//! sections render in the shell dock; nothing here fabricates
+//! daemon state.
 
 use koko_client::dock::DockResult;
 use koko_client::link::{Link, LinkEvent, LinkOutput};
 use koko_core::dock::{DockEffect, DockIntent, DockState, EditorTab, SaveState, StashAction};
 use koko_protocol::dock::{
-    FilesWriteParams, GitCommitParams, GitPathsParams, GitPushParams, GitStashActionParams,
-    GitStashCreateParams, GitStashListResult, GitStatus, GitStatusParams, PrActionParams,
-    PrListResult, TerminalsHistoryListParams, TerminalsHistoryListResult,
+    FilesListParams, FilesReadParams, FilesWriteParams, GitCommitDraftParams, GitCommitParams,
+    GitPathsParams, GitPushParams, GitStashActionParams, GitStashCreateParams, GitStashListResult,
+    GitStatus, GitStatusParams, PrActionParams, PrListParams, PrListResult,
+    PreviewServersListParams, TerminalsHistoryListParams, TerminalsHistoryListResult,
+    TerminalsListParams,
 };
 use koko_protocol::methods;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Context ids the data layer owns (selection state lives in `lib.rs`).
 #[derive(Debug, Clone, Default)]
@@ -42,7 +45,9 @@ pub struct DockCall {
 }
 
 fn call<T: serde::Serialize>(method: &'static str, params: &T) -> Option<DockCall> {
-    serde_json::to_value(params).ok().map(|params| DockCall { method, params })
+    serde_json::to_value(params)
+        .ok()
+        .map(|params| DockCall { method, params })
 }
 
 /// Translate an effect into a daemon call, when it is one. Composer
@@ -52,7 +57,10 @@ pub fn effect_call(effect: &DockEffect, state: &DockState, ctx: &DockContext) ->
     match effect {
         DockEffect::RefreshGitStatus => call(
             methods::git::STATUS,
-            &GitStatusParams { thread_id: ctx.thread_id.clone(), root_id: ctx.root_id.clone() },
+            &GitStatusParams {
+                thread_id: ctx.thread_id.clone(),
+                root_id: ctx.root_id.clone(),
+            },
         ),
         DockEffect::Stage(paths) => call(methods::git::STAGE, &paths_params(ctx, paths)),
         DockEffect::Unstage(paths) => call(methods::git::UNSTAGE, &paths_params(ctx, paths)),
@@ -67,7 +75,10 @@ pub fn effect_call(effect: &DockEffect, state: &DockState, ctx: &DockContext) ->
         ),
         DockEffect::RefreshStashes => call(
             methods::git::STASH_LIST,
-            &GitStatusParams { thread_id: ctx.thread_id.clone(), root_id: None },
+            &GitStatusParams {
+                thread_id: ctx.thread_id.clone(),
+                root_id: None,
+            },
         ),
         DockEffect::StashAction { index, action } => call(
             match action {
@@ -75,7 +86,10 @@ pub fn effect_call(effect: &DockEffect, state: &DockState, ctx: &DockContext) ->
                 StashAction::Pop => methods::git::STASH_POP,
                 StashAction::Drop => methods::git::STASH_DROP,
             },
-            &GitStashActionParams { thread_id: ctx.thread_id.clone(), index: *index },
+            &GitStashActionParams {
+                thread_id: ctx.thread_id.clone(),
+                index: *index,
+            },
         ),
         DockEffect::Commit { include_unstaged } => call(
             methods::git::COMMIT,
@@ -129,7 +143,11 @@ pub fn effect_call(effect: &DockEffect, state: &DockState, ctx: &DockContext) ->
                 limit: Some(100),
             },
         ),
-        DockEffect::PullAction { number, action, merge_method } => call(
+        DockEffect::PullAction {
+            number,
+            action,
+            merge_method,
+        } => call(
             methods::github_pr::ACTION,
             &PrActionParams {
                 project_id: ctx.project_id.clone(),
@@ -137,6 +155,52 @@ pub fn effect_call(effect: &DockEffect, state: &DockState, ctx: &DockContext) ->
                 action: *action,
                 merge_method: merge_method.clone(),
                 ..Default::default()
+            },
+        ),
+        DockEffect::ListFiles(folder) => call(
+            methods::files::LIST,
+            &FilesListParams {
+                project_id: ctx.project_id.clone(),
+                path: folder.clone(),
+                thread_id: (!ctx.thread_id.is_empty()).then(|| ctx.thread_id.clone()),
+                root_id: ctx.root_id.clone(),
+            },
+        ),
+        DockEffect::ReadFile(path) => call(
+            methods::files::READ,
+            &FilesReadParams {
+                project_id: ctx.project_id.clone(),
+                path: path.clone(),
+                max_bytes: 512 * 1024,
+                root_id: ctx.root_id.clone(),
+                ..Default::default()
+            },
+        ),
+        DockEffect::ListTerminals => call(
+            methods::terminals::LIST,
+            &TerminalsListParams {
+                thread_id: (!ctx.thread_id.is_empty()).then(|| ctx.thread_id.clone()),
+            },
+        ),
+        DockEffect::ListPreviewServers => call(
+            methods::previews::SERVERS_LIST,
+            &PreviewServersListParams {
+                thread_id: (!ctx.thread_id.is_empty()).then(|| ctx.thread_id.clone()),
+            },
+        ),
+        DockEffect::ListPulls => call(
+            methods::github_pr::LIST,
+            &PrListParams {
+                project_id: ctx.project_id.clone(),
+                state: "open".to_string(),
+                limit: 30,
+            },
+        ),
+        DockEffect::CommitDraft => call(
+            methods::git::COMMIT_DRAFT,
+            &GitCommitDraftParams {
+                thread_id: ctx.thread_id.clone(),
+                root_id: ctx.root_id.clone(),
             },
         ),
         DockEffect::SendDiffCommentsToComposer(_) | DockEffect::NotifyTerminal { .. } => None,
@@ -164,9 +228,9 @@ pub fn result_intent(method: &str, result: Value) -> Option<DockIntent> {
         | methods::git::STASH_CREATE
         | methods::git::STASH_APPLY
         | methods::git::STASH_POP
-        | methods::git::STASH_DROP => {
-            serde_json::from_value::<GitStatus>(result).ok().map(|s| DockIntent::GitStatusLoaded(Box::new(s)))
-        }
+        | methods::git::STASH_DROP => serde_json::from_value::<GitStatus>(result)
+            .ok()
+            .map(|s| DockIntent::GitStatusLoaded(Box::new(s))),
         methods::git::STASH_LIST => serde_json::from_value::<GitStashListResult>(result)
             .ok()
             .map(|r| DockIntent::StashesLoaded(r.stashes)),
@@ -197,7 +261,8 @@ pub fn dispatch_effect(
         return LinkOutput::default();
     };
     let context = match effect {
-        DockEffect::SaveEditor { path } => Some(path.clone()),
+        DockEffect::SaveEditor { path } | DockEffect::ReadFile(path) => Some(path.clone()),
+        DockEffect::ListFiles(folder) => Some(folder.clone()),
         _ => None,
     };
     link.dock_call(call.method, call.params, context)
@@ -210,19 +275,28 @@ pub fn dispatch_effect(
 #[must_use]
 pub fn dock_intent(event: &LinkEvent) -> Option<DockIntent> {
     match event {
-        LinkEvent::Dock { context, result, .. } => typed_intent(context.as_deref(), result),
-        LinkEvent::DockFailed { method, context, message } => Some(
-            if matches!(*method, methods::files::WRITE | methods::thread_files::WRITE)
-                && let Some(path) = context
+        LinkEvent::Dock {
+            context, result, ..
+        } => typed_intent(context.as_deref(), result),
+        LinkEvent::DockFailed {
+            method,
+            context,
+            message,
+        } => Some(
+            if matches!(
+                *method,
+                methods::files::WRITE | methods::thread_files::WRITE
+            ) && let Some(path) = context
             {
-                DockIntent::EditorSaveFailed { path: path.clone(), error: message.clone() }
+                DockIntent::EditorSaveFailed {
+                    path: path.clone(),
+                    error: message.clone(),
+                }
             } else {
                 DockIntent::Failed(message.clone())
             },
         ),
-        LinkEvent::TerminalActivity(note) => {
-            Some(DockIntent::TerminalActivity((**note).clone()))
-        }
+        LinkEvent::TerminalActivity(note) => Some(DockIntent::TerminalActivity((**note).clone())),
         LinkEvent::PreviewOpenRequested(note) => {
             Some(DockIntent::PreviewOpened(note.target.clone()))
         }
@@ -259,9 +333,7 @@ pub fn typed_intent(context: Option<&str>, result: &DockResult) -> Option<DockIn
         }
         DockResult::Terminals(list) => DockIntent::TerminalsLoaded(list.terminals.clone()),
         DockResult::History(list) => DockIntent::HistoryLoaded(list.entries.clone()),
-        DockResult::PreviewServers(list) => {
-            DockIntent::PreviewServersLoaded(list.servers.clone())
-        }
+        DockResult::PreviewServers(list) => DockIntent::PreviewServersLoaded(list.servers.clone()),
         DockResult::Pulls(list) => DockIntent::PullsLoaded(list.pull_requests.clone()),
         _ => return None,
     })
@@ -274,11 +346,27 @@ pub fn typed_intent(context: Option<&str>, result: &DockResult) -> Option<DockIn
 #[must_use]
 pub fn follow_up_effect(event: &LinkEvent) -> Option<DockEffect> {
     match event {
-        LinkEvent::Dock { result, .. }
-            if matches!(**result, DockResult::GitCommit(_) | DockResult::GitPush(_)) =>
-        {
-            Some(DockEffect::RefreshGitStatus)
-        }
+        LinkEvent::Dock { method, result, .. } => match **result {
+            DockResult::GitCommit(_) | DockResult::GitPush(_) => Some(DockEffect::RefreshGitStatus),
+            // Stash verbs answer with fresh status; the stash list
+            // itself is stale until re-listed.
+            DockResult::GitStatus(_)
+                if matches!(
+                    *method,
+                    methods::git::STASH_CREATE
+                        | methods::git::STASH_APPLY
+                        | methods::git::STASH_POP
+                        | methods::git::STASH_DROP
+                ) =>
+            {
+                Some(DockEffect::RefreshStashes)
+            }
+            // PR actions ack with no fresh list.
+            DockResult::Ack(_) if *method == methods::github_pr::ACTION => {
+                Some(DockEffect::ListPulls)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -353,7 +441,11 @@ mod tests {
     use koko_protocol::dock::PrActionKind;
 
     fn ctx() -> DockContext {
-        DockContext { thread_id: "t1".into(), project_id: "p1".into(), root_id: None }
+        DockContext {
+            thread_id: "t1".into(),
+            project_id: "p1".into(),
+            root_id: None,
+        }
     }
 
     #[test]
@@ -383,7 +475,14 @@ mod tests {
             encoding: Some("GBK".into()),
             ..Default::default()
         });
-        let c = effect_call(&DockEffect::SaveEditor { path: "a.txt".into() }, &state, &ctx()).unwrap();
+        let c = effect_call(
+            &DockEffect::SaveEditor {
+                path: "a.txt".into(),
+            },
+            &state,
+            &ctx(),
+        )
+        .unwrap();
         assert_eq!(c.method, "files.write");
         assert_eq!(c.params["expected_version"], "v9");
         assert_eq!(c.params["encoding"], "GBK");
@@ -428,12 +527,18 @@ mod tests {
             method: "files.write",
             context: Some("a.txt".into()),
             result: Box::new(DockResult::FilesWrite(Box::new(
-                koko_protocol::dock::FilesWriteResult { version: "v3".into(), size: 2 },
+                koko_protocol::dock::FilesWriteResult {
+                    version: "v3".into(),
+                    size: 2,
+                },
             ))),
         };
         assert_eq!(
             dock_intent(&ev),
-            Some(DockIntent::EditorSaved { path: "a.txt".into(), version: "v3".into() })
+            Some(DockIntent::EditorSaved {
+                path: "a.txt".into(),
+                version: "v3".into()
+            })
         );
         assert!(follow_up_effect(&ev).is_none());
         let ev = LinkEvent::DockFailed {
@@ -443,14 +548,20 @@ mod tests {
         };
         assert_eq!(
             dock_intent(&ev),
-            Some(DockIntent::EditorSaveFailed { path: "a.txt".into(), error: "disk full".into() })
+            Some(DockIntent::EditorSaveFailed {
+                path: "a.txt".into(),
+                error: "disk full".into()
+            })
         );
         let ev = LinkEvent::DockFailed {
             method: "git.stage",
             context: None,
             message: "index locked".into(),
         };
-        assert_eq!(dock_intent(&ev), Some(DockIntent::Failed("index locked".into())));
+        assert_eq!(
+            dock_intent(&ev),
+            Some(DockIntent::Failed("index locked".into()))
+        );
         let ev = LinkEvent::Dock {
             method: "git.commit",
             context: None,

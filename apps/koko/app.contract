@@ -602,6 +602,11 @@ shape M7DockState
   checkedCount: number
   discardConfirm: string
   error: string
+  folder: string
+  historyQuery: string
+  historyFailuresOnly: bool
+  mergeMethod: string
+  previewTarget: string
 
 shape M7ChangeRow
   key: string
@@ -620,6 +625,48 @@ shape M7StashRow
   index: number
   message: string
   createdAt: number
+
+shape M7FileRow
+  key: string
+  name: string
+  path: string
+  isDir: bool
+
+shape M7EditorState
+  path: string
+  content: string
+  readOnly: bool
+  saveState: string
+
+shape M7EditorTabRow
+  key: string
+  path: string
+  active: bool
+
+shape M7HistoryRow
+  key: string
+  command: string
+  cwd: string
+  exitCode: number
+  secretLike: bool
+
+shape M7PullRow
+  key: string
+  number: number
+  title: string
+  url: string
+  isDraft: bool
+  head: string
+  base: string
+  queueLabel: string
+  checksLabel: string
+
+shape M7PreviewRow
+  key: string
+  url: string
+  port: number
+  title: string
+  framework: string
 
 shape ChangesState
   scope: string
@@ -1101,6 +1148,12 @@ component Koko
   resource m7Dock = m7Dock() as shape M7DockState
   resource m7Changes = m7ChangeRows() as shape M7ChangeRow[]
   resource m7Stashes = m7StashRows() as shape M7StashRow[]
+  resource m7Files = m7FileRows() as shape M7FileRow[]
+  resource m7Editor = m7Editor() as shape M7EditorState
+  resource m7EditorTabs = m7EditorTabRows() as shape M7EditorTabRow[]
+  resource m7History = m7HistoryRows() as shape M7HistoryRow[]
+  resource m7Pulls = m7PullRows() as shape M7PullRow[]
+  resource m7Previews = m7PreviewRows() as shape M7PreviewRow[]
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
@@ -1147,7 +1200,7 @@ component Koko
   mutation notificationsSet as shape Reply refreshes settingsPanel
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, m8, hits
-  mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, shellDockRows, shellChanges
+  mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, shellDockRows, shellChanges
   state draftText = ""
   state caretPos = 0
   state appliedRestoreRev = 0
@@ -1515,6 +1568,26 @@ component Koko
     send m7DockChanged = dockM7Commit(false)
   action m7Push
     send m7DockChanged = dockM7Push()
+  action m7Draft
+    send m7DockChanged = dockM7Draft()
+  action m7OpenFolder(path: string)
+    send m7DockChanged = dockM7OpenFolder(path)
+  action m7OpenFile(path: string)
+    send m7DockChanged = dockM7OpenFile(path)
+  action m7EditorEdited(v: string)
+    send m7DockChanged = dockM7EditorEdited(v)
+  action m7EditorClose(path: string)
+    send m7DockChanged = dockM7EditorClose(path)
+  action m7HistorySearch(v: string)
+    send m7DockChanged = dockM7HistoryFilter(v, m7Dock.historyFailuresOnly)
+  action m7HistoryFailures
+    send m7DockChanged = dockM7HistoryFilter(m7Dock.historyQuery, not m7Dock.historyFailuresOnly)
+  action m7PullAction(number: number, verb: string)
+    send m7DockChanged = dockM7PullAction(number, verb)
+  action m7MergeMethod(method: string)
+    send m7DockChanged = dockM7MergeMethod(method)
+  action m7PreviewOpen(url: string)
+    send m7DockChanged = dockM7PreviewOpen(url)
   action dockAddToggle
     dockAddOpen = not dockAddOpen
   action dockPanelClose(panel: string)
@@ -4023,6 +4096,25 @@ component Koko
                         input value=shellTerminal.input input=terminalInput key=terminalKey placeholder="Run a command" aria-label="Terminal input" testId="terminal-input" color="text.primary" flex=1 height="28px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family="family.mono" font-size="12px"
                         button press=terminalSend testId="terminal-send" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                           text "Run" font-size="12px"
+                      column gap=6 padding="8px" border-top="0.6px solid" border-color="border.hairline" testId="m7-history"
+                        row display="flex" align-items="center" gap=8
+                          text "Command history" font-size="13px" font-weight=600
+                          column flex=1
+                          button press=m7HistoryFailures testId="m7-history-failures" height="24px" border-radius="7px" border="none" padding="0 8px" background-color=(m7Dock.historyFailuresOnly ? "fill.selected" : "transparent")
+                            text "Failures only" font-size="11px" color=(m7Dock.historyFailuresOnly ? "text.primary" : "text.secondary")
+                        input value=m7Dock.historyQuery input=m7HistorySearch placeholder="Search history" aria-label="Search history" testId="m7-history-search" color="text.primary" height="28px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                        if m7History.length == 0
+                          text "No commands yet." color="text.tertiary" font-size="12px" testId="m7-history-empty"
+                        scroll max-height="220px"
+                          column gap=2
+                            for h in m7History key=h.key
+                              row display="flex" align-items="center" gap=8 min-height="26px" padding="0 6px" testId=h.key
+                                text h.command line-clamp=1 font-family="family.mono" font-size="11px"
+                                column flex=1
+                                if h.exitCode > 0
+                                  text `exit ${h.exitCode}` color="status.red" font-size="11px"
+                                else if h.exitCode == 0
+                                  text "ok" color="status.green" font-size="11px"
                   else
                     column flex=1 min-height=0 display="flex" flex-direction="column"
                       if shellDock.activePanel == "changes"
@@ -4077,6 +4169,37 @@ component Koko
                             text shellChanges.error color="status.red" font-size="12px" testId="changes-error"
                       scroll flex=1 min-height=0 testId="dock-scroll"
                         column display="flex" flex-direction="column" padding="6px" min-height="100%" box-sizing="border-box"
+                          if shellDock.activePanel == "explorer"
+                            column gap=6 padding="8px" testId="m7-files"
+                              row display="flex" align-items="center" gap=8
+                                text (m7Dock.folder == "" ? "Project root" : m7Dock.folder) line-clamp=1 font-size="13px" font-weight=600 testId="m7-folder"
+                                column flex=1
+                                if m7Dock.folder != ""
+                                  button press=m7OpenFolder("") testId="m7-folder-root" height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                    text "Root" font-size="11px"
+                              if m7Dock.error != ""
+                                text m7Dock.error color="status.red" font-size="12px" testId="m7-files-error"
+                              if m7Files.length == 0
+                                text "No files here." color="text.tertiary" font-size="12px" testId="m7-files-empty"
+                              for f in m7Files key=f.key
+                                button press=(f.isDir ? m7OpenFolder(f.path) : m7OpenFile(f.path)) testId=`m7-file-${f.path}` min-height="28px" border-radius="7px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
+                                  image (f.isDir ? "symbol:document" : "symbol:list") color="text.secondary"
+                                  text f.name line-clamp=1 font-size="13px"
+                              if m7EditorTabs.length > 0
+                                row display="flex" align-items="center" gap=4 testId="m7-editor-tabs"
+                                  for t in m7EditorTabs key=t.key
+                                    row display="flex" align-items="center" gap=2
+                                      button press=m7OpenFile(t.path) testId=`m7-editor-tab-${t.path}` height="24px" border-radius="7px" border="none" padding="0 8px" background-color=(t.active ? "fill.selected" : "transparent")
+                                        text t.path line-clamp=1 font-size="11px"
+                                      button press=m7EditorClose(t.path) testId=`m7-editor-close-${t.path}` aria-label="Close editor tab" width="18px" height="18px" background-color="transparent" border="none"
+                                        image "symbol:close"
+                              if m7Editor.path != ""
+                                column gap=4 testId="m7-editor"
+                                  row display="flex" align-items="center" gap=8
+                                    text m7Editor.path line-clamp=1 font-size="12px" color="text.secondary"
+                                    column flex=1
+                                    text (m7Editor.readOnly ? "read-only" : m7Editor.saveState) color="text.tertiary" font-size="11px" testId="m7-editor-save-state"
+                                  textarea value=m7Editor.content input=m7EditorEdited rows=16 disabled=m7Editor.readOnly aria-label="Editor" testId="m7-editor-input" color="text.primary" min-height="240px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="8px" font-family="family.mono" font-size="12px"
                           if shellDock.activePanel == "changes"
                             column gap=6 padding="8px" testId="m7-changes"
                               row display="flex" align-items="center" gap=8
@@ -4124,6 +4247,11 @@ component Koko
                                   text "Discard selected" font-size="12px" color="status.red"
                                 button press=m7Stash testId="m7-stash" disabled=not m7Dock.writesAllowed or m7Changes.length == 0 height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                                   text "Stash" font-size="12px"
+                              row display="flex" align-items="center" gap=6
+                                text "Commit message" color="text.tertiary" font-size="12px"
+                                column flex=1
+                                button press=m7Draft testId="m7-draft" disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                  text "Draft with AI" font-size="11px"
                               input value=m7Dock.commitDraft input=m7CommitDraft placeholder="Commit message" aria-label="Commit message" testId="m7-commit-draft" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                               row display="flex" align-items="center" gap=6
                                 button press=m7Commit testId="m7-commit" disabled=not m7Dock.writesAllowed height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
@@ -4142,6 +4270,47 @@ component Koko
                                       text "Pop" font-size="11px"
                                     button press=m7StashAction(stash.index, "drop") testId=`m7-stash-drop-${stash.index}` disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="transparent" border="none" padding="0 8px"
                                       text "Drop" font-size="11px" color="status.red"
+                              text "Pull requests" font-size="13px" font-weight=600 testId="m7-pulls-title"
+                              if m7Pulls.length == 0
+                                text "No open pull requests." color="text.tertiary" font-size="12px" testId="m7-pulls-empty"
+                              row display="flex" align-items="center" gap=6
+                                text "Merge method" color="text.tertiary" font-size="12px"
+                                for method in ["squash", "merge", "rebase"] key=method
+                                  button press=m7MergeMethod(method) testId=`m7-merge-method-${method}` height="24px" border-radius="7px" border="none" padding="0 8px" background-color=(m7Dock.mergeMethod == method ? "fill.selected" : "transparent")
+                                    text method font-size="11px" color=(m7Dock.mergeMethod == method ? "text.primary" : "text.secondary")
+                              for pr in m7Pulls key=pr.key
+                                column gap=4 padding="6px" testId=`m7-pr-${pr.number}`
+                                  row display="flex" align-items="center" gap=6
+                                    text `#${pr.number}` color="text.secondary" font-size="12px"
+                                    text pr.title line-clamp=1 font-size="13px"
+                                    if pr.isDraft
+                                      text "draft" color="text.tertiary" font-size="11px"
+                                  text `${pr.head} into ${pr.base}` color="text.tertiary" font-size="11px"
+                                  if pr.checksLabel != ""
+                                    text pr.checksLabel color="text.secondary" font-size="11px"
+                                  if pr.queueLabel != ""
+                                    text pr.queueLabel color="text.secondary" font-size="11px"
+                                  row display="flex" align-items="center" gap=6
+                                    button press=m7PullAction(pr.number, "approve") testId=`m7-pr-approve-${pr.number}` height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                      text "Approve" font-size="11px"
+                                    button press=m7PullAction(pr.number, "merge") testId=`m7-pr-merge-${pr.number}` disabled=pr.isDraft height="24px" border-radius="7px" background-color="accent.control" border="none" padding="0 8px"
+                                      text "Merge" font-size="11px" color="accent.controlText"
+                                    button press=m7PullAction(pr.number, "enqueue") testId=`m7-pr-enqueue-${pr.number}` disabled=pr.isDraft height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                      text "Queue" font-size="11px"
+                              text "Preview servers" font-size="13px" font-weight=600 testId="m7-previews-title"
+                              if m7Dock.previewTarget != ""
+                                text `Previewing ${m7Dock.previewTarget}` color="text.secondary" font-size="12px" testId="m7-preview-target"
+                              if m7Previews.length == 0
+                                text "No dev servers detected." color="text.tertiary" font-size="12px" testId="m7-previews-empty"
+                              for srv in m7Previews key=srv.key
+                                row display="flex" align-items="center" gap=6 min-height="28px" padding="0 6px" testId=`m7-preview-${srv.port}`
+                                  column flex=1 min-width=0
+                                    text (srv.title != "" ? srv.title : srv.url) line-clamp=1 font-size="12px"
+                                    text srv.url line-clamp=1 color="text.tertiary" font-size="11px"
+                                  if srv.framework != ""
+                                    text srv.framework color="text.tertiary" font-size="11px"
+                                  button press=m7PreviewOpen(srv.url) testId=`m7-preview-open-${srv.port}` height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                    text "Open" font-size="11px"
                           if shellDock.emptyText != ""
                             column display="flex" flex-direction="column" align-items="center" gap=8 padding="24px 16px" testId="dock-empty"
                               for p in shellDockPanels key=p.id
