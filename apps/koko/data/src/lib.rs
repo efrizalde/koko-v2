@@ -55,6 +55,7 @@ mod shapes {
 }
 
 mod composer;
+mod projects; // M8 (W4)
 use shapes::{
     ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
 };

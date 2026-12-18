@@ -8,6 +8,7 @@
 //! without a socket or a clock.
 
 pub mod composer;
+pub mod projects; // M8 (W4)
 pub mod shell;
 pub mod sidebar;
 pub mod store;

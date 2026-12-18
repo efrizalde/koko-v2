@@ -1,0 +1,82 @@
+# M8 — Projects, sidebar catch-up, schedules, notes/tasks, search
+
+Baseline: koko-v2 `5b745c6` (M1–M4). Reference: koko main
+`b482d8f` (v0.3.2). Audit source: `docs/alignment-2026-12-19.md`
+(roadmap branch) plus main's protocol crate at that commit —
+`methods.rs` projects/threads/notes/tasks sections, `model.rs`
+`Project`/`Thread`, `schedule.rs`, `shared_state.rs` federation,
+`fork.rs` side chats.
+
+## What main has that M2 did not
+
+- Projects/Activity sidebar views, settle/reopen, per-thread
+  dock + Thread details, side chats (0.2.0 #453/#466); side
+  chats start read-only/`supervised` with promote (0.2.5 #631).
+  On the wire a side chat is `threads.fork {side_chat: true}`
+  and `Thread.forked_from.side_chat`.
+- Multi-folder projects (#997, 0.3.0 #1011/#1027/#1032/#1035/
+  #1038): group members plus additional roots anywhere, with
+  `projects.roots.preview` / revision-guarded
+  `projects.roots.apply`, per-root access that can only narrow,
+  `projects.scan_repos`, `projects.members.status/retry`,
+  `projects.map`, `projects.instructions.create`,
+  `projects.provision*`.
+- Thread tags (max 8 × 24 chars, daemon-normalized), snooze
+  with Undo (timed or indefinite, early wake on
+  approval/question/failure/new message, one wake reminder),
+  archive finished children with parent (`archived_with`),
+  hide empty projects, stable running order (0.2.4–0.2.7).
+- Palette Active/Archived/All tabs (0.2.3 #512); full
+  thread-history search with dates, `has_changes`, cursor
+  paging (0.2.5 #703); `threads.find` over the whole persisted
+  history; commit-history branch graph with search
+  (`git.log` lanes, 0.3.0 #1018).
+- Schedules CRUD + run/preview/move/approve/share/mark-seen,
+  repo-shared schedules in `.koko/schedules.json` gated by
+  content-hash approval, chat proposals, auto-pause reasons,
+  unseen failed runs (0.2.4–0.2.7).
+- Notes/tasks pinned galleries, scopes, revision-guarded
+  edits, soft delete/restore/purge, tidy offers, task board
+  statuses/ranks/runs, federated cross-machine list/search
+  with owning-machine sections (0.2.4 #565, 0.1.10 #247).
+
+## This slice
+
+- `koko-protocol::projects`: method/notification registry and
+  codecs for all of the above. Unknown fields ignored, unknown
+  enum/timing kinds decode as `Unknown`, present-or-null
+  distinguishes "leave it" from "clear it" (`worktrees_default`,
+  `coordinator`, `snoozed_until`). `ProjectDetail` and
+  `ThreadOrg` decode the full rows the M2 summaries subset.
+- `koko-core::projects`: Activity grouping (needs-attention /
+  working with stable order / recent / snoozed / settled),
+  settle refusals mirroring the daemon, org-action effects
+  (settle/reopen/tags/snooze/wake/promote), side-chat and
+  archived-with lookups, hide-empty + tag counts, project
+  folder listing, root-draft checks, access narrowing, palette
+  params, history/find paging state, commit-graph row clamps,
+  schedule status/order/timing labels/draft checks/templates,
+  notes/tasks ordering, and `ProjectsState` folds for
+  `*.changed` notifications.
+- `apps/koko/data/src/projects.rs`: Contract-ready JSON rows
+  and one request builder per user action. No Exact types.
+
+## Known gaps (not claimed)
+
+- No UI: `app.contract` is untouched. The daemon link
+  (`koko-client::link`) drops raw-call responses, so schedules/
+  notes/tasks/search pages cannot fold back until typed link
+  events land for this surface (protocol/client slice). Dead
+  contract UI would fake parity; rows are ready to render once
+  events exist. Parity re-capture vs v0.3.2 is still owed for
+  the sidebar surface before any 1:1 claim.
+- `threads.update` org actions can already be sent via the raw
+  call path; their results fold through the existing
+  `thread_updated` event, but `ThreadSummary` does not yet
+  carry tags/snooze — the shell must also decode `ThreadOrg`
+  from the same payload (one-line fold, shell-owned file).
+- Provisioning (`projects.provision*`) has method names only;
+  its plan/status shapes land with the machines milestone.
+- Perf: row builders are O(n log n) over already-loaded lists;
+  no new per-frame work. ADR 0001 budgets were not re-measured
+  for this slice (no UI change to measure).
