@@ -64,6 +64,35 @@ pub struct CreatePending {
     pub parts: Vec<ContentPart>,
 }
 
+/// Current time as an ISO 8601 UTC string (stash timestamps).
+fn iso_now(store: &Store) -> String {
+    let ms = exact_data::time::unix_ms(store) as i64;
+    let secs = ms.div_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let day_secs = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        day_secs / 3600,
+        (day_secs % 3600) / 60,
+        day_secs % 60
+    )
+}
+
+/// Gregorian calendar date for a day count since 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
 /// All composer-side state.
 #[derive(Debug, Default)]
 pub struct ComposerUi {
@@ -101,6 +130,8 @@ pub struct ComposerUi {
     pub providers: Vec<ProviderStatus>,
     /// Per-account catalogs (`kind/instance`).
     pub catalogs: HashMap<String, ProviderStatus>,
+    /// Catalog fetches already requested (`kind/instance`).
+    pub catalog_requested: std::collections::HashSet<String>,
     /// Configured accounts.
     pub accounts: Vec<koko_protocol::composer::AccountSummary>,
     /// Next-message target for the active surface.
@@ -159,13 +190,19 @@ pub struct ComposerUi {
     pub recall_saved: String,
     /// Worktree seeding progress line.
     pub workspace_line: String,
+    /// Stashed prompts (persisted).
+    pub stash: koko_core::composer::PromptStash,
+    /// The stash list is open.
+    pub stash_open: bool,
 }
 
 impl Koko {
     /// Surface key for drafts: `thread:{id}` / `project:{id}` /
     /// `project:free`.
     pub fn composer_key(&self) -> String {
-        if let Some(id) = &self.selected_id {
+        if let Some(key) = self.shell_coordinator_draft_key() {
+            key
+        } else if let Some(id) = &self.selected_id {
             format!("thread:{id}")
         } else if let Some(project) = &self.draft_project_id {
             format!("project:{project}")
@@ -226,13 +263,30 @@ impl Koko {
         }
     }
 
+    /// Fetches the active provider's catalog once, so the model
+    /// chip names the real model (ACP agents resolve per instance)
+    /// without waiting for the picker.
+    pub fn ensure_active_catalog(&mut self) -> Vec<String> {
+        let provider = self.active_target().provider;
+        let key = format!("{}/{}", provider.kind, provider.instance);
+        if self.composer.catalogs.contains_key(&key) || !self.composer.catalog_requested.insert(key)
+        {
+            return Vec::new();
+        }
+        self.link
+            .accounts_catalog(&provider, self.composer_project().as_deref())
+            .send
+    }
+
     /// Provider status for a kind (account catalog preferred).
     pub fn status_for(&self, provider: &ProviderInstance) -> Option<&ProviderStatus> {
         let key = format!("{}/{}", provider.kind, provider.instance);
-        self.composer
-            .catalogs
-            .get(&key)
-            .or_else(|| self.composer.providers.iter().find(|p| p.kind == provider.kind))
+        self.composer.catalogs.get(&key).or_else(|| {
+            self.composer
+                .providers
+                .iter()
+                .find(|p| p.kind == provider.kind)
+        })
     }
 
     /// Pushes a whole-editor replacement to the Contract.
@@ -303,17 +357,15 @@ impl Koko {
         match trigger.kind {
             TriggerKind::Mention => {
                 if let Some(project_id) = &project {
-                    if self.composer.files_query != trigger.query || !self.composer.files_loading {
-                        if self.composer.files_query != trigger.query {
-                            self.composer.files_query = trigger.query.clone();
-                            self.composer.files_loading = true;
-                            let out = self.link.files_search(
-                                project_id,
-                                &trigger.query,
-                                self.selected_id.as_deref(),
-                            );
-                            frames.extend(out.send);
-                        }
+                    if self.composer.files_query != trigger.query {
+                        self.composer.files_query = trigger.query.clone();
+                        self.composer.files_loading = true;
+                        let out = self.link.files_search(
+                            project_id,
+                            &trigger.query,
+                            self.selected_id.as_deref(),
+                        );
+                        frames.extend(out.send);
                     }
                     if trigger.query.is_empty() {
                         self.composer.mention_threads = self.recent_candidates();
@@ -322,9 +374,7 @@ impl Koko {
                     } else if self.composer.mention_query != trigger.query {
                         self.composer.mention_query = trigger.query.clone();
                         self.composer.mention_loading = true;
-                        let out = self
-                            .link
-                            .search_threads_scoped(project_id, &trigger.query);
+                        let out = self.link.search_threads_scoped(project_id, &trigger.query);
                         frames.extend(out.send);
                     }
                 } else {
@@ -381,11 +431,7 @@ impl Koko {
                 .cmp(&a_same)
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
         });
-        threads
-            .iter()
-            .take(12)
-            .map(|t| self.candidate(t))
-            .collect()
+        threads.iter().take(12).map(|t| self.candidate(t)).collect()
     }
 
     fn candidate(
@@ -437,9 +483,11 @@ impl Koko {
                     &refs,
                 )
             }
-            TriggerKind::Skill => {
-                skill_items(&trigger.query, &self.composer.skills, &self.synthetic_skills())
-            }
+            TriggerKind::Skill => skill_items(
+                &trigger.query,
+                &self.composer.skills,
+                &self.synthetic_skills(),
+            ),
             TriggerKind::Command => {
                 let target = self.active_target();
                 let thread = self.selected_thread();
@@ -523,6 +571,7 @@ impl Koko {
                     .any(|s| matches!(s.state, PendingState::Sending))
             });
         send_gate(SendGateInputs {
+            secret_pending: self.requests_secret_pending(),
             connected: self.link.is_live(),
             read_only: false,
             sending,
@@ -544,6 +593,12 @@ impl Koko {
 
     /// Placeholder for the active surface.
     fn placeholder(&self) -> String {
+        if let Some(placeholder) = self.requests_placeholder() {
+            return placeholder.to_string();
+        }
+        if self.shell_coordinator_draft_key().is_some() {
+            return "Describe the outcome, constraints, and what success looks like".to_string();
+        }
         if let Some(thread) = self.selected_thread() {
             if self.transcript.as_ref().is_some_and(|s| {
                 s.blocks.iter().any(|b| match b {
@@ -568,14 +623,20 @@ impl Koko {
         "Ask anything, @ to mention, $ skills, or / commands".to_string()
     }
 
-    /// Model chip label (`GPT-6.1-Sol`, `Claude Code`...).
+    /// Model chip label: ACP chips lead with the agent name
+    /// (`Echo Echo small`); otherwise the resolved model's
+    /// display name, falling back to the provider name when no
+    /// model resolves (`Claude Code`).
     pub fn model_label(&self) -> String {
         let target = self.active_target();
         if let Some(status) = self.status_for(&target.provider) {
-            if let Some(model) = find_model(status, target.model.as_deref())
-                .or_else(|| default_model(status))
+            if let Some(model) =
+                koko_core::composer::resolved_model(status, target.model.as_deref())
             {
                 if !model.display_name.is_empty() {
+                    if target.provider.kind == "acp" && !status.display_name.is_empty() {
+                        return format!("{} {}", status.display_name, model.display_name);
+                    }
                     return model.display_name.clone();
                 }
             }
@@ -602,13 +663,12 @@ impl Koko {
                 0,
             );
         };
-        let model = find_model(status, target.model.as_deref()).or_else(|| default_model(status));
+        let model = koko_core::composer::resolved_model(status, target.model.as_deref());
         let levels = effort_options(status, model, target.model.as_deref());
         let current = target
             .effort
             .clone()
-            .or_else(|| model.and_then(|m| m.default_effort.clone()))
-            .or_else(|| levels.first().cloned());
+            .or_else(|| model.and_then(|m| m.default_effort.clone()));
         let index = current
             .as_deref()
             .and_then(|c| levels.iter().position(|l| l == c))
@@ -739,10 +799,11 @@ impl Koko {
             budget_line,
             completion_open: self.composer.trigger.is_some(),
             completion_empty: self.completion_empty(),
-            at_filter: match self
+            at_filter: match self.composer.at_filter.or(self
                 .composer
-                .at_filter
-                .or(self.composer.trigger.as_ref().and_then(|t| t.at_filter))
+                .trigger
+                .as_ref()
+                .and_then(|t| t.at_filter))
             {
                 Some(AtFilter::Threads) => "threads",
                 Some(AtFilter::Files) => "files",
@@ -789,8 +850,89 @@ impl Koko {
             queue_count: self.composer.queue.items.len() as f64,
             workspace_line: self.composer.workspace_line.clone(),
             editing_queue: self.composer.queue.editing.is_some(),
+            stash_open: self.composer.stash_open,
+            stash_count: self.composer.stash.len() as f64,
+            stash_label: koko_core::composer::stash_list_label(self.composer.stash.len()),
         }
         .to_value()
+    }
+
+    /// Stash rows resource value (newest first).
+    pub fn stash_rows_value(&self) -> Value {
+        Value::list(
+            self.composer
+                .stash
+                .list()
+                .iter()
+                .map(|entry| {
+                    shapes::StashRow {
+                        id: entry.id.clone(),
+                        preview: entry.preview(),
+                        at: entry.at.clone(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    /// Stashes the active draft and clears the composer.
+    pub fn stash_prompt(&mut self, store: &mut Store) {
+        let key = self.composer_key();
+        let draft = self.draft().cloned().unwrap_or_default();
+        if draft.is_empty() {
+            self.composer.feedback = koko_core::composer::stash_empty_feedback("Ctrl+Shift+S");
+            return;
+        }
+        let refs = self.refs();
+        let id = self.next_id(store);
+        let at = iso_now(store);
+        match self.composer.stash.stash_draft(
+            id,
+            at,
+            &draft,
+            &refs,
+            self.selected_id.clone(),
+            String::new(),
+        ) {
+            Ok((cleared, cleared_refs)) => {
+                self.composer.drafts.insert(key.clone(), cleared);
+                self.composer.refs.insert(key, cleared_refs);
+                self.composer.feedback = koko_core::composer::STASHED_FEEDBACK.to_string();
+                self.composer.persist_dirty = true;
+                self.restore_from_draft();
+            }
+            Err(error) => {
+                self.composer.feedback = error.to_string();
+            }
+        }
+    }
+
+    /// Restores one stash entry into the active composer.
+    pub fn stash_restore(&mut self, store: &mut Store, id: &str) {
+        let key = self.composer_key();
+        let current = self.draft().cloned().unwrap_or_default();
+        let current_refs = self.refs();
+        let context = koko_core::composer::StashRestoreContext {
+            thread_id: self.selected_id.clone(),
+            machine: String::new(),
+            auto_id: self.next_id(store),
+            at: iso_now(store),
+        };
+        if let Some((draft, refs, _)) =
+            self.composer
+                .stash
+                .restore(id, &current, &current_refs, context)
+        {
+            self.composer.drafts.insert(key.clone(), draft);
+            self.composer.refs.insert(key, refs);
+            self.composer.feedback = koko_core::composer::STASH_RESTORED_FEEDBACK.to_string();
+            self.composer.persist_dirty = true;
+            if self.composer.stash.is_empty() {
+                self.composer.stash_open = false;
+            }
+            self.restore_from_draft();
+        }
     }
 
     /// Completion rows resource value.
@@ -804,8 +946,7 @@ impl Koko {
                     shapes::CompletionRow {
                         key: format!("completion-{index}"),
                         section: item.section.clone(),
-                        first_in_section: index == 0
-                            || items[index - 1].section != item.section,
+                        first_in_section: index == 0 || items[index - 1].section != item.section,
                         title: item.title.clone(),
                         detail: item.detail.clone(),
                         trailing: item.trailing.clone(),
@@ -906,10 +1047,22 @@ impl Koko {
         let target = self.active_target();
         let status = self.status_for(&target.provider);
         let modes = [
-            (PermissionMode::Supervised, "Always ask before editing files or running commands"),
-            (PermissionMode::AcceptEdits, "Edit files freely, ask before running commands"),
-            (PermissionMode::Auto, "Only ask for actions detected as potentially unsafe"),
-            (PermissionMode::FullAccess, "Unrestricted access to the internet and any file on your computer"),
+            (
+                PermissionMode::Supervised,
+                "Always ask before editing files or running commands",
+            ),
+            (
+                PermissionMode::AcceptEdits,
+                "Edit files freely, ask before running commands",
+            ),
+            (
+                PermissionMode::Auto,
+                "Only ask for actions detected as potentially unsafe",
+            ),
+            (
+                PermissionMode::FullAccess,
+                "Unrestricted access to the internet and any file on your computer",
+            ),
         ];
         Value::list(
             modes
@@ -994,7 +1147,11 @@ impl Koko {
         };
         let search = self.composer.model_search.trim().to_lowercase();
         let mut seen_sections: Vec<String> = Vec::new();
-        let push_model = |rows: &mut Vec<Value>, section: &str, model: &koko_protocol::composer::ProviderModel, shortcut: String, seen: &mut Vec<String>| {
+        let push_model = |rows: &mut Vec<Value>,
+                          section: &str,
+                          model: &koko_protocol::composer::ProviderModel,
+                          shortcut: String,
+                          seen: &mut Vec<String>| {
             let first_in_section = !section.is_empty() && !seen.iter().any(|s| s == section);
             if first_in_section {
                 seen.push(section.to_string());
@@ -1275,75 +1432,7 @@ impl Koko {
 
     /// Runs a local `/` command handler.
     fn run_local_command(&mut self, store: &mut Store, cmd: LocalCommand) -> Vec<String> {
-        let mut frames = Vec::new();
-        let thread_id = self.selected_id.clone();
-        match cmd {
-            LocalCommand::Stop => {
-                if let Some(id) = thread_id {
-                    frames.extend(self.link.interrupt(&id).send);
-                }
-            }
-            LocalCommand::Compact => {
-                if let Some(id) = thread_id {
-                    frames.extend(self.link.compact(&id).send);
-                }
-            }
-            LocalCommand::Clear => {
-                if let Some(id) = thread_id {
-                    frames.extend(self.link.session_clear(&id).send);
-                }
-            }
-            LocalCommand::Attach => {
-                self.composer.attach_rev += 1;
-            }
-            LocalCommand::New => {
-                let project = self.composer_project();
-                self.selected_id = None;
-                self.draft_chosen = true;
-                self.transcript = None;
-                self.draft_project_id = project;
-                frames.extend(self.link.close_thread().send);
-                frames.extend(self.on_surface_changed());
-            }
-            LocalCommand::Archive => {
-                if let Some(id) = thread_id {
-                    frames.extend(
-                        self.link
-                            .call_raw("threads.archive", json!({ "thread_id": id }))
-                            .send,
-                    );
-                    self.selected_id = None;
-                    self.transcript = None;
-                    frames.extend(self.link.close_thread().send);
-                    frames.extend(self.on_surface_changed());
-                }
-            }
-            LocalCommand::Reconnect => {
-                self.reconnect_now = true;
-                self.fatal = false;
-                self.failure = None;
-                if let Some(socket) = self.socket.take() {
-                    let _ = socket.close(store, 1000, "reconnect");
-                } else {
-                    self.endpoint = None;
-                }
-            }
-            LocalCommand::Resume
-            | LocalCommand::Sessions
-            | LocalCommand::Activity
-            | LocalCommand::Agents
-            | LocalCommand::Terminal
-            | LocalCommand::Changes
-            | LocalCommand::Files
-            | LocalCommand::Environment
-            | LocalCommand::PullRequest
-            | LocalCommand::Settings
-            | LocalCommand::Usage => {
-                self.composer.feedback =
-                    "That surface isn't available in this build yet.".to_string();
-            }
-        }
-        frames
+        self.shell_run_local_command(store, cmd)
     }
 
     /// Surface switch bookkeeping: restore draft, load target,
@@ -1398,6 +1487,16 @@ impl Koko {
         self.composer.feedback.clear();
         let key = self.composer_key();
         let draft = self.draft().cloned().unwrap_or_default();
+        if self.shell_coordinator_draft_key().is_some() {
+            let image_only = draft.text.trim().is_empty() && !draft.attachments.is_empty();
+            match self.shell_coordinator_send(store, &draft.text, image_only) {
+                Ok(frames) => return frames,
+                Err(reason) => {
+                    self.composer.feedback = reason;
+                    return frames;
+                }
+            }
+        }
         let refs = self.refs();
         let parts = assemble_parts(&draft, &refs, &self.all_skills());
         let message = UserMessage {
@@ -1475,7 +1574,11 @@ impl Koko {
                     delivery,
                     created_ms: now_ms,
                 });
-                frames.extend(self.link.send_message(&thread_id, &message, &message_id).send);
+                frames.extend(
+                    self.link
+                        .send_message(&thread_id, &message, &message_id)
+                        .send,
+                );
             }
             Delivery::Steer => {
                 self.pending_sends.add(PendingSend {
@@ -1631,9 +1734,10 @@ impl Koko {
         };
         // Duplicate content/path refused with feedback.
         let duplicate = self.draft().is_some_and(|d| {
-            d.attachments
-                .iter()
-                .any(|a| a.local_path.as_deref() == Some(path) || (a.name == name && a.size == size && size > 0))
+            d.attachments.iter().any(|a| {
+                a.local_path.as_deref() == Some(path)
+                    || (a.name == name && a.size == size && size > 0)
+            })
         });
         if duplicate {
             self.composer.feedback = "That file is already attached.".to_string();
@@ -1789,11 +1893,7 @@ impl Koko {
                         // Pasted-text failure puts the text back inline.
                         if !job.text.is_empty() {
                             let caret = self.composer.caret;
-                            let draft = self
-                                .composer
-                                .drafts
-                                .entry(job.key.clone())
-                                .or_default();
+                            let draft = self.composer.drafts.entry(job.key.clone()).or_default();
                             draft.attachments.retain(|a| a.label != job.label);
                             let byte = koko_core::composer::utf16_to_byte(&draft.text, caret);
                             draft.text.insert_str(byte, &job.text);
@@ -1814,8 +1914,7 @@ impl Koko {
     fn fail_attachment(&mut self, job: &UploadJob, message: &str) {
         if let Some(draft) = self.composer.drafts.get_mut(&job.key) {
             if let Some(a) = draft.attachments.iter_mut().find(|a| a.label == job.label) {
-                a.state =
-                    koko_core::composer::AttachmentState::Failed(message.to_string());
+                a.state = koko_core::composer::AttachmentState::Failed(message.to_string());
             }
         }
     }
@@ -1877,11 +1976,10 @@ impl Koko {
             Some(model_id.to_string())
         };
         if let Some(status) = self.status_for(&provider).cloned() {
-            if let Some(model) = find_model(&status, target.model.as_deref())
-                .or_else(|| default_model(&status))
+            if let Some(model) =
+                find_model(&status, target.model.as_deref()).or_else(|| default_model(&status))
             {
-                target.effort =
-                    preserved_effort(target.effort.as_deref(), &status, model);
+                target.effort = preserved_effort(target.effort.as_deref(), &status, model);
             }
             target.mode = clamp_permission_mode(target.mode, Some(&status));
         }
@@ -2053,14 +2151,11 @@ impl Koko {
                         self.composer.queue.upsert(QueuedMessage {
                             id: message_id.clone(),
                             thread_id: thread_id.clone(),
-                            message: UserMessage {
-                                parts: send.parts,
-                            },
+                            message: UserMessage { parts: send.parts },
                         });
                     }
                 } else {
-                    self.pending_sends
-                        .accept(message_id, self.last_now_ms);
+                    self.pending_sends.accept(message_id, self.last_now_ms);
                 }
                 self.announce();
             }
@@ -2095,7 +2190,10 @@ impl Koko {
                 self.pending_sends.fail(message_id, fallback);
                 self.announce();
             }
-            LinkEvent::QueueChanged { thread_id, messages } => {
+            LinkEvent::QueueChanged {
+                thread_id,
+                messages,
+            } => {
                 if self.selected_id.as_deref() == Some(thread_id.as_str()) {
                     self.composer.queue.replace(messages.clone());
                     self.announce();
@@ -2115,6 +2213,7 @@ impl Koko {
             LinkEvent::TargetState { thread_id, state } => {
                 if self.selected_id.as_deref() == Some(thread_id.as_str()) {
                     self.composer.target = ComposerTarget::from_state(state);
+                    frames.extend(self.ensure_active_catalog());
                     self.announce();
                 }
             }
@@ -2127,6 +2226,7 @@ impl Koko {
             }
             LinkEvent::Providers { providers } => {
                 self.composer.providers = providers.clone();
+                frames.extend(self.ensure_active_catalog());
                 self.announce();
             }
             LinkEvent::AccountCatalog { provider, status } => {
@@ -2164,8 +2264,7 @@ impl Koko {
             LinkEvent::Branches { project_id, result } => {
                 if self.composer_project().as_deref() == Some(project_id.as_str()) {
                     self.composer.branches = result.branches.clone();
-                    self.composer.branch_current =
-                        result.current.clone().unwrap_or_default();
+                    self.composer.branch_current = result.current.clone().unwrap_or_default();
                     self.announce();
                 }
             }
@@ -2199,13 +2298,14 @@ impl Koko {
                 }
                 self.composer.provider_commands = snapshot.provider_commands.clone();
             }
-            LinkEvent::ThreadSubscribed { snapshot, .. } => {
-                if let Some(snapshot) = snapshot {
-                    if let Some(usage) = &snapshot.provider_usage {
-                        self.composer.usage.seed(usage);
-                    }
-                    self.composer.provider_commands = snapshot.provider_commands.clone();
+            LinkEvent::ThreadSubscribed {
+                snapshot: Some(snapshot),
+                ..
+            } => {
+                if let Some(usage) = &snapshot.provider_usage {
+                    self.composer.usage.seed(usage);
                 }
+                self.composer.provider_commands = snapshot.provider_commands.clone();
             }
             _ => {}
         }
@@ -2313,8 +2413,39 @@ impl Koko {
                 )
             })
             .collect();
+        let stash: Vec<serde_json::Value> = self
+            .composer
+            .stash
+            .entries()
+            .iter()
+            .map(|entry| {
+                json!({
+                    "id": entry.id,
+                    "at": entry.at,
+                    "text": entry.text,
+                    "threadId": entry.thread_id,
+                    "attachments": entry.attachments.iter().map(|a| json!({
+                        "label": a.label,
+                        "assetId": a.asset_id,
+                        "name": a.name,
+                        "mediaType": a.media_type,
+                        "size": a.size,
+                        "localPath": a.local_path,
+                    })).collect::<Vec<_>>(),
+                    "quotes": entry.quotes.iter().map(|q| json!({
+                        "id": q.id,
+                        "text": q.text,
+                        "comment": q.comment,
+                        "sourceThreadId": q.source_thread_id,
+                        "sourceSeq": q.source_seq,
+                        "truncated": q.truncated,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
         json!({
             "drafts": drafts,
+            "stash": stash,
             "favorites": self.composer.favorites,
             "recents": self.composer.recents,
             "draftTarget": {
@@ -2355,7 +2486,10 @@ impl Koko {
                                 .map(str::to_string),
                             name: str_field(a, "name"),
                             media_type: str_field(a, "mediaType"),
-                            size: a.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                            size: a
+                                .get("size")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0),
                             state: if a.get("assetId").and_then(|x| x.as_str()).is_some() {
                                 koko_core::composer::AttachmentState::Ready
                             } else {
@@ -2400,6 +2534,72 @@ impl Koko {
                 })
                 .unwrap_or_default()
         };
+        if let Some(entries) = v.get("stash").and_then(|s| s.as_array()) {
+            let mut loaded = Vec::new();
+            for e in entries {
+                let mut attachments = Vec::new();
+                if let Some(items) = e.get("attachments").and_then(|a| a.as_array()) {
+                    for a in items {
+                        attachments.push(DraftAttachment {
+                            label: str_field(a, "label"),
+                            asset_id: a
+                                .get("assetId")
+                                .and_then(|x| x.as_str())
+                                .map(str::to_string),
+                            name: str_field(a, "name"),
+                            media_type: str_field(a, "mediaType"),
+                            size: a
+                                .get("size")
+                                .and_then(serde_json::Value::as_u64)
+                                .unwrap_or(0),
+                            state: if a.get("assetId").and_then(|x| x.as_str()).is_some() {
+                                koko_core::composer::AttachmentState::Ready
+                            } else {
+                                koko_core::composer::AttachmentState::Stale
+                            },
+                            local_path: a
+                                .get("localPath")
+                                .and_then(|x| x.as_str())
+                                .map(str::to_string),
+                            content_hash: String::new(),
+                        });
+                    }
+                }
+                let mut quotes = Vec::new();
+                if let Some(items) = e.get("quotes").and_then(|q| q.as_array()) {
+                    for q in items {
+                        quotes.push(koko_core::composer::QuoteChip {
+                            id: str_field(q, "id"),
+                            text: str_field(q, "text"),
+                            truncated: q
+                                .get("truncated")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false),
+                            source_thread_id: str_field(q, "sourceThreadId"),
+                            source_seq: q
+                                .get("sourceSeq")
+                                .and_then(serde_json::Value::as_i64)
+                                .unwrap_or(0),
+                            comment: str_field(q, "comment"),
+                        });
+                    }
+                }
+                loaded.push(koko_core::composer::StashEntry {
+                    id: str_field(e, "id"),
+                    at: str_field(e, "at"),
+                    text: str_field(e, "text"),
+                    attachments,
+                    quotes,
+                    refs: DraftRefs::default(),
+                    thread_id: e
+                        .get("threadId")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string),
+                    machine: String::new(),
+                });
+            }
+            self.composer.stash = koko_core::composer::PromptStash::new(loaded);
+        }
         self.composer.favorites = list("favorites");
         self.composer.recents = list("recents");
         if let Some(target) = v.get("draftTarget") {
@@ -2448,11 +2648,50 @@ impl Koko {
     ) -> Result<Answer, DataError> {
         let ok = || Ok(Answer::Now(crate::shapes::Reply { ok: true }.to_value()));
         match source {
+            "stashToggle" => {
+                if self.composer.stash.is_empty() {
+                    self.composer.feedback =
+                        koko_core::composer::stash_empty_feedback("Ctrl+Shift+S");
+                } else {
+                    self.composer.stash_open = !self.composer.stash_open;
+                }
+                ok()
+            }
+            "stashPrompt" => {
+                self.stash_prompt(store);
+                ok()
+            }
+            "stashRestore" => {
+                let id = arg_str(args, 0).to_string();
+                self.stash_restore(store, &id);
+                ok()
+            }
+            "stashDelete" => {
+                let id = arg_str(args, 0);
+                if self.composer.stash.remove(&id) {
+                    self.composer.persist_dirty = true;
+                    if self.composer.stash.is_empty() {
+                        self.composer.stash_open = false;
+                    }
+                }
+                ok()
+            }
+            "stashClose" => {
+                self.composer.stash_open = false;
+                ok()
+            }
             "composerEdit" => {
                 let text = arg_str(args, 0);
                 let caret = arg_f64(args, 1) as usize;
                 let key = self.composer_key();
-                self.composer.drafts.entry(key).or_default().text = text;
+                let previous = self
+                    .composer
+                    .drafts
+                    .get(&key)
+                    .map_or_else(String::new, |draft| draft.text.clone());
+                self.composer.drafts.entry(key).or_default().text = text.clone();
+                self.secret_scan_text(&previous, &text);
+                self.requests_note_typing(exact_data::time::unix_ms(store) as i64);
                 self.composer.caret = caret;
                 self.composer.recall_index = None;
                 self.composer.persist_dirty = true;
@@ -2615,8 +2854,7 @@ impl Koko {
                 ok()
             }
             "pickPermission" => {
-                let frames =
-                    self.pick_permission(PermissionMode::parse(&arg_str(args, 0)));
+                let frames = self.pick_permission(PermissionMode::parse(&arg_str(args, 0)));
                 self.send_frames(store, &frames);
                 ok()
             }

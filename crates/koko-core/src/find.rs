@@ -1,0 +1,361 @@
+//! Find-in-thread model (M5): the `threads.find` result state
+//! behind the find bar — query, hits, current index, count
+//! label, wrap-around stepping, highlight ranges, and whether a
+//! hit still needs an older page loaded before it can be shown.
+//!
+//! Hit offsets are character offsets into the matched text part,
+//! matching the daemon's `threads.find` contract; highlight
+//! ranges use the same character-offset space.
+
+use koko_protocol::surfaces::{ThreadFindHit, ThreadsFindResult};
+
+use crate::transcript::Block;
+
+/// Find-bar state for the open thread.
+#[derive(Debug, Clone, Default)]
+pub struct FindState {
+    /// Current query text.
+    pub query: String,
+    /// Hits in transcript order.
+    pub hits: Vec<ThreadFindHit>,
+    /// Index of the current hit, when any.
+    pub index: Option<usize>,
+    /// More matches exist than were returned.
+    pub truncated: bool,
+    /// Seq the search read through.
+    pub through_seq: i64,
+    /// A search is in flight.
+    pub loading: bool,
+    /// Last search error, when it failed.
+    pub error: Option<String>,
+    /// Match case-sensitively (default: insensitive).
+    pub case_sensitive: bool,
+}
+
+impl FindState {
+    /// A fresh, empty find state.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Starts a search for `query` (keeps the previous hits until
+    /// the result lands, so the count does not flicker).
+    pub fn begin_search(&mut self, query: &str) {
+        self.query = query.to_string();
+        self.loading = true;
+        self.error = None;
+        if query.is_empty() {
+            self.hits.clear();
+            self.index = None;
+            self.truncated = false;
+            self.loading = false;
+        }
+    }
+
+    /// Applies a `threads.find` result, landing on the first hit
+    /// at or after the reading position `(seq, offset)` (wrapping
+    /// to the first hit).
+    pub fn apply_result(&mut self, result: ThreadsFindResult, reading: Option<(i64, u32)>) {
+        self.hits = result.hits;
+        self.truncated = result.truncated;
+        self.through_seq = result.through_seq;
+        self.loading = false;
+        self.error = None;
+        self.index = self.first_index_from(reading);
+    }
+
+    /// Records a failed search.
+    pub fn fail(&mut self, message: impl Into<String>) {
+        self.loading = false;
+        self.error = Some(message.into());
+    }
+
+    /// Clears the search (bar closed / query emptied).
+    pub fn clear(&mut self) {
+        self.query.clear();
+        self.hits.clear();
+        self.index = None;
+        self.truncated = false;
+        self.loading = false;
+        self.error = None;
+    }
+
+    /// The current hit, when one is selected.
+    #[must_use]
+    pub fn current(&self) -> Option<&ThreadFindHit> {
+        self.index.and_then(|i| self.hits.get(i))
+    }
+
+    /// Count label: `3 of 12`, `3 of 500+` when truncated,
+    /// `No results` for a searched-but-empty query, empty before
+    /// any query.
+    #[must_use]
+    pub fn count_label(&self) -> String {
+        if self.hits.is_empty() {
+            if self.query.is_empty() {
+                String::new()
+            } else {
+                "No results".to_string()
+            }
+        } else {
+            let current = self.index.unwrap_or(0) + 1;
+            let plus = if self.truncated { "+" } else { "" };
+            format!("{current} of {}{plus}", self.hits.len())
+        }
+    }
+
+    /// First hit index at or after the reading position
+    /// `(seq, offset)`, wrapping to the first hit when none
+    /// follows.
+    #[must_use]
+    pub fn first_index_from(&self, reading: Option<(i64, u32)>) -> Option<usize> {
+        if self.hits.is_empty() {
+            return None;
+        }
+        match reading {
+            Some((seq, offset)) => Some(
+                self.hits
+                    .iter()
+                    .position(|hit| hit.seq > seq || (hit.seq == seq && hit.offset >= offset))
+                    .unwrap_or(0),
+            ),
+            None => Some(0),
+        }
+    }
+
+    /// Selects hit `index` (ignored when out of range).
+    pub fn select(&mut self, index: usize) {
+        if index < self.hits.len() {
+            self.index = Some(index);
+        }
+    }
+
+    /// Steps by `delta` hits with wrap-around; returns the new
+    /// current hit.
+    pub fn step(&mut self, delta: i32) -> Option<&ThreadFindHit> {
+        if self.hits.is_empty() {
+            self.index = None;
+            return None;
+        }
+        let len = i64::try_from(self.hits.len()).unwrap_or(1);
+        let current = i64::try_from(self.index.unwrap_or(0)).unwrap_or(0);
+        let next = (current + i64::from(delta)).rem_euclid(len);
+        self.index = usize::try_from(next).ok();
+        self.current()
+    }
+
+    /// Next hit (wrapping).
+    pub fn next_hit(&mut self) -> Option<&ThreadFindHit> {
+        self.step(1)
+    }
+
+    /// Previous hit (wrapping).
+    pub fn prev_hit(&mut self) -> Option<&ThreadFindHit> {
+        self.step(-1)
+    }
+
+    /// Whether the current hit sits before the loaded transcript
+    /// window and needs an older page fetched first.
+    #[must_use]
+    pub fn current_needs_older_page(&self, loaded_min_seq: Option<i64>) -> bool {
+        self.current()
+            .is_some_and(|hit| needs_older_page(hit, loaded_min_seq))
+    }
+}
+
+/// Whether `hit` lies before the loaded window (`loaded_min_seq`
+/// is the smallest loaded block seq; `None` = nothing loaded, so
+/// every hit needs paging).
+#[must_use]
+pub fn needs_older_page(hit: &ThreadFindHit, loaded_min_seq: Option<i64>) -> bool {
+    match loaded_min_seq {
+        Some(min) => hit.seq < min,
+        None => true,
+    }
+}
+
+/// Whether `hit` is inside the loaded seq range.
+#[must_use]
+pub fn hit_is_loaded(
+    hit: &ThreadFindHit,
+    loaded_min_seq: Option<i64>,
+    loaded_max_seq: Option<i64>,
+) -> bool {
+    let after_min = loaded_min_seq.is_some_and(|min| hit.seq >= min);
+    let before_max = loaded_max_seq.is_none_or(|max| hit.seq <= max);
+    after_min && before_max
+}
+
+/// The loaded seq range of a block list, when non-empty.
+#[must_use]
+pub fn loaded_seq_range(blocks: &[Block]) -> Option<(i64, i64)> {
+    let min = blocks.iter().map(Block::seq).min()?;
+    let max = blocks.iter().map(Block::seq).max()?;
+    Some((min, max))
+}
+
+fn fold_char(ch: char) -> char {
+    ch.to_lowercase().next().unwrap_or(ch)
+}
+
+fn chars_match(a: char, b: char, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        a == b
+    } else {
+        fold_char(a) == fold_char(b)
+    }
+}
+
+/// Non-overlapping highlight ranges of `query` in `text`, as
+/// character offsets `(start, end)`.
+#[must_use]
+pub fn highlight_ranges(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+    let haystack: Vec<char> = text.chars().collect();
+    let needle: Vec<char> = query.chars().collect();
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return Vec::new();
+    }
+    let mut ranges = Vec::new();
+    let mut i = 0;
+    while i + needle.len() <= haystack.len() {
+        let matched = needle
+            .iter()
+            .enumerate()
+            .all(|(j, &want)| chars_match(haystack[i + j], want, case_sensitive));
+        if matched {
+            ranges.push((i, i + needle.len()));
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    ranges
+}
+
+/// The highlight range for one daemon hit inside its part text:
+/// the daemon offset validated against the query, clamped to the
+/// text. `None` when the offset does not hold the query (the
+/// caller falls back to [`highlight_ranges`]).
+#[must_use]
+pub fn hit_range(
+    text: &str,
+    query: &str,
+    case_sensitive: bool,
+    hit: &ThreadFindHit,
+) -> Option<(usize, usize)> {
+    let haystack: Vec<char> = text.chars().collect();
+    let needle: Vec<char> = query.chars().collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let start = usize::try_from(hit.offset).ok()?;
+    let end = start.checked_add(needle.len())?;
+    if end > haystack.len() {
+        return None;
+    }
+    let matched = needle
+        .iter()
+        .enumerate()
+        .all(|(j, &want)| chars_match(haystack[start + j], want, case_sensitive));
+    matched.then_some((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(seq: i64, offset: u32) -> ThreadFindHit {
+        ThreadFindHit {
+            seq,
+            part: "message".to_string(),
+            item_id: format!("m{seq}"),
+            offset,
+        }
+    }
+
+    fn result(hits: Vec<ThreadFindHit>, truncated: bool) -> ThreadsFindResult {
+        ThreadsFindResult {
+            hits,
+            truncated,
+            through_seq: 100,
+        }
+    }
+
+    #[test]
+    fn count_labels_and_truncation() {
+        let mut find = FindState::new();
+        assert_eq!(find.count_label(), "");
+        find.begin_search("todo");
+        find.apply_result(result(Vec::new(), false), None);
+        assert_eq!(find.count_label(), "No results");
+        find.apply_result(result(vec![hit(1, 0), hit(5, 2), hit(9, 0)], true), None);
+        assert_eq!(find.count_label(), "1 of 3+");
+        find.next_hit();
+        assert_eq!(find.count_label(), "2 of 3+");
+    }
+
+    #[test]
+    fn stepping_wraps_and_first_index_follows_reading_seq() {
+        let mut find = FindState::new();
+        find.begin_search("x");
+        find.apply_result(
+            result(vec![hit(1, 0), hit(5, 0), hit(9, 0)], false),
+            Some((6, 0)),
+        );
+        assert_eq!(find.index, Some(2));
+        assert_eq!(find.next_hit().map(|h| h.seq), Some(1));
+        assert_eq!(find.prev_hit().map(|h| h.seq), Some(9));
+        assert_eq!(find.step(-2).map(|h| h.seq), Some(1));
+        assert_eq!(find.step(1).map(|h| h.seq), Some(5));
+        // Reading past the last hit wraps to the first.
+        find.apply_result(result(vec![hit(1, 0), hit(5, 0)], false), Some((50, 0)));
+        assert_eq!(find.index, Some(0));
+        // The offset within the reading block counts.
+        find.apply_result(
+            result(vec![hit(5, 2), hit(5, 9), hit(9, 0)], false),
+            Some((5, 4)),
+        );
+        assert_eq!(find.index, Some(1));
+    }
+
+    #[test]
+    fn highlight_ranges_are_char_offsets() {
+        assert_eq!(
+            highlight_ranges("Todo todo TODO", "todo", false),
+            vec![(0, 4), (5, 9), (10, 14)]
+        );
+        assert_eq!(highlight_ranges("Todo todo", "todo", true), vec![(5, 9)]);
+        // Non-overlapping.
+        assert_eq!(highlight_ranges("aaaa", "aa", false), vec![(0, 2), (2, 4)]);
+        // Character (not byte) offsets with multibyte text.
+        assert_eq!(
+            highlight_ranges("héllo héllo", "héllo", false),
+            vec![(0, 5), (6, 11)]
+        );
+        assert_eq!(highlight_ranges("abc", "", false), Vec::new());
+    }
+
+    #[test]
+    fn hit_range_validates_daemon_offset() {
+        let h = hit(1, 5);
+        assert_eq!(hit_range("Todo todo", "todo", false, &h), Some((5, 9)));
+        assert_eq!(hit_range("Todo todo", "todo", false, &hit(1, 1)), None);
+        assert_eq!(hit_range("Todo todo", "todo", false, &hit(1, 99)), None);
+    }
+
+    #[test]
+    fn older_page_need_follows_loaded_window() {
+        let h = hit(3, 0);
+        assert!(needs_older_page(&h, Some(10)));
+        assert!(!needs_older_page(&h, Some(3)));
+        assert!(needs_older_page(&h, None));
+        assert!(hit_is_loaded(&h, Some(1), Some(10)));
+        assert!(!hit_is_loaded(&h, Some(5), Some(10)));
+        let mut find = FindState::new();
+        find.begin_search("x");
+        find.apply_result(result(vec![hit(3, 0)], false), None);
+        assert!(find.current_needs_older_page(Some(10)));
+        assert!(!find.current_needs_older_page(Some(1)));
+    }
+}
