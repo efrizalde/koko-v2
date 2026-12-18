@@ -1,0 +1,1577 @@
+//! M8 domain state: Projects/Activity sidebar views, settle /
+//! reopen, side chats, multi-folder projects, tags/snooze,
+//! history search + find paging, commit graph rows, schedules,
+//! notes, and tasks.
+//!
+//! Pure and deterministic like [`crate::sidebar`]: the shell
+//! folds daemon lists + `*.changed` notifications into
+//! [`ProjectsState`], derives rows here, and executes the
+//! [`Effect`]s (one RPC each) the intent builders return. No
+//! socket, no clock: `now_ms` is an argument wherever snooze or
+//! relative labels need it.
+//!
+//! Honesty boundary: this module never invents daemon state.
+//! Settle/snooze/tag edits are optimistic only through the
+//! returned effect; local state changes when the daemon's
+//! `thread_updated` / `*.changed` payload folds back in.
+
+use std::collections::{HashMap, HashSet};
+
+use koko_protocol::model::{
+    ThreadActivitySummary, ThreadStatus, ThreadSummary, is_free_chat_project,
+};
+use koko_protocol::projects::{
+    GitLogEntry, HistorySearchParams, MemberStatus, NoteScope, NoteSummary,
+    NotesChangedNotification, ProjectDetail, ProjectKind, RootAccess, RootDraft, RootProblem,
+    RootProblemKind, Schedule, ScheduleDraft, ScheduleRepoState, ScheduleTiming,
+    SchedulesChangedNotification, TaskItem, TaskItemsChangedNotification, TaskStatus, ThreadOrg,
+    ThreadsFindResult, normalize_thread_tags,
+};
+use serde_json::Value;
+
+use crate::sidebar::{GlyphState, glyph_state, parse_rfc3339_ms};
+
+/// One RPC the shell must issue: method name + JSON params.
+/// The data crate forwards it through the link's raw call path
+/// until typed link events land for this surface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effect {
+    /// Wire method name.
+    pub method: &'static str,
+    /// JSON params object.
+    pub params: Value,
+}
+
+fn effect(method: &'static str, params: Value) -> Effect {
+    Effect { method, params }
+}
+
+// ---- sidebar views ----
+
+/// Which sidebar the person is looking at (0.2.0 #453).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SidebarView {
+    /// Threads grouped under their projects (M2).
+    #[default]
+    Projects,
+    /// Threads grouped by what needs the person.
+    Activity,
+}
+
+/// Activity groups, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivityGroup {
+    /// Waiting on the person, failed, or unread.
+    NeedsAttention,
+    /// A turn or background work is running.
+    Working,
+    /// Quiet and recent.
+    Recent,
+    /// Snoozed (out of active lists until wake).
+    Snoozed,
+    /// Settled (Older group equivalent).
+    Settled,
+}
+
+impl ActivityGroup {
+    /// Section label.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NeedsAttention => "Needs attention",
+            Self::Working => "Working",
+            Self::Recent => "Recent",
+            Self::Snoozed => "Snoozed",
+            Self::Settled => "Settled",
+        }
+    }
+    /// All groups in display order.
+    pub const ALL: [Self; 5] = [
+        Self::NeedsAttention,
+        Self::Working,
+        Self::Recent,
+        Self::Snoozed,
+        Self::Settled,
+    ];
+}
+
+/// Whether a snooze is in force at `now_ms`. A timed snooze
+/// whose deadline passed has woken (the daemon also clears it
+/// and stamps `snooze_woke_at`).
+#[must_use]
+pub fn is_snoozed(org: Option<&ThreadOrg>, now_ms: i64) -> bool {
+    let Some(org) = org else { return false };
+    if org.snoozed_indefinitely {
+        return true;
+    }
+    org.snoozed_until
+        .as_deref()
+        .and_then(parse_rfc3339_ms)
+        .is_some_and(|until| until > now_ms)
+}
+
+/// Whether the thread just woke from a timed snooze the client
+/// has not shown a reminder for yet. `seen_woke_at` is what the
+/// client last recorded; at most one reminder per snooze.
+#[must_use]
+pub fn snooze_woke_unseen(org: Option<&ThreadOrg>, seen_woke_at: Option<&str>) -> bool {
+    org.and_then(|o| o.snooze_woke_at.as_deref())
+        .is_some_and(|woke| Some(woke) != seen_woke_at)
+}
+
+/// The Activity group one thread belongs to. Snoozed threads
+/// leave Needs attention/Working even while busy (main wakes
+/// them early on approval/question/failure/new message, which
+/// arrives as a fresh thread payload with the snooze cleared).
+#[must_use]
+pub fn activity_group(
+    thread: &ThreadSummary,
+    org: Option<&ThreadOrg>,
+    activity: Option<&ThreadActivitySummary>,
+    unread: bool,
+    now_ms: i64,
+) -> ActivityGroup {
+    if is_snoozed(org, now_ms) {
+        return ActivityGroup::Snoozed;
+    }
+    match glyph_state(thread, activity, unread) {
+        GlyphState::Pending | GlyphState::Failed | GlyphState::Unread => {
+            ActivityGroup::NeedsAttention
+        }
+        GlyphState::Working | GlyphState::Monitoring => ActivityGroup::Working,
+        _ if thread.older_at.is_some() => ActivityGroup::Settled,
+        _ => ActivityGroup::Recent,
+    }
+}
+
+/// One Activity-view row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActivityRow {
+    /// Group section label with its thread count.
+    Group {
+        /// The group.
+        group: ActivityGroup,
+        /// Threads in it.
+        count: usize,
+    },
+    /// A thread row (project name shown: Activity mixes projects).
+    Thread {
+        /// Thread id.
+        id: String,
+        /// Owning project id.
+        project_id: String,
+        /// Project display name (empty for free chats).
+        project_name: String,
+        /// Display title.
+        title: String,
+        /// Provider kind (leading mark).
+        provider_kind: String,
+        /// Trailing glyph.
+        glyph: GlyphState,
+        /// This thread is open.
+        selected: bool,
+        /// Tags to chip on the row.
+        tags: Vec<String>,
+        /// Side chat under its source thread.
+        side_chat: bool,
+        /// Snooze deadline label source (RFC 3339), when snoozed.
+        snoozed_until: Option<String>,
+    },
+}
+
+/// Everything [`build_activity_rows`] needs.
+pub struct ActivityInput<'a> {
+    /// Projects (for names; free chat excluded by id).
+    pub projects: &'a [ProjectDetail],
+    /// Top-level threads (archived/children filtered here).
+    pub threads: &'a [ThreadSummary],
+    /// Organization overlay by thread id.
+    pub org: &'a HashMap<String, ThreadOrg>,
+    /// Activity by thread id.
+    pub activity: &'a HashMap<String, ThreadActivitySummary>,
+    /// Currently open thread.
+    pub selected_id: Option<&'a str>,
+    /// Threads with unread replies.
+    pub unread: &'a HashSet<String>,
+    /// Only threads carrying this tag, when set.
+    pub tag: Option<&'a str>,
+    /// Clock for snooze deadlines.
+    pub now_ms: i64,
+}
+
+/// Builds Activity rows. Ordering: Needs attention and Recent
+/// by recency; Working keeps the daemon list's stable order so
+/// running rows do not jump as they update (#806); Snoozed by
+/// wake time (indefinite last); Settled by recency. Empty
+/// groups are omitted.
+#[must_use]
+pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
+    let names: HashMap<&str, &str> = input
+        .projects
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
+    let mut grouped: HashMap<ActivityGroupKey, Vec<&ThreadSummary>> = HashMap::new();
+    for t in input.threads {
+        if t.status == ThreadStatus::Archived || t.is_child() {
+            continue;
+        }
+        let org = input.org.get(&t.id);
+        if let Some(tag) = input.tag {
+            let has = org.is_some_and(|o| o.tags.iter().any(|x| x.eq_ignore_ascii_case(tag)));
+            if !has {
+                continue;
+            }
+        }
+        let group = activity_group(
+            t,
+            org,
+            input.activity.get(&t.id),
+            input.unread.contains(&t.id),
+            input.now_ms,
+        );
+        grouped.entry(group.key()).or_default().push(t);
+    }
+
+    let mut rows = Vec::new();
+    for group in ActivityGroup::ALL {
+        let Some(mut threads) = grouped.remove(&group.key()) else {
+            continue;
+        };
+        match group {
+            // Stable running order: daemon list order stands.
+            ActivityGroup::Working => {}
+            ActivityGroup::Snoozed => threads.sort_by(|a, b| {
+                let wake = |t: &ThreadSummary| {
+                    input
+                        .org
+                        .get(&t.id)
+                        .and_then(|o| o.snoozed_until.as_deref())
+                        .and_then(parse_rfc3339_ms)
+                        .unwrap_or(i64::MAX)
+                };
+                wake(a).cmp(&wake(b)).then_with(|| a.id.cmp(&b.id))
+            }),
+            _ => threads.sort_by(|a, b| {
+                b.pinned
+                    .cmp(&a.pinned)
+                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| b.last_seq.cmp(&a.last_seq))
+                    .then_with(|| a.id.cmp(&b.id))
+            }),
+        }
+        rows.push(ActivityRow::Group {
+            group,
+            count: threads.len(),
+        });
+        for t in threads {
+            let org = input.org.get(&t.id);
+            rows.push(ActivityRow::Thread {
+                id: t.id.clone(),
+                project_id: t.project_id.clone(),
+                project_name: if is_free_chat_project(&t.project_id) {
+                    String::new()
+                } else {
+                    names
+                        .get(t.project_id.as_str())
+                        .copied()
+                        .unwrap_or_default()
+                        .to_string()
+                },
+                title: if t.title.is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    t.title.clone()
+                },
+                provider_kind: t.provider.kind.clone(),
+                glyph: glyph_state(t, input.activity.get(&t.id), input.unread.contains(&t.id)),
+                selected: input.selected_id == Some(t.id.as_str()),
+                tags: org.map(|o| o.tags.clone()).unwrap_or_default(),
+                side_chat: org.is_some_and(ThreadOrg::is_side_chat),
+                snoozed_until: org.and_then(|o| o.snoozed_until.clone()),
+            });
+        }
+    }
+    rows
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ActivityGroupKey {
+    NeedsAttention,
+    Working,
+    Recent,
+    Snoozed,
+    Settled,
+}
+
+impl ActivityGroup {
+    fn key(self) -> ActivityGroupKey {
+        match self {
+            Self::NeedsAttention => ActivityGroupKey::NeedsAttention,
+            Self::Working => ActivityGroupKey::Working,
+            Self::Recent => ActivityGroupKey::Recent,
+            Self::Snoozed => ActivityGroupKey::Snoozed,
+            Self::Settled => ActivityGroupKey::Settled,
+        }
+    }
+}
+
+/// Projects with no visible threads, for "hide empty projects"
+/// (#662). A project counts as empty when no top-level,
+/// non-archived thread belongs to it; the free-chat pseudo
+/// project is never returned.
+#[must_use]
+pub fn empty_project_ids(projects: &[ProjectDetail], threads: &[ThreadSummary]) -> HashSet<String> {
+    let busy: HashSet<&str> = threads
+        .iter()
+        .filter(|t| t.status != ThreadStatus::Archived && !t.is_child())
+        .map(|t| t.project_id.as_str())
+        .collect();
+    projects
+        .iter()
+        .filter(|p| !is_free_chat_project(&p.id) && !busy.contains(p.id.as_str()))
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+/// Every tag in use, most-used first then alphabetical, for the
+/// tag filter menu.
+#[must_use]
+pub fn tag_counts<S: std::hash::BuildHasher>(
+    org: &HashMap<String, ThreadOrg, S>,
+) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+    // Sorted thread order: the display spelling is deterministic.
+    let mut ids: Vec<&String> = org.keys().collect();
+    ids.sort();
+    for o in ids.into_iter().filter_map(|id| org.get(id)) {
+        for tag in &o.tags {
+            let entry = counts
+                .entry(tag.to_lowercase())
+                .or_insert_with(|| (tag.clone(), 0));
+            entry.1 += 1;
+        }
+    }
+    let mut out: Vec<(String, usize)> = counts.into_values().collect();
+    out.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+    });
+    out
+}
+
+// ---- thread organization intents ----
+
+/// Why settle is unavailable, mirroring the daemon's refusals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettleRefusal {
+    /// A turn is running.
+    Running,
+    /// Waiting on the person.
+    Waiting,
+    /// Archived threads are already settled.
+    Archived,
+    /// The project Coordinator never settles.
+    Coordinator,
+    /// Already settled.
+    AlreadySettled,
+}
+
+/// Whether `threads.update {settle: true}` will be accepted.
+///
+/// # Errors
+/// Returns the refusal the daemon would give, so the menu can
+/// disable Settle with the reason instead of failing on click.
+pub fn settle_refusal(
+    thread: &ThreadSummary,
+    activity: Option<&ThreadActivitySummary>,
+) -> Result<(), SettleRefusal> {
+    if thread.status == ThreadStatus::Archived {
+        return Err(SettleRefusal::Archived);
+    }
+    if thread.coordinator_project_id.is_some() {
+        return Err(SettleRefusal::Coordinator);
+    }
+    if thread.status == ThreadStatus::Running
+        || activity.is_some_and(|a| a.state.as_deref() == Some("working"))
+    {
+        return Err(SettleRefusal::Running);
+    }
+    if thread.status == ThreadStatus::AwaitingApproval
+        || activity.is_some_and(|a| a.pending_request.is_some())
+    {
+        return Err(SettleRefusal::Waiting);
+    }
+    if thread.older_at.is_some() {
+        return Err(SettleRefusal::AlreadySettled);
+    }
+    Ok(())
+}
+
+/// Snooze choices the menu offers; the client computes the
+/// deadline instant in local time and passes RFC 3339.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnoozeChoice {
+    /// One hour from now.
+    Hour,
+    /// Tomorrow morning (caller supplies the instant).
+    Tomorrow,
+    /// No deadline; manual Wake only.
+    Indefinitely,
+}
+
+/// Builds the `threads.update` effect for one organization
+/// action. `deadline_rfc3339` is required for timed snoozes.
+#[must_use]
+pub fn org_effect(
+    thread_id: &str,
+    action: OrgAction,
+    deadline_rfc3339: Option<&str>,
+) -> Option<Effect> {
+    use koko_protocol::projects::{ThreadsUpdateOrgParams, methods};
+    let mut params = ThreadsUpdateOrgParams::new(thread_id);
+    match action {
+        OrgAction::Settle => params.settle = true,
+        OrgAction::Reopen => params.move_out_of_older = true,
+        OrgAction::NeverAutoSettle(on) => params.keep_out_of_older = Some(on),
+        OrgAction::SetTags(tags) => params.tags = Some(normalize_thread_tags(&tags)),
+        OrgAction::SnoozeUntil => {
+            params.snoozed_until = Some(Some(deadline_rfc3339?.to_string()));
+        }
+        OrgAction::SnoozeIndefinitely => params.snooze_indefinitely = Some(true),
+        OrgAction::Wake => {
+            params.snoozed_until = Some(None);
+            params.snooze_indefinitely = Some(false);
+        }
+        OrgAction::PromoteSideChat => {
+            params.permission_mode = Some(koko_protocol::composer::PermissionMode::AcceptEdits);
+        }
+    }
+    Some(effect(
+        methods::THREADS_UPDATE,
+        serde_json::to_value(&params).ok()?,
+    ))
+}
+
+/// One organization action on a thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrgAction {
+    /// Settle now.
+    Settle,
+    /// Reopen a settled thread.
+    Reopen,
+    /// Toggle "Never auto-settle".
+    NeverAutoSettle(bool),
+    /// Replace tags (normalized before sending).
+    SetTags(Vec<String>),
+    /// Snooze until the supplied deadline.
+    SnoozeUntil,
+    /// Snooze with no deadline.
+    SnoozeIndefinitely,
+    /// Wake from any snooze (Undo uses this too).
+    Wake,
+    /// Promote a side chat: it started `supervised`, promotion
+    /// raises it to accept-edits like a normal thread.
+    PromoteSideChat,
+}
+
+/// Side chats nested under their source thread, for the
+/// per-thread dock / Thread details card.
+#[must_use]
+pub fn side_chats_of<'a, S: std::hash::BuildHasher>(
+    source_id: &str,
+    threads: &'a [ThreadSummary],
+    org: &HashMap<String, ThreadOrg, S>,
+) -> Vec<&'a ThreadSummary> {
+    let mut out: Vec<&ThreadSummary> = threads
+        .iter()
+        .filter(|t| {
+            org.get(&t.id).is_some_and(|o| {
+                o.is_side_chat()
+                    && o.forked_from
+                        .as_ref()
+                        .is_some_and(|f| f.thread_id == source_id)
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    out
+}
+
+/// Children archived with a parent (#457): restoring the parent
+/// brings back exactly these.
+#[must_use]
+pub fn archived_with_children<'a, S: std::hash::BuildHasher>(
+    parent_id: &str,
+    org: &'a HashMap<String, ThreadOrg, S>,
+) -> Vec<&'a str> {
+    let mut out: Vec<&str> = org
+        .iter()
+        .filter(|(_, o)| o.archived_with.as_deref() == Some(parent_id))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+// ---- multi-folder projects ----
+
+/// One folder a project reaches, for the folders editor and
+/// per-folder Git scoping labels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFolder {
+    /// Display alias (project name for main, member path, root alias).
+    pub alias: String,
+    /// Absolute path when known (member paths are relative).
+    pub path: String,
+    /// Access new threads get here.
+    pub access: RootAccess,
+    /// Live state.
+    pub status: MemberStatus,
+    /// Main folder, group member, or additional root.
+    pub kind: FolderKind,
+}
+
+/// Which kind of project folder a row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderKind {
+    /// The project's main folder (identity + default cwd).
+    Main,
+    /// A group member repository.
+    Member,
+    /// An additional folder (#997).
+    Root,
+}
+
+/// Every folder of a project: main first, then group members,
+/// then additional roots in display order.
+#[must_use]
+pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
+    let mut out = vec![ProjectFolder {
+        alias: project.name.clone(),
+        path: project.path.clone(),
+        access: RootAccess::ReadWrite,
+        status: MemberStatus::Ok,
+        kind: FolderKind::Main,
+    }];
+    if project.kind == ProjectKind::Group {
+        for m in &project.members {
+            if m.path == "." {
+                continue; // the group folder is the main row
+            }
+            out.push(ProjectFolder {
+                alias: m.name.clone(),
+                path: format!("{}/{}", project.path.trim_end_matches('/'), m.path),
+                access: RootAccess::ReadWrite,
+                status: m.status,
+                kind: FolderKind::Member,
+            });
+        }
+    }
+    for r in &project.roots {
+        out.push(ProjectFolder {
+            alias: r.alias.clone(),
+            path: r.path.clone(),
+            access: r.access,
+            status: r.status,
+            kind: FolderKind::Root,
+        });
+    }
+    out
+}
+
+/// Client-side checks the folders editor can do before asking
+/// the daemon to preview: count, alias shape/uniqueness. Path
+/// existence/overlap stay daemon checks (`roots.preview`).
+#[must_use]
+pub fn root_draft_problems(drafts: &[RootDraft]) -> Vec<(usize, RootProblem)> {
+    let mut problems = Vec::new();
+    let mut aliases: HashMap<String, usize> = HashMap::new();
+    for (i, draft) in drafts.iter().enumerate() {
+        if i >= koko_protocol::projects::PROJECT_ROOTS_MAX {
+            problems.push((
+                i,
+                RootProblem {
+                    kind: RootProblemKind::TooMany,
+                    message: format!(
+                        "A project can have at most {} additional folders.",
+                        koko_protocol::projects::PROJECT_ROOTS_MAX
+                    ),
+                    conflict_path: None,
+                },
+            ));
+        }
+        if let Some(alias) = draft.alias.as_deref().map(str::trim) {
+            if alias.is_empty() || alias.len() > 64 || alias.contains(['/', '\\']) {
+                problems.push((
+                    i,
+                    RootProblem {
+                        kind: RootProblemKind::AliasInvalid,
+                        message: "Folder names cannot be empty or contain a path separator."
+                            .to_string(),
+                        conflict_path: None,
+                    },
+                ));
+            } else if let Some(first) = aliases.insert(alias.to_lowercase(), i) {
+                problems.push((
+                    i,
+                    RootProblem {
+                        kind: RootProblemKind::AliasTaken,
+                        message: format!("\"{alias}\" is already used by another folder."),
+                        conflict_path: Some(drafts[first].path.clone()),
+                    },
+                ));
+            }
+        }
+        if !draft.path.starts_with('/') && !draft.path.contains(":\\") {
+            problems.push((
+                i,
+                RootProblem {
+                    kind: RootProblemKind::NotAbsolute,
+                    message: "Choose a folder with its full path.".to_string(),
+                    conflict_path: None,
+                },
+            ));
+        }
+    }
+    problems
+}
+
+/// Access a resumed thread effectively gets in a root: the
+/// narrower of what it started with and the project's current
+/// grant. A project edit can only narrow, never widen.
+#[must_use]
+pub fn effective_root_access(
+    thread_access: RootAccess,
+    project: &ProjectDetail,
+    root_id: &str,
+) -> RootAccess {
+    match project.roots.iter().find(|r| r.id == root_id) {
+        Some(root) => thread_access.narrowest(root.access),
+        // Root removed from the project: history keeps the alias,
+        // access falls to read-only.
+        None => RootAccess::ReadOnly,
+    }
+}
+
+// ---- search: palette tabs, history paging, find paging ----
+
+/// Command-palette thread tabs (0.2.3 #512).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PaletteTab {
+    /// Active threads only.
+    #[default]
+    Active,
+    /// Archived threads only.
+    Archived,
+    /// Both.
+    All,
+}
+
+/// History-search params for a palette tab + query. Dates and
+/// `has_changes` are set by the caller after.
+#[must_use]
+pub fn palette_params(tab: PaletteTab, query: &str) -> HistorySearchParams {
+    HistorySearchParams {
+        all_projects: true,
+        query: (!query.trim().is_empty()).then(|| query.trim().to_string()),
+        include_archived: tab == PaletteTab::All,
+        archived_only: tab == PaletteTab::Archived,
+        ..Default::default()
+    }
+}
+
+/// Paging state for history search: hits accumulate across
+/// cursor pages, duplicates (a thread updated mid-paging) drop.
+#[derive(Debug, Default)]
+pub struct HistorySearchState {
+    /// Params of the current search (cursor advances).
+    pub params: HistorySearchParams,
+    /// Hit thread ids in display order.
+    pub hit_ids: Vec<String>,
+    /// Cursor for the next page.
+    pub next_cursor: Option<String>,
+    /// A page request is in flight.
+    pub loading: bool,
+}
+
+impl HistorySearchState {
+    /// Starts a fresh search; returns its effect.
+    pub fn start(&mut self, params: HistorySearchParams) -> Option<Effect> {
+        self.params = params;
+        self.params.cursor = None;
+        self.hit_ids.clear();
+        self.next_cursor = None;
+        self.loading = true;
+        Some(effect(
+            koko_protocol::projects::methods::THREADS_SEARCH,
+            serde_json::to_value(&self.params).ok()?,
+        ))
+    }
+    /// Folds one result page; returns newly added hit ids.
+    pub fn fold_page(
+        &mut self,
+        result: &koko_protocol::projects::HistorySearchResult,
+    ) -> Vec<String> {
+        self.loading = false;
+        self.next_cursor.clone_from(&result.next_cursor);
+        let seen: HashSet<&str> = self.hit_ids.iter().map(String::as_str).collect();
+        let mut added = Vec::new();
+        for hit in &result.threads {
+            if !seen.contains(hit.thread.id.as_str()) {
+                added.push(hit.thread.id.clone());
+            }
+        }
+        self.hit_ids.extend(added.iter().cloned());
+        added
+    }
+    /// Next page effect, when a cursor remains and none loads.
+    pub fn next_page(&mut self) -> Option<Effect> {
+        if self.loading {
+            return None;
+        }
+        self.params.cursor = Some(self.next_cursor.clone()?);
+        self.loading = true;
+        Some(effect(
+            koko_protocol::projects::methods::THREADS_SEARCH,
+            serde_json::to_value(&self.params).ok()?,
+        ))
+    }
+}
+
+/// Paging state for find-in-thread.
+#[derive(Debug, Default)]
+pub struct FindState {
+    /// Hits loaded so far.
+    pub loaded: u32,
+    /// Total matches, when the daemon counted.
+    pub total: Option<u32>,
+    /// More matches beyond the loaded page.
+    pub truncated: bool,
+}
+
+impl FindState {
+    /// Folds one find page.
+    pub fn fold(&mut self, result: &ThreadsFindResult, offset: u32) {
+        self.loaded = offset + u32::try_from(result.hits.len()).unwrap_or(u32::MAX);
+        self.total = result.total;
+        self.truncated = result.truncated;
+    }
+    /// Offset for the next page, when more exist.
+    #[must_use]
+    pub fn next_offset(&self) -> Option<u32> {
+        let more = self.truncated || self.total.is_some_and(|t| self.loaded < t);
+        more.then_some(self.loaded)
+    }
+    /// "3 of 900" style label source.
+    #[must_use]
+    pub fn count_label(&self) -> String {
+        match self.total {
+            Some(total) => format!("{} of {total}", self.loaded),
+            None if self.truncated => format!("{}+", self.loaded),
+            None => format!("{}", self.loaded),
+        }
+    }
+}
+
+// ---- commit graph ----
+
+/// One commit-graph row with its lane geometry clamped to what
+/// the daemon declared (a malformed lane never widens the UI).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphRow {
+    /// Commit hash (short form for display).
+    pub short_hash: String,
+    /// Subject.
+    pub subject: String,
+    /// Author.
+    pub author: String,
+    /// Ref labels.
+    pub refs: Vec<String>,
+    /// Own lane.
+    pub lane: u32,
+    /// Lanes to draw entering/through/leaving.
+    pub incoming: Vec<u32>,
+    /// Lanes passing through.
+    pub through: Vec<u32>,
+    /// Lanes leaving.
+    pub outgoing: Vec<u32>,
+    /// Total lanes (at least lane+1, at most 32 for display).
+    pub lane_count: u32,
+    /// HEAD commit.
+    pub is_head: bool,
+    /// Merge commit (2+ parents).
+    pub is_merge: bool,
+}
+
+/// Most graph lanes the UI draws; beyond this rows still list.
+pub const MAX_GRAPH_LANES: u32 = 32;
+
+/// Maps daemon graph entries to display rows.
+#[must_use]
+pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
+    entries
+        .iter()
+        .map(|e| {
+            let lane_count = e.lane_count.max(e.lane + 1).clamp(1, MAX_GRAPH_LANES);
+            let clamp = |lanes: &[u32]| {
+                let mut out: Vec<u32> = lanes.iter().copied().filter(|l| *l < lane_count).collect();
+                out.sort_unstable();
+                out.dedup();
+                out
+            };
+            GraphRow {
+                short_hash: e.hash.chars().take(8).collect(),
+                subject: e.subject.clone(),
+                author: e.author.clone(),
+                refs: e.refs.clone(),
+                lane: e.lane.min(lane_count - 1),
+                incoming: clamp(&e.incoming),
+                through: clamp(&e.through),
+                outgoing: clamp(&e.outgoing),
+                lane_count,
+                is_head: e.is_head,
+                is_merge: e.parents.len() > 1,
+            }
+        })
+        .collect()
+}
+
+// ---- schedules ----
+
+/// Display status of a schedule, most-actionable first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleStatus {
+    /// Repository entry retired; history only.
+    Retired,
+    /// Repository entry invalid.
+    Invalid,
+    /// Needs approval (repo or chat proposal) before it runs.
+    NeedsApproval,
+    /// Auto-paused with a reason.
+    Paused,
+    /// Disabled by the person.
+    Off,
+    /// Waiting (busy kept thread, moved thread...).
+    Waiting,
+    /// Enabled and scheduled.
+    Active,
+}
+
+/// Derives display status. Approval gates beat enabled: an
+/// unapproved shared/proposed schedule never runs.
+#[must_use]
+pub fn schedule_status(schedule: &Schedule) -> ScheduleStatus {
+    if let Some(repo) = &schedule.repo {
+        match repo.state() {
+            ScheduleRepoState::Retired => return ScheduleStatus::Retired,
+            ScheduleRepoState::Invalid => return ScheduleStatus::Invalid,
+            ScheduleRepoState::Pending | ScheduleRepoState::Changed => {
+                return ScheduleStatus::NeedsApproval;
+            }
+            ScheduleRepoState::Approved => {}
+        }
+    }
+    if schedule.proposal.as_ref().is_some_and(|p| !p.approved()) {
+        return ScheduleStatus::NeedsApproval;
+    }
+    if schedule.paused_reason.is_some() {
+        return ScheduleStatus::Paused;
+    }
+    if !schedule.enabled {
+        return ScheduleStatus::Off;
+    }
+    if schedule.waiting_reason.is_some() || schedule.moved_thread.is_some() {
+        return ScheduleStatus::Waiting;
+    }
+    ScheduleStatus::Active
+}
+
+/// Schedules in list order: needs-approval and paused first
+/// (they want a decision), then active by next run, waiting,
+/// off, retired last. Name breaks ties.
+pub fn sort_schedules(schedules: &mut [&Schedule]) {
+    fn rank(s: &Schedule) -> u8 {
+        match schedule_status(s) {
+            ScheduleStatus::NeedsApproval | ScheduleStatus::Invalid => 0,
+            ScheduleStatus::Paused => 1,
+            ScheduleStatus::Active => 2,
+            ScheduleStatus::Waiting => 3,
+            ScheduleStatus::Off => 4,
+            ScheduleStatus::Retired => 5,
+        }
+    }
+    schedules.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.next_run_at.cmp(&b.next_run_at))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Human timing label ("Daily 09:00", "Mon Wed 08:30", ...).
+#[must_use]
+pub fn timing_label(timing: &ScheduleTiming) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    match timing {
+        ScheduleTiming::Once { at } => format!("Once {at}"),
+        ScheduleTiming::EveryHours { hours, .. } => {
+            if *hours == 1 {
+                "Every hour".to_string()
+            } else {
+                format!("Every {hours} hours")
+            }
+        }
+        ScheduleTiming::AfterFinish { minutes } => {
+            format!("{minutes} min after each run finishes")
+        }
+        ScheduleTiming::Daily { time } => format!("Daily {time}"),
+        ScheduleTiming::Weekly { days, time } => {
+            let names: Vec<&str> = days
+                .iter()
+                .filter_map(|d| DAYS.get(usize::from(*d)).copied())
+                .collect();
+            format!("{} {time}", names.join(" "))
+        }
+        ScheduleTiming::Cron { expr } => format!("Cron {expr}"),
+        ScheduleTiming::Unknown => "Schedule".to_string(),
+    }
+}
+
+/// Client-side draft checks the editor shows before saving.
+/// The daemon remains the authority (preview validates timing).
+#[must_use]
+pub fn schedule_draft_problems(draft: &ScheduleDraft) -> Vec<String> {
+    let mut problems = Vec::new();
+    if draft.name.trim().is_empty() {
+        problems.push("Give the schedule a name.".to_string());
+    }
+    if draft.prompt.trim().is_empty() && draft.script.as_deref().is_none_or(|s| s.trim().is_empty())
+    {
+        problems.push("Write the prompt each run sends.".to_string());
+    }
+    if draft.project_id.is_empty() {
+        problems.push("Choose a project.".to_string());
+    }
+    match &draft.timing {
+        ScheduleTiming::EveryHours { hours, .. } if *hours == 0 => {
+            problems.push("Run at most once an hour.".to_string());
+        }
+        ScheduleTiming::AfterFinish { minutes } if *minutes == 0 => {
+            problems.push("Wait at least a minute after each run.".to_string());
+        }
+        ScheduleTiming::Daily { time } if !valid_hhmm(time) => {
+            problems.push("Use a 24-hour time like 09:00.".to_string());
+        }
+        ScheduleTiming::Weekly { days, time } => {
+            if days.is_empty() || days.iter().any(|d| *d > 6) {
+                problems.push("Choose at least one weekday.".to_string());
+            }
+            if !valid_hhmm(time) {
+                problems.push("Use a 24-hour time like 09:00.".to_string());
+            }
+        }
+        ScheduleTiming::Cron { expr } if expr.split_whitespace().count() != 5 => {
+            problems.push("Cron needs five fields: minute hour day month weekday.".to_string());
+        }
+        ScheduleTiming::Unknown => {
+            problems.push("This timing needs a newer app to edit.".to_string());
+        }
+        _ => {}
+    }
+    problems
+}
+
+fn valid_hhmm(time: &str) -> bool {
+    let Some((h, m)) = time.split_once(':') else {
+        return false;
+    };
+    h.len() == 2
+        && m.len() == 2
+        && h.parse::<u32>().is_ok_and(|h| h < 24)
+        && m.parse::<u32>().is_ok_and(|m| m < 60)
+}
+
+/// A starter template the editor offers (0.2.5 #665). Applying
+/// one only fills the draft; nothing is created until save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleTemplate {
+    /// Template name.
+    pub name: &'static str,
+    /// Prompt it fills.
+    pub prompt: &'static str,
+    /// Timing it fills.
+    pub timing: ScheduleTiming,
+}
+
+/// Built-in starter templates.
+#[must_use]
+pub fn schedule_templates() -> Vec<ScheduleTemplate> {
+    vec![
+        ScheduleTemplate {
+            name: "Morning check",
+            prompt: "Check the project: failing tests, open TODOs, and anything that changed since yesterday. Summarize briefly.",
+            timing: ScheduleTiming::Daily {
+                time: "09:00".to_string(),
+            },
+        },
+        ScheduleTemplate {
+            name: "Weekly review",
+            prompt: "Review this week's changes in the project and summarize what landed, what is risky, and what to do next.",
+            timing: ScheduleTiming::Weekly {
+                days: vec![1],
+                time: "09:00".to_string(),
+            },
+        },
+        ScheduleTemplate {
+            name: "Hourly watch",
+            prompt: "Check whether anything in the project needs attention right now. Only report real problems.",
+            timing: ScheduleTiming::AfterFinish { minutes: 60 },
+        },
+    ]
+}
+
+// ---- notes / tasks ----
+
+/// Notes for the pinned gallery + list: pinned first, then most
+/// recently updated; soft-deleted only when asked.
+pub fn sort_notes(notes: &mut Vec<&NoteSummary>, include_deleted: bool) {
+    notes.retain(|n| include_deleted || n.deleted_at.is_none());
+    notes.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Notes of one scope (and project, for project scope).
+#[must_use]
+pub fn notes_in_scope<'a>(
+    notes: &'a [NoteSummary],
+    scope: NoteScope,
+    project_id: Option<&str>,
+) -> Vec<&'a NoteSummary> {
+    notes
+        .iter()
+        .filter(|n| {
+            n.scope == scope
+                && n.deleted_at.is_none()
+                && (scope != NoteScope::Project || n.project_id.as_deref() == project_id)
+        })
+        .collect()
+}
+
+/// Checklist label ("2/5"), empty when the note has no checklist.
+#[must_use]
+pub fn checklist_label(note: &NoteSummary) -> String {
+    if note.checklist.total == 0 {
+        String::new()
+    } else {
+        format!("{}/{}", note.checklist.done, note.checklist.total)
+    }
+}
+
+/// Board columns in display order.
+pub const TASK_COLUMNS: [TaskStatus; 6] = [
+    TaskStatus::Inbox,
+    TaskStatus::Todo,
+    TaskStatus::Running,
+    TaskStatus::NeedsReview,
+    TaskStatus::Done,
+    TaskStatus::Canceled,
+];
+
+/// Tasks of one column, by rank then key.
+#[must_use]
+pub fn tasks_in_column(tasks: &[TaskItem], status: TaskStatus) -> Vec<&TaskItem> {
+    let mut out: Vec<&TaskItem> = tasks.iter().filter(|t| t.status == status).collect();
+    out.sort_by(|a, b| {
+        a.rank
+            .partial_cmp(&b.rank)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    out
+}
+
+/// Whether a task has a live run.
+#[must_use]
+pub fn task_is_live(task: &TaskItem) -> bool {
+    task.runs.iter().any(|r| r.state.is_live())
+}
+
+// ---- folded state ----
+
+/// M8 state the shell folds daemon payloads into.
+#[derive(Debug, Default)]
+pub struct ProjectsState {
+    /// Full project rows (replace on list/changed).
+    pub projects: Vec<ProjectDetail>,
+    /// Organization overlay by thread id.
+    pub org: HashMap<String, ThreadOrg>,
+    /// Schedules by id.
+    pub schedules: Vec<Schedule>,
+    /// Notes by id (summaries).
+    pub notes: Vec<NoteSummary>,
+    /// Tasks.
+    pub tasks: Vec<TaskItem>,
+    /// Last schedules.changed attention wording.
+    pub schedule_attention: Option<String>,
+}
+
+impl ProjectsState {
+    /// Folds `projects.list` / `projects.changed` (replace).
+    pub fn fold_projects(&mut self, projects: Vec<ProjectDetail>) {
+        self.projects = projects;
+    }
+    /// Folds one thread payload's organization fields.
+    pub fn fold_thread_org(&mut self, org: ThreadOrg) {
+        if !org.id.is_empty() {
+            self.org.insert(org.id.clone(), org);
+        }
+    }
+    /// Folds `schedules.list` (replace).
+    pub fn fold_schedules(&mut self, schedules: Vec<Schedule>) {
+        self.schedules = schedules;
+    }
+    /// Folds one `schedules.changed` notification (upsert/delete).
+    pub fn fold_schedule_changed(&mut self, note: SchedulesChangedNotification) {
+        if let Some(id) = &note.deleted_id {
+            self.schedules.retain(|s| &s.id != id);
+        }
+        if let Some(schedule) = note.schedule {
+            match self.schedules.iter_mut().find(|s| s.id == schedule.id) {
+                Some(slot) => *slot = schedule,
+                None => self.schedules.push(schedule),
+            }
+        }
+        if note.attention.is_some() {
+            self.schedule_attention = note.attention;
+        }
+    }
+    /// Folds `notes.list` (replace).
+    pub fn fold_notes(&mut self, notes: Vec<NoteSummary>) {
+        self.notes = notes;
+    }
+    /// Folds one `notes.changed` notification (upsert/purge).
+    pub fn fold_note_changed(&mut self, note: NotesChangedNotification) {
+        if let Some(id) = &note.purged_id {
+            self.notes.retain(|n| &n.id != id);
+        }
+        if let Some(summary) = note.note {
+            match self.notes.iter_mut().find(|n| n.id == summary.id) {
+                Some(slot) => *slot = summary,
+                None => self.notes.push(summary),
+            }
+        }
+    }
+    /// Folds `tasks.items.list` (replace).
+    pub fn fold_tasks(&mut self, tasks: Vec<TaskItem>) {
+        self.tasks = tasks;
+    }
+    /// Folds one `tasks.items.changed` notification.
+    pub fn fold_task_changed(&mut self, note: TaskItemsChangedNotification) {
+        if let Some(id) = &note.deleted_id {
+            self.tasks.retain(|t| &t.id != id);
+        }
+        if let Some(task) = note.task {
+            match self.tasks.iter_mut().find(|t| t.id == task.id) {
+                Some(slot) => *slot = task,
+                None => self.tasks.push(task),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koko_protocol::model::ProviderInstance;
+    use koko_protocol::projects::{
+        ProjectMember, ProjectRoot, ScheduleMachine, ScheduleMissed, ScheduleThreadPolicy,
+    };
+
+    fn thread(id: &str, project: &str, updated: &str) -> ThreadSummary {
+        ThreadSummary {
+            id: id.to_string(),
+            project_id: project.to_string(),
+            title: format!("Thread {id}"),
+            provider: ProviderInstance {
+                kind: "codex".to_string(),
+                instance: "default".to_string(),
+            },
+            model: None,
+            effort: None,
+            permission_mode: koko_protocol::composer::PermissionMode::Supervised,
+            cwd: String::new(),
+            worktree: None,
+            provider_session_id: None,
+            status: ThreadStatus::Idle,
+            pinned: false,
+            created_at: updated.to_string(),
+            updated_at: updated.to_string(),
+            last_seq: 0,
+            parent_thread_id: None,
+            coordinator_project_id: None,
+            subagent: None,
+            delegation: None,
+            older_at: None,
+            keep_out_of_older: false,
+            latest_reply_preview: None,
+        }
+    }
+
+    fn project(id: &str, name: &str) -> ProjectDetail {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": name, "path": format!("/{id}"), "is_git": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn activity_groups_snooze_settle_and_stable_working() {
+        let now = parse_rfc3339_ms("2026-12-19T12:00:00Z").unwrap();
+        let projects = vec![project("p1", "Alpha")];
+        let mut waiting = thread("t-wait", "p1", "2026-12-19T11:00:00Z");
+        waiting.status = ThreadStatus::AwaitingApproval;
+        let mut run_a = thread("t-run-a", "p1", "2026-12-19T10:00:00Z");
+        run_a.status = ThreadStatus::Running;
+        let mut run_b = thread("t-run-b", "p1", "2026-12-19T11:30:00Z");
+        run_b.status = ThreadStatus::Running;
+        let mut snoozed = thread("t-snooze", "p1", "2026-12-19T11:45:00Z");
+        snoozed.status = ThreadStatus::Running;
+        let mut settled = thread("t-old", "p1", "2026-12-01T00:00:00Z");
+        settled.older_at = Some("2026-12-10T00:00:00Z".to_string());
+        let recent = thread("t-recent", "p1", "2026-12-19T09:00:00Z");
+        // Daemon order: run_a before run_b despite run_b newer.
+        let threads = vec![waiting, run_a, run_b, snoozed, settled, recent];
+        let mut org = HashMap::new();
+        org.insert(
+            "t-snooze".to_string(),
+            ThreadOrg {
+                id: "t-snooze".to_string(),
+                snoozed_until: Some("2026-12-20T09:00:00Z".to_string()),
+                ..Default::default()
+            },
+        );
+        let (activity, unread) = (HashMap::new(), HashSet::new());
+        let rows = build_activity_rows(&ActivityInput {
+            projects: &projects,
+            threads: &threads,
+            org: &org,
+            activity: &activity,
+            selected_id: None,
+            unread: &unread,
+            tag: None,
+            now_ms: now,
+        });
+        let labels: Vec<String> = rows
+            .iter()
+            .map(|r| match r {
+                ActivityRow::Group { group, .. } => group.label().to_string(),
+                ActivityRow::Thread { id, .. } => id.clone(),
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Needs attention",
+                "t-wait",
+                "Working",
+                "t-run-a",
+                "t-run-b",
+                "Recent",
+                "t-recent",
+                "Snoozed",
+                "t-snooze",
+                "Settled",
+                "t-old",
+            ]
+        );
+        // Past-deadline snooze has woken.
+        let mut woke = org["t-snooze"].clone();
+        woke.snoozed_until = Some("2026-12-19T11:00:00Z".to_string());
+        assert!(!is_snoozed(Some(&woke), now));
+    }
+
+    #[test]
+    fn settle_refusals_and_org_effects() {
+        let mut t = thread("t1", "p1", "2026-12-19T00:00:00Z");
+        assert!(settle_refusal(&t, None).is_ok());
+        t.status = ThreadStatus::Running;
+        assert_eq!(settle_refusal(&t, None), Err(SettleRefusal::Running));
+        t.status = ThreadStatus::Idle;
+        t.coordinator_project_id = Some("p1".to_string());
+        assert_eq!(settle_refusal(&t, None), Err(SettleRefusal::Coordinator));
+
+        let settle = org_effect("t1", OrgAction::Settle, None).unwrap();
+        assert_eq!(settle.method, "threads.update");
+        assert_eq!(settle.params["settle"], true);
+        let wake = org_effect("t1", OrgAction::Wake, None).unwrap();
+        assert_eq!(wake.params["snoozed_until"], Value::Null);
+        assert_eq!(wake.params["snooze_indefinitely"], false);
+        let tags = org_effect(
+            "t1",
+            OrgAction::SetTags(vec![" Urgent ".to_string(), "urgent".to_string()]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(tags.params["tags"], serde_json::json!(["Urgent"]));
+        assert!(org_effect("t1", OrgAction::SnoozeUntil, None).is_none());
+    }
+
+    #[test]
+    fn multi_folder_listing_and_draft_problems() {
+        let mut p = project("p1", "Group");
+        p.kind = ProjectKind::Group;
+        p.members = vec![
+            ProjectMember {
+                path: ".".to_string(),
+                name: "Group".to_string(),
+                status: MemberStatus::Ok,
+            },
+            ProjectMember {
+                path: "api".to_string(),
+                name: "api".to_string(),
+                status: MemberStatus::Ok,
+            },
+        ];
+        p.roots = vec![ProjectRoot {
+            id: "r1".to_string(),
+            alias: "docs".to_string(),
+            path: "/docs".to_string(),
+            is_git: false,
+            git_top_level: None,
+            access: RootAccess::ReadOnly,
+            status: MemberStatus::Ok,
+        }];
+        let folders = project_folders(&p);
+        assert_eq!(folders.len(), 3);
+        assert_eq!(folders[1].path, "/p1/api");
+        assert_eq!(folders[2].kind, FolderKind::Root);
+        // Narrowing: project grant caps thread access; removed
+        // root falls to read-only.
+        assert_eq!(
+            effective_root_access(RootAccess::ReadWrite, &p, "r1"),
+            RootAccess::ReadOnly
+        );
+        assert_eq!(
+            effective_root_access(RootAccess::ReadWrite, &p, "gone"),
+            RootAccess::ReadOnly
+        );
+
+        let drafts = vec![
+            RootDraft {
+                id: None,
+                path: "/a".to_string(),
+                alias: Some("Docs".to_string()),
+                access: RootAccess::ReadOnly,
+            },
+            RootDraft {
+                id: None,
+                path: "relative".to_string(),
+                alias: Some("docs".to_string()),
+                access: RootAccess::ReadOnly,
+            },
+        ];
+        let kinds: Vec<RootProblemKind> = root_draft_problems(&drafts)
+            .into_iter()
+            .map(|(_, p)| p.kind)
+            .collect();
+        assert!(kinds.contains(&RootProblemKind::AliasTaken));
+        assert!(kinds.contains(&RootProblemKind::NotAbsolute));
+    }
+
+    #[test]
+    fn palette_tabs_and_history_paging_dedupe() {
+        assert!(palette_params(PaletteTab::Archived, " x ").archived_only);
+        assert!(palette_params(PaletteTab::All, "").include_archived);
+        assert!(!palette_params(PaletteTab::Active, "").include_archived);
+
+        let mut state = HistorySearchState::default();
+        let first = state.start(palette_params(PaletteTab::All, "bug")).unwrap();
+        assert_eq!(first.method, "threads.search");
+        let page =
+            |ids: &[&str], cursor: Option<&str>| koko_protocol::projects::HistorySearchResult {
+                threads: ids
+                    .iter()
+                    .map(|id| koko_protocol::model::ThreadSearchHit {
+                        thread: thread(id, "p1", "2026-12-19T00:00:00Z"),
+                        snippet: None,
+                        matched_at: None,
+                    })
+                    .collect(),
+                next_cursor: cursor.map(str::to_string),
+            };
+        assert_eq!(state.fold_page(&page(&["a", "b"], Some("c1"))), ["a", "b"]);
+        let next = state.next_page().unwrap();
+        assert_eq!(next.params["cursor"], "c1");
+        assert!(state.next_page().is_none(), "one page in flight");
+        assert_eq!(state.fold_page(&page(&["b", "c"], None)), ["c"]);
+        assert!(state.next_page().is_none(), "no cursor, no page");
+    }
+
+    #[test]
+    fn find_paging_and_graph_clamps() {
+        let mut find = FindState::default();
+        let result: ThreadsFindResult = serde_json::from_value(serde_json::json!({
+            "hits": [], "truncated": true, "total": 900, "through_seq": 1
+        }))
+        .unwrap();
+        find.fold(&result, 500);
+        assert_eq!(find.next_offset(), Some(500));
+        assert_eq!(find.count_label(), "500 of 900");
+
+        let entries: Vec<GitLogEntry> = serde_json::from_value(serde_json::json!([
+            {"hash": "abcdef012345", "subject": "merge", "parents": ["a", "b"],
+             "lane": 99, "incoming": [0, 99], "lane_count": 2, "is_head": true}
+        ]))
+        .unwrap();
+        let rows = graph_rows(&entries);
+        assert_eq!(rows[0].short_hash, "abcdef01");
+        assert!(rows[0].is_merge && rows[0].is_head);
+        assert!(rows[0].lane < rows[0].lane_count);
+        assert_eq!(rows[0].incoming, [0]);
+    }
+
+    fn schedule(id: &str, name: &str) -> Schedule {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": name, "prompt": "p", "project_id": "p1",
+            "provider": {"kind": "codex", "instance": "default"},
+            "machine": {"kind": "home"},
+            "timing": {"kind": "daily", "time": "09:00"},
+            "enabled": true, "next_run_at": "2026-12-20T09:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn schedule_status_order_labels_and_draft_checks() {
+        let active = schedule("s1", "Active");
+        let mut paused = schedule("s2", "Paused");
+        paused.paused_reason = Some("permission blocks".to_string());
+        let mut repo = schedule("s3", "Shared");
+        repo.repo = Some(koko_protocol::projects::ScheduleRepoSource {
+            key: "k".to_string(),
+            content_hash: "h".to_string(),
+            approved_hash: None,
+            retired_at: None,
+            problem: None,
+        });
+        let mut off = schedule("s4", "Off");
+        off.enabled = false;
+        assert_eq!(schedule_status(&repo), ScheduleStatus::NeedsApproval);
+        let all = [active, paused, repo, off];
+        let mut refs: Vec<&Schedule> = all.iter().collect();
+        sort_schedules(&mut refs);
+        let ids: Vec<&str> = refs.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["s3", "s2", "s1", "s4"]);
+
+        assert_eq!(
+            timing_label(&ScheduleTiming::Weekly {
+                days: vec![1, 3],
+                time: "08:30".to_string()
+            }),
+            "Mon Wed 08:30"
+        );
+        let draft = ScheduleDraft {
+            name: String::new(),
+            prompt: String::new(),
+            pre_run_check: None,
+            script: None,
+            project_id: String::new(),
+            provider: ProviderInstance::default(),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Weekly {
+                days: vec![],
+                time: "25:00".to_string(),
+            },
+            time_zone: String::new(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: koko_protocol::projects::ScheduleDelivery::Queue,
+            missed: ScheduleMissed::RunOnce,
+            enabled: true,
+        };
+        assert_eq!(schedule_draft_problems(&draft).len(), 5);
+        assert_eq!(schedule_templates().len(), 3);
+    }
+
+    #[test]
+    fn notes_tasks_sorting_and_state_folds() {
+        let note = |id: &str, pinned: bool, updated: &str| -> NoteSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "scope": "global", "title": id, "preview": "",
+                "pinned": pinned, "updated_at": updated
+            }))
+            .unwrap()
+        };
+        let notes = [
+            note("n1", false, "2026-12-19T00:00:00Z"),
+            note("n2", true, "2026-12-01T00:00:00Z"),
+        ];
+        let mut refs: Vec<&NoteSummary> = notes.iter().collect();
+        sort_notes(&mut refs, false);
+        assert_eq!(refs[0].id, "n2", "pinned gallery first");
+
+        let mut state = ProjectsState::default();
+        state.fold_schedules(vec![schedule("s1", "One")]);
+        state.fold_schedule_changed(SchedulesChangedNotification {
+            schedule: Some(schedule("s1", "Renamed")),
+            deleted_id: None,
+            attention: Some("paused".to_string()),
+        });
+        assert_eq!(state.schedules.len(), 1);
+        assert_eq!(state.schedules[0].name, "Renamed");
+        state.fold_schedule_changed(SchedulesChangedNotification {
+            schedule: None,
+            deleted_id: Some("s1".to_string()),
+            attention: None,
+        });
+        assert_eq!(state.schedules.len(), 0);
+
+        let task: TaskItem = serde_json::from_value(serde_json::json!({
+            "id": "k1", "key": "ADE-1", "scope": "global", "title": "Do",
+            "status": "todo", "rank": 2.0
+        }))
+        .unwrap();
+        state.fold_tasks(vec![task]);
+        assert_eq!(tasks_in_column(&state.tasks, TaskStatus::Todo).len(), 1);
+        assert!(!task_is_live(&state.tasks[0]));
+    }
+
+    #[test]
+    fn empty_projects_and_tag_counts() {
+        let projects = vec![project("p1", "Alpha"), project("p2", "Beta")];
+        let threads = vec![thread("t1", "p1", "2026-12-19T00:00:00Z")];
+        assert_eq!(
+            empty_project_ids(&projects, &threads),
+            HashSet::from(["p2".to_string()])
+        );
+
+        let mut org = HashMap::new();
+        org.insert(
+            "t1".to_string(),
+            ThreadOrg {
+                tags: vec!["Urgent".to_string(), "bug".to_string()],
+                ..Default::default()
+            },
+        );
+        org.insert(
+            "t2".to_string(),
+            ThreadOrg {
+                tags: vec!["urgent".to_string()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(tag_counts(&org)[0], ("Urgent".to_string(), 2));
+    }
+}
