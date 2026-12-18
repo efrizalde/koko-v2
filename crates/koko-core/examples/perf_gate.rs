@@ -16,7 +16,9 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use koko_core::transcript::{Block, TranscriptState, entry_to_block, group_turns};
+use koko_core::transcript::{
+    Block, RowContext, TranscriptState, build_rows, entry_to_block, group_turns,
+};
 use koko_protocol::transcript::{
     ContentPart, EventOrigin, StopReason, TranscriptEntry, Usage, UserMessage,
 };
@@ -155,6 +157,21 @@ fn main() {
             offset = 0;
         }
     });
+
+    // Live announce path: the data crate rebuilds every row from
+    // all blocks on each transcript announce (lib.rs
+    // transcript_value), so this, not the window derive, is the
+    // per-frame cost the app actually pays while streaming.
+    let mut live_state = TranscriptState::new("perf");
+    live_state.blocks.clone_from(&folded);
+    let ctx = RowContext::default();
+    ok &= measure(
+        "build_rows (all blocks, live announce)",
+        FRAME_BUDGET,
+        || {
+            black_box(build_rows(black_box(&live_state), black_box(&ctx)).len());
+        },
+    );
 
     // Paging: prepend an older 40-turn page into a loaded state
     // (the perf-m3 page size), merge + sort included.

@@ -23,6 +23,7 @@ repetitions after a warm-up:
 | Snapshot fold (`entry_to_block` × 1,500 entries) | 50 ms | Thread-open cost, not per frame. |
 | `group_turns` over all blocks | 8.33 ms | Worst case if grouping ever runs over the whole transcript in one frame; half a 60 Hz frame, leaving the other half to paint. |
 | Scroll-window derive (80-block window, successive offsets) | 8.33 ms | Per-frame work while scrolling a virtualized list. |
+| `build_rows` over all blocks (live announce) | 8.33 ms | The data crate rebuilds every transcript row on each announce; this is the per-frame cost the app actually pays while streaming, unlike the window derive. |
 | Prepend a 40-turn page (merge + sort) | 8.33 ms | Paging older turns must not hitch the scroll (perf-m3 page size). |
 
 Run it the way the release workflow does:
@@ -44,6 +45,14 @@ runs, medians-of-51 each):
 | `group_turns` all blocks | 0.341 ms | 0.336 ms | 0.337 ms | 8.33 ms |
 | Scroll-window derive | 0.022 ms | 0.019 ms | 0.019 ms | 8.33 ms |
 | Prepend 40-turn page | 2.737 ms | 2.664 ms | 3.315 ms | 8.33 ms |
+
+Follow-up run (2026-12-19, same VM, after adding the
+`build_rows` live-announce measurement): snapshot fold
+0.433 ms, `group_turns` 0.432 ms, scroll-window 0.021 ms,
+`build_rows` all blocks 2.201 ms, prepend 1.934 ms. All PASS,
+exit 0. `build_rows` is now the closest to its budget
+(~3.8x headroom) and the number to watch; the window derive
+was never the live path.
 
 All PASS, exit 0. Prepend is the closest to its budget
 (~2.5–3× headroom); fold/group/scroll have >20× headroom.
