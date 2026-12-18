@@ -1,14 +1,16 @@
 # Framework pin
 
 - Framework: Expo Exact (`expo/exact`), Rust data binding.
-- Pinned revision: `b80c346d617735000466c64e775dcd9475098fb0`
-  (2026-12-08). The app builds from a checkout of the framework by
+- Pinned revision: `23ac7cdcbe918dff76a00f08fe04482780d008e8`
+  (2026-12-19, Exact 3). The app builds from a checkout of the framework by
   path; there is no packaged release yet, so the pin is the version.
 - Checkout discovery: `EXACT` env var, else `apps/koko/.exact/checkout`
   (generated, gitignored), else the framework seed.
-- Update policy: the pin moves only at milestone boundaries, never
-  mid-milestone. A pin bump is its own commit (`build(shell): bump
-  framework pin`) with the parity entry re-run for the current surface.
+- Update policy: Grope 2026-12-19: upgrade all to latest, breathing room over pin
+  stability. Exact 3 migration in progress: contract syntax and
+  app.json migrated, exact check passes; data crate logic-module
+  wiring and hostless format-7 constructs (paste/drop/decorations/
+  file picker) still owed before driver tests pass.
 - App lockfile: `apps/koko/Cargo.lock` is committed (captured with
   `bun exact.mjs lock`); re-capture it in the same commit whenever app
   dependencies change.
