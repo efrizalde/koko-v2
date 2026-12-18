@@ -1245,12 +1245,16 @@ pub struct ProjectRow {
 /// Project rows in the given (already ordered) project order;
 /// the free-chat pseudo project is excluded.
 #[must_use]
-pub fn project_rows<S: std::hash::BuildHasher>(
+pub fn project_rows<
+    S: std::hash::BuildHasher,
+    T: std::hash::BuildHasher,
+    U: std::hash::BuildHasher,
+>(
     projects: &[ProjectDetail],
     threads: &[ThreadSummary],
     org: &HashMap<String, ThreadOrg, S>,
-    activity: &HashMap<String, ThreadActivitySummary>,
-    unread: &HashSet<String>,
+    activity: &HashMap<String, ThreadActivitySummary, T>,
+    unread: &HashSet<String, U>,
     now_ms: i64,
 ) -> Vec<ProjectRow> {
     projects

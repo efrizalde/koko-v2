@@ -1167,6 +1167,7 @@ pub struct AcpRegistryResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn settings_round_trip_preserves_unknown_fields() {
@@ -1185,12 +1186,6 @@ mod tests {
         assert_eq!(out["future_field"][2], 3);
         assert_eq!(out["default_permission_mode"], "auto");
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
 
     #[test]
     fn settings_document_preserves_unknown_fields() {

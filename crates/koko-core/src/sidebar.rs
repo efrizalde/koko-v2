@@ -951,6 +951,12 @@ pub enum SidebarRow {
         selected: bool,
         /// Pinned (hover action state).
         pinned: bool,
+        /// Tags to chip on the row (from the org overlay).
+        tags: Vec<String>,
+        /// Side chat under its source thread.
+        side_chat: bool,
+        /// Snoozed at the input clock (deadline or indefinite).
+        snoozed: bool,
         /// Unread (menu state; the glyph already encodes it).
         unread: bool,
         /// Attention kind, when the thread asks for the reader.
@@ -1018,12 +1024,6 @@ pub enum SidebarRow {
         last: bool,
         /// Bit per outer level whose tree stem runs on past this row.
         rails: u64,
-        /// Tags to chip on the row (from the org overlay).
-        tags: Vec<String>,
-        /// Side chat under its source thread.
-        side_chat: bool,
-        /// Snoozed at the input clock (deadline or indefinite).
-        snoozed: bool,
     },
     /// "Show N more" / "Show less" disclosure.
     More {

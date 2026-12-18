@@ -983,10 +983,10 @@ pub fn async_restore_lines(request: &AsyncQuestionRequest, state: &AsyncState) -
                 .get(i)
                 .map(|text| text.trim().to_string())
                 .unwrap_or_default();
-            let value = if !custom.is_empty() {
-                custom
-            } else {
+            let value = if custom.is_empty() {
                 state.picked.get(i).cloned().flatten()?
+            } else {
+                custom
             };
             Some(reply_in_chat_message(&question.title, &value))
         })

@@ -116,24 +116,6 @@ pub mod github {
     pub const PR_LIST: &str = "github.pr.list";
 }
 
-/// Terminal methods.
-pub mod terminals {
-    /// Create a terminal.
-    pub const CREATE: &str = "terminals.create";
-    /// List terminals.
-    pub const LIST: &str = "terminals.list";
-    /// Send input.
-    pub const INPUT: &str = "terminals.input";
-    /// Resize.
-    pub const RESIZE: &str = "terminals.resize";
-    /// Close.
-    pub const CLOSE: &str = "terminals.close";
-    /// Subscribe to output.
-    pub const SUBSCRIBE: &str = "terminals.subscribe";
-    /// Output notification.
-    pub const OUTPUT: &str = "terminals.output";
-}
-
 /// Background-task methods.
 pub mod tasks {
     /// List tasks.
@@ -335,6 +317,8 @@ pub mod terminals {
     pub const HISTORY_LIST: &str = "terminals.history.list";
     /// Clear command history.
     pub const HISTORY_CLEAR: &str = "terminals.history.clear";
+    /// Output notification (legacy name; see `notifications::TERMINAL_OUTPUT`).
+    pub const OUTPUT: &str = "terminals.output";
 }
 
 /// Preview methods (M7 dock).

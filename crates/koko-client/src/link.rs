@@ -325,26 +325,6 @@ pub enum LinkEvent {
         /// A seeding step was in flight.
         skipped: bool,
     },
-    /// A surface call answered (`settings.get`, `usage.limits`, …).
-    /// Names mirror PR #5's link so the branches merge cleanly.
-    Surface {
-        /// Call tag naming the surface method.
-        tag: String,
-        /// Raw result (decoded by the shell).
-        result: Value,
-    },
-    /// A surface call failed; the surface shows `message`.
-    SurfaceFailed {
-        /// Call tag naming the surface method.
-        tag: String,
-        /// Human-readable failure.
-        message: String,
-    },
-    /// The settings document changed (daemon notification).
-    SettingsChanged {
-        /// The new document (raw).
-        settings: Value,
-    },
     /// A `call_raw` succeeded; payload verbatim. Typed calls have
     /// their own events; this is the generic success route so no
     /// caller has to guess whether silence means success.
@@ -374,8 +354,6 @@ pub enum LinkEvent {
         /// Human-readable failure (problem title/message).
         message: String,
     },
-    /// `terminal.output` notification (base64 bytes).
-    TerminalOutput(Box<koko_protocol::dock::TerminalOutputNotification>),
     /// `terminal.exited` notification.
     TerminalExited(Box<koko_protocol::dock::TerminalExitedNotification>),
     /// `terminal.activity` notification (finish/fail, no output text).
@@ -457,6 +435,49 @@ pub struct LinkOutput {
     pub send: Vec<String>,
     /// Events for the driver (core store / data crate) to fold.
     pub events: Vec<LinkEvent>,
+}
+
+/// Minimal standard-base64 decoder for `terminal.output` payloads.
+/// No new dependency for one notification; rejects bad padding.
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u32> {
+        match b {
+            b'A'..=b'Z' => Some(u32::from(b - b'A')),
+            b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
+            b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let (chunks, _) = bytes.as_chunks::<4>();
+    let mut out = Vec::with_capacity(chunks.len() * 3);
+    for chunk in chunks {
+        let pad = match chunk {
+            [_, _, b'=', b'='] => 2,
+            [_, _, _, b'='] => 1,
+            _ if chunk.contains(&b'=') => return None,
+            _ => 0,
+        };
+        let mut acc: u32 = 0;
+        for (i, &b) in chunk.iter().enumerate() {
+            if b != b'=' {
+                acc |= val(b)? << (18 - 6 * i);
+            }
+        }
+        out.push(u8::try_from((acc >> 16) & 0xff).ok()?);
+        if pad < 2 {
+            out.push(u8::try_from((acc >> 8) & 0xff).ok()?);
+        }
+        if pad < 1 {
+            out.push(u8::try_from(acc & 0xff).ok()?);
+        }
+    }
+    Some(out)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1725,9 +1746,6 @@ impl Link {
             | Pending::SessionClear { .. } => {
                 self.on_composer_response(kind, result, out);
             }
-            Pending::Surface { tag } => {
-                out.events.push(LinkEvent::Surface { tag, result });
-            }
             Pending::Call { method } => {
                 out.events.push(LinkEvent::CallSucceeded { method, result });
             }
@@ -1810,7 +1828,7 @@ impl Link {
                     message,
                 });
             }
-            Pending::ApprovalsList | Pending::RequestsProgress => {}
+            Pending::ApprovalsList | Pending::RequestsProgress | Pending::FireAndForget => {}
             Pending::Surface { tag } => {
                 out.events.push(LinkEvent::SurfaceFailed { tag, message });
             }
@@ -1895,9 +1913,6 @@ impl Link {
                     message,
                 });
             }
-            Pending::Surface { tag } => {
-                out.events.push(LinkEvent::SurfaceFailed { tag, message });
-            }
             Pending::Dock(pending) => {
                 out.events.push(LinkEvent::DockFailed {
                     method: pending.method,
@@ -1905,7 +1920,6 @@ impl Link {
                     message,
                 });
             }
-            Pending::FireAndForget => {}
             _ => self.fail(out, message, fatal),
         }
     }
@@ -1987,23 +2001,6 @@ impl Link {
         if let Pending::Surface { tag } = kind {
             out.events.push(LinkEvent::Surface { tag, result });
         }
-    }
-
-    /// One generic surface call (`settings.get`, `sessions.list`,
-    /// `github.pr.create`, …); the shell decodes `result` by tag.
-    pub fn surface_call(&mut self, tag: &str, method: &str, params: Value) -> LinkOutput {
-        let mut out = LinkOutput::default();
-        if self.stage == Stage::Live {
-            self.call(
-                &mut out,
-                Pending::Surface {
-                    tag: tag.to_string(),
-                },
-                method,
-                params,
-            );
-        }
-        out
     }
 
     /// Handles request-call responses.
@@ -2243,6 +2240,7 @@ impl Link {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // one arm per notification, by design
     fn on_notification(&mut self, method: &str, params: Value, out: &mut LinkOutput) {
         match method {
             notifications::EVENT => {
@@ -2304,12 +2302,6 @@ impl Link {
                     });
                 }
             }
-            koko_protocol::settings::methods::USAGE_LIMITS_CHANGED => {
-                out.events.push(LinkEvent::Surface {
-                    tag: koko_protocol::settings::methods::USAGE_LIMITS_CHANGED.to_string(),
-                    result: params,
-                });
-            }
             notifications::WORKSPACE_PROGRESS => {
                 if let Ok(progress) = serde_json::from_value::<
                     koko_protocol::composer::ThreadsWorkspaceProgress,
@@ -2321,11 +2313,20 @@ impl Link {
                 }
             }
             notifications::TERMINAL_OUTPUT => {
+                // `terminal.output` carries base64 bytes; the shell
+                // buffer consumes text, so decode here (lossy: a
+                // split multi-byte sequence must not drop output).
                 if let Ok(n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalOutputNotification,
                 >(params)
                 {
-                    out.events.push(LinkEvent::TerminalOutput(Box::new(n)));
+                    let text = base64_decode(&n.data)
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default();
+                    out.events.push(LinkEvent::TerminalOutput {
+                        terminal_id: n.terminal_id,
+                        text,
+                    });
                 }
             }
             notifications::TERMINAL_EXITED => {
@@ -2777,5 +2778,30 @@ mod tests {
         );
         assert!(matches!(&out.events[0], LinkEvent::HistorySearch(page)
             if page.next_cursor.as_deref() == Some("c2")));
+    }
+
+    #[test]
+    fn terminal_output_notifications_decode_to_text() {
+        let mut link = live_link();
+        // `terminal.output` data is base64 ("hi\n").
+        let out = link.on_frame(
+            &json!({"method": "terminal.output",
+                    "params": {"terminal_id": "t1", "data": "aGkK"}})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0],
+            LinkEvent::TerminalOutput { terminal_id, text }
+            if terminal_id == "t1" && text == "hi\n"));
+        // Legacy `terminals.output` carries plain text.
+        let out = link.on_frame(
+            &json!({"method": "terminals.output",
+                    "params": {"terminal_id": "t1", "text": "yo"}})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0],
+            LinkEvent::TerminalOutput { text, .. } if text == "yo"));
+        assert_eq!(base64_decode("aGk="), Some(b"hi".to_vec()));
+        assert_eq!(base64_decode("aGk"), None);
+        assert_eq!(base64_decode("a!=="), None);
     }
 }

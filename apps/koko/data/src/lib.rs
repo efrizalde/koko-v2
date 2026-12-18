@@ -66,9 +66,6 @@ pub mod settings;
 // rendering of the dock surface is the remaining UI slice.
 mod dock;
 mod projects; // M8 (W4)
-use shapes::{
-    ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
-};
 
 /// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";

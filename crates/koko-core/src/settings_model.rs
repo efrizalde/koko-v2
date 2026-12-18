@@ -1656,8 +1656,8 @@ mod tests {
     fn store_optimistic_write_cycle() {
         let mut store = SettingsStore::new(Settings::default());
         let first = store.set_notifications(false).expect("first write");
-        assert!(!first.settings.notifications);
-        assert!(first.base.expect("base").notifications);
+        assert!(!first.settings.typed().notifications);
+        assert!(first.base.expect("base").typed().notifications);
         assert!(store.write_in_flight());
         // A second edit queues behind the flight.
         assert!(store.set_worktrees_default(true).is_none());
@@ -1666,8 +1666,8 @@ mod tests {
             ..Settings::default()
         };
         let next = store.write_succeeded(saved).expect("queued write");
-        assert!(next.settings.worktrees_default);
-        assert!(!next.base.expect("base").notifications);
+        assert!(next.settings.typed().worktrees_default);
+        assert!(!next.base.expect("base").typed().notifications);
         // Failure reverts to confirmed and toasts once.
         store.write_failed();
         assert!(!store.current().worktrees_default);
@@ -1685,7 +1685,7 @@ mod tests {
             .apply_patch("background.session_idle_minutes", json!(25))
             .expect("patch")
             .expect("write");
-        assert_eq!(write.settings.background.session_idle_minutes, 25);
+        assert_eq!(write.settings.typed().background.session_idle_minutes, 25);
         let remote = Settings {
             generate_titles: false,
             ..Settings::default()
