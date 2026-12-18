@@ -61,6 +61,14 @@ mod requests;
 mod settings_ui;
 mod shell_ui;
 use shapes::{ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow};
+pub mod settings;
+// M7 dock translation + dispatch (typed link pendings); Contract
+// rendering of the dock surface is the remaining UI slice.
+mod dock;
+mod projects; // M8 (W4)
+use shapes::{
+    ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
+};
 
 /// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";
@@ -76,6 +84,18 @@ pub struct Koko {
     connection: ConnectionState,
     projects: Vec<ProjectSummary>,
     threads: Vec<ThreadSummary>,
+    /// M8 folded state: project details, org overlay (decoded
+    /// beside thread summaries by the link), schedules, notes,
+    /// tasks. Rows derive in `projects` (data) / core.
+    m8: koko_core::projects::ProjectsState,
+    /// Sidebar view: Projects grouping or Activity grouping.
+    sidebar_view: koko_core::projects::SidebarView,
+    /// Palette tab (Active/Archived/All).
+    search_tab: koko_core::projects::PaletteTab,
+    /// Next history-search cursor, when more pages exist.
+    search_cursor: Option<String>,
+    /// Last M8 call failure, shown on its surface.
+    m8_error: String,
     activity: HashMap<String, ThreadActivitySummary>,
     archived_counts: HashMap<String, u32>,
     omitted: HashMap<String, u32>,
@@ -157,6 +177,10 @@ pub struct Koko {
     pr_requested: std::collections::HashSet<u64>,
     /// Visual frame URLs by visual id (M5).
     visual_urls: std::collections::HashMap<String, String>,
+    /// Settings/usage/privacy panel state (M6).
+    settings_ui: settings::SettingsUi,
+    /// Dock state (M7): folded from typed dock link events.
+    dock: koko_core::dock::DockState,
     /// Last unix-ms reading (for folds without a store).
     last_now_ms: i64,
 }
@@ -171,6 +195,11 @@ impl Default for Koko {
             connection: ConnectionState::Disconnected,
             projects: Vec::new(),
             threads: Vec::new(),
+            m8: koko_core::projects::ProjectsState::default(),
+            sidebar_view: koko_core::projects::SidebarView::Projects,
+            search_tab: koko_core::projects::PaletteTab::Active,
+            search_cursor: None,
+            m8_error: String::new(),
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
             omitted: HashMap::new(),
@@ -223,6 +252,8 @@ impl Default for Koko {
             pr_details: std::collections::HashMap::new(),
             pr_requested: std::collections::HashSet::new(),
             visual_urls: std::collections::HashMap::new(),
+            settings_ui: settings::SettingsUi::default(),
+            dock: koko_core::dock::DockState::default(),
             last_now_ms: 0,
         }
     }
@@ -445,6 +476,9 @@ impl Koko {
     }
 
     fn rows_value(&self) -> Value {
+        if self.sidebar_view == koko_core::projects::SidebarView::Activity {
+            return self.activity_rows_value();
+        }
         let draft_projects: HashSet<String> = self
             .composer
             .drafts
@@ -490,8 +524,210 @@ impl Koko {
                 draft_projects: &draft_projects,
                 now_ms: self.last_now_ms,
             },
+            org: &self.m8.org,
+            now_ms: self.last_now_ms,
         };
         Value::list(build_rows(&input).iter().map(row_shape).collect())
+    }
+
+    /// Activity view rows in the SidebarRow shape: a label row,
+    /// group rows, then thread rows with project name + tags.
+    fn activity_rows_value(&self) -> Value {
+        use koko_core::projects::{ActivityInput, ActivityRow, build_activity_rows};
+        let input = ActivityInput {
+            projects: &self.m8.projects,
+            threads: &self.threads,
+            org: &self.m8.org,
+            activity: &self.activity,
+            selected_id: self.selected_id.as_deref(),
+            unread: &self.unread,
+            tag: None,
+            now_ms: self.last_now_ms,
+        };
+        let mut out = vec![
+            RowShape {
+                kind: "label".to_string(),
+                key: "__activity".to_string(),
+                title: "Activity".to_string(),
+                ..row_shape_default()
+            }
+            .to_value(),
+        ];
+        for row in build_activity_rows(&input) {
+            let shape = match row {
+                ActivityRow::Group { group, count } => RowShape {
+                    kind: "group".to_string(),
+                    key: format!("group-{}", group.label()),
+                    title: group.label().to_string(),
+                    count: count as f64,
+                    ..row_shape_default()
+                },
+                ActivityRow::Thread {
+                    id,
+                    project_id,
+                    project_name,
+                    title,
+                    provider_kind,
+                    glyph,
+                    selected,
+                    tags,
+                    side_chat,
+                    snoozed_until,
+                } => RowShape {
+                    kind: "thread".to_string(),
+                    snoozed: snoozed_until.is_some()
+                        || self
+                            .m8
+                            .org
+                            .get(&id)
+                            .is_some_and(|o| o.snoozed_indefinitely),
+                    key: id.clone(),
+                    id,
+                    project_id,
+                    project_name,
+                    title,
+                    provider_kind,
+                    glyph: glyph_name(glyph).to_string(),
+                    tags: tags.join(", "),
+                    side_chat,
+                    selected,
+                    ..row_shape_default()
+                },
+            };
+            out.push(shape.to_value());
+        }
+        Value::list(out)
+    }
+
+    fn schedule_rows_value(&self) -> Value {
+        Value::list(
+            koko_core::projects::schedule_rows(&self.m8)
+                .into_iter()
+                .map(|r| {
+                    shapes::ScheduleRow {
+                        key: r.id.clone(),
+                        id: r.id,
+                        name: r.name,
+                        project_name: r.project_name,
+                        status: r.status.as_str().to_string(),
+                        timing: r.timing,
+                        time_zone: r.time_zone,
+                        enabled: r.enabled,
+                        next_run_at: r.next_run_at.unwrap_or_default(),
+                        reason: r.reason.unwrap_or_default(),
+                        unseen_failed_runs: f64::from(r.unseen_failed_runs),
+                        actionable: r.actionable,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn project_rows_value(&self) -> Value {
+        Value::list(
+            koko_core::projects::project_rows(
+                &self.m8.projects,
+                &self.threads,
+                &self.m8.org,
+                &self.activity,
+                &self.unread,
+                self.last_now_ms,
+            )
+            .into_iter()
+            .map(|r| {
+                shapes::ProjectRow {
+                    key: r.id.clone(),
+                    id: r.id,
+                    name: r.name,
+                    path: r.path,
+                    kind: r.kind.to_string(),
+                    folder_count: r.folder_count as f64,
+                    root_count: r.root_count as f64,
+                    thread_count: r.thread_count as f64,
+                    attention_count: r.attention_count as f64,
+                    empty: r.empty,
+                }
+                .to_value()
+            })
+            .collect(),
+        )
+    }
+
+    fn note_rows_value(&self) -> Value {
+        let mut notes: Vec<_> = self.m8.notes.iter().collect();
+        koko_core::projects::sort_notes(&mut notes, false);
+        Value::list(
+            notes
+                .into_iter()
+                .map(|n| {
+                    shapes::NoteRow {
+                        key: n.id.clone(),
+                        id: n.id.clone(),
+                        title: n.title.clone(),
+                        preview: n.preview.clone(),
+                        scope: format!("{:?}", n.scope).to_lowercase(),
+                        pinned: n.pinned,
+                        checklist: koko_core::projects::checklist_label(n),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn task_rows_value(&self) -> Value {
+        Value::list(
+            koko_core::projects::TASK_COLUMNS
+                .iter()
+                .flat_map(|status| {
+                    koko_core::projects::tasks_in_column(&self.m8.tasks, *status)
+                        .into_iter()
+                        .map(|t| {
+                            shapes::TaskRow {
+                                key: t.id.clone(),
+                                id: t.id.clone(),
+                                task_key: t.key.clone(),
+                                title: t.title.clone(),
+                                status: t.status.as_str().to_string(),
+                                priority: f64::from(t.priority),
+                                live: koko_core::projects::task_is_live(t),
+                            }
+                            .to_value()
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect(),
+        )
+    }
+
+    fn m8_state_value(&self) -> Value {
+        shapes::M8State {
+            sidebar_view: match self.sidebar_view {
+                koko_core::projects::SidebarView::Projects => "projects",
+                koko_core::projects::SidebarView::Activity => "activity",
+            }
+            .to_string(),
+            search_tab: match self.search_tab {
+                koko_core::projects::PaletteTab::Active => "active",
+                koko_core::projects::PaletteTab::Archived => "archived",
+                koko_core::projects::PaletteTab::All => "all",
+            }
+            .to_string(),
+            error: self.m8_error.clone(),
+            schedule_count: self.m8.schedules.len() as f64,
+            note_count: self.m8.notes.len() as f64,
+            task_count: self.m8.tasks.len() as f64,
+        }
+        .to_value()
+    }
+
+    /// Issues one M8 request-builder call through the typed link.
+    fn send_m8(&mut self, store: &mut Store, req: Option<projects::Request>) {
+        if let Some(req) = req {
+            let out = self.link.call_m8(req.method, req.params);
+            self.send_frames(store, &out.send);
+        }
     }
 
     fn link_value(&self) -> Value {
@@ -591,6 +827,8 @@ impl Koko {
             }
         } else {
             self.threads = list.threads.clone();
+            let live: HashSet<&str> = self.threads.iter().map(|t| t.id.as_str()).collect();
+            self.m8.org.retain(|id, _| live.contains(id.as_str()));
             self.activity = list
                 .activity
                 .iter()
@@ -653,6 +891,7 @@ impl Koko {
 
     fn remove_thread(&mut self, id: &str) {
         self.threads.retain(|t| t.id != id);
+        self.m8.org.remove(id);
         self.activity.remove(id);
         self.unread.remove(id);
         if self.selected_id.as_deref() == Some(id) {
@@ -687,6 +926,8 @@ impl Koko {
         let mut frames = Vec::new();
         for event in events {
             frames.extend(self.fold_composer(&event));
+            self.fold_settings(&event);
+            frames.extend(self.fold_dock(&event));
             match event {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
@@ -707,13 +948,82 @@ impl Koko {
                     self.default_draft_target();
                     self.announce();
                 }
-                LinkEvent::Threads { list } => {
+                LinkEvent::Threads { list, org } => {
                     self.apply_list(&list, false);
+                    self.m8.org = org.into_iter().map(|o| (o.id.clone(), o)).collect();
                     self.announce();
                 }
-                LinkEvent::ThreadsRefreshed { list } => {
+                LinkEvent::ThreadsRefreshed { list, org } => {
                     self.refresh_in_flight = false;
                     self.apply_list(&list, true);
+                    for o in org {
+                        self.m8.fold_thread_org(o);
+                    }
+                    self.announce();
+                }
+                LinkEvent::ProjectDetails(projects) => {
+                    self.m8.fold_projects(projects);
+                    self.announce();
+                }
+                LinkEvent::ProjectsChanged(projects) => {
+                    self.m8.fold_projects(projects);
+                    frames.extend(self.link.refresh_projects().send);
+                    self.announce();
+                }
+                LinkEvent::Schedules(list) => {
+                    self.m8.fold_schedules(list.schedules);
+                    self.m8_error.clear();
+                    self.announce();
+                }
+                LinkEvent::Notes(list) => {
+                    self.m8.fold_notes(list.notes);
+                    self.m8_error.clear();
+                    self.announce();
+                }
+                LinkEvent::Tasks(list) => {
+                    self.m8.fold_tasks(list.tasks);
+                    self.m8_error.clear();
+                    self.announce();
+                }
+                LinkEvent::HistorySearch(page) => {
+                    self.search_results = page.threads;
+                    self.search_cursor = page.next_cursor;
+                    self.announce();
+                }
+                LinkEvent::SchedulesChanged(note) => {
+                    self.m8.fold_schedule_changed(*note);
+                    self.announce();
+                }
+                LinkEvent::NotesChanged(note) => {
+                    self.m8.fold_note_changed(*note);
+                    self.announce();
+                }
+                LinkEvent::TasksChanged(note) => {
+                    self.m8.fold_task_changed(*note);
+                    self.announce();
+                }
+                LinkEvent::M8CallDone { method } => {
+                    self.m8_error.clear();
+                    // Re-list the mutated surface for exactness.
+                    let list_method = if method.starts_with("schedules.") {
+                        Some(koko_protocol::projects::methods::SCHEDULES_LIST)
+                    } else if method.starts_with("notes.") {
+                        Some(koko_protocol::projects::methods::NOTES_LIST)
+                    } else if method.starts_with("tasks.") {
+                        Some(koko_protocol::projects::methods::TASKS_ITEMS_LIST)
+                    } else if method.starts_with("projects.") {
+                        frames.extend(self.link.refresh_projects().send);
+                        None
+                    } else {
+                        None
+                    };
+                    if let Some(list_method) = list_method {
+                        frames.extend(self.link.call_m8(list_method, json!({})).send);
+                    }
+                    self.announce();
+                }
+                LinkEvent::M8CallFailed { message, .. } => {
+                    self.m8_error = message;
                     self.announce();
                 }
                 LinkEvent::SearchResults(hits) => {
@@ -954,6 +1264,7 @@ impl Koko {
                     }
                     frames.extend(self.shell_on_connected());
                     self.onboarding_refresh_gate(store);
+                    frames.extend(self.link.refresh_m8_lists().send);
                     self.announce();
                 }
                 LinkEvent::Event(ev) => {
@@ -982,6 +1293,35 @@ impl Koko {
                 }
                 _ => {}
             }
+        }
+        frames
+    }
+
+    /// Folds one link event into dock state (M7): typed dock
+    /// results/failures/notifications become reducer intents;
+    /// reducer effects and mutation follow-ups dispatch back
+    /// through the link's typed dock pendings.
+    fn fold_dock(&mut self, event: &LinkEvent) -> Vec<String> {
+        let mut effects = Vec::new();
+        if let Some(intent) = dock::dock_intent(event) {
+            effects.extend(koko_core::dock::reduce(&mut self.dock, intent));
+            self.announce();
+        }
+        if let Some(effect) = dock::follow_up_effect(event) {
+            effects.push(effect);
+        }
+        let ctx = dock::DockContext {
+            thread_id: self.selected_id.clone().unwrap_or_default(),
+            project_id: self
+                .selected_thread()
+                .map(|t| t.project_id.clone())
+                .or_else(|| self.draft_project_id.clone())
+                .unwrap_or_default(),
+            root_id: None,
+        };
+        let mut frames = Vec::new();
+        for effect in &effects {
+            frames.extend(dock::dispatch_effect(&mut self.link, effect, &self.dock, &ctx).send);
         }
         frames
     }
@@ -1021,6 +1361,13 @@ impl Koko {
         let kind = event.kind.as_deref().unwrap_or_default();
         match kind {
             "thread_created" | "thread_updated" => {
+                if let Some(raw) = event.body.get("thread") {
+                    if let Ok(org) =
+                        serde_json::from_value::<koko_protocol::projects::ThreadOrg>(raw.clone())
+                    {
+                        self.m8.fold_thread_org(org);
+                    }
+                }
                 if let Some(thread) = event.thread_payload() {
                     frames.extend(self.upsert_thread(thread, true));
                 }
@@ -1513,16 +1860,20 @@ fn split_patch_files(patch: &str) -> Vec<(String, String)> {
     files
 }
 
-fn row_shape(row: &SidebarRow) -> Value {
-    let mut shape = RowShape {
+fn row_shape_default() -> RowShape {
+    RowShape {
         kind: String::new(),
         key: String::new(),
         id: String::new(),
         project_id: String::new(),
+        project_name: String::new(),
         title: String::new(),
         provider_kind: String::new(),
         glyph: "none".to_string(),
         badge: String::new(),
+        tags: String::new(),
+        side_chat: false,
+        snoozed: false,
         selected: false,
         pinned: false,
         open: false,
@@ -1537,7 +1888,11 @@ fn row_shape(row: &SidebarRow) -> Value {
         draft: false,
         phase: String::new(),
         leaving: false,
-    };
+    }
+}
+
+fn row_shape(row: &SidebarRow) -> Value {
+    let mut shape = row_shape_default();
     match row {
         SidebarRow::Label { space_name } => {
             shape.kind = "label".to_string();
@@ -1580,6 +1935,9 @@ fn row_shape(row: &SidebarRow) -> Value {
             badge,
             selected,
             pinned,
+            tags,
+            side_chat,
+            snoozed,
             attention,
             older,
             indent_depth,
@@ -1597,6 +1955,9 @@ fn row_shape(row: &SidebarRow) -> Value {
             shape.badge = badge.unwrap_or_default().to_string();
             shape.selected = *selected;
             shape.pinned = *pinned;
+            shape.tags = tags.join(", ");
+            shape.side_chat = *side_chat;
+            shape.snoozed = *snoozed;
             shape.older = *older;
             shape.count = *child_count as f64;
             shape.expanded = *children_open;
@@ -1745,7 +2106,13 @@ impl DataSource for Koko {
             "continueItems" => Ok(Value::list(vec![])),
             "composerState" => Ok(self.composer_value()),
             "completionRows" | "attachmentRows" | "queueRows" | "modelRows" | "permissionRows"
-            | "branchRows" | "quoteRows" | "contextRows" | "stashRows" => Ok(Value::list(vec![])),
+            | "branchRows" | "quoteRows" | "contextRows" | "stashRows" | "scheduleRows"
+            | "projectRows" | "noteRows" | "taskRows" => Ok(Value::list(vec![])),
+            // M6 settings panel bake: unloaded, mask off, Anime icons.
+            "settingsPanel" => Ok(self.settings_panel_value()),
+            "railUsageRows" | "usageSummaryRows" | "accountListRows" | "settingsSearchRows"
+            | "iconPackRows" => Ok(Value::list(vec![])),
+            "m8State" => Ok(self.m8_state_value()),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -1853,6 +2220,14 @@ impl DataSource for Koko {
                                 provider_kind: t.provider.kind.clone(),
                                 time_label,
                                 snippet: hit.snippet.clone().unwrap_or_default(),
+                                tags: self
+                                    .m8
+                                    .org
+                                    .get(&t.id)
+                                    .map(|o| o.tags.join(", "))
+                                    .unwrap_or_default(),
+                                archived: t.status
+                                    == koko_protocol::model::ThreadStatus::Archived,
                                 selected: index == 0,
                             }
                             .to_value()
@@ -2260,10 +2635,127 @@ impl DataSource for Koko {
             }
             "setSearch" => {
                 self.search = arg_str(args, 0);
-                if self.search.trim().is_empty() {
+                if self.search.trim().is_empty() && self.search_tab == koko_core::projects::PaletteTab::Active {
                     self.search_results.clear();
+                    self.search_cursor = None;
                 } else if self.link.is_live() {
-                    let out = self.link.search_threads(&self.search);
+                    let params =
+                        koko_core::projects::palette_params(self.search_tab, &self.search);
+                    if let Ok(value) = serde_json::to_value(&params) {
+                        let out = self.link.call_m8(
+                            koko_protocol::projects::methods::THREADS_SEARCH,
+                            value,
+                        );
+                        self.send_frames(store, &out.send);
+                    }
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "scheduleRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.schedule_rows_value()))
+            }
+            "projectRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.project_rows_value()))
+            }
+            "noteRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.note_rows_value()))
+            }
+            "taskRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.task_rows_value()))
+            }
+            "m8State" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m8_state_value()))
+            }
+            "refreshM8" => {
+                if self.link.is_live() {
+                    let out = self.link.refresh_m8_lists();
+                    self.send_frames(store, &out.send);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "setSidebarView" => {
+                self.sidebar_view = if arg_str(args, 0) == "activity" {
+                    koko_core::projects::SidebarView::Activity
+                } else {
+                    koko_core::projects::SidebarView::Projects
+                };
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "setSearchTab" => {
+                self.search_tab = match arg_str(args, 0).as_str() {
+                    "archived" => koko_core::projects::PaletteTab::Archived,
+                    "all" => koko_core::projects::PaletteTab::All,
+                    _ => koko_core::projects::PaletteTab::Active,
+                };
+                self.search = arg_str(args, 1);
+                if self.link.is_live() {
+                    let params =
+                        koko_core::projects::palette_params(self.search_tab, &self.search);
+                    if let Ok(value) = serde_json::to_value(&params) {
+                        let out = self.link.call_m8(
+                            koko_protocol::projects::methods::THREADS_SEARCH,
+                            value,
+                        );
+                        self.send_frames(store, &out.send);
+                    }
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "scheduleSetEnabled" => {
+                let req = projects::schedules_set_enabled(
+                    &arg_str(args, 0),
+                    matches!(args.get(1), Some(Value::Bool(true))),
+                );
+                self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "scheduleRun" => {
+                let req = projects::schedules_run(&arg_str(args, 0));
+                self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "scheduleDelete" => {
+                let req = projects::schedules_delete(&arg_str(args, 0));
+                self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "notePin" => {
+                let req = projects::notes_pin(
+                    &arg_str(args, 0),
+                    matches!(args.get(1), Some(Value::Bool(true))),
+                );
+                self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "noteDelete" => {
+                let req = projects::notes_delete(&arg_str(args, 0));
+                self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "taskDelete" => {
+                let req = projects::tasks_delete(&arg_str(args, 0));
+                self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "threadOrgAction" => {
+                use koko_core::projects::OrgAction;
+                let action = match arg_str(args, 1).as_str() {
+                    "reopen" => Some(OrgAction::Reopen),
+                    "wake" => Some(OrgAction::Wake),
+                    "promote" => Some(OrgAction::PromoteSideChat),
+                    "snooze" => Some(OrgAction::SnoozeIndefinitely),
+                    _ => Some(OrgAction::Settle),
+                };
+                if let Some(effect) =
+                    action.and_then(|a| koko_core::projects::org_effect(&arg_str(args, 0), a, None))
+                {
+                    let out = self.link.call_m8(effect.method, effect.params);
                     self.send_frames(store, &out.send);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -2785,6 +3277,11 @@ impl DataSource for Koko {
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
+            "settingsPanel" | "railUsageRows" | "usageSummaryRows" | "accountListRows"
+            | "settingsSearchRows" | "iconPackRows" | "settingsPanelOpen" | "settingsRefresh"
+            | "settingsPanelSearch" | "setPrivacyMask" | "pickIconPack" | "setNotifications" => {
+                self.m6_settings_answer(store, source, args)
+            }
             _ => {
                 const ONBOARDING: &[&str] = &[
                     "onboarding",
@@ -2859,6 +3356,9 @@ impl DataSource for Koko {
             }
             return Ok(Answer::Now(Reply { ok: true }.to_value()));
         }
+        if matches!(source, "settingsPanel" | "setPrivacyMask" | "pickIconPack") {
+            return self.m6_settings_parse(source, outcome);
+        }
         if source.starts_with("settings") || source.starts_with("onboarding") {
             match self.settings_parse(source, outcome) {
                 Some(Answer::Later(request)) => return Ok(Answer::Later(request)),
@@ -2924,6 +3424,9 @@ impl DataSource for Koko {
                 Ok(Answer::Now(value))
             }
             "link" => self.parse_link(store, outcome),
+            "settingsPanel" | "setPrivacyMask" | "pickIconPack" => {
+                self.m6_settings_parse(source, outcome)
+            }
             _ => self.composer_parse(store, source, outcome),
         }
     }

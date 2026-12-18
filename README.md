@@ -14,9 +14,11 @@ JSON-RPC 2.0 protocol as every other Koko client.
 
 ## Status
 
-Milestone 1 (app shell + window materials + theme system) in progress.
-Work proceeds milestone by milestone; each milestone ends with a parity
-report and a review before the next begins. See `docs/milestones.md`.
+Milestones M1–M4 are complete (shell, sidebar, transcript, composer;
+M4 parity 94.4–97.4%, driver tests 20/20). M5 onward is re-aligned
+against koko main v0.3.2 — see `docs/alignment-2026-12-19.md`.
+Milestones run back-to-back, each ending with a parity report.
+See `docs/milestones.md`.
 
 ## Layout
 

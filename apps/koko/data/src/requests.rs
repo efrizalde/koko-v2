@@ -20,9 +20,12 @@ use koko_core::coordinator::{
     brief_card, git_card, notes_card, proposal_kind_for_tool, settings_card, GitAction,
     ProposalCard, ProposalChange, ProposalKind,
 };
+use koko_core::composer::utf16_len;
 use koko_core::requests::{
-    agent_name, approval_card, card_kind, is_blocking, pending_placeholder, typing_hint,
-    ApprovalCard, AsyncState, CardKind, CardWell, QuestionState,
+    agent_name, answer_floor_remaining_ms, approval_card, async_restore_lines, card_kind,
+    is_blocking, merge_restore_text, pending_placeholder, plan_note_blocks_approval,
+    question_restore_lines, typing_hint, ApprovalCard, AsyncState, CardKind, CardWell,
+    QuestionState,
 };
 use koko_protocol::composer::QueuedMessage;
 use koko_protocol::requests::{
@@ -113,6 +116,20 @@ pub fn stack_kind(request: &ApprovalRequest) -> &'static str {
     }
 }
 
+/// Typed answers kept after their question left the stack without
+/// being answered (it expired, e.g. a daemon restart), so they can
+/// be restored into the composer instead of lost. Cleared when the
+/// question is answered, declined, restored, or dismissed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpiredDraft {
+    /// Approval id, or async request id.
+    pub key: String,
+    /// Owning thread.
+    pub thread_id: String,
+    /// Composer lines the draft restores.
+    pub lines: Vec<String>,
+}
+
 /// All request-stack interaction state. The parent adds one
 /// `requests: RequestsUi` field to `Koko`.
 #[derive(Debug, Default)]
@@ -178,6 +195,15 @@ pub struct RequestsUi {
     pub toasted: HashSet<String>,
     /// Deadline countdown paused by hover/focus/typing.
     pub deadline_paused: bool,
+    /// Questions of the active card, kept so its typed answers can
+    /// be snapshotted if it leaves the stack unanswered.
+    pub active_questions: Vec<UserInputQuestion>,
+    /// Async request of the active card, same purpose.
+    pub active_async: Option<AsyncQuestionRequest>,
+    /// Thread the active card belongs to.
+    pub active_thread: String,
+    /// Expired-question drafts awaiting restore or dismissal.
+    pub expired: Vec<ExpiredDraft>,
 }
 
 impl RequestsUi {
@@ -193,13 +219,46 @@ impl RequestsUi {
         self.secret_catch.is_some()
     }
 
+    /// Snapshots the outgoing card's typed answers as an expired
+    /// draft. Answered/declined cards remove theirs again, so what
+    /// remains is only what expiry would otherwise lose.
+    fn snapshot_expired(&mut self) {
+        if self.active_id.is_empty() {
+            return;
+        }
+        let lines = if let Some(state) = &self.question {
+            question_restore_lines(&self.active_questions, state)
+        } else if let (Some(request), Some(state)) = (&self.active_async, &self.async_state) {
+            async_restore_lines(request, state)
+        } else {
+            Vec::new()
+        };
+        if lines.is_empty() {
+            return;
+        }
+        let draft = ExpiredDraft {
+            key: self.active_id.clone(),
+            thread_id: self.active_thread.clone(),
+            lines,
+        };
+        if let Some(existing) = self.expired.iter_mut().find(|d| d.key == draft.key) {
+            *existing = draft;
+        } else {
+            self.expired.push(draft);
+        }
+    }
+
     /// Rebinds interaction state when the active request changes.
     pub fn ensure_active(&mut self, item: Option<&StackItem>) {
         let id = item.map_or("", StackItem::id);
         if id == self.active_id {
             return;
         }
+        self.snapshot_expired();
         self.active_id = id.to_string();
+        self.active_questions = Vec::new();
+        self.active_async = None;
+        self.active_thread = String::new();
         self.cursor = 0;
         self.decline_open = false;
         self.decline_note.clear();
@@ -226,11 +285,14 @@ impl RequestsUi {
                         | CardKind::TextForm
                         | CardKind::Elicitation
                 ) {
-                    self.question = Some(QuestionState::new(&form_questions(request)));
+                    self.active_questions = form_questions(request);
+                    self.active_thread = request.thread_id.clone();
+                    self.question = Some(QuestionState::new(&self.active_questions));
                 }
                 self.proposal = build_proposal(request);
             }
             Some(StackItem::Async(request)) => {
+                self.active_async = Some((**request).clone());
                 self.async_state = Some(AsyncState::new(request));
             }
             None => {}
@@ -1767,6 +1829,11 @@ impl Koko {
     pub fn requests_sync(&mut self) -> Vec<RequestToast> {
         let items = stack_items(self);
         self.requests.ensure_active(items.first());
+        if self.requests.active_thread.is_empty()
+            && let Some(thread_id) = &self.selected_id
+        {
+            self.requests.active_thread = thread_id.clone();
+        }
         if !self.requests.sending_id.is_empty()
             && !items.iter().any(|i| i.id() == self.requests.sending_id)
         {
@@ -1980,6 +2047,23 @@ impl Koko {
     }
 
     fn respond(&mut self, id: &str, decision: ApprovalDecision) -> Vec<String> {
+        // Computer-consent answer floor: inside its first 750 ms the
+        // card ignores answers (the daemon refuses them too), so a
+        // stray click cannot hand over the cursor. Nothing is sent
+        // or marked sending; the card simply stays answerable.
+        if self.last_now_ms > 0
+            && let Some(StackItem::Approval(request)) = self.active_item()
+            && request.id == id
+            && answer_floor_remaining_ms(
+                &request,
+                parse_rfc3339_ms(&request.created_at),
+                self.last_now_ms,
+            ) > 0
+        {
+            self.requests.error = "You can answer in a moment\u{2026}".to_string();
+            self.announce();
+            return Vec::new();
+        }
         // Settle once: a second answer for a card already sending
         // (double click, keyboard repeat, another surface) must not
         // emit a second approvals.respond. A failure clears
@@ -2041,6 +2125,9 @@ impl Koko {
                 }
             }
             StackItem::Async(_) => {}
+        }
+        if let StackItem::Approval(request) = &item {
+            self.requests.expired.retain(|draft| draft.key != request.id);
         }
         self.requests.decline_open = false;
         self.requests.decline_note.clear();
@@ -2232,6 +2319,9 @@ impl Koko {
         let label = question.options[index].label.clone();
         state.cursor = index;
         let step = state.step;
+        if let Some(slot) = state.touched.get_mut(step) {
+            *slot = true;
+        }
         if let Some(picked) = state.picked.get_mut(step) {
             if question.multi_select {
                 if let Some(pos) = picked.iter().position(|l| l == &label) {
@@ -2262,6 +2352,9 @@ impl Koko {
         if let Some(state) = &mut self.requests.async_state {
             if let Some(slot) = state.picked.get_mut(step) {
                 *slot = Some(label);
+            }
+            if let Some(slot) = state.touched.get_mut(step) {
+                *slot = true;
             }
         }
         self.requests.cursor = index;
@@ -2433,6 +2526,9 @@ impl Koko {
             if let Some(slot) = state.custom.get_mut(step) {
                 *slot = text;
             }
+            if let Some(slot) = state.touched.get_mut(step) {
+                *slot = true;
+            }
             state.custom_open = true;
         }
         self.announce();
@@ -2499,6 +2595,14 @@ impl Koko {
             return Vec::new();
         };
         match state.answers(questions) {
+            // Approving a plan takes the approval option alone; a
+            // note beside it would silently keep Plan. Hold the
+            // send and say so, keeping both the pick and the note.
+            Ok(answers) if plan_note_blocks_approval(request, &answers) => {
+                self.requests.error = "Approving the plan takes the approval option alone. Clear the note to start implementing, or pick another option.".to_string();
+                self.announce();
+                Vec::new()
+            }
             Ok(answers) => self.respond(
                 &request.id,
                 ApprovalDecision::Submit {
@@ -2555,6 +2659,9 @@ impl Koko {
         if let Some(state) = &mut self.requests.async_state {
             if let Some(slot) = state.custom.get_mut(step) {
                 *slot = text;
+            }
+            if let Some(slot) = state.touched.get_mut(step) {
+                *slot = true;
             }
         }
         self.requests.async_custom_open = true;
@@ -3043,6 +3150,8 @@ impl Koko {
 
     /// Folds `RequestAnswered`.
     pub fn requests_on_answered(&mut self, approval_id: &str) {
+        // An answered question's typed draft is settled, not expired.
+        self.requests.expired.retain(|draft| draft.key != approval_id);
         if self.requests.sending_id == approval_id {
             self.requests.sending_id.clear();
         }
@@ -3057,6 +3166,54 @@ impl Koko {
         }
         if let Some(state) = &mut self.requests.async_state {
             state.sending = false;
+        }
+        self.announce();
+    }
+
+    /// Composer lines expired questions in the open thread would
+    /// restore, in expiry order. Empty means no notice to show.
+    #[must_use]
+    pub fn requests_expired_lines(&self) -> Vec<String> {
+        let Some(thread_id) = &self.selected_id else {
+            return Vec::new();
+        };
+        self.requests
+            .expired
+            .iter()
+            .filter(|draft| &draft.thread_id == thread_id)
+            .flat_map(|draft| draft.lines.clone())
+            .collect()
+    }
+
+    /// Restores expired-question answers into the open thread's
+    /// composer as editable text and forgets the drafts. Nothing is
+    /// sent. False when there is nothing to restore.
+    pub fn requests_expired_restore(&mut self) -> bool {
+        let lines = self.requests_expired_lines();
+        if lines.is_empty() {
+            return false;
+        }
+        let Some(thread_id) = self.selected_id.clone() else {
+            return false;
+        };
+        let merged = merge_restore_text(&self.draft_mut().text.clone(), &lines);
+        self.draft_mut().text = merged.clone();
+        self.composer.persist_dirty = true;
+        let caret = utf16_len(&merged);
+        self.restore_editor(merged, caret);
+        self.requests
+            .expired
+            .retain(|draft| draft.thread_id != thread_id);
+        self.announce();
+        true
+    }
+
+    /// Forgets the open thread's expired-question drafts.
+    pub fn requests_expired_dismiss(&mut self) {
+        if let Some(thread_id) = &self.selected_id {
+            self.requests
+                .expired
+                .retain(|draft| &draft.thread_id != thread_id);
         }
         self.announce();
     }

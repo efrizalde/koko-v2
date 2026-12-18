@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::transcript::ApprovalDecision;
+use crate::transcript::{ApprovalDecision, ApprovalRequest};
 
 /// Most attachments on one answer.
 pub const MAX_ANSWER_ATTACHMENTS: usize = 6;
@@ -198,6 +198,218 @@ pub fn validate_answers(
         }
     }
     None
+}
+
+/// Tool name of the daemon's computer-use consent card.
+pub const COMPUTER_CONSENT_TOOL: &str = "koko_computer_use";
+/// How long a computer-use consent card ignores answers after it
+/// appears (ms), so a click meant for something else cannot hand
+/// over the cursor. The daemon enforces the same floor and refuses
+/// (does not queue) an early answer; the client mirrors it so the
+/// card never sends an answer the daemon will reject.
+pub const COMPUTER_ANSWER_FLOOR_MS: i64 = 750;
+
+/// Whether a request is the daemon's computer-use consent card.
+#[must_use]
+pub fn is_computer_consent(request: &ApprovalRequest) -> bool {
+    request.tool_name == COMPUTER_CONSENT_TOOL
+}
+
+/// How long a card ignores answers after it appears (ms): the
+/// computer-consent floor, else zero.
+#[must_use]
+pub fn answer_floor_ms(request: &ApprovalRequest) -> i64 {
+    if is_computer_consent(request) {
+        COMPUTER_ANSWER_FLOOR_MS
+    } else {
+        0
+    }
+}
+
+/// The exact plan-approval form a request presents, when it is one:
+/// an `ExitPlanMode` card, or an `AskUserQuestion` marked
+/// `koko_plan_exit` whose shown question is exactly the provider's
+/// form (one question, option labels in order, no duplicate ids or
+/// labels, at least two options, a named approval option). A
+/// malformed or unmarked form returns `None` and is never guessed
+/// at. Mirrors the daemon's `ApprovalRequest::is_plan_approval`
+/// form check (koko main v0.3.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanExitForm {
+    /// The provider's id for the approval option.
+    pub approve_option_id: String,
+    /// The approval option's label, as shown.
+    pub approve_label: String,
+    /// The question text the answer goes under.
+    pub question: String,
+    /// Every option label, in presented order.
+    pub option_labels: Vec<String>,
+}
+
+/// The exact plan-exit form `request` presents, if any. See
+/// [`PlanExitForm`]; `ExitPlanMode` cards carry no structured form
+/// and return `None` here (their approval is the allow decision).
+#[must_use]
+pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
+    if request.tool_name != "AskUserQuestion" {
+        return None;
+    }
+    let exit = request.input.get("koko_plan_exit")?;
+    let approve_id = exit.get("approve_option_id").and_then(Value::as_str)?;
+    let options = exit.get("options").and_then(Value::as_array)?;
+    let mut ids = std::collections::HashSet::new();
+    let mut labels = std::collections::HashSet::new();
+    let mut approve_label = None;
+    let mut option_labels = Vec::new();
+    for option in options {
+        let id = option.get("id").and_then(Value::as_str)?;
+        let label = option.get("label").and_then(Value::as_str)?;
+        if !ids.insert(id) || !labels.insert(label) {
+            return None;
+        }
+        if id == approve_id {
+            approve_label = Some(label.to_string());
+        }
+        option_labels.push(label.to_string());
+    }
+    let approve_label = approve_label?;
+    if options.len() < 2 {
+        return None;
+    }
+    let questions = request.input.get("questions").and_then(Value::as_array)?;
+    let [question] = questions.as_slice() else {
+        return None;
+    };
+    let text = question.get("question").and_then(Value::as_str)?;
+    let shown: Vec<Option<&str>> = question
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|options| {
+            options
+                .iter()
+                .map(|option| option.get("label").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    let presented: Vec<Option<&str>> = option_labels
+        .iter()
+        .map(|label| Some(label.as_str()))
+        .collect();
+    if shown != presented {
+        return None;
+    }
+    Some(PlanExitForm {
+        approve_option_id: approve_id.to_string(),
+        approve_label,
+        question: text.to_string(),
+        option_labels,
+    })
+}
+
+/// Whether `decision` approves `request` as the provider's own
+/// plan-approval prompt, in the exact form presented: an
+/// `ExitPlanMode` card allowed, or a structured exit-plan question
+/// answered with its approval option and nothing else (by label or
+/// id, in the native `answers` map or this client's normalized
+/// `koko_answers`, which the daemon converts before its own check).
+/// Refining, cancelling, a note beside the approval, a malformed
+/// form, or any other question is not a plan approval and leaves
+/// Plan in place.
+#[must_use]
+pub fn is_plan_approval(request: &ApprovalRequest, decision: &ApprovalDecision) -> bool {
+    match request.tool_name.as_str() {
+        "ExitPlanMode" => matches!(
+            decision,
+            ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways
+        ),
+        "AskUserQuestion" => {
+            let ApprovalDecision::Submit { response } = decision else {
+                return false;
+            };
+            let Some(form) = plan_exit_form(request) else {
+                return false;
+            };
+            let alone =
+                |answer: &str| answer == form.approve_label || answer == form.approve_option_id;
+            if let Some(answer) = response
+                .get("answers")
+                .and_then(|answers| answers.get(&form.question))
+            {
+                return match answer {
+                    Value::String(answer) => alone(answer),
+                    Value::Array(answers) => {
+                        answers.len() == 1 && answers[0].as_str().is_some_and(alone)
+                    }
+                    _ => false,
+                };
+            }
+            // Normalized form: exactly one answer, for this question,
+            // holding the approval option alone.
+            let Some(answers) = response.get("koko_answers").and_then(Value::as_array) else {
+                return false;
+            };
+            let [answer] = answers.as_slice() else {
+                return false;
+            };
+            if answer.get("id").and_then(Value::as_str) != Some(form.question.as_str()) {
+                return false;
+            }
+            match answer.get("answers").and_then(Value::as_array) {
+                Some(texts) => texts.len() == 1 && texts[0].as_str().is_some_and(alone),
+                None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// The confirmation text the daemon puts in a catastrophic-delete
+/// card's summary, naming the resolved target. A recursive delete
+/// of a root, system, home or workspace folder asks even in Full
+/// access; the card must show this reason and the target.
+#[must_use]
+pub fn catastrophic_confirmation_reason(target: &str) -> String {
+    format!(
+        "This command recursively deletes {target}. Koko asks before deleting a root, system, home or workspace folder, even in Full access."
+    )
+}
+
+/// The catastrophic-delete target a request confirms, when its
+/// summary is exactly the daemon's confirmation reason. Anything
+/// else (an ordinary command summary that merely mentions deleting)
+/// is not a catastrophic-delete confirm.
+#[must_use]
+pub fn catastrophic_delete_target(request: &ApprovalRequest) -> Option<&str> {
+    let rest = request
+        .summary
+        .strip_prefix("This command recursively deletes ")?;
+    let target = rest.strip_suffix(
+        ". Koko asks before deleting a root, system, home or workspace folder, even in Full access.",
+    )?;
+    if target.is_empty() || target.contains('\n') {
+        None
+    } else {
+        Some(target)
+    }
+}
+
+/// Whether a question expired because the daemon restarted: denied
+/// with the restart reason, and it actually asked questions. Its
+/// typed answers can only go back as composer text (restore), never
+/// as a late answer.
+#[must_use]
+pub fn expired_question(request: &ApprovalRequest, decision: Option<&ApprovalDecision>) -> bool {
+    let restarted = matches!(
+        decision,
+        Some(ApprovalDecision::Deny { reason: Some(reason) }) if reason == "daemon restarted"
+    );
+    restarted
+        && (!request.questions.is_empty()
+            || request
+                .input
+                .get("questions")
+                .and_then(Value::as_array)
+                .is_some_and(|questions| !questions.is_empty()))
 }
 
 /// A provider question that does not pause the running turn.
@@ -541,5 +753,137 @@ mod tests {
         assert_eq!(progress.terminal.unwrap()["id"], "term1");
         assert_eq!(progress.problem.unwrap()["kind"], "offline");
         assert_eq!(progress.callback.unwrap()["port"], 4317);
+    }
+
+    fn approval(tool: &str, input: Value, summary: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            id: "a1".into(),
+            tool_name: tool.into(),
+            input,
+            summary: summary.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_the_exact_plan_approval_form_counts() {
+        let exit = |options: Value| {
+            approval(
+                "AskUserQuestion",
+                serde_json::json!({
+                    "questions": [{ "question": "Proceed?", "options": [{ "label": "Proceed" }, { "label": "Refine" }] }],
+                    "koko_plan_exit": { "approve_option_id": "proceed", "options": options }
+                }),
+                "Proceed?",
+            )
+        };
+        let answer = |value: Value| ApprovalDecision::Submit {
+            response: serde_json::json!({ "answers": { "Proceed?": value } }),
+        };
+        let good = exit(
+            serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "refine", "label": "Refine" }]),
+        );
+        assert!(is_plan_approval(&good, &answer("Proceed".into())));
+        assert!(is_plan_approval(&good, &answer("proceed".into())));
+        assert!(
+            !is_plan_approval(&good, &answer("Refine".into())),
+            "refining keeps Plan"
+        );
+        assert!(
+            !is_plan_approval(
+                &good,
+                &answer(serde_json::json!(["Proceed", "but smaller"]))
+            ),
+            "a note beside the approval is not the exact form"
+        );
+        assert!(!is_plan_approval(
+            &good,
+            &ApprovalDecision::Deny { reason: None }
+        ));
+        // Normalized answers (what this client sends) count too, alone.
+        let normalized = ApprovalDecision::Submit {
+            response: normalized_submit(&[UserInputAnswer {
+                id: "Proceed?".into(),
+                answers: vec!["Proceed".into()],
+                attachments: Vec::new(),
+            }]),
+        };
+        assert!(is_plan_approval(&good, &normalized));
+        let noted = ApprovalDecision::Submit {
+            response: normalized_submit(&[UserInputAnswer {
+                id: "Proceed?".into(),
+                answers: vec!["Proceed".into(), "but smaller".into()],
+                attachments: Vec::new(),
+            }]),
+        };
+        assert!(!is_plan_approval(&good, &noted));
+        let duplicate = exit(
+            serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "proceed", "label": "Refine" }]),
+        );
+        assert!(!is_plan_approval(&duplicate, &answer("Proceed".into())));
+        assert!(plan_exit_form(&duplicate).is_none());
+        let unmarked = approval(
+            "AskUserQuestion",
+            serde_json::json!({ "questions": [] }),
+            "",
+        );
+        assert!(!is_plan_approval(&unmarked, &answer("Proceed".into())));
+        let plan_card = approval(
+            "ExitPlanMode",
+            serde_json::json!({ "plan": "1. Do it" }),
+            "",
+        );
+        assert!(is_plan_approval(&plan_card, &ApprovalDecision::AllowOnce));
+        assert!(!is_plan_approval(
+            &plan_card,
+            &ApprovalDecision::Deny {
+                reason: Some("Refine".into())
+            }
+        ));
+    }
+
+    #[test]
+    fn consent_floor_and_catastrophic_target_are_exact() {
+        let consent = approval(
+            COMPUTER_CONSENT_TOOL,
+            serde_json::json!({"app": "Safari"}),
+            "",
+        );
+        assert!(is_computer_consent(&consent));
+        assert_eq!(answer_floor_ms(&consent), 750);
+        let bash = approval("Bash", serde_json::json!({"command": "ls"}), "bash: ls");
+        assert_eq!(answer_floor_ms(&bash), 0);
+        assert_eq!(catastrophic_delete_target(&bash), None);
+
+        let reason = catastrophic_confirmation_reason("/srv/data");
+        let card = approval(
+            "Bash",
+            serde_json::json!({"command": "rm -rf /srv/data"}),
+            &reason,
+        );
+        assert_eq!(catastrophic_delete_target(&card), Some("/srv/data"));
+        let lookalike = approval(
+            "Bash",
+            serde_json::json!({"command": "rm -rf /tmp/x"}),
+            "This command recursively deletes /tmp/x. Be careful.",
+        );
+        assert_eq!(catastrophic_delete_target(&lookalike), None);
+    }
+
+    #[test]
+    fn expired_question_needs_restart_deny_and_questions() {
+        let mut request = approval("AskUserQuestion", serde_json::json!({}), "");
+        request.questions = vec![question("Layout?", false, true)];
+        let restarted = ApprovalDecision::Deny {
+            reason: Some("daemon restarted".into()),
+        };
+        assert!(expired_question(&request, Some(&restarted)));
+        assert!(!expired_question(
+            &request,
+            Some(&ApprovalDecision::Deny { reason: None })
+        ));
+        assert!(!expired_question(&request, None));
+        let plain = approval("Bash", serde_json::json!({}), "");
+        assert!(!expired_question(&plain, Some(&restarted)));
     }
 }

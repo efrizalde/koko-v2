@@ -50,10 +50,14 @@ shape SidebarRow
   key: string
   id: string
   projectId: string
+  projectName: string
   title: string
   providerKind: string
   glyph: string
   badge: string
+  tags: string
+  sideChat: bool
+  snoozed: bool
   selected: bool
   pinned: bool
   open: bool
@@ -69,6 +73,58 @@ shape SidebarRow
   phase: string
   leaving: bool
 
+shape ScheduleRow
+  key: string
+  id: string
+  name: string
+  projectName: string
+  status: string
+  timing: string
+  timeZone: string
+  enabled: bool
+  nextRunAt: string
+  reason: string
+  unseenFailedRuns: number
+  actionable: bool
+
+shape ProjectRow
+  key: string
+  id: string
+  name: string
+  path: string
+  kind: string
+  folderCount: number
+  rootCount: number
+  threadCount: number
+  attentionCount: number
+  empty: bool
+
+shape NoteRow
+  key: string
+  id: string
+  title: string
+  preview: string
+  scope: string
+  pinned: bool
+  checklist: string
+
+shape TaskRow
+  key: string
+  id: string
+  taskKey: string
+  title: string
+  status: string
+  priority: number
+  live: bool
+
+shape M8State
+  sidebarView: string
+  searchTab: string
+  error: string
+  scheduleCount: number
+  noteCount: number
+  taskCount: number
+
 shape ContinueItem
   id: string
   title: string
@@ -82,6 +138,8 @@ shape SearchHit
   providerKind: string
   timeLabel: string
   snippet: string
+  tags: string
+  archived: bool
   selected: bool
 
 shape Reply
@@ -881,6 +939,50 @@ shape AddProjectView
   primaryLabel: string
   canAdd: bool
   entries: BrowseEntryView[]
+// M6 settings/usage/privacy (delimited section; PR #5 settings_ui
+// replaces/extends this panel at integration).
+shape SettingsPanelState
+  loaded: bool
+  loading: bool
+  error: string
+  privacyMask: bool
+  notifications: bool
+  dirty: bool
+  saving: bool
+  iconSet: string
+
+shape RailUsageRow
+  key: string
+  label: string
+  caption: string
+  remaining: number
+  hasRemaining: bool
+  refreshing: bool
+  windows: string
+
+shape UsageSummaryRow
+  key: string
+  label: string
+  caption: string
+
+shape AccountListRow
+  key: string
+  name: string
+  detail: string
+  status: string
+  isDefault: bool
+
+shape SettingsSearchRow
+  controlId: string
+  tab: string
+  section: string
+  title: string
+
+shape IconPackRow
+  id: string
+  name: string
+  subtitle: string
+  selected: bool
 
 routes nav
   home "/"
@@ -958,6 +1060,17 @@ component Koko
   resource onboardingToasts = onboardingToasts() as shape SettingsToast[]
   resource welcomeState = welcomeState() as shape WelcomeView
   resource addProjectState = addProjectState() as shape AddProjectView
+  resource settingsPanel = settingsPanel() as shape SettingsPanelState
+  resource railUsage = railUsageRows() as shape RailUsageRow[]
+  resource usageSummary = usageSummaryRows() as shape UsageSummaryRow[]
+  resource accountList = accountListRows() as shape AccountListRow[]
+  resource settingsSearch = settingsSearchRows() as shape SettingsSearchRow[]
+  resource iconPacks = iconPackRows() as shape IconPackRow[]
+  resource schedules = scheduleRows() as shape ScheduleRow[]
+  resource projectRows = projectRows() as shape ProjectRow[]
+  resource notes = noteRows() as shape NoteRow[]
+  resource tasks = taskRows() as shape TaskRow[]
+  resource m8 = m8State() as shape M8State
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
@@ -997,6 +1110,13 @@ component Koko
   mutation settingsChanged as shape Reply refreshes settingsState, settingsTabs, settingsSections, settingsToasts, shell, composer, shellShell
   mutation onboardingChanged as shape Reply refreshes onboardingState, onboardingTiles, onboardingProjects, onboardingChips, onboardingPrefs, onboardingSkipped, onboardingToasts, welcomeState, addProjectState, shell, rows, composer, settingsState, settingsSections
   mutation transcriptActioned as shape Reply refreshes trows, shellDock, shellDockTabs, shellDockRows, shellChanges, shellConfirm, shellToasts, composer
+  mutation settingsOpened as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList, iconPacks
+  mutation settingsRefreshed as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList
+  mutation settingsSearchEdited as shape Reply refreshes settingsSearch
+  mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList
+  mutation notificationsSet as shape Reply refreshes settingsPanel
+  mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
+  mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, m8, hits
   state draftText = ""
   state caretPos = 0
   state appliedRestoreRev = 0
@@ -1041,6 +1161,9 @@ component Koko
   state dockAddOpen = false
   state sessionsAgentMenuOpen = false
   state sessionsProjectMenuOpen = false
+  state settingsSearchText = ""
+  state sidebarView = "projects"
+  state searchTab = "active"
 
   task pulse mount
     every(20000, beat)
@@ -1915,6 +2038,44 @@ component Koko
     sidebarOpen = not sidebarOpen
   action pickRail(page: string)
     railPage = page
+    send m8Changed = refreshM8()
+  action pickSidebarView(view: string)
+    sidebarView = view
+    send m8Changed = setSidebarView(view)
+  action pickSearchTab(tab: string)
+    searchTab = tab
+    send m8Changed = setSearchTab(tab, searchText)
+  action scheduleToggle(id: string, enabled: bool)
+    send m8Changed = scheduleSetEnabled(id, enabled)
+  action scheduleRunNow(id: string)
+    send m8Changed = scheduleRun(id)
+  action scheduleRemove(id: string)
+    send m8Changed = scheduleDelete(id)
+  action noteTogglePin(id: string, pinned: bool)
+    send m8Changed = notePin(id, pinned)
+  action noteRemove(id: string)
+    send m8Changed = noteDelete(id)
+  action taskRemove(id: string)
+    send m8Changed = taskDelete(id)
+  action threadOrg(id: string, action: string)
+    send m8Changed = threadOrgAction(id, action)
+  action openSettings
+    railPage = "settings"
+    send settingsOpened = settingsPanelOpen()
+  action openUsage
+    railPage = "usage"
+    send settingsOpened = settingsPanelOpen()
+  action refreshSettings
+    send settingsRefreshed = settingsRefresh()
+  action editSettingsSearch(v: string)
+    settingsSearchText = v
+    send settingsSearchEdited = settingsPanelSearch(v)
+  action togglePrivacyMask
+    send privacyMaskSet = setPrivacyMask(not settingsPanel.privacyMask)
+  action toggleNotifications
+    send notificationsSet = setNotifications(not settingsPanel.notifications)
+  action pickIconPack(id: string)
+    send iconPackPicked = pickIconPack(id)
   action selectThread(id: string)
     transcriptPinTicks = 30
     transcriptPinSettled = 0
@@ -2086,6 +2247,8 @@ component Koko
                 button press=spacePick(space.id) testId=`space-${space.id}` aria-label=space.name width="28px" height="28px" border-radius="999px" border="none" background-color=(space.active ? "fill.selected" : "transparent") display="flex" align-items="center" justify-content="center"
                   column width="10px" height="10px" border-radius="999px" background-color=(space.color != "" ? space.color : "accent.control")
               button press=settingsOpen("general", "") testId="rail-settings" aria-label="Settings" width="36px" height="36px" border-radius="9px" background-color="transparent" border="none"
+              button press=openSettings testId="rail-settings-panel" aria-label="Settings panel" width="36px" height="36px" border-radius="9px" border="none" background-color=(railPage == "settings" ? "fill.hover" : "transparent")
+                image "symbol:settings"
                 image "symbol:settings"
             // Workspace card.
             row flex=1 min-width=0 margin="1px 9px 9px 1px" border-radius="12px" border="0.6px solid" border-color="edge.card" overflow="hidden" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
@@ -2129,6 +2292,10 @@ component Koko
                             if shell.filterSummary != ""
                               text shell.filterSummary color="accent.controlFg" font-size="12px" testId="filter-summary"
                             column flex=1
+                            button press=pickSidebarView("projects") testId="view-projects" aria-label="Projects view" height="24px" border-radius="6px" border="none" padding="0 6px" background-color=(sidebarView == "projects" ? "fill.selected" : "transparent")
+                              text "Projects" font-size="11px"
+                            button press=pickSidebarView("activity") testId="view-activity" aria-label="Activity view" height="24px" border-radius="6px" border="none" padding="0 6px" background-color=(sidebarView == "activity" ? "fill.selected" : "transparent")
+                              text "Activity" font-size="11px"
                             button press=toggleFilter testId="projects-filter" aria-label="Filter threads" width="24px" height="24px" background-color="transparent" border="none"
                               image "symbol:layers"
                             button press=addProjectOpen(false) testId="projects-add" aria-label="Add project" width="24px" height="24px" background-color="transparent" border="none"
@@ -2147,6 +2314,10 @@ component Koko
                                     text agent font-size="12px"
                               button press=clearFilter testId="filter-clear" height="24px" border-radius="6px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center"
                                 text "Clear filter" font-size="12px" color="accent.controlFg"
+                        else if r.kind == "group"
+                          row display="flex" align-items="center" height="28px" padding="0 6px" margin="8px 0 0 0" testId=`activity-group-${r.title}`
+                            text r.title color="text.secondary" font-size="12px"
+                            text `${r.count}` color="text.tertiary" font-size="11px"
                         else if r.kind == "message"
                           column gap=6 padding="2px 6px" testId="sidebar-message"
                             if r.title == "No projects yet. Add a folder to see its threads here."
@@ -2196,6 +2367,13 @@ component Koko
                                 text r.title line-clamp=1 color=(r.selected ? "text.primary" : "text.resting") testId=`thread-title-${r.id}`
                                 if r.badge != ""
                                   text r.badge line-clamp=1 color="status.warning" font-size="10px" font-weight=500 testId=`thread-badge-${r.id}`
+                              if r.projectName != ""
+                                text r.projectName color="text.tertiary" font-size="11px" line-clamp=1 testId=`thread-project-${r.id}`
+                              if r.tags != ""
+                                text r.tags color="accent.controlFg" font-size="10px" line-clamp=1 testId=`thread-tags-${r.id}`
+                              if r.sideChat
+                              if r.snoozed
+                                image "symbol:timer"
                             if r.attention != ""
                               column width="6px" height="6px" border-radius="999px" background-color=(r.attention == "blocked" ? "#f0b100" : r.attention == "failed" ? "#fb2c36" : "#2b7fff") testId=`thread-attention-${r.id}`
                             if hoveredRow == r.key
@@ -2203,6 +2381,12 @@ component Koko
                                 image "symbol:bookmark"
                               button press=archiveThread(r.id) testId=`archive-${r.id}` aria-label="Archive" width="24px" height="24px" background-color="transparent" border="none"
                                 image "symbol:delete"
+                              if r.snoozed
+                                button press=threadOrg(r.id, "wake") testId=`wake-${r.id}` aria-label="Wake" width="24px" height="24px" background-color="transparent" border="none"
+                                  image "symbol:timer"
+                              else
+                                button press=threadOrg(r.id, "settle") testId=`settle-${r.id}` aria-label="Settle" width="24px" height="24px" background-color="transparent" border="none"
+                                  image "symbol:checkmark"
                             else
                               column width="15px" height="15px" display="flex" align-items="center" justify-content="center" testId=`thread-glyph-${r.id}`
                                 if r.glyph == "pending" and r.attention == ""
@@ -2306,7 +2490,78 @@ component Koko
                             if u.costLabel != ""
                               text u.costLabel color="text.secondary" font-size="12px"
                         text shellUsage.footnote color="text.tertiary" font-size="11px" testId="usage-footnote"
-                else if shellShell.railPage != "home"
+                else if shellShell.railPage == "schedules"
+                  column flex=1 min-height=0 display="flex" flex-direction="column" padding="16px" gap=8 testId="page-schedules"
+                    row display="flex" align-items="center" gap=8
+                      text "Schedules" font-size="18px" font-weight=700
+                      column flex=1
+                      button press=pickRail("schedules") testId="schedules-refresh" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                        text "Refresh" font-size="12px"
+                    if m8.error != ""
+                      text m8.error color="status.red" font-size="12px" testId="schedules-error"
+                    if schedules.length == 0
+                      text "No schedules yet." color="text.secondary" font-size="12px" testId="schedules-empty"
+                    list id="schedule-rows" appearance="none" flex=1 min-height=0 testId="schedules-list"
+                      section
+                        for sc in schedules key=sc.key
+                          row display="flex" align-items="center" gap=8 height="44px" padding="0 8px" border-radius="8px" testId=`schedule-${sc.id}`
+                            column flex=1 gap=2
+                              row display="flex" align-items="center" gap=6
+                                text sc.name line-clamp=1 font-weight=600
+                                text sc.status color="text.secondary" font-size="11px" testId=`schedule-status-${sc.id}`
+                                if sc.unseenFailedRuns > 0
+                                  text `${sc.unseenFailedRuns} failed` color="status.red" font-size="11px"
+                              text `${sc.timing} · ${sc.projectName}` color="text.tertiary" font-size="11px" line-clamp=1
+                              if sc.reason != ""
+                                text sc.reason color="status.warning" font-size="11px" line-clamp=1
+                            if sc.actionable
+                              button press=scheduleRunNow(sc.id) testId=`schedule-run-${sc.id}` height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                text "Run now" font-size="12px"
+                              button press=scheduleToggle(sc.id, !sc.enabled) testId=`schedule-toggle-${sc.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                                text (sc.enabled ? "Pause" : "Resume") font-size="12px"
+                            button press=scheduleRemove(sc.id) testId=`schedule-delete-${sc.id}` aria-label="Delete schedule" width="26px" height="26px" background-color="transparent" border="none"
+                              image "symbol:delete"
+                else if shellShell.railPage == "notes"
+                  column flex=1 min-height=0 display="flex" flex-direction="column" padding="16px" gap=8 testId="page-notes"
+                    text "Notes" font-size="18px" font-weight=700
+                    if m8.error != ""
+                      text m8.error color="status.red" font-size="12px" testId="notes-error"
+                    if notes.length == 0
+                      text "No notes yet." color="text.secondary" font-size="12px" testId="notes-empty"
+                    list id="note-rows" appearance="none" flex=1 min-height=0 testId="notes-list"
+                      section
+                        for n in notes key=n.key
+                          row display="flex" align-items="center" gap=8 height="44px" padding="0 8px" border-radius="8px" testId=`note-${n.id}`
+                            column flex=1 gap=2
+                              row display="flex" align-items="center" gap=6
+                                text n.title line-clamp=1 font-weight=600
+                                if n.checklist != ""
+                                  text n.checklist color="text.secondary" font-size="11px"
+                              text n.preview color="text.tertiary" font-size="11px" line-clamp=1
+                            button press=noteTogglePin(n.id, !n.pinned) testId=`note-pin-${n.id}` aria-label=(n.pinned ? "Unpin note" : "Pin note") width="26px" height="26px" background-color="transparent" border="none"
+                              image "symbol:bookmark"
+                            button press=noteRemove(n.id) testId=`note-delete-${n.id}` aria-label="Delete note" width="26px" height="26px" background-color="transparent" border="none"
+                              image "symbol:delete"
+                else if shellShell.railPage == "tasks"
+                  column flex=1 min-height=0 display="flex" flex-direction="column" padding="16px" gap=8 testId="page-tasks"
+                    text "Tasks" font-size="18px" font-weight=700
+                    if m8.error != ""
+                      text m8.error color="status.red" font-size="12px" testId="tasks-error"
+                    if tasks.length == 0
+                      text "No tasks yet." color="text.secondary" font-size="12px" testId="tasks-empty"
+                    list id="task-rows" appearance="none" flex=1 min-height=0 testId="tasks-list"
+                      section
+                        for t in tasks key=t.key
+                          row display="flex" align-items="center" gap=8 height="40px" padding="0 8px" border-radius="8px" testId=`task-${t.id}`
+                            text t.taskKey color="text.tertiary" font-size="11px"
+                            column flex=1 gap=2
+                              text t.title line-clamp=1 font-weight=600
+                              text t.status color="text.secondary" font-size="11px"
+                            if t.live
+                              progress
+                            button press=taskRemove(t.id) testId=`task-delete-${t.id}` aria-label="Delete task" width="26px" height="26px" background-color="transparent" border="none"
+                              image "symbol:delete"
+                else if shellShell.railPage == "prs"
                   column flex=1 min-height=0 display="flex" flex-direction="column" testId="panel-page"
                     row display="flex" align-items="center" gap=8 padding="12px 16px" border-bottom="0.6px solid" border-color="border.hairline"
                       text (shellShell.railPage == "notes" ? "Notes" : shellShell.railPage == "tasks" ? "Tasks" : shellShell.railPage == "schedules" ? "Schedules" : "Pull requests") font-size="16px" font-weight=700 testId="panel-page-title"
@@ -2325,6 +2580,69 @@ component Koko
                             column flex=1
                             if d.badge != ""
                               text d.badge color="text.tertiary" font-size="11px"
+                else if railPage == "settings"
+                  // M6 settings/usage/privacy panel (delimited).
+                  column flex=1 min-height=0 display="flex" flex-direction="column" padding="20px 24px" gap=14 testId="settings-panel"
+                    row display="flex" align-items="center" gap=8
+                      text "Settings panel" font-size="20px" font-weight=700 testId="settings-panel-title"
+                      column flex=1
+                      if settingsPanel.loading
+                        progress testId="settings-loading"
+                      button press=refreshSettings testId="settings-refresh" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 12px"
+                        text "Refresh" font-size="12px"
+                    if settingsPanel.error != ""
+                      text settingsPanel.error color="status.red" font-size="12px" testId="settings-error"
+                    input value=settingsSearchText input=editSettingsSearch placeholder="Search settings" aria-label="Search settings" testId="settings-panel-search" color="text.primary" height="32px" box-sizing="border-box" background-color="fill.hover" border="none" border-radius="8px" padding="0 10px"
+                    for hit in settingsSearch key=hit.controlId
+                      row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`settings-hit-${hit.controlId}`
+                        text hit.title font-size="13px"
+                        column flex=1
+                        text hit.section color="text.tertiary" font-size="12px"
+                    row display="flex" align-items="center" gap=8 height="32px" testId="privacy-mask-row"
+                      column flex=1
+                        text "Privacy masking" font-size="13px"
+                        text "Mask emails and secrets in this app" color="text.tertiary" font-size="12px"
+                      button press=togglePrivacyMask testId="privacy-mask-toggle" height="24px" border-radius="999px" border="none" padding="0 12px" background-color=(settingsPanel.privacyMask ? "accent.brand" : "fill.hover")
+                        text (settingsPanel.privacyMask ? "On" : "Off") font-size="12px"
+                    row display="flex" align-items="center" gap=8 height="32px" testId="notifications-row"
+                      column flex=1
+                        text "Notifications" font-size="13px"
+                        text (settingsPanel.loaded ? "Agent notifications" : "Loading settings…") color="text.tertiary" font-size="12px"
+                      button press=toggleNotifications testId="notifications-toggle" height="24px" border-radius="999px" border="none" padding="0 12px" background-color=(settingsPanel.notifications ? "accent.brand" : "fill.hover")
+                        text (settingsPanel.notifications ? "On" : "Off") font-size="12px"
+                    text "Accounts" font-weight=600 font-size="13px" testId="accounts-title"
+                    for account in accountList key=account.key
+                      row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`account-${account.key}`
+                        text account.name font-size="13px"
+                        if account.isDefault
+                          text "Default" color="text.tertiary" font-size="11px"
+                        column flex=1
+                        text account.detail color="text.secondary" font-size="12px"
+                        text account.status color="text.tertiary" font-size="12px"
+                    text "Usage left" font-weight=600 font-size="13px" testId="rail-usage-title"
+                    for usage in railUsage key=usage.key
+                      column gap=2 padding="2px 6px" testId=`rail-usage-${usage.key}`
+                        row display="flex" align-items="center" gap=8
+                          text usage.label font-size="13px"
+                          column flex=1
+                          text (usage.hasRemaining ? `${usage.remaining}% left` : "Unknown") color="text.secondary" font-size="12px"
+                        if usage.windows != ""
+                          text usage.windows color="text.tertiary" font-size="12px"
+                        if usage.caption != ""
+                          text usage.caption color="text.tertiary" font-size="12px"
+                    for summary in usageSummary key=summary.key
+                      row display="flex" align-items="center" gap=8 height="28px" padding="0 6px" testId=`usage-summary-${summary.key}`
+                        text summary.label font-size="13px"
+                        column flex=1
+                        text summary.caption color="text.secondary" font-size="12px"
+                    text "Icon set" font-weight=600 font-size="13px" testId="icon-packs-title"
+                    for pack in iconPacks key=pack.id
+                      button press=pickIconPack(pack.id) testId=`icon-pack-${pack.id}` height="32px" border-radius="8px" border="none" padding="0 10px" background-color=(pack.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                        text pack.name font-size="13px"
+                        text pack.subtitle color="text.tertiary" font-size="12px"
+                        column flex=1
+                        if pack.selected
+                          text "Selected" color="text.secondary" font-size="12px"
                 else if shell.phase == "connecting"
                   column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=12 testId="phase-connecting"
                     svg width="40px" height="40px" viewBox="0 0 120 120"
@@ -3858,6 +4176,13 @@ component Koko
                       color="text.tertiary"
                   button press=closeSearch testId="search-close" aria-label="Close search" width="24px" height="24px" background-color="transparent" border="none"
                     image "symbol:close"
+                row display="flex" align-items="center" gap=4 padding="2px 8px" testId="search-tabs"
+                  button press=pickSearchTab("active") testId="search-tab-active" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(searchTab == "active" ? "fill.selected" : "transparent")
+                    text "Active" font-size="12px"
+                  button press=pickSearchTab("archived") testId="search-tab-archived" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(searchTab == "archived" ? "fill.selected" : "transparent")
+                    text "Archived" font-size="12px"
+                  button press=pickSearchTab("all") testId="search-tab-all" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(searchTab == "all" ? "fill.selected" : "transparent")
+                    text "All" font-size="12px"
                 if hits.length > 0
                   text "Threads" color="text.secondary" font-size="12px" padding="4px 8px 0 8px" testId="search-section"
                   for h in hits key=h.id
@@ -3865,6 +4190,10 @@ component Koko
                       image "symbol:sparkles" color=(h.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                       text h.title line-clamp=1 testId=`search-title-${h.id}`
                       column flex=1
+                      if h.tags != ""
+                        text h.tags color="accent.controlFg" font-size="11px"
+                      if h.archived
+                        text "archived" color="text.tertiary" font-size="11px"
                       text h.projectName color="text.secondary" font-size="12px"
                       text h.timeLabel color="text.tertiary" font-size="12px"
                 else if searchText != ""
@@ -4757,3 +5086,14 @@ component Koko
               scroll flex=1 min-height=0
                 column display="flex" flex-direction="column" align-items="center" justify-content="center" padding="24px"
                   image lightboxSrc width=`${720 * lightboxZoom}px` max-width="none" border-radius="8px" testId="lightbox-image"
+
+// ==== M7 dock section (delimited; skeleton) ====
+// Panels: files/editor, changes (per-file stage/discard/stash,
+// discard confirmation naming files, diff comments queued to the
+// composer), terminal (history search, finish/fail badges), preview
+// (zoom/appearance/find), pulls (merge method, queue position).
+// State rows come from data/src/dock.rs `dock_rows`; typed link
+// pendings + data dispatch are wired, rendering is the next slice.
+// No live surface is claimed
+// until parity is re-captured against koko v0.3.2.
+// ==== end M7 dock section ====

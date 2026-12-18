@@ -1,0 +1,120 @@
+# Perf gate — 1,000-message scroll + idle CPU (ADR 0001)
+
+ADR 0001 budgets: zero dropped frames scrolling a
+1,000-message transcript; effectively zero idle CPU. What
+exists today (`docs/perf-m3.md`, `docs/perf-m4.md`) proves the
+list is virtualized (row instances proportional to the window,
+not the corpus) and that idle produces zero new component
+instances/evaluations headless. It does not prove painted
+frame rate during scroll, or windowed idle CPU. This gate
+splits the budget into what CI can measure honestly and what
+needs a real host, and never reports one as the other.
+
+## CI gate (CPU-side work per frame)
+
+`crates/koko-core/examples/perf_gate.rs` builds the perf-m3
+fixture shape in-process — 500 turns, 1,000 messages (user +
+assistant Markdown, every 10th turn a Rust fence, every 5th a
+list) plus settlement blocks — and times, as medians over 51
+repetitions after a warm-up:
+
+| Measurement | Budget | Why |
+| :--- | :--- | :--- |
+| Snapshot fold (`entry_to_block` × 1,500 entries) | 50 ms | Thread-open cost, not per frame. |
+| `group_turns` over all blocks | 8.33 ms | Worst case if grouping ever runs over the whole transcript in one frame; half a 60 Hz frame, leaving the other half to paint. |
+| Scroll-window derive (80-block window, successive offsets) | 8.33 ms | Per-frame work while scrolling a virtualized list. |
+| Prepend a 40-turn page (merge + sort) | 8.33 ms | Paging older turns must not hitch the scroll (perf-m3 page size). |
+
+Run it the way the release workflow does:
+
+```sh
+cargo run --release -p koko-core --example perf_gate
+```
+
+Exit code is non-zero when a median exceeds its budget.
+
+First measured run (2026-12-19, local Linux VM, x86_64,
+Rust 1.99.1 release build, branch
+`ci/release-windows-android` at `ac7e01c`; three consecutive
+runs, medians-of-51 each):
+
+| Measurement | Run 1 | Run 2 | Run 3 | Budget |
+| :--- | ---: | ---: | ---: | ---: |
+| Snapshot fold | 0.306 ms | 0.311 ms | 0.301 ms | 50 ms |
+| `group_turns` all blocks | 0.341 ms | 0.336 ms | 0.337 ms | 8.33 ms |
+| Scroll-window derive | 0.022 ms | 0.019 ms | 0.019 ms | 8.33 ms |
+| Prepend 40-turn page | 2.737 ms | 2.664 ms | 3.315 ms | 8.33 ms |
+
+All PASS, exit 0. Prepend is the closest to its budget
+(~2.5–3× headroom); fold/group/scroll have >20× headroom.
+This VM is shared and throttled, so treat these as upper
+bounds, not named-hardware absolutes. Painted scroll and
+windowed idle remain unmeasured (below).
+
+Budgets are provisional until the first CI numbers land; M11
+calibrates them from measured medians (tighten to ~2× median,
+never loosen past half a frame without an ADR note). No new
+dependency: std `Instant` only, so the stop-and-ask dependency
+gate is untouched. Criterion can replace the harness later if
+statistical rigor is wanted; that is a dependency decision.
+
+Honest limits: this measures fold/group/derive CPU on the CI
+runner. It says nothing about Markdown layout, image decode,
+or paint, which is where dropped frames would actually come
+from. A green gate is necessary, not sufficient.
+
+## Painted scroll (real host, per release)
+
+On each release platform, with a seeded daemon holding the
+1,000-message thread (perf-m3 fixture):
+
+1. Open the thread at 1280×820 (desktop) or the device's
+   native size (Android), let it settle, page older turns
+   until ≥90 turns are loaded.
+2. Scroll top→bottom→top at a steady pace for ~30 s while
+   recording frame times: Windows — PresentMon or the Exact
+   agent driver's `perf` op; Android — `adb shell dumpsys
+   gfxinfo <package> framestats` (or Perfetto); Linux —
+   driver `perf` counters plus a compositor frame callback
+   trace where available.
+3. Report: frames over 16.7 ms (dropped at 60 Hz; scale for
+   120 Hz panels), p50/p95/p99 frame time, and the machine.
+   Budget: zero dropped frames attributable to the app;
+   compositor/GPU-bound misses are reported as such, not
+   hidden.
+4. Record the numbers in the milestone perf doc next to the
+   CI gate output from the same commit.
+
+Headless counters (instances mounted, evaluations) remain the
+regression signal between releases; they are not frame rate.
+
+## Idle CPU (real host, per release)
+
+Budget: effectively zero — operationalized as ≤1% of one core
+over a 30 s settled window, transcript open, no turn running,
+heartbeat (one `daemon.info` per 20 s) included.
+
+- Linux: `bash scripts/release/measure-idle.sh <pid> 30 1`
+  (samples `/proc/<pid>/stat` utime+stime; exits non-zero over
+  budget).
+- Windows (PowerShell): sample `(Get-Process Koko).CPU`
+  (total processor seconds) 30 s apart; percent of one core =
+  `ΔCPU / 30 × 100`. Repeat with the window minimized and
+  with `keepRunning` tray state if enabled.
+- Android: `adb shell dumpsys cpuinfo | grep <package>` over
+  the window, or `adb shell top -b -n 2 -d 30 -p <pid>`;
+  report with screen on, app foregrounded, then backgrounded.
+
+Also record idle RSS in the same window (perf-m1 baseline:
+47.5 MB host VmRSS on Linux, flat). Any polling regression
+shows up here first: ADR 0001 allows event-driven wakeups
+only, plus the 20 s heartbeat.
+
+## Where numbers live
+
+Milestone perf docs (`docs/perf-m*.md`) keep the history; the
+release checklist requires the current numbers, from the
+release commit, before a tag is cut. CI gate output is in the
+release workflow run log. Numbers measured on shared CI
+runners are upper bounds — ratios across commits are the
+signal, absolutes belong to named hardware.

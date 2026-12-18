@@ -13,7 +13,7 @@ use koko_core::composer::{
     agent_command_skills, assemble_parts, can_compact, can_steer, clamp_permission_mode,
     command_items, default_model, delivery_for, detect_trigger, draft_from_parts, effort_label,
     effort_options, find_model, insert_token, mention_items, mention_token, next_attachment_label,
-    permission_mode_label, preserved_effort, recall_history, remove_token, send_gate, skill_items,
+    permission_mode_label, permission_pick, preserved_effort, recall_history, remove_token, send_gate, skill_items,
     thread_token, token_ranges_utf16, utf16_len, AtFilter, CommandContext, CompletionAction,
     CompletionItem, ComposerDraft, ComposerTarget, Delivery, DraftAttachment, DraftRefs,
     LocalCommand, MentionRef, PendingSend, PendingState, QueueState, SendGateInputs, ThreadRef,
@@ -1072,10 +1072,21 @@ impl Koko {
                         !s.supported_permission_modes.is_empty()
                             && !s.supported_permission_modes.contains(mode)
                     });
+                    let detail = if target.pending_mode == Some(*mode) {
+                        format!(
+                            "{detail} \u{00b7} applies when this turn ends"
+                        )
+                    } else if target.mode == *mode && target.pending_mode.is_some() {
+                        format!(
+                            "{detail} \u{00b7} current mode \u{2014} pick to cancel the pending change"
+                        )
+                    } else {
+                        detail.to_string()
+                    };
                     shapes::PermissionRow {
                         mode: mode.as_str().to_string(),
                         label: permission_mode_label(*mode).to_string(),
-                        detail: detail.to_string(),
+                        detail,
                         selected: target.mode == *mode,
                         disabled,
                     }
@@ -2005,23 +2016,34 @@ impl Koko {
         self.apply_target(target)
     }
 
-    /// Permission-mode pick.
+    /// Permission-mode pick. Mid-turn the daemon holds the change
+    /// pending until the turn ends, and re-picking the current mode
+    /// cancels it; mirror that instead of showing the picked mode
+    /// as already in force.
     pub fn pick_permission(&mut self, mode: PermissionMode) -> Vec<String> {
         let mut frames = Vec::new();
         if let Some(thread_id) = self.selected_id.clone() {
-            self.composer.target.mode = mode;
-            frames.extend(
-                self.link
-                    .update_thread(&ThreadsUpdateParams {
-                        thread_id,
-                        title: None,
-                        pinned: None,
-                        permission_mode: Some(mode),
-                        keep_out_of_older: None,
-                        move_out_of_older: false,
-                    })
-                    .send,
+            let pick = permission_pick(
+                self.composer.target.mode,
+                self.composer.target.pending_mode,
+                mode,
             );
+            self.composer.target.mode = pick.effective;
+            self.composer.target.pending_mode = pick.pending;
+            if let Some(send) = pick.send {
+                frames.extend(
+                    self.link
+                        .update_thread(&ThreadsUpdateParams {
+                            thread_id,
+                            title: None,
+                            pinned: None,
+                            permission_mode: Some(send),
+                            keep_out_of_older: None,
+                            move_out_of_older: false,
+                        })
+                        .send,
+                );
+            }
         } else {
             self.composer.draft_target.mode = mode;
             self.composer.persist_dirty = true;
@@ -2123,7 +2145,8 @@ impl Koko {
         use koko_client::link::LinkEvent;
         let mut frames = Vec::new();
         match event {
-            LinkEvent::ThreadCreated { thread } => {
+            LinkEvent::ThreadCreated { thread, org } => {
+                self.m8.fold_thread_org((**org).clone());
                 frames.extend(self.upsert_thread((**thread).clone(), false));
                 if let Some(create) = self.composer.create_pending.take() {
                     if create.thread_id == thread.id {
@@ -2217,7 +2240,8 @@ impl Koko {
                     self.announce();
                 }
             }
-            LinkEvent::ThreadUpdated { thread } => {
+            LinkEvent::ThreadUpdated { thread, org } => {
+                self.m8.fold_thread_org((**org).clone());
                 frames.extend(self.upsert_thread((**thread).clone(), false));
                 if self.selected_id.as_deref() == Some(thread.id.as_str()) {
                     self.composer.target.mode = thread.permission_mode;

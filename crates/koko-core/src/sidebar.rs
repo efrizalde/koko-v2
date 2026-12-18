@@ -18,6 +18,84 @@ use std::sync::LazyLock;
 use koko_protocol::model::{
     ProjectSummary, ThreadActivitySummary, ThreadStatus, ThreadSummary, is_free_chat_project,
 };
+use koko_protocol::projects::ThreadOrg;
+use serde_json::Value;
+
+/// A thread row decoded whole: the M2 [`ThreadSummary`] plus the
+/// M8 organization overlay ([`ThreadOrg`]: tags, snooze, side-chat
+/// lineage, archived-with) from the *same* daemon JSON object.
+///
+/// The link currently folds only the summary out of
+/// `threads.list` / `thread_created` / `thread_updated` payloads,
+/// which drops the org fields on the floor. This pair is the
+/// mounting point for that slice: decode with
+/// [`ThreadWithOrg::decode`] where the raw payload is still in
+/// hand, keep summaries in the existing list, and fold `org`
+/// into the map [`SidebarInput::org`] reads.
+#[derive(Debug, Clone)]
+pub struct ThreadWithOrg {
+    /// The M2 summary subset.
+    pub summary: ThreadSummary,
+    /// The M8 organization overlay (defaults when absent).
+    pub org: ThreadOrg,
+}
+
+impl ThreadWithOrg {
+    /// Decodes both halves from one thread JSON object. `None`
+    /// only when the summary itself does not decode (no id/title);
+    /// a malformed org overlay never loses the row — it falls
+    /// back to unorganized, keyed by the summary id. Pre-M8
+    /// payloads decode as unorganized.
+    #[must_use]
+    pub fn decode(value: &Value) -> Option<Self> {
+        let summary: ThreadSummary = serde_json::from_value(value.clone()).ok()?;
+        let mut org: ThreadOrg = serde_json::from_value(value.clone()).unwrap_or_default();
+        if org.id.is_empty() {
+            org.id.clone_from(&summary.id);
+        }
+        Some(Self { summary, org })
+    }
+
+    /// Decodes a `threads.list`-shaped result (`{"threads": [...]}`)
+    /// or a bare thread array, skipping rows that do not decode.
+    #[must_use]
+    pub fn decode_list(value: &Value) -> Vec<Self> {
+        let rows = value
+            .get("threads")
+            .and_then(Value::as_array)
+            .or_else(|| value.as_array());
+        rows.map_or_else(Vec::new, |rows| {
+            rows.iter().filter_map(Self::decode).collect()
+        })
+    }
+}
+
+/// Org overlay map from decoded pairs, keyed by thread id (the
+/// shape [`SidebarInput::org`] and `koko_core::projects` read).
+#[must_use]
+pub fn org_map(pairs: &[ThreadWithOrg]) -> HashMap<String, ThreadOrg> {
+    pairs
+        .iter()
+        .map(|pair| (pair.summary.id.clone(), pair.org.clone()))
+        .collect()
+}
+
+/// Whether a snooze is in force at `now_ms`. Canonical home:
+/// `koko_core::projects::is_snoozed` delegates here so the
+/// sidebar and Activity views can never disagree. A timed
+/// snooze whose deadline passed has woken (the daemon also
+/// clears it and stamps `snooze_woke_at`).
+#[must_use]
+pub fn is_snoozed(org: Option<&ThreadOrg>, now_ms: i64) -> bool {
+    let Some(org) = org else { return false };
+    if org.snoozed_indefinitely {
+        return true;
+    }
+    org.snoozed_until
+        .as_deref()
+        .and_then(parse_rfc3339_ms)
+        .is_some_and(|until| until > now_ms)
+}
 
 /// Top-level thread rows shown per project before "Show N more".
 pub const MAX_PROJECT_THREADS: usize = 8;
@@ -806,6 +884,12 @@ pub struct SidebarInput<'a> {
     pub space_name: Option<&'a str>,
     /// Attention/child/draft signals (see [`SidebarSignals`]).
     pub signals: SidebarSignals<'a>,
+    /// Organization overlay by thread id (tags/snooze/side chat).
+    /// Empty until the link folds [`ThreadWithOrg`] pairs; rows
+    /// then simply carry no tags and never read as snoozed.
+    pub org: &'a HashMap<String, ThreadOrg>,
+    /// Clock for snooze deadlines (0 = nothing timed is snoozed).
+    pub now_ms: i64,
 }
 
 /// One rendered sidebar row.
@@ -934,6 +1018,12 @@ pub enum SidebarRow {
         last: bool,
         /// Bit per outer level whose tree stem runs on past this row.
         rails: u64,
+        /// Tags to chip on the row (from the org overlay).
+        tags: Vec<String>,
+        /// Side chat under its source thread.
+        side_chat: bool,
+        /// Snoozed at the input clock (deadline or indefinite).
+        snoozed: bool,
     },
     /// "Show N more" / "Show less" disclosure.
     More {
@@ -1004,7 +1094,8 @@ pub fn build_rows(input: &SidebarInput) -> Vec<SidebarRow> {
                 .as_ref()
                 .is_none_or(|ids| ids.contains(t.id.as_str()))
             && thread_matches_filter(t, input.filter, input.activity.get(&t.id))
-            && thread_matches_search(t, input.search)
+            && (thread_matches_search(t, input.search)
+                || org_matches_search(input.org.get(&t.id), input.search))
     };
 
     let mut by_project: HashMap<&str, Vec<&ThreadSummary>> = HashMap::new();
@@ -1498,6 +1589,13 @@ fn recents_rows(
     }
 }
 
+/// Sidebar search also matches a thread's tags (case-insensitive
+/// substring, like title/preview in [`thread_matches_search`]).
+fn org_matches_search(org: Option<&ThreadOrg>, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    !q.is_empty() && org.is_some_and(|o| o.tags.iter().any(|tag| tag.to_lowercase().contains(&q)))
+}
+
 fn nested_row(n: &NestedRow, input: &SidebarInput, nested: bool) -> SidebarRow {
     if n.thread.is_child() {
         child_row(n, input)
@@ -1528,6 +1626,7 @@ fn thread_row(
         input.signals.attention_dismissals.get(&t.id).copied(),
     );
     let depth = n.map_or(0, |n| n.depth);
+    let org = input.org.get(&t.id);
     SidebarRow::Thread {
         id: t.id.clone(),
         project_id: t.project_id.clone(),
@@ -1543,6 +1642,9 @@ fn thread_row(
         badge: attention.badge,
         selected: input.selected_id == Some(t.id.as_str()),
         pinned: t.pinned,
+        tags: org.map(|o| o.tags.clone()).unwrap_or_default(),
+        side_chat: org.is_some_and(ThreadOrg::is_side_chat),
+        snoozed: is_snoozed(org, input.now_ms),
         unread: attention.unread,
         attention: attention.kind,
         coordinator: t.coordinator_project_id.is_some(),
@@ -1820,6 +1922,8 @@ mod tests {
             omitted,
             space_name: None,
             signals: SidebarSignals::default(),
+            org: &EMPTY_ORG,
+            now_ms: 0,
         }
     }
 
@@ -1839,6 +1943,9 @@ mod tests {
         }));
         t
     }
+
+    static EMPTY_ORG: std::sync::LazyLock<HashMap<String, ThreadOrg>> =
+        std::sync::LazyLock::new(HashMap::new);
 
     fn kinds(rows: &[SidebarRow]) -> Vec<&'static str> {
         rows.iter()
@@ -2336,5 +2443,99 @@ mod tests {
             })
             .collect();
         assert_eq!(child_ids, vec!["c8"]);
+    }
+
+    #[test]
+    fn thread_with_org_decodes_beside_summary() {
+        let pair = ThreadWithOrg::decode(&serde_json::json!({
+            "id": "t1", "project_id": "p1", "title": "Work",
+            "tags": ["urgent"], "snoozed_indefinitely": true,
+            "forked_from": {"thread_id": "t0", "side_chat": true}
+        }))
+        .unwrap();
+        assert_eq!(pair.summary.title, "Work");
+        assert_eq!(pair.org.tags, vec!["urgent"]);
+        assert!(pair.org.is_side_chat());
+        assert!(is_snoozed(Some(&pair.org), 0));
+        // Pre-M8 payload: unorganized, id backfilled from summary.
+        let plain = ThreadWithOrg::decode(&serde_json::json!({
+            "id": "t2", "title": "Old"
+        }))
+        .unwrap();
+        assert_eq!(plain.org.id, "t2");
+        assert_eq!(plain.org.tags, Vec::<String>::new());
+        // Malformed org never loses the row; bad summary does.
+        let bent = ThreadWithOrg::decode(&serde_json::json!({
+            "id": "t3", "title": "Bent", "tags": "not-a-list"
+        }))
+        .unwrap();
+        assert_eq!(bent.org.id, "t3");
+        assert!(ThreadWithOrg::decode(&serde_json::json!({"id": "t4"})).is_none());
+        // List wrapper and bare array both decode, bad rows skip.
+        let wrapped = ThreadWithOrg::decode_list(&serde_json::json!({
+            "threads": [{"id": "a", "title": "A"}, {"id": "b"}]
+        }));
+        assert_eq!(wrapped.len(), 1);
+        assert_eq!(org_map(&wrapped)["a"].id, "a");
+        assert_eq!(
+            ThreadWithOrg::decode_list(&serde_json::json!([{"id": "a", "title": "A"}])).len(),
+            1
+        );
+        assert_eq!(ThreadWithOrg::decode_list(&serde_json::json!({})).len(), 0);
+    }
+
+    #[test]
+    fn org_enriches_rows_and_tag_search() {
+        let projects = vec![project("p1", "Alpha")];
+        let threads = vec![thread("t1", "p1", "Plain title", "2026-12-09T00:00:00Z")];
+        let (activity, collapsed, show_all, older_open, unread) = (
+            HashMap::new(),
+            HashSet::new(),
+            HashSet::new(),
+            HashSet::new(),
+            HashSet::new(),
+        );
+        let (archived, omitted) = (HashMap::new(), HashMap::new());
+        let filter = SidebarFilter::default();
+        let mut org = HashMap::new();
+        org.insert(
+            "t1".to_string(),
+            ThreadOrg {
+                id: "t1".to_string(),
+                tags: vec!["billing".to_string()],
+                snoozed_until: Some("2026-12-10T00:00:00Z".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut inp = input(
+            &projects,
+            &threads,
+            &activity,
+            &collapsed,
+            &show_all,
+            &older_open,
+            &filter,
+            &unread,
+            &archived,
+            &omitted,
+        );
+        inp.org = &org;
+        inp.now_ms = parse_rfc3339_ms("2026-12-09T00:00:00Z").unwrap();
+        inp.search = "bill";
+        let rows = build_rows(&inp);
+        match rows.iter().find(|r| matches!(r, SidebarRow::Thread { .. })) {
+            Some(SidebarRow::Thread { tags, snoozed, .. }) => {
+                assert_eq!(tags, &vec!["billing".to_string()]);
+                assert!(*snoozed);
+            }
+            other => panic!("expected thread row via tag search, got {other:?}"),
+        }
+        // Past the deadline the same row no longer reads snoozed.
+        inp.now_ms = parse_rfc3339_ms("2026-12-11T00:00:00Z").unwrap();
+        let rows = build_rows(&inp);
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r, SidebarRow::Thread { snoozed: false, .. }))
+        );
     }
 }

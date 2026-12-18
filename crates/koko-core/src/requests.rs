@@ -5,7 +5,8 @@
 
 use koko_protocol::requests::{
     AsyncQuestionRequest, RequestAnswerer, UserInputAnswer, UserInputAttachment, UserInputQuestion,
-    is_user_input_tool, validate_answers,
+    answer_floor_ms, catastrophic_delete_target, is_computer_consent, is_plan_approval,
+    is_user_input_tool, plan_exit_form, validate_answers,
 };
 use koko_protocol::transcript::{ApprovalDecision, ApprovalRequest};
 use serde_json::Value;
@@ -409,10 +410,21 @@ fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) -> ApprovalCard {
+    if is_computer_consent(request) {
+        return computer_consent_card(request, provider_kind);
+    }
     let kind = card_kind(request);
     let agent = agent_name(provider_kind);
     let input = &request.input;
+    let catastrophic = catastrophic_delete_target(request).map(str::to_string);
     let (title, once_label) = match kind {
+        CardKind::Command if catastrophic.is_some() => (
+            format!(
+                "Delete {} recursively?",
+                catastrophic.as_deref().unwrap_or_default()
+            ),
+            "Delete once",
+        ),
         CardKind::Command => ("Run this command?".to_string(), "Run once"),
         CardKind::Read => (format!("Let {agent} read this file?"), "Allow once"),
         CardKind::Edit => ("Apply this edit?".to_string(), "Apply edit"),
@@ -484,7 +496,11 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) 
         decision: ApprovalDecision::AllowOnce,
         decline: false,
     }];
-    if let Some(label) = session_row(request, provider_kind, kind) {
+    // A catastrophic-delete confirm is once-only: no session or
+    // always row may turn it into a remembered grant.
+    if catastrophic.is_none()
+        && let Some(label) = session_row(request, provider_kind, kind)
+    {
         options.push(CardOption {
             label,
             description: if provider_kind == "codex" {
@@ -506,7 +522,11 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) 
         decision: ApprovalDecision::Deny { reason: None },
         decline: true,
     });
-    let meta = if kind == CardKind::Plan && well.lines.is_empty() {
+    let meta = if catastrophic.is_some() {
+        // The daemon's confirmation reason, verbatim: it names the
+        // resolved target and why Full access still asks.
+        request.summary.clone()
+    } else if kind == CardKind::Plan && well.lines.is_empty() {
         "Review the plan above before continuing.".to_string()
     } else {
         String::new()
@@ -519,6 +539,110 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) 
         well,
         reason_forwards: provider_kind == "claude-code" || request.tool_name.starts_with("koko_"),
     }
+}
+
+/// The daemon's computer-use consent card: allow for this turn, for
+/// this session, and (background only) always for this app; decline
+/// last. Copy matches the reference card.
+fn computer_consent_card(request: &ApprovalRequest, provider_kind: &str) -> ApprovalCard {
+    let agent = agent_name(provider_kind);
+    let app = input_str(&request.input, &["app"]).unwrap_or("this app");
+    let foreground = input_str(&request.input, &["mode"]) == Some("foreground");
+    let mut options = vec![
+        CardOption {
+            label: "Allow for this turn".to_string(),
+            description: String::new(),
+            decision: ApprovalDecision::AllowOnce,
+            decline: false,
+        },
+        CardOption {
+            label: "Allow for this session".to_string(),
+            description: String::new(),
+            decision: ApprovalDecision::AllowAlways,
+            decline: false,
+        },
+    ];
+    if !foreground {
+        options.push(CardOption {
+            label: format!("Always allow {app} in the background"),
+            description: String::new(),
+            decision: ApprovalDecision::Submit {
+                response: serde_json::json!({ "scope": "always" }),
+            },
+            decline: false,
+        });
+    }
+    options.push(CardOption {
+        label: format!("Decline and tell {agent} what to do instead"),
+        description: String::new(),
+        decision: ApprovalDecision::Deny { reason: None },
+        decline: true,
+    });
+    ApprovalCard {
+        title: if foreground {
+            format!("Let this chat take over your cursor in {app}?")
+        } else {
+            format!("Let this chat use {app}?")
+        },
+        meta: if foreground {
+            format!(
+                "{app} comes to the front while the agent works. Avoid typing until it finishes."
+            )
+        } else {
+            "It works in the background. Your cursor and keyboard stay yours.".to_string()
+        },
+        chip: "Computer use".to_string(),
+        options,
+        well: CardWell::default(),
+        reason_forwards: true,
+    }
+}
+
+/// Milliseconds until `request` may be answered, given when it was
+/// created (`created_ms`, unix ms; `None` when unparseable) and the
+/// current time. Computer-consent cards ignore answers for their
+/// first 750 ms; every other card answers at once. An unknown
+/// creation time never blocks: the daemon enforces the floor too,
+/// and its refusal copy reaches the card.
+#[must_use]
+pub fn answer_floor_remaining_ms(
+    request: &ApprovalRequest,
+    created_ms: Option<i64>,
+    now_ms: i64,
+) -> i64 {
+    let floor = answer_floor_ms(request);
+    if floor == 0 {
+        return 0;
+    }
+    match created_ms {
+        Some(created) => (created + floor - now_ms).max(0),
+        None => 0,
+    }
+}
+
+/// Whether `answers` pick a plan-exit form's approval option but
+/// carry extra text, so sending them would silently not approve the
+/// plan (the daemon flips Plan only on the approval option alone).
+/// The client holds the send and says so instead of losing either
+/// the approval or the note.
+#[must_use]
+pub fn plan_note_blocks_approval(request: &ApprovalRequest, answers: &[UserInputAnswer]) -> bool {
+    let Some(form) = plan_exit_form(request) else {
+        return false;
+    };
+    let decision = ApprovalDecision::Submit {
+        response: koko_protocol::requests::normalized_submit(answers),
+    };
+    if is_plan_approval(request, &decision) {
+        return false;
+    }
+    answers.iter().any(|answer| {
+        answer.id == form.question
+            && answer.answers.first().is_some_and(|first| {
+                first == &form.approve_label || first == &form.approve_option_id
+            })
+            && answer.answers.len() > 1
+    })
 }
 
 fn grant_lines(input: &Value) -> Vec<String> {
@@ -622,6 +746,10 @@ pub struct QuestionState {
     pub custom_open: bool,
     /// A send is in flight.
     pub sending: bool,
+    /// The user picked or typed something per question. A pre-picked
+    /// default is not touched, so it is never restored as the
+    /// user's own words after the question expires.
+    pub touched: Vec<bool>,
 }
 
 impl QuestionState {
@@ -653,6 +781,7 @@ impl QuestionState {
             cursor: 0,
             custom_open,
             sending: false,
+            touched: vec![false; questions.len()],
         }
     }
 
@@ -752,6 +881,8 @@ pub struct AsyncState {
     pub custom: Vec<String>,
     /// A send is in flight.
     pub sending: bool,
+    /// The user picked or typed something per question.
+    pub touched: Vec<bool>,
 }
 
 impl AsyncState {
@@ -762,6 +893,7 @@ impl AsyncState {
             picked: vec![None; request.questions.len()],
             custom: vec![String::new(); request.questions.len()],
             sending: false,
+            touched: vec![false; request.questions.len()],
         }
     }
 
@@ -780,6 +912,105 @@ impl AsyncState {
             }
         }
         Some(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Expired-question restore
+// ---------------------------------------------------------------------------
+
+/// The composer line one restored answer takes, the way "Reply in
+/// chat" formats it: the question collapsed to one line, then the
+/// answer. Nothing here sends anything.
+#[must_use]
+pub fn reply_in_chat_message(question: &str, answer: &str) -> String {
+    let title = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("For \u{201c}{title}\u{201d}: {answer}")
+}
+
+/// The composer lines a question draft restores after the question
+/// expires (daemon restart): touched answers only, in question
+/// order, secret questions never. A pre-picked default the user
+/// never touched contributes nothing.
+#[must_use]
+pub fn question_restore_lines(
+    questions: &[UserInputQuestion],
+    state: &QuestionState,
+) -> Vec<String> {
+    questions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, question)| {
+            if question.secret || !state.touched.get(i).copied().unwrap_or(false) {
+                return None;
+            }
+            let mut values = state.picked.get(i).cloned().unwrap_or_default();
+            let custom = state
+                .custom
+                .get(i)
+                .map(|text| text.trim().to_string())
+                .unwrap_or_default();
+            if !custom.is_empty() {
+                values.push(custom);
+            }
+            if values.is_empty() {
+                return None;
+            }
+            let title = if question.question.is_empty() {
+                &question.id
+            } else {
+                &question.question
+            };
+            Some(reply_in_chat_message(title, &values.join(", ")))
+        })
+        .collect()
+}
+
+/// The composer lines an async-question draft restores after it
+/// expires: touched answers only, in question order.
+#[must_use]
+pub fn async_restore_lines(request: &AsyncQuestionRequest, state: &AsyncState) -> Vec<String> {
+    request
+        .questions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, question)| {
+            if !state.touched.get(i).copied().unwrap_or(false) {
+                return None;
+            }
+            let custom = state
+                .custom
+                .get(i)
+                .map(|text| text.trim().to_string())
+                .unwrap_or_default();
+            let value = if !custom.is_empty() {
+                custom
+            } else {
+                state.picked.get(i).cloned().flatten()?
+            };
+            Some(reply_in_chat_message(&question.title, &value))
+        })
+        .collect()
+}
+
+/// Merge restored lines into composer text: lines already present
+/// are skipped, the rest append after the existing draft. The
+/// existing text is never rewritten.
+#[must_use]
+pub fn merge_restore_text(existing: &str, lines: &[String]) -> String {
+    let fresh: Vec<&str> = lines
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !line.is_empty() && !existing.contains(line))
+        .collect();
+    if fresh.is_empty() {
+        return existing.to_string();
+    }
+    let joined = fresh.join("\n\n");
+    if existing.trim().is_empty() {
+        joined
+    } else {
+        format!("{}\n\n{joined}", existing.trim_end())
     }
 }
 
@@ -1052,5 +1283,161 @@ mod tests {
         state.custom[0] = "denser on mobile".into();
         let answers = state.answers(&questions).unwrap();
         assert_eq!(answers[0].answers, vec!["Grid", "denser on mobile"]);
+    }
+
+    #[test]
+    fn computer_consent_card_rows_and_floor() {
+        let background = approval_card(
+            &request(
+                "koko_computer_use",
+                serde_json::json!({"app": "Safari", "mode": "background"}),
+            ),
+            "claude-code",
+            "",
+        );
+        let labels: Vec<&str> = background
+            .options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                "Allow for this turn",
+                "Allow for this session",
+                "Always allow Safari in the background",
+                "Decline and tell Claude what to do instead"
+            ]
+        );
+        assert_eq!(background.title, "Let this chat use Safari?");
+        assert_eq!(background.chip, "Computer use");
+        assert!(background.reason_forwards);
+        assert_eq!(
+            background.options[2].decision,
+            ApprovalDecision::Submit {
+                response: serde_json::json!({ "scope": "always" })
+            }
+        );
+        let foreground = approval_card(
+            &request(
+                "koko_computer_use",
+                serde_json::json!({"app": "Safari", "mode": "foreground"}),
+            ),
+            "claude-code",
+            "",
+        );
+        assert_eq!(
+            foreground.options.len(),
+            3,
+            "no Always row in the foreground"
+        );
+        assert_eq!(
+            foreground.title,
+            "Let this chat take over your cursor in Safari?"
+        );
+
+        let consent = request("koko_computer_use", serde_json::json!({"app": "Safari"}));
+        assert_eq!(answer_floor_remaining_ms(&consent, Some(1_000), 1_000), 750);
+        assert_eq!(answer_floor_remaining_ms(&consent, Some(1_000), 1_749), 1);
+        assert_eq!(answer_floor_remaining_ms(&consent, Some(1_000), 1_750), 0);
+        assert_eq!(answer_floor_remaining_ms(&consent, None, 1_000), 0);
+        let bash = request("Bash", serde_json::json!({"command": "ls"}));
+        assert_eq!(answer_floor_remaining_ms(&bash, Some(1_000), 1_000), 0);
+    }
+
+    #[test]
+    fn catastrophic_delete_confirm_names_target_once_only() {
+        let mut card_request = request("Bash", serde_json::json!({"command": "rm -rf /srv/data"}));
+        card_request.summary =
+            koko_protocol::requests::catastrophic_confirmation_reason("/srv/data");
+        let card = approval_card(&card_request, "claude-code", "/work/app");
+        assert_eq!(card.title, "Delete /srv/data recursively?");
+        assert_eq!(card.meta, card_request.summary);
+        let labels: Vec<&str> = card.options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec!["Delete once", "Decline and tell Claude what to do instead"],
+            "no session row on a catastrophic confirm"
+        );
+        assert_eq!(card.well.kind, "command");
+    }
+
+    #[test]
+    fn plan_note_beside_approval_blocks_the_send() {
+        let plan = request(
+            "AskUserQuestion",
+            serde_json::json!({
+                "questions": [{ "question": "Proceed?", "options": [{ "label": "Proceed" }, { "label": "Refine" }] }],
+                "koko_plan_exit": { "approve_option_id": "proceed", "options": [{ "id": "proceed", "label": "Proceed" }, { "id": "refine", "label": "Refine" }] }
+            }),
+        );
+        let answers = |texts: Vec<&str>| {
+            vec![UserInputAnswer {
+                id: "Proceed?".into(),
+                answers: texts.into_iter().map(str::to_string).collect(),
+                attachments: Vec::new(),
+            }]
+        };
+        assert!(!plan_note_blocks_approval(&plan, &answers(vec!["Proceed"])));
+        assert!(plan_note_blocks_approval(
+            &plan,
+            &answers(vec!["Proceed", "but smaller"])
+        ));
+        assert!(!plan_note_blocks_approval(
+            &plan,
+            &answers(vec!["Refine", "smaller first"])
+        ));
+    }
+
+    #[test]
+    fn expired_restore_keeps_only_touched_non_secret_answers() {
+        let questions = vec![
+            UserInputQuestion {
+                id: "Layout?".into(),
+                question: "Layout?\nPick one".into(),
+                options: vec![UserInputOption {
+                    label: "Grid".into(),
+                    ..Default::default()
+                }],
+                allow_custom: true,
+                ..Default::default()
+            },
+            UserInputQuestion {
+                id: "Token?".into(),
+                question: "Token?".into(),
+                secret: true,
+                allow_custom: true,
+                ..Default::default()
+            },
+            UserInputQuestion {
+                id: "Tone?".into(),
+                question: "Tone?".into(),
+                options: vec![UserInputOption {
+                    label: "Warm".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        ];
+        let mut state = QuestionState::new(&questions);
+        // Untouched pre-picks restore nothing.
+        assert_eq!(
+            question_restore_lines(&questions, &state),
+            Vec::<String>::new()
+        );
+        state.touched[0] = true;
+        state.custom[0] = "denser on mobile".into();
+        state.touched[1] = true;
+        state.custom[1] = "hunter2".into();
+        let lines = question_restore_lines(&questions, &state);
+        assert_eq!(
+            lines,
+            vec!["For \u{201c}Layout? Pick one\u{201d}: Grid, denser on mobile"]
+        );
+        // Merge appends after the draft and never duplicates a line.
+        let merged = merge_restore_text("my draft  \n", &lines);
+        assert_eq!(merged, format!("my draft\n\n{}", lines[0]));
+        assert_eq!(merge_restore_text(&merged, &lines), merged);
+        assert_eq!(merge_restore_text("", &lines), lines[0]);
     }
 }

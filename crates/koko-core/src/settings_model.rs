@@ -485,10 +485,7 @@ impl SettingsStore {
             self.dirty = true;
             return None;
         }
-        let params = SettingsUpdateParams {
-            settings: self.current.clone(),
-            base: Some(self.confirmed.clone()),
-        };
+        let params = SettingsUpdateParams::from_typed(&self.current, Some(&self.confirmed));
         self.in_flight = Some(self.current.clone());
         Some(params)
     }
@@ -501,10 +498,7 @@ impl SettingsStore {
         self.read_problem = None;
         if self.dirty {
             self.dirty = false;
-            let params = SettingsUpdateParams {
-                settings: self.current.clone(),
-                base: Some(self.confirmed.clone()),
-            };
+            let params = SettingsUpdateParams::from_typed(&self.current, Some(&self.confirmed));
             self.in_flight = Some(self.current.clone());
             self.revision += 1;
             Some(params)

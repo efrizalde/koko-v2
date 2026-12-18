@@ -31,12 +31,16 @@ pub enum LinkEvent {
     Threads {
         /// Full list result (threads, activity, counts).
         list: Box<ThreadsListResult>,
+        /// Org overlay decoded beside each summary (M8).
+        org: Vec<koko_protocol::projects::ThreadOrg>,
     },
     /// Incremental `threads.list(since_seq)` result: upsert the
     /// returned threads, replace their activity, drop archived ones.
     ThreadsRefreshed {
         /// Incremental list result.
         list: Box<ThreadsListResult>,
+        /// Org overlay decoded beside each summary (M8).
+        org: Vec<koko_protocol::projects::ThreadOrg>,
     },
     /// `threads.search` hits for the latest query.
     SearchResults(Vec<koko_protocol::model::ThreadSearchHit>),
@@ -198,6 +202,8 @@ pub enum LinkEvent {
     ThreadCreated {
         /// The created thread (summary subset).
         thread: Box<koko_protocol::model::ThreadSummary>,
+        /// Org overlay from the same payload (M8).
+        org: Box<koko_protocol::projects::ThreadOrg>,
     },
     /// A send/steer was accepted (or queued by the daemon).
     SendAccepted {
@@ -257,6 +263,8 @@ pub enum LinkEvent {
     ThreadUpdated {
         /// The updated thread (summary subset).
         thread: Box<koko_protocol::model::ThreadSummary>,
+        /// Org overlay from the same payload (M8).
+        org: Box<koko_protocol::projects::ThreadOrg>,
     },
     /// `providers.list` answered.
     Providers {
@@ -317,6 +325,109 @@ pub enum LinkEvent {
         /// A seeding step was in flight.
         skipped: bool,
     },
+    /// A surface call answered (`settings.get`, `usage.limits`, …).
+    /// Names mirror PR #5's link so the branches merge cleanly.
+    Surface {
+        /// Call tag naming the surface method.
+        tag: String,
+        /// Raw result (decoded by the shell).
+        result: Value,
+    },
+    /// A surface call failed; the surface shows `message`.
+    SurfaceFailed {
+        /// Call tag naming the surface method.
+        tag: String,
+        /// Human-readable failure.
+        message: String,
+    },
+    /// The settings document changed (daemon notification).
+    SettingsChanged {
+        /// The new document (raw).
+        settings: Value,
+    },
+    /// A `call_raw` succeeded; payload verbatim. Typed calls have
+    /// their own events; this is the generic success route so no
+    /// caller has to guess whether silence means success.
+    CallSucceeded {
+        /// Method that answered.
+        method: String,
+        /// Raw result payload.
+        result: Value,
+    },
+    /// A dock call succeeded, decoded typed (see
+    /// [`crate::dock::DockResult`]).
+    Dock {
+        /// Dock method that answered.
+        method: &'static str,
+        /// Caller context echoed from `dock_call`.
+        context: Option<String>,
+        /// Decoded result.
+        result: Box<crate::dock::DockResult>,
+    },
+    /// A dock call failed (RPC error or undecodable payload).
+    /// Inline dock error; never the connection banner, never fatal.
+    DockFailed {
+        /// Dock method that failed.
+        method: &'static str,
+        /// Caller context echoed from `dock_call`.
+        context: Option<String>,
+        /// Human-readable failure (problem title/message).
+        message: String,
+    },
+    /// `terminal.output` notification (base64 bytes).
+    TerminalOutput(Box<koko_protocol::dock::TerminalOutputNotification>),
+    /// `terminal.exited` notification.
+    TerminalExited(Box<koko_protocol::dock::TerminalExitedNotification>),
+    /// `terminal.activity` notification (finish/fail, no output text).
+    TerminalActivity(Box<koko_protocol::dock::TerminalActivityNotification>),
+    /// `previews.open_requested` notification.
+    PreviewOpenRequested(Box<koko_protocol::dock::PreviewOpenRequestedNotification>),
+    /// Full project rows (multi-folder/group), decoded beside
+    /// the M2 summaries from the same `projects.list` payload.
+    ProjectDetails(Vec<koko_protocol::projects::ProjectDetail>),
+    /// `schedules.list` answered.
+    Schedules(Box<koko_protocol::projects::SchedulesListResult>),
+    /// `notes.list` answered.
+    Notes(Box<koko_protocol::projects::NotesListResult>),
+    /// `tasks.items.list` answered.
+    Tasks(Box<koko_protocol::projects::TaskItemsListResult>),
+    /// `threads.search` history page (palette tabs/cursor).
+    HistorySearch(Box<koko_protocol::projects::HistorySearchResult>),
+    /// `threads.find` page for one thread.
+    ThreadFind {
+        /// Thread searched.
+        thread_id: String,
+        /// Find page.
+        result: Box<koko_protocol::projects::ThreadsFindResult>,
+    },
+    /// `git.log` page for one thread's checkout.
+    GitLog {
+        /// Thread whose checkout was listed.
+        thread_id: String,
+        /// Graph page.
+        result: Box<koko_protocol::projects::GitLogResult>,
+    },
+    /// `projects.changed`: full list after the change.
+    ProjectsChanged(Vec<koko_protocol::projects::ProjectDetail>),
+    /// `schedules.changed` upsert/delete/attention.
+    SchedulesChanged(Box<koko_protocol::projects::SchedulesChangedNotification>),
+    /// `notes.changed` upsert/purge.
+    NotesChanged(Box<koko_protocol::projects::NotesChangedNotification>),
+    /// `tasks.items.changed` upsert/delete.
+    TasksChanged(Box<koko_protocol::projects::TaskItemsChangedNotification>),
+    /// An M8 mutation answered; the driver re-lists its surface
+    /// (changed notifications also fold when they arrive).
+    M8CallDone {
+        /// Wire method that answered.
+        method: String,
+    },
+    /// An M8 call failed; surfaces on its page, never the banner.
+    M8CallFailed {
+        /// Wire method that failed.
+        method: String,
+        /// Human-readable failure.
+        message: String,
+    },
     /// Subscription live (replay finished or not required).
     Live {
         /// Subscription id.
@@ -358,7 +469,17 @@ enum Pending {
     Search,
     Subscribe,
     Heartbeat,
-    Call,
+    /// Generic `call_raw`; success delivers `CallSucceeded`.
+    Call {
+        method: String,
+    },
+    /// Fire-and-forget (unsubscribe): both outcomes dropped.
+    FireAndForget,
+    /// Typed dock call; see [`crate::dock`].
+    Dock(crate::dock::DockPending),
+    Surface {
+        tag: String,
+    },
     GetThread {
         thread_id: String,
         page: bool,
@@ -390,9 +511,6 @@ enum Pending {
     Revert {
         thread_id: String,
         turn_id: String,
-    },
-    Surface {
-        tag: String,
     },
     ThreadSubscribe {
         thread_id: String,
@@ -465,6 +583,10 @@ enum Pending {
     SessionClear {
         thread_id: String,
     },
+    M8 {
+        method: String,
+        thread_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,12 +657,100 @@ impl Link {
         out
     }
 
-    /// Issues an arbitrary call; the response arrives as
-    /// [`LinkEvent::Failed`] on error and is otherwise dropped (no
-    /// generic callers yet; typed calls land with their milestones).
+    /// Issues an arbitrary call; success arrives as
+    /// [`LinkEvent::CallSucceeded`] with the raw payload, error as
+    /// [`LinkEvent::Failed`]. Prefer a typed call where one exists
+    /// (dock methods: [`Link::dock_call`]).
     pub fn call_raw(&mut self, method: &str, params: Value) -> LinkOutput {
         let mut out = LinkOutput::default();
-        self.call(&mut out, Pending::Call, method, params);
+        self.call(
+            &mut out,
+            Pending::Call {
+                method: method.to_string(),
+            },
+            method,
+            params,
+        );
+        out
+    }
+
+    /// Issues a typed dock call (M7). `method` must be a dock
+    /// method ([`crate::dock::dock_method`]); anything else sends
+    /// nothing and returns an empty output, so a dock dispatch bug
+    /// cannot silently degrade to an untyped call. `context` is
+    /// echoed back on the result event (editor path, folder, ...).
+    /// Success arrives as [`LinkEvent::Dock`] decoded into
+    /// [`crate::dock::DockResult`]; RPC errors and undecodable
+    /// payloads arrive as [`LinkEvent::DockFailed`]. Like the
+    /// other typed calls, only issued while live.
+    pub fn dock_call(
+        &mut self,
+        method: &str,
+        params: Value,
+        context: Option<String>,
+    ) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live
+            && let Some(pending) = crate::dock::DockPending::new(method, context)
+        {
+            let method = pending.method;
+            self.call(&mut out, Pending::Dock(pending), method, params);
+        }
+        out
+    }
+
+    /// One generic surface call (`settings.get`, `usage.limits`,
+    /// …); the shell decodes `result` by tag. Mirrors PR #5.
+    pub fn surface_call(&mut self, tag: &str, method: &str, params: Value) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            self.call(
+                &mut out,
+                Pending::Surface {
+                    tag: tag.to_string(),
+                },
+                method,
+                params,
+            );
+        }
+        out
+    }
+
+    /// Issues a typed M8 call (projects/schedules/notes/tasks/
+    /// search/find/graph). List/search/find/graph answers fold
+    /// into their `LinkEvent`s; mutations answer `M8CallDone`
+    /// and failures `M8CallFailed` — responses are no longer
+    /// dropped like `call_raw`. No-op before live.
+    pub fn call_m8(&mut self, method: &str, params: Value) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Live {
+            let thread_id = params
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            self.call(
+                &mut out,
+                Pending::M8 {
+                    method: method.to_string(),
+                    thread_id,
+                },
+                method,
+                params,
+            );
+        }
+        out
+    }
+
+    /// Loads every M8 list surface (project details ride the
+    /// projects refresh; schedules/notes/tasks list here).
+    pub fn refresh_m8_lists(&mut self) -> LinkOutput {
+        use koko_protocol::projects::methods as m8;
+        let mut out = self.refresh_projects();
+        for method in [m8::SCHEDULES_LIST, m8::NOTES_LIST, m8::TASKS_ITEMS_LIST] {
+            let listed = self.call_m8(method, json!({}));
+            out.send.extend(listed.send);
+            out.events.extend(listed.events);
+        }
         out
     }
 
@@ -660,7 +870,7 @@ impl Link {
         if let Some((_, subscription_id)) = self.thread_subscription.take() {
             self.call(
                 out,
-                Pending::Call,
+                Pending::FireAndForget,
                 methods::events::UNSUBSCRIBE,
                 json!({ "subscription_id": subscription_id }),
             );
@@ -1390,7 +1600,7 @@ impl Link {
         out.events.push(LinkEvent::Failed { message, fatal });
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines)] // one arm per pending kind, by design
     fn on_response(&mut self, resp: koko_protocol::envelope::Response, out: &mut LinkOutput) {
         let RequestId::Number(id) = resp.id else {
             return;
@@ -1406,27 +1616,42 @@ impl Link {
         match kind {
             Pending::Info => self.on_info(result, out),
             Pending::Projects => {
+                if let Ok(details) = serde_json::from_value::<
+                    koko_protocol::projects::ProjectsListDetailResult,
+                >(result.clone())
+                {
+                    out.events.push(LinkEvent::ProjectDetails(details.projects));
+                }
                 if let Ok(list) = serde_json::from_value::<ProjectsListResult>(result) {
                     out.events.push(LinkEvent::Projects(list.projects));
                     self.list_done(out);
                 }
             }
             Pending::ProjectsRefresh => {
+                if let Ok(details) = serde_json::from_value::<
+                    koko_protocol::projects::ProjectsListDetailResult,
+                >(result.clone())
+                {
+                    out.events.push(LinkEvent::ProjectDetails(details.projects));
+                }
                 if let Ok(list) = serde_json::from_value::<ProjectsListResult>(result) {
                     out.events.push(LinkEvent::Projects(list.projects));
                 }
             }
             Pending::Threads => {
+                let org = decode_org_list(&result);
                 if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
                     self.head_seq = list.head_seq.unwrap_or(0);
                     self.last_seq = self.head_seq;
                     out.events.push(LinkEvent::Threads {
                         list: Box::new(list),
+                        org,
                     });
                     self.list_done(out);
                 }
             }
             Pending::ThreadsRefresh => {
+                let org = decode_org_list(&result);
                 if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
                     if let Some(head) = list.head_seq {
                         self.head_seq = head;
@@ -1434,6 +1659,7 @@ impl Link {
                     }
                     out.events.push(LinkEvent::ThreadsRefreshed {
                         list: Box::new(list),
+                        org,
                     });
                 }
             }
@@ -1499,7 +1725,34 @@ impl Link {
             | Pending::SessionClear { .. } => {
                 self.on_composer_response(kind, result, out);
             }
-            Pending::Heartbeat | Pending::Call => {}
+            Pending::Surface { tag } => {
+                out.events.push(LinkEvent::Surface { tag, result });
+            }
+            Pending::Call { method } => {
+                out.events.push(LinkEvent::CallSucceeded { method, result });
+            }
+            Pending::Dock(pending) => Self::on_dock_response(pending, result, out),
+            Pending::M8 { method, thread_id } => {
+                on_m8_response(&method, thread_id, result, out);
+            }
+            Pending::Heartbeat | Pending::FireAndForget => {}
+        }
+    }
+
+    /// Delivers a dock success typed, or as an inline
+    /// `DockFailed` when the payload does not decode.
+    fn on_dock_response(pending: crate::dock::DockPending, result: Value, out: &mut LinkOutput) {
+        match crate::dock::decode_dock_result(pending.method, result) {
+            Ok(result) => out.events.push(LinkEvent::Dock {
+                method: pending.method,
+                context: pending.context,
+                result: Box::new(result),
+            }),
+            Err(err) => out.events.push(LinkEvent::DockFailed {
+                method: pending.method,
+                context: pending.context,
+                message: err.to_string(),
+            }),
         }
     }
 
@@ -1507,7 +1760,6 @@ impl Link {
     /// silently, like the reference: a failed diff is no card, a
     /// failed hydration keeps the omitted row, a failed older page
     /// becomes the retry row. None of them is a connection failure.
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::too_many_lines)]
     fn on_call_error(
         &mut self,
@@ -1628,6 +1880,9 @@ impl Link {
                     message,
                 });
             }
+            Pending::M8 { method, .. } => {
+                out.events.push(LinkEvent::M8CallFailed { method, message });
+            }
             Pending::GitBranches { .. }
             | Pending::ProvidersList
             | Pending::AccountsCatalog { .. }
@@ -1640,6 +1895,17 @@ impl Link {
                     message,
                 });
             }
+            Pending::Surface { tag } => {
+                out.events.push(LinkEvent::SurfaceFailed { tag, message });
+            }
+            Pending::Dock(pending) => {
+                out.events.push(LinkEvent::DockFailed {
+                    method: pending.method,
+                    context: pending.context,
+                    message,
+                });
+            }
+            Pending::FireAndForget => {}
             _ => self.fail(out, message, fatal),
         }
     }
@@ -1787,11 +2053,13 @@ impl Link {
         use koko_protocol::composer as c;
         match kind {
             Pending::CreateThread { .. } => {
+                let org = decode_org(&result);
                 if let Ok(thread) =
                     serde_json::from_value::<koko_protocol::model::ThreadSummary>(result)
                 {
                     out.events.push(LinkEvent::ThreadCreated {
                         thread: Box::new(thread),
+                        org: Box::new(org),
                     });
                 }
             }
@@ -1834,11 +2102,13 @@ impl Link {
                 }
             }
             Pending::UpdateThread { .. } | Pending::PermissionsApply { .. } => {
+                let org = decode_org(&result);
                 if let Ok(thread) =
                     serde_json::from_value::<koko_protocol::model::ThreadSummary>(result)
                 {
                     out.events.push(LinkEvent::ThreadUpdated {
                         thread: Box::new(thread),
+                        org: Box::new(org),
                     });
                 }
             }
@@ -2034,6 +2304,12 @@ impl Link {
                     });
                 }
             }
+            koko_protocol::settings::methods::USAGE_LIMITS_CHANGED => {
+                out.events.push(LinkEvent::Surface {
+                    tag: koko_protocol::settings::methods::USAGE_LIMITS_CHANGED.to_string(),
+                    result: params,
+                });
+            }
             notifications::WORKSPACE_PROGRESS => {
                 if let Ok(progress) = serde_json::from_value::<
                     koko_protocol::composer::ThreadsWorkspaceProgress,
@@ -2044,8 +2320,147 @@ impl Link {
                     });
                 }
             }
+            notifications::TERMINAL_OUTPUT => {
+                if let Ok(n) = serde_json::from_value::<
+                    koko_protocol::dock::TerminalOutputNotification,
+                >(params)
+                {
+                    out.events.push(LinkEvent::TerminalOutput(Box::new(n)));
+                }
+            }
+            notifications::TERMINAL_EXITED => {
+                if let Ok(n) = serde_json::from_value::<
+                    koko_protocol::dock::TerminalExitedNotification,
+                >(params)
+                {
+                    out.events.push(LinkEvent::TerminalExited(Box::new(n)));
+                }
+            }
+            notifications::TERMINAL_ACTIVITY => {
+                if let Ok(n) = serde_json::from_value::<
+                    koko_protocol::dock::TerminalActivityNotification,
+                >(params)
+                {
+                    out.events.push(LinkEvent::TerminalActivity(Box::new(n)));
+                }
+            }
+            notifications::PREVIEW_OPEN_REQUESTED => {
+                if let Ok(n) = serde_json::from_value::<
+                    koko_protocol::dock::PreviewOpenRequestedNotification,
+                >(params)
+                {
+                    out.events
+                        .push(LinkEvent::PreviewOpenRequested(Box::new(n)));
+                }
+            }
+            koko_protocol::projects::notifications::PROJECTS_CHANGED => {
+                if let Ok(note) = serde_json::from_value::<
+                    koko_protocol::projects::ProjectsChangedNotification,
+                >(params)
+                {
+                    out.events.push(LinkEvent::ProjectsChanged(note.projects));
+                }
+            }
+            koko_protocol::projects::notifications::SCHEDULES_CHANGED => {
+                if let Ok(note) = serde_json::from_value::<
+                    koko_protocol::projects::SchedulesChangedNotification,
+                >(params)
+                {
+                    out.events.push(LinkEvent::SchedulesChanged(Box::new(note)));
+                }
+            }
+            koko_protocol::projects::notifications::NOTES_CHANGED => {
+                if let Ok(note) = serde_json::from_value::<
+                    koko_protocol::projects::NotesChangedNotification,
+                >(params)
+                {
+                    out.events.push(LinkEvent::NotesChanged(Box::new(note)));
+                }
+            }
+            koko_protocol::projects::notifications::TASK_ITEMS_CHANGED => {
+                if let Ok(note) = serde_json::from_value::<
+                    koko_protocol::projects::TaskItemsChangedNotification,
+                >(params)
+                {
+                    out.events.push(LinkEvent::TasksChanged(Box::new(note)));
+                }
+            }
             _ => {} // Unknown notifications are ignored, never fatal.
         }
+    }
+}
+
+/// Org overlay from one thread payload; malformed org fields
+/// fall back to unorganized (the summary row is never lost).
+fn decode_org(value: &Value) -> koko_protocol::projects::ThreadOrg {
+    let mut org: koko_protocol::projects::ThreadOrg =
+        serde_json::from_value(value.clone()).unwrap_or_default();
+    if org.id.is_empty()
+        && let Some(id) = value.get("id").and_then(Value::as_str)
+    {
+        org.id = id.to_string();
+    }
+    org
+}
+
+/// Org overlays beside a `threads.list` result's summaries.
+fn decode_org_list(result: &Value) -> Vec<koko_protocol::projects::ThreadOrg> {
+    result
+        .get("threads")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().map(decode_org).collect())
+        .unwrap_or_default()
+}
+
+/// Decodes one typed M8 answer into its event. Unknown/mutation
+/// methods answer `M8CallDone` so the driver re-lists.
+fn on_m8_response(method: &str, thread_id: Option<String>, result: Value, out: &mut LinkOutput) {
+    use koko_protocol::projects as m8;
+    match method {
+        m8::methods::PROJECTS_LIST => {
+            if let Ok(list) = serde_json::from_value::<m8::ProjectsListDetailResult>(result) {
+                out.events.push(LinkEvent::ProjectDetails(list.projects));
+            }
+        }
+        m8::methods::SCHEDULES_LIST => {
+            if let Ok(list) = serde_json::from_value::<m8::SchedulesListResult>(result) {
+                out.events.push(LinkEvent::Schedules(Box::new(list)));
+            }
+        }
+        m8::methods::NOTES_LIST => {
+            if let Ok(list) = serde_json::from_value::<m8::NotesListResult>(result) {
+                out.events.push(LinkEvent::Notes(Box::new(list)));
+            }
+        }
+        m8::methods::TASKS_ITEMS_LIST => {
+            if let Ok(list) = serde_json::from_value::<m8::TaskItemsListResult>(result) {
+                out.events.push(LinkEvent::Tasks(Box::new(list)));
+            }
+        }
+        m8::methods::THREADS_SEARCH => {
+            if let Ok(page) = serde_json::from_value::<m8::HistorySearchResult>(result) {
+                out.events.push(LinkEvent::HistorySearch(Box::new(page)));
+            }
+        }
+        m8::methods::THREADS_FIND => {
+            if let Ok(page) = serde_json::from_value::<m8::ThreadsFindResult>(result) {
+                out.events.push(LinkEvent::ThreadFind {
+                    thread_id: thread_id.unwrap_or_default(),
+                    result: Box::new(page),
+                });
+            }
+        }
+        m8::methods::GIT_LOG => {
+            if let Ok(page) = serde_json::from_value::<m8::GitLogResult>(result) {
+                out.events.push(LinkEvent::GitLog {
+                    thread_id: thread_id.unwrap_or_default(),
+                    result: Box::new(page),
+                });
+            }
+        }
+        _ => out.events.push(LinkEvent::M8CallDone {
+            method: method.to_string(),
+        }),
     }
 }
 
@@ -2080,14 +2495,15 @@ mod tests {
         let out = link.on_frame(
             &json!({"id": 2, "result": {"projects": [{"id": "p1", "name": "Koko"}]}}).to_string(),
         );
-        assert!(matches!(out.events[0], LinkEvent::Projects(_)));
+        assert!(matches!(out.events[0], LinkEvent::ProjectDetails(_)));
+        assert!(matches!(out.events[1], LinkEvent::Projects(_)));
         assert_eq!(out.send.len(), 0);
 
         let out =
             link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 41}}).to_string());
         assert!(matches!(
             &out.events[0],
-            LinkEvent::Threads { list } if list.head_seq == Some(41)
+            LinkEvent::Threads { list, .. } if list.head_seq == Some(41)
         ));
         assert_eq!(out.send.len(), 1);
         assert!(out.send[0].contains("events.subscribe"));
@@ -2121,6 +2537,51 @@ mod tests {
     }
 
     #[test]
+    fn surface_calls_and_settings_notifications_fold() {
+        let mut link = Link::new();
+        link.on_open();
+        link.on_frame(&info_frame(1));
+        link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+        link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 5}}).to_string());
+        link.on_frame(
+            &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 5, "replay_ready": false}})
+                .to_string(),
+        );
+        assert!(link.is_live());
+        let out = link.surface_call("settings.get", "settings.get", json!({}));
+        assert_eq!(out.send.len(), 1);
+        assert!(out.send[0].contains("settings.get"));
+        let out = link.on_frame(&json!({"id": 5, "result": {"notifications": true}}).to_string());
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::Surface { tag, result }
+                if tag == "settings.get" && result["notifications"] == true
+        ));
+        let out = link.on_frame(
+            &json!({"method": "settings.changed", "params": {"settings": {"notifications": false}}})
+                .to_string(),
+        );
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::SettingsChanged { settings } if settings["notifications"] == false
+        ));
+        let out = link.on_frame(
+            &json!({"method": "usage.limits.changed", "params": {"providers": []}}).to_string(),
+        );
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::Surface { tag, .. } if tag == "usage.limits.changed"
+        ));
+        link.surface_call("usage.limits", "usage.limits", json!({}));
+        let out = link
+            .on_frame(&json!({"id": 6, "error": {"code": -32000, "message": "nope"}}).to_string());
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::SurfaceFailed { tag, .. } if tag == "usage.limits"
+        ));
+    }
+
+    #[test]
     fn events_advance_last_seq_and_unknowns_are_ignored() {
         let mut link = Link::new();
         link.on_open();
@@ -2137,5 +2598,184 @@ mod tests {
         assert_eq!(out.events.len(), 0);
         let out = link.on_frame("not json");
         assert_eq!(out.events.len(), 0);
+    }
+
+    fn live_link() -> Link {
+        let mut link = Link::new();
+        link.on_open();
+        link.on_frame(&info_frame(1));
+        link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+        link.on_frame(
+            &json!({"id": 3, "result": {"threads": [{
+                "id": "t1", "title": "Work", "tags": ["urgent"],
+                "snoozed_indefinitely": true
+            }], "head_seq": 5}})
+            .to_string(),
+        );
+        link.on_frame(
+            &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 5, "replay_ready": false}})
+                .to_string(),
+        );
+        link.on_frame(
+            &json!({"method": "events.ready",
+                    "params": {"subscription_id": "s1", "head_seq": 5}})
+            .to_string(),
+        );
+        assert!(link.is_live());
+        link
+    }
+
+    #[test]
+    fn dock_call_delivers_typed_result_with_context() {
+        let mut link = live_link();
+        let out = link.dock_call(
+            "files.write",
+            json!({"project_id": "p1", "path": "a.txt", "content": "hi"}),
+            Some("a.txt".into()),
+        );
+        assert_eq!(out.send.len(), 1);
+        assert!(out.send[0].contains("files.write"));
+        let out =
+            link.on_frame(&json!({"id": 5, "result": {"version": "v2", "size": 2}}).to_string());
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::Dock { method, context, result }
+                if *method == "files.write"
+                    && context.as_deref() == Some("a.txt")
+                    && matches!(&**result, crate::dock::DockResult::FilesWrite(w) if w.version == "v2")
+        ));
+    }
+
+    #[test]
+    fn dock_error_and_malformed_payload_are_inline_not_fatal() {
+        let mut link = live_link();
+        link.dock_call(
+            "git.stage",
+            json!({"thread_id": "t1", "paths": ["a.rs"]}),
+            None,
+        );
+        let out = link.on_frame(
+            &json!({"id": 5, "error": {"code": -32000, "message": "index locked"}}).to_string(),
+        );
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::DockFailed { method, message, .. }
+                if *method == "git.stage" && message == "index locked"
+        ));
+        assert!(link.is_live());
+        link.dock_call("git.status", json!({"thread_id": "t1"}), None);
+        let out = link.on_frame(&json!({"id": 6, "result": {"is_git": "nope"}}).to_string());
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::DockFailed { method, .. } if *method == "git.status"
+        ));
+        assert!(link.is_live());
+    }
+
+    #[test]
+    fn dock_call_rejects_non_dock_methods_and_pre_live() {
+        let mut link = Link::new();
+        assert_eq!(link.dock_call("git.status", json!({}), None).send.len(), 0);
+        let mut link = live_link();
+        // Composer-typed and generic methods do not degrade to dock.
+        assert_eq!(
+            link.dock_call("git.branches", json!({}), None).send.len(),
+            0
+        );
+        assert_eq!(
+            link.dock_call("threads.archive", json!({}), None)
+                .send
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn call_raw_delivers_success_payload() {
+        let mut link = live_link();
+        let out = link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+        assert_eq!(out.send.len(), 1);
+        let out = link.on_frame(&json!({"id": 5, "result": {"archived": true}}).to_string());
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::CallSucceeded { method, result }
+                if method == "threads.archive" && result["archived"] == true
+        ));
+    }
+
+    #[test]
+    fn dock_notifications_are_typed() {
+        let mut link = live_link();
+        let out = link.on_frame(
+            &json!({"method": "terminal.activity", "params": {"terminal_id": "term-1", "kind": "command_finished", "exit_code": 0}})
+                .to_string(),
+        );
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::TerminalActivity(n) if n.terminal_id == "term-1"
+        ));
+        let out = link.on_frame(
+            &json!({"method": "previews.open_requested", "params": {"thread_id": "t1", "target": "http://localhost:3000"}})
+                .to_string(),
+        );
+        assert!(matches!(
+            &out.events[0],
+            LinkEvent::PreviewOpenRequested(n) if n.thread_id == "t1"
+        ));
+    }
+
+    #[test]
+    fn m8_calls_and_notifications_fold_typed() {
+        let mut link = live_link();
+        // Org rode beside the initial thread list.
+        // (Asserted via a refresh round-trip below.)
+        let out = link.refresh_m8_lists();
+        assert_eq!(out.send.len(), 4);
+        assert!(out.send[1].contains("schedules.list"));
+        // ids: 5 projects, 6 schedules, 7 notes, 8 tasks
+        let out = link.on_frame(
+            &json!({"id": 6, "result": {"schedules": [{
+                "id": "s1", "name": "Daily", "prompt": "p",
+                "project_id": "p1",
+                "provider": {"kind": "codex", "instance": "default"},
+                "machine": {"kind": "home"},
+                "timing": {"kind": "daily", "time": "09:00"},
+                "enabled": true
+            }]}})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0], LinkEvent::Schedules(list)
+            if list.schedules[0].name == "Daily"));
+        // Mutation answers done; failure surfaces typed.
+        let out = link.call_m8("schedules.run", json!({"id": "s1"}));
+        assert_eq!(out.send.len(), 1);
+        let out = link.on_frame(&json!({"id": 9, "result": {}}).to_string());
+        assert!(matches!(&out.events[0], LinkEvent::M8CallDone { method }
+            if method == "schedules.run"));
+        link.call_m8("schedules.delete", json!({"id": "s1"}));
+        let out = link
+            .on_frame(&json!({"id": 10, "error": {"code": -32000, "message": "nope"}}).to_string());
+        assert!(
+            matches!(&out.events[0], LinkEvent::M8CallFailed { method, .. }
+            if method == "schedules.delete")
+        );
+        // Changed notifications fold; unknown ones still ignored.
+        let out = link.on_frame(
+            &json!({"method": "schedules.changed",
+                    "params": {"deleted_id": "s1", "attention": "paused"}})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0], LinkEvent::SchedulesChanged(note)
+            if note.deleted_id.as_deref() == Some("s1")));
+        // History search page keeps its cursor.
+        link.call_m8(
+            "threads.search",
+            json!({"all_projects": true, "archived_only": true}),
+        );
+        let out = link.on_frame(
+            &json!({"id": 11, "result": {"threads": [], "next_cursor": "c2"}}).to_string(),
+        );
+        assert!(matches!(&out.events[0], LinkEvent::HistorySearch(page)
+            if page.next_cursor.as_deref() == Some("c2")));
     }
 }

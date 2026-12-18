@@ -41,16 +41,37 @@ Checked against koko main `b482d8f` (v0.3.2)
   state in `requests_on_answered`, matching the daemon's redacted
   stored/broadcast copies (#959).
 
+## M5 gap closure (local round 2, on top of the re-baseline)
+
+- Plan-approval exact form: protocol `plan_exit_form` /
+  `is_plan_approval` mirror the daemon check (ExitPlanMode allow,
+  or `koko_plan_exit` answered with the approval option alone, by
+  label/id, native or normalized; malformed forms never guessed).
+  A note beside the approval holds the send with explanatory copy
+  instead of silently keeping Plan.
+- Permission-change cancel: core `permission_pick` mirrors the
+  daemon pending-change rule; picking the current mode while a
+  change is pending sends it again to cancel, the effective mode
+  never moves optimistically, and the menu rows name the pending
+  change and the cancel affordance.
+- Catastrophic-delete confirm: the daemon's confirmation reason is
+  recognized exactly, the card names the resolved target, shows
+  the reason verbatim, and offers Delete once only (no session row
+  that could become a remembered grant).
+- Computer consent: `koko_computer_use` renders the reference card
+  (turn / session / background-always / decline) and answers are
+  ignored inside the 750 ms floor the daemon enforces.
+- Expired-question restore: touched, non-secret typed answers are
+  snapshotted when a question leaves the stack unanswered and can
+  be restored into the composer (merge without duplication, nothing
+  sent) or dismissed; answered/declined drafts are forgotten.
+  Shell notice wiring in `app.contract` is still owed.
+
 ## Known gaps (not claimed)
 
-- Plan-approval exact-form check (`koko_plan_exit`, approve option
-  alone), permission-change cancel (0.3.1, #1095),
-  catastrophic-delete confirm (#1109) and the computer-consent
-  750 ms answer delay (#1108) are daemon-side or card-copy work
-  not yet verified in this client; no parity claim.
-- Expired-question typed-answer restore into the composer
-  (0.1.12, #369) and mobile half-sheet questions (0.2.6, #762)
-  belong to M9/M10.
+- Mobile half-sheet questions (0.2.6, #762) belong to M10.
+- Expired-restore shell notice (Contract surface) not yet wired;
+  data-layer restore/dismiss/lines are in place.
 - Parity captures for request cards are pre-v0.3.2; re-capture
   both themes before marking PR #5 ready. Perf numbers for this
   surface are not yet measured.

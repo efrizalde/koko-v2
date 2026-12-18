@@ -9,10 +9,12 @@
 //! bounded and malformed input yields typed errors, never panics.
 
 pub mod composer;
+pub mod dock;
 pub mod envelope;
 pub mod error;
 pub mod methods;
 pub mod model;
+pub mod projects; // M8 (W4)
 pub mod requests;
 pub mod settings;
 pub mod surfaces;

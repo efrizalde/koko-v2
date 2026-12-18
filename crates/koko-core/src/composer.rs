@@ -2602,6 +2602,59 @@ pub fn clamp_permission_mode(
     }
 }
 
+/// Outcome of picking a permission mode for a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PermissionPick {
+    /// The mode in force after the pick, as far as the client knows:
+    /// a change made mid-turn stays pending on the daemon, so the
+    /// effective mode does not move until the daemon applies it.
+    pub effective: PermissionMode,
+    /// The mode waiting to apply at the next turn boundary, if any.
+    pub pending: Option<PermissionMode>,
+    /// The mode to send in `threads.update`, if the pick changes
+    /// anything. Re-picking the effective mode while a change is
+    /// pending sends it again: that is how the daemon cancels the
+    /// pending change. Re-picking with nothing pending sends nothing.
+    pub send: Option<PermissionMode>,
+    /// This pick cancels a pending change.
+    pub cancels_pending: bool,
+}
+
+/// Resolves a permission-mode pick against the effective and pending
+/// modes. The daemon applies a mid-turn change at the next turn
+/// boundary and cancels it when the current mode is restored before
+/// then; the client mirrors that instead of optimistically showing
+/// the picked mode as already in force.
+#[must_use]
+pub fn permission_pick(
+    effective: PermissionMode,
+    pending: Option<PermissionMode>,
+    picked: PermissionMode,
+) -> PermissionPick {
+    if picked == effective {
+        PermissionPick {
+            effective,
+            pending: None,
+            send: pending.map(|_| picked),
+            cancels_pending: pending.is_some(),
+        }
+    } else if pending == Some(picked) {
+        PermissionPick {
+            effective,
+            pending,
+            send: None,
+            cancels_pending: false,
+        }
+    } else {
+        PermissionPick {
+            effective,
+            pending: Some(picked),
+            send: Some(picked),
+            cancels_pending: false,
+        }
+    }
+}
+
 /// Fewer inserted characters than this are never a pasted secret.
 pub const SECRET_MIN_INSERT: usize = 16;
 /// Send-gate reason while a caught secret awaits a choice.
@@ -4274,5 +4327,34 @@ mod tests {
             LocalCommand::Settings.surface_action(),
             LocalCommandAction::OpenSettings
         );
+    }
+
+    #[test]
+    fn permission_pick_cancels_pending_by_restoring_current_mode() {
+        use PermissionMode::{Auto, FullAccess, Supervised};
+        // Mid-turn change: effective stays, picked mode is pending.
+        let pick = permission_pick(FullAccess, None, Auto);
+        assert_eq!(pick.effective, FullAccess);
+        assert_eq!(pick.pending, Some(Auto));
+        assert_eq!(pick.send, Some(Auto));
+        assert!(!pick.cancels_pending);
+        // Restoring the current mode cancels the pending change and
+        // must reach the daemon, or it would apply at turn end.
+        let cancel = permission_pick(FullAccess, Some(Auto), FullAccess);
+        assert_eq!(cancel.effective, FullAccess);
+        assert_eq!(cancel.pending, None);
+        assert_eq!(cancel.send, Some(FullAccess));
+        assert!(cancel.cancels_pending);
+        // No-ops send nothing.
+        assert_eq!(permission_pick(Supervised, None, Supervised).send, None);
+        assert_eq!(
+            permission_pick(FullAccess, Some(Auto), Auto).send,
+            None,
+            "re-picking the pending mode changes nothing"
+        );
+        // Picking a third mode replaces the pending change.
+        let replace = permission_pick(FullAccess, Some(Auto), Supervised);
+        assert_eq!(replace.pending, Some(Supervised));
+        assert_eq!(replace.send, Some(Supervised));
     }
 }
