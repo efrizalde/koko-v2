@@ -7,6 +7,18 @@ Baseline: koko-v2 `5b745c6` (M1–M4). Reference: koko main
 `Project`/`Thread`, `schedule.rs`, `shared_state.rs` federation,
 `fork.rs` side chats.
 
+## Current state (2026-12-19, integration branch)
+
+Typed M8 link events fold into `ProjectsState`; schedules,
+notes, and tasks pages render with run/pause/delete,
+pin/delete, and delete; the sidebar search button opens the
+history palette (Active/Archived/All) with decode failures
+surfaced and stale answers dropped; rail navigation refreshes
+the lists. Still missing: create/edit/preview for schedules,
+notes, and tasks, a projects surface for `projectRows`,
+roots preview/apply UI, `threads.find` and `git.log` folding,
+and search paging. The slice notes below are history.
+
 ## What main has that M2 did not
 
 - Projects/Activity sidebar views, settle/reopen, per-thread
