@@ -593,6 +593,34 @@ shape DockContentRow
   action: string
   value: string
 
+shape M7DockState
+  branch: string
+  operation: string
+  writesAllowed: bool
+  loaded: bool
+  commitDraft: string
+  checkedCount: number
+  discardConfirm: string
+  error: string
+
+shape M7ChangeRow
+  key: string
+  path: string
+  oldPath: string
+  staged: bool
+  unstaged: bool
+  untracked: bool
+  conflicted: bool
+  checked: bool
+  canStage: bool
+  canUnstage: bool
+
+shape M7StashRow
+  key: string
+  index: number
+  message: string
+  createdAt: number
+
 shape ChangesState
   scope: string
   caption: string
@@ -1070,6 +1098,9 @@ component Koko
   resource notes = noteRows() as shape NoteRow[]
   resource tasks = taskRows() as shape TaskRow[]
   resource m8 = m8State() as shape M8State
+  resource m7Dock = m7Dock() as shape M7DockState
+  resource m7Changes = m7ChangeRows() as shape M7ChangeRow[]
+  resource m7Stashes = m7StashRows() as shape M7StashRow[]
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
@@ -1116,6 +1147,7 @@ component Koko
   mutation notificationsSet as shape Reply refreshes settingsPanel
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, m8, hits
+  mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, shellDockRows, shellChanges
   state draftText = ""
   state caretPos = 0
   state appliedRestoreRev = 0
@@ -1458,6 +1490,31 @@ component Koko
   action dockPanel(panel: string)
     dockAddOpen = false
     send shellChanged = dockPanel(panel)
+    send m7DockChanged = dockM7Panel(panel)
+  action m7Refresh
+    send m7DockChanged = dockM7Refresh()
+  action m7ToggleChecked(path: string)
+    send m7DockChanged = dockM7ToggleChecked(path)
+  action m7Stage(path: string)
+    send m7DockChanged = dockM7Stage(path)
+  action m7Unstage(path: string)
+    send m7DockChanged = dockM7Unstage(path)
+  action m7Discard(path: string)
+    send m7DockChanged = dockM7Discard(path)
+  action m7DiscardConfirm
+    send m7DockChanged = dockM7DiscardConfirm()
+  action m7DiscardCancel
+    send m7DockChanged = dockM7DiscardCancel()
+  action m7Stash
+    send m7DockChanged = dockM7Stash(true)
+  action m7StashAction(index: number, verb: string)
+    send m7DockChanged = dockM7StashAction(index, verb)
+  action m7CommitDraft(v: string)
+    send m7DockChanged = dockM7CommitDraft(v)
+  action m7Commit
+    send m7DockChanged = dockM7Commit(false)
+  action m7Push
+    send m7DockChanged = dockM7Push()
   action dockAddToggle
     dockAddOpen = not dockAddOpen
   action dockPanelClose(panel: string)
@@ -4020,6 +4077,71 @@ component Koko
                             text shellChanges.error color="status.red" font-size="12px" testId="changes-error"
                       scroll flex=1 min-height=0 testId="dock-scroll"
                         column display="flex" flex-direction="column" padding="6px" min-height="100%" box-sizing="border-box"
+                          if shellDock.activePanel == "changes"
+                            column gap=6 padding="8px" testId="m7-changes"
+                              row display="flex" align-items="center" gap=8
+                                text "Working tree" font-size="13px" font-weight=600
+                                if m7Dock.branch != ""
+                                  text m7Dock.branch color="text.secondary" font-size="12px" testId="m7-branch"
+                                if m7Dock.operation != ""
+                                  text m7Dock.operation color="status.red" font-size="12px" testId="m7-operation"
+                                column flex=1
+                                button press=m7Refresh testId="m7-refresh" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                  text "Refresh" font-size="12px"
+                              if m7Dock.error != ""
+                                text m7Dock.error color="status.red" font-size="12px" testId="m7-error"
+                              if not m7Dock.loaded
+                                text "Loading git status…" color="text.tertiary" font-size="12px" testId="m7-loading"
+                              else if m7Changes.length == 0
+                                text "No uncommitted changes." color="text.tertiary" font-size="12px" testId="m7-empty"
+                              for f in m7Changes key=f.key
+                                row display="flex" align-items="center" gap=6 min-height="30px" padding="0 6px" testId=`m7-change-${f.path}`
+                                  button press=m7ToggleChecked(f.path) testId=`m7-check-${f.path}` aria-label="Select file" width="22px" height="22px" background-color="transparent" border="none"
+                                    image (f.checked ? "symbol:checkmark-circle" : "symbol:circle") color=(f.checked ? "accent.controlFg" : "text.tertiary")
+                                  column flex=1 min-width=0
+                                    text f.path line-clamp=1 font-size="13px"
+                                    text (f.conflicted ? "conflicted" : f.untracked ? "untracked" : f.staged and f.unstaged ? "staged + unstaged" : f.staged ? "staged" : "unstaged") color="text.tertiary" font-size="11px"
+                                  if f.canStage
+                                    button press=m7Stage(f.path) testId=`m7-stage-${f.path}` disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                      text "Stage" font-size="11px"
+                                  if f.canUnstage
+                                    button press=m7Unstage(f.path) testId=`m7-unstage-${f.path}` disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                      text "Unstage" font-size="11px"
+                                  button press=m7Discard(f.path) testId=`m7-discard-${f.path}` disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="transparent" border="none" padding="0 8px"
+                                    text "Discard" font-size="11px" color="status.red"
+                              if m7Dock.discardConfirm != ""
+                                column background-color="surface.popover" border-radius="10px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=8 testId="m7-discard-confirm"
+                                  text `Discard changes to ${m7Dock.discardConfirm}? This cannot be undone.` font-size="12px"
+                                  row display="flex" justify-content="flex-end" gap=8
+                                    button press=m7DiscardCancel testId="m7-discard-cancel" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                      text "Cancel" font-size="12px"
+                                    button press=m7DiscardConfirm testId="m7-discard-confirm-button" height="26px" border-radius="8px" background-color="status.red" border="none" padding="0 10px"
+                                      text "Discard" font-size="12px" color="accent.controlText"
+                              row display="flex" align-items="center" gap=6
+                                button press=m7Stage("") testId="m7-stage-checked" disabled=not m7Dock.writesAllowed or m7Dock.checkedCount == 0 height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                  text "Stage selected" font-size="12px"
+                                button press=m7Discard("") testId="m7-discard-checked" disabled=not m7Dock.writesAllowed or m7Dock.checkedCount == 0 height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                                  text "Discard selected" font-size="12px" color="status.red"
+                                button press=m7Stash testId="m7-stash" disabled=not m7Dock.writesAllowed or m7Changes.length == 0 height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                  text "Stash" font-size="12px"
+                              input value=m7Dock.commitDraft input=m7CommitDraft placeholder="Commit message" aria-label="Commit message" testId="m7-commit-draft" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                              row display="flex" align-items="center" gap=6
+                                button press=m7Commit testId="m7-commit" disabled=not m7Dock.writesAllowed height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                                  text "Commit" font-size="12px" color="accent.controlText"
+                                button press=m7Push testId="m7-push" disabled=m7Dock.branch == "" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 12px"
+                                  text "Push" font-size="12px"
+                              if m7Stashes.length > 0
+                                text "Stashes" font-size="13px" font-weight=600 testId="m7-stashes-title"
+                                for stash in m7Stashes key=stash.key
+                                  row display="flex" align-items="center" gap=6 min-height="28px" padding="0 6px" testId=`m7-stash-${stash.index}`
+                                    text stash.message line-clamp=1 font-size="12px"
+                                    column flex=1
+                                    button press=m7StashAction(stash.index, "apply") testId=`m7-stash-apply-${stash.index}` disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                      text "Apply" font-size="11px"
+                                    button press=m7StashAction(stash.index, "pop") testId=`m7-stash-pop-${stash.index}` disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                      text "Pop" font-size="11px"
+                                    button press=m7StashAction(stash.index, "drop") testId=`m7-stash-drop-${stash.index}` disabled=not m7Dock.writesAllowed height="24px" border-radius="7px" background-color="transparent" border="none" padding="0 8px"
+                                      text "Drop" font-size="11px" color="status.red"
                           if shellDock.emptyText != ""
                             column display="flex" flex-direction="column" align-items="center" gap=8 padding="24px 16px" testId="dock-empty"
                               for p in shellDockPanels key=p.id
@@ -5077,13 +5199,8 @@ component Koko
                 column display="flex" flex-direction="column" align-items="center" justify-content="center" padding="24px"
                   image lightboxSrc width=`${720 * lightboxZoom}px` max-width="none" border-radius="8px" testId="lightbox-image"
 
-// ==== M7 dock section (delimited; skeleton) ====
-// Panels: files/editor, changes (per-file stage/discard/stash,
-// discard confirmation naming files, diff comments queued to the
-// composer), terminal (history search, finish/fail badges), preview
-// (zoom/appearance/find), pulls (merge method, queue position).
-// State rows come from data/src/dock.rs `dock_rows`; typed link
-// pendings + data dispatch are wired, rendering is the next slice.
-// No live surface is claimed
-// until parity is re-captured against koko v0.3.2.
-// ==== end M7 dock section ====
+// M7 dock: changes section is live in the shell dock changes
+// panel (stage/unstage/discard/stash/commit/push via typed link
+// pendings). Files/editor, terminal history, preview, and pulls
+// sections are not mounted yet. No parity claim until re-captured
+// against koko v0.3.2.

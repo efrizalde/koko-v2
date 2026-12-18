@@ -337,3 +337,17 @@ test "search palette tabs switch"
   clock data
   expect state searchTab == "active"
   tap "search-close"
+
+test "dock changes panel mounts the M7 working tree section"
+  clock data
+  clock +2000 real
+  clock data
+  tap "panel-toggle"
+  clock data
+  expect tree has "dock"
+  tap "dock-add"
+  tap "dock-add-changes"
+  clock data
+  expect tree has "m7-changes"
+  expect tree has "m7-refresh"
+  expect tree has "m7-commit-draft"

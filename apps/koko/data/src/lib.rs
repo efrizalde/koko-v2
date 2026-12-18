@@ -35,15 +35,15 @@ use exact_runner::{
 };
 use koko_client::backoff::Backoff;
 use koko_client::connection::ConnectionState;
-use koko_client::discovery::{resolve, Endpoint};
+use koko_client::discovery::{Endpoint, resolve};
 use koko_client::link::{Link, LinkEvent};
-use koko_core::shell::{banner, phase, Banner, ShellInputs, ShellPhase};
+use koko_core::shell::{Banner, ShellInputs, ShellPhase, banner, phase};
 use koko_core::sidebar::{
-    build_rows, GlyphState, SidebarFilter, SidebarInput, SidebarRow, SidebarSignals,
-    ThreadFilterKind,
+    GlyphState, SidebarFilter, SidebarInput, SidebarRow, SidebarSignals, ThreadFilterKind,
+    build_rows,
 };
 use koko_core::transcript::{
-    build_rows as build_transcript_rows, Block, RowContext, TranscriptState,
+    Block, RowContext, TranscriptState, build_rows as build_transcript_rows,
 };
 use koko_protocol::model::{
     ProjectSummary, ThreadActivitySummary, ThreadStatus, ThreadSummary, ThreadsListResult,
@@ -573,11 +573,7 @@ impl Koko {
                 } => RowShape {
                     kind: "thread".to_string(),
                     snoozed: snoozed_until.is_some()
-                        || self
-                            .m8
-                            .org
-                            .get(&id)
-                            .is_some_and(|o| o.snoozed_indefinitely),
+                        || self.m8.org.get(&id).is_some_and(|o| o.snoozed_indefinitely),
                     key: id.clone(),
                     id,
                     project_id,
@@ -1294,20 +1290,8 @@ impl Koko {
         frames
     }
 
-    /// Folds one link event into dock state (M7): typed dock
-    /// results/failures/notifications become reducer intents;
-    /// reducer effects and mutation follow-ups dispatch back
-    /// through the link's typed dock pendings.
-    fn fold_dock(&mut self, event: &LinkEvent) -> Vec<String> {
-        let mut effects = Vec::new();
-        if let Some(intent) = dock::dock_intent(event) {
-            effects.extend(koko_core::dock::reduce(&mut self.dock, intent));
-            self.announce();
-        }
-        if let Some(effect) = dock::follow_up_effect(event) {
-            effects.push(effect);
-        }
-        let ctx = dock::DockContext {
+    fn dock_context(&self) -> dock::DockContext {
+        dock::DockContext {
             thread_id: self.selected_id.clone().unwrap_or_default(),
             project_id: self
                 .selected_thread()
@@ -1315,10 +1299,111 @@ impl Koko {
                 .or_else(|| self.draft_project_id.clone())
                 .unwrap_or_default(),
             root_id: None,
-        };
+        }
+    }
+
+    /// One intent gateway for UI actions and link folds: reduce,
+    /// dispatch effects, announce. Shell-side effects (composer
+    /// handoff, terminal notify) dispatch to nothing here; their
+    /// surfaces mount in later slices.
+    fn apply_dock_intent(&mut self, intent: koko_core::dock::DockIntent) -> Vec<String> {
+        let effects = koko_core::dock::reduce(&mut self.dock, intent);
+        self.announce();
+        let ctx = self.dock_context();
+        if ctx.thread_id.is_empty() && ctx.project_id.is_empty() {
+            return Vec::new();
+        }
         let mut frames = Vec::new();
         for effect in &effects {
             frames.extend(dock::dispatch_effect(&mut self.link, effect, &self.dock, &ctx).send);
+        }
+        frames
+    }
+
+    fn m7_dock_value(&self) -> Value {
+        shapes::M7DockState {
+            branch: self
+                .dock
+                .git
+                .as_ref()
+                .and_then(|g| g.branch.clone())
+                .unwrap_or_default(),
+            operation: self
+                .dock
+                .git
+                .as_ref()
+                .and_then(|g| g.operation.clone())
+                .unwrap_or_default(),
+            writes_allowed: self.dock.git_writes_allowed(),
+            loaded: self.dock.git.is_some(),
+            commit_draft: self.dock.commit_draft.clone(),
+            checked_count: self.dock.checked.len() as f64,
+            discard_confirm: self
+                .dock
+                .discard_confirm
+                .as_ref()
+                .map(|paths| paths.join(", "))
+                .unwrap_or_default(),
+            error: self.dock.error.clone().unwrap_or_default(),
+        }
+        .to_value()
+    }
+
+    fn m7_change_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .change_rows()
+                .into_iter()
+                .map(|f| {
+                    shapes::M7ChangeRow {
+                        key: f.path.clone(),
+                        path: f.path.clone(),
+                        old_path: f.old_path.clone().unwrap_or_default(),
+                        staged: f.staged,
+                        unstaged: f.unstaged,
+                        untracked: f.untracked,
+                        conflicted: f.conflicted,
+                        checked: self.dock.checked.contains(&f.path),
+                        can_stage: f.can_stage(),
+                        can_unstage: f.can_unstage(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn m7_stash_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .stashes
+                .iter()
+                .map(|stash| {
+                    shapes::M7StashRow {
+                        key: format!("stash-{}", stash.index),
+                        index: f64::from(stash.index),
+                        message: stash.message.clone(),
+                        created_at: stash.created_at as f64,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    /// Folds one link event into dock state (M7): typed dock
+    /// results/failures/notifications become reducer intents;
+    /// reducer effects and mutation follow-ups dispatch back
+    /// through the link's typed dock pendings.
+    fn fold_dock(&mut self, event: &LinkEvent) -> Vec<String> {
+        let mut frames = Vec::new();
+        if let Some(intent) = dock::dock_intent(event) {
+            frames.extend(self.apply_dock_intent(intent));
+        }
+        if let Some(effect) = dock::follow_up_effect(event) {
+            let ctx = self.dock_context();
+            frames.extend(dock::dispatch_effect(&mut self.link, &effect, &self.dock, &ctx).send);
+            self.announce();
         }
         frames
     }
@@ -2110,6 +2195,8 @@ impl DataSource for Koko {
             "railUsageRows" | "usageSummaryRows" | "accountListRows" | "settingsSearchRows"
             | "iconPackRows" => Ok(Value::list(vec![])),
             "m8State" => Ok(self.m8_state_value()),
+            "m7Dock" => Ok(self.m7_dock_value()),
+            "m7ChangeRows" | "m7StashRows" => Ok(Value::list(vec![])),
             _ => Err(DataError::UnknownSource(source.into())),
         }
     }
@@ -2223,8 +2310,7 @@ impl DataSource for Koko {
                                     .get(&t.id)
                                     .map(|o| o.tags.join(", "))
                                     .unwrap_or_default(),
-                                archived: t.status
-                                    == koko_protocol::model::ThreadStatus::Archived,
+                                archived: t.status == koko_protocol::model::ThreadStatus::Archived,
                                 selected: index == 0,
                             }
                             .to_value()
@@ -2262,6 +2348,9 @@ impl DataSource for Koko {
             }
             "selectThread" => {
                 let id = arg_str(args, 0);
+                if self.selected_id.as_deref() != Some(id.as_str()) {
+                    self.dock = koko_core::dock::DockState::default();
+                }
                 let mut frames = self.shell_select_thread(&id);
                 frames.extend(self.requests_refresh());
                 self.send_frames(store, &frames);
@@ -2632,17 +2721,17 @@ impl DataSource for Koko {
             }
             "setSearch" => {
                 self.search = arg_str(args, 0);
-                if self.search.trim().is_empty() && self.search_tab == koko_core::projects::PaletteTab::Active {
+                if self.search.trim().is_empty()
+                    && self.search_tab == koko_core::projects::PaletteTab::Active
+                {
                     self.search_results.clear();
                     self.search_cursor = None;
                 } else if self.link.is_live() {
-                    let params =
-                        koko_core::projects::palette_params(self.search_tab, &self.search);
+                    let params = koko_core::projects::palette_params(self.search_tab, &self.search);
                     if let Ok(value) = serde_json::to_value(&params) {
-                        let out = self.link.call_m8(
-                            koko_protocol::projects::methods::THREADS_SEARCH,
-                            value,
-                        );
+                        let out = self
+                            .link
+                            .call_m8(koko_protocol::projects::methods::THREADS_SEARCH, value);
                         self.send_frames(store, &out.send);
                     }
                 }
@@ -2692,13 +2781,11 @@ impl DataSource for Koko {
                 };
                 self.search = arg_str(args, 1);
                 if self.link.is_live() {
-                    let params =
-                        koko_core::projects::palette_params(self.search_tab, &self.search);
+                    let params = koko_core::projects::palette_params(self.search_tab, &self.search);
                     if let Ok(value) = serde_json::to_value(&params) {
-                        let out = self.link.call_m8(
-                            koko_protocol::projects::methods::THREADS_SEARCH,
-                            value,
-                        );
+                        let out = self
+                            .link
+                            .call_m8(koko_protocol::projects::methods::THREADS_SEARCH, value);
                         self.send_frames(store, &out.send);
                     }
                 }
@@ -3274,11 +3361,81 @@ impl DataSource for Koko {
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
-            "settingsPanel" | "railUsageRows" | "usageSummaryRows" | "accountListRows"
-            | "settingsSearchRows" | "iconPackRows" | "settingsPanelOpen" | "settingsRefresh"
-            | "settingsPanelSearch" | "setPrivacyMask" | "pickIconPack" | "setNotifications" => {
-                self.m6_settings_answer(store, source, args)
+            "m7Dock" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_dock_value()))
             }
+            "m7ChangeRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_change_rows_value()))
+            }
+            "m7StashRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_stash_rows_value()))
+            }
+            "dockM7Panel"
+            | "dockM7Refresh"
+            | "dockM7ToggleChecked"
+            | "dockM7Stage"
+            | "dockM7Unstage"
+            | "dockM7Discard"
+            | "dockM7DiscardConfirm"
+            | "dockM7DiscardCancel"
+            | "dockM7Stash"
+            | "dockM7StashAction"
+            | "dockM7CommitDraft"
+            | "dockM7Commit"
+            | "dockM7Push" => {
+                use koko_core::dock::{DockIntent, DockTab, StashAction};
+                let path = arg_str(args, 0);
+                let some_path = (!path.is_empty()).then_some(path.clone());
+                let intent = match source {
+                    "dockM7Panel" => {
+                        if path != "changes" {
+                            return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                        }
+                        DockIntent::SelectTab(DockTab::Changes)
+                    }
+                    "dockM7Refresh" => DockIntent::SelectTab(DockTab::Changes),
+                    "dockM7ToggleChecked" => DockIntent::ToggleChecked(path),
+                    "dockM7Stage" => DockIntent::Stage(some_path),
+                    "dockM7Unstage" => DockIntent::Unstage(some_path),
+                    "dockM7Discard" => DockIntent::RequestDiscard(some_path),
+                    "dockM7DiscardConfirm" => DockIntent::ConfirmDiscard,
+                    "dockM7DiscardCancel" => DockIntent::CancelDiscard,
+                    "dockM7Stash" => DockIntent::StashChecked {
+                        include_untracked: matches!(args.get(0), Some(Value::Bool(true))),
+                    },
+                    "dockM7StashAction" => DockIntent::StashAction {
+                        index: arg_f64(args, 0) as u32,
+                        action: match arg_str(args, 1).as_str() {
+                            "pop" => StashAction::Pop,
+                            "drop" => StashAction::Drop,
+                            _ => StashAction::Apply,
+                        },
+                    },
+                    "dockM7CommitDraft" => DockIntent::EditCommitDraft(path),
+                    "dockM7Commit" => DockIntent::Commit {
+                        include_unstaged: matches!(args.get(0), Some(Value::Bool(true))),
+                    },
+                    _ => DockIntent::Push { force: false },
+                };
+                let frames = self.apply_dock_intent(intent);
+                self.send_frames(store, &frames);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "settingsPanel"
+            | "railUsageRows"
+            | "usageSummaryRows"
+            | "accountListRows"
+            | "settingsSearchRows"
+            | "iconPackRows"
+            | "settingsPanelOpen"
+            | "settingsRefresh"
+            | "settingsPanelSearch"
+            | "setPrivacyMask"
+            | "pickIconPack"
+            | "setNotifications" => self.m6_settings_answer(store, source, args),
             _ => {
                 const ONBOARDING: &[&str] = &[
                     "onboarding",
