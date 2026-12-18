@@ -22,11 +22,6 @@
   },
   "id": "day.efri.koko",
   "name": "Koko",
-  "rust": {
-    "module": {
-      "package": "koko-logic"
-    }
-  },
   "short_name": "Koko",
   "start_url": "/",
   "grants": [

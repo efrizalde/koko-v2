@@ -1525,7 +1525,7 @@ component Koko
               button press=railPanel("tasks", "tasks") testId="rail-tasks" aria-label="Tasks" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "tasks" ? "fill.hover" : "transparent")
                 image "symbol:checkmark"
               button press=railPickShell("schedules") testId="rail-schedules" aria-label="Schedules" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "schedules" ? "fill.hover" : "transparent")
-                image "symbol:sf/timer"
+                image "symbol:history"
               button press=railPickShell("prs") testId="rail-prs" aria-label="Pull requests" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "prs" ? "fill.hover" : "transparent")
                 image "symbol:layers"
               button press=openRailUsage testId="rail-usage" aria-label="Usage" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "usage" ? "fill.hover" : "transparent")
@@ -1545,7 +1545,7 @@ component Koko
                       svg width="16px" height="16px" viewBox="0 0 120 120" testId="logo-mark"
                         path d="M28 27V93 M28 60L60 27 M28 60L60 93 M60 27V93 M60 60L92 27 M60 60L92 93" fill="none" stroke="text.primary" stroke-width=9 stroke-linecap="round" stroke-linejoin="round"
                       text "Koko" font-weight=700 font-size="15px" testId="app-name"
-                      image "symbol:down-chevron"
+                      text "▾" color="text.tertiary" font-size="11px"
                     column flex=1
                     button press=openSearch testId="sidebar-search" aria-label="Search" width="28px" height="28px" background-color="transparent" border="none"
                       image "symbol:search"
@@ -1561,12 +1561,12 @@ component Koko
                     if shellMachine.warn
                       image "symbol:alert" color="status.warning"
                     column width="6px" height="6px" border-radius="999px" background-color=(shellMachine.connected ? "status.green" : "text.tertiary") testId="machine-dot"
-                    image "symbol:down-chevron"
+                    text "▾" color="text.tertiary" font-size="11px"
                   button press=newDraft("") testId="new-chat" height="28px" margin="10px 0 0 0" border-radius="8px" background-color=(shell.phase == "draft" && shell.draftLabel == "Free chat" ? "fill.selected" : "transparent") border="none" display="flex" align-items="center" gap=8 padding="0 8px"
                     image "symbol:compose"
                     text "New chat"
                   button press=sessionsOpenCurrent testId="resume-session" height="28px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0 8px"
-                    image "symbol:sf/timer"
+                    image "symbol:history"
                     text "Resume session"
                   // Thread panel: one virtualized row list.
                   list id="sidebar-rows" listStyle="none" flex=1 min-height=0 testId="sidebar-list"
@@ -1619,7 +1619,7 @@ component Koko
                           row height="28px" margin=(r.first ? "0" : "12px 0 0 0") padding="0 6px" display="flex" align-items="center" gap=8 border-radius="8px" background-color=(r.active ? "fill.selected" : "transparent") testId=`project-${r.id}` hover=rowHover(r.key) contextmenu=menuOpen("project", r.id) contextPopover="shell-menu"
                             button press=toggleProject(r.id) testId=`project-toggle-${r.id}` aria-label=(r.open ? "Collapse" : "Expand") width="16px" height="16px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
                               if hoveredRow == r.key
-                                image (r.open ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                text (r.open ? "▾" : "▸") color="text.tertiary" font-size="11px"
                               else
                                 image "symbol:document"
                             if shellRename.active && shellRename.id == r.id
@@ -1636,14 +1636,14 @@ component Koko
                                 elif r.glyph == "working"
                                   progress
                                 else
-                                  image "symbol:sf/timer"
+                                  image "symbol:history"
                             button press=newDraft(r.id) testId=`project-new-${r.id}` aria-label="New thread" width="20px" height="24px" background-color="transparent" border="none"
                               image "symbol:compose"
                         elif r.kind == "thread"
                           row height="28px" margin="2px 0 0 0" padding="0 6px 0 8px" display="flex" align-items="center" gap=8 border-radius="8px" background-color=(r.selected ? "fill.selected" : hoveredRow == r.key ? "fill.hover" : "transparent") testId=`thread-${r.id}` hover=rowHover(r.key) contextmenu=menuOpen("thread", r.id) contextPopover="shell-menu"
                             if r.count > 0
                               button press=childToggle(r.id) testId=`thread-children-${r.id}` aria-label=(r.expanded ? "Hide children" : "Show children") width="14px" height="14px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
-                                image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                             column width="12px" height="12px" display="flex" align-items="center" justify-content="center" testId=`thread-mark-${r.id}`
                               image "symbol:sparkles" color=(r.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                             if shellRename.active && shellRename.id == r.id
@@ -1658,9 +1658,9 @@ component Koko
                               if r.tags != ""
                                 text r.tags color="accent.controlFg" font-size="10px" line-clamp=1 testId=`thread-tags-${r.id}`
                               if r.sideChat
-                                image "symbol:sf/branch"
+                                image "symbol:reply"
                               if r.snoozed
-                                image "symbol:sf/timer"
+                                image "symbol:history"
                             if r.attention != ""
                               column width="6px" height="6px" border-radius="999px" background-color=(r.attention == "blocked" ? "#f0b100" : r.attention == "failed" ? "#fb2c36" : "#2b7fff") testId=`thread-attention-${r.id}`
                             if hoveredRow == r.key
@@ -1670,7 +1670,7 @@ component Koko
                                 image "symbol:delete"
                               if r.snoozed
                                 button press=threadOrg(r.id, "wake") testId=`wake-${r.id}` aria-label="Wake" width="24px" height="24px" background-color="transparent" border="none"
-                                  image "symbol:sf/timer"
+                                  image "symbol:history"
                               else
                                 button press=threadOrg(r.id, "settle") testId=`settle-${r.id}` aria-label="Settle" width="24px" height="24px" background-color="transparent" border="none"
                                   image "symbol:checkmark"
@@ -1683,7 +1683,7 @@ component Koko
                                 elif r.glyph == "failed" && r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="status.red"
                                 elif r.glyph == "monitoring"
-                                  image "symbol:sf/timer"
+                                  image "symbol:history"
                                 elif r.glyph == "unread" && r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="accent.brand"
                                 elif r.glyph == "pinned"
@@ -1692,7 +1692,7 @@ component Koko
                           row height="28px" margin="2px 0 0 0" padding=`0 6px 0 ${8 + r.depth * 16}px` display="flex" align-items="center" gap=8 border-radius="8px" background-color=(r.selected ? "fill.selected" : hoveredRow == r.key ? "fill.hover" : "transparent") opacity=(r.leaving ? 0.5 : 1) testId=`child-${r.id}` hover=rowHover(r.key) contextmenu=menuOpen("child", r.id) contextPopover="shell-menu"
                             if r.count > 0
                               button press=childToggle(r.id) testId=`child-children-${r.id}` aria-label=(r.expanded ? "Hide children" : "Show children") width="14px" height="14px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
-                                image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                             column width="12px" height="12px" display="flex" align-items="center" justify-content="center" testId=`child-mark-${r.id}`
                               if r.glyph == "working"
                                 progress
@@ -1721,7 +1721,7 @@ component Koko
                               text (r.expanded ? "Show less" : `Show ${r.count} more`) font-size="12px" color="text.secondary"
                         elif r.kind == "older"
                           button press=toggleOlder(r.projectId) testId=`older-${r.projectId}` height="28px" margin="2px 0 0 0" padding="0 8px 0 32px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8
-                            image (r.open ? "symbol:down-chevron" : "symbol:forward-chevron")
+                            text (r.open ? "▾" : "▸") color="text.tertiary" font-size="11px"
                             text "Older" color="text.tertiary"
                         elif r.kind == "archived"
                           button press=archivedOpen(r.projectId) testId=`archived-${r.projectId}` height="28px" margin="2px 0 0 0" padding="0 8px 0 32px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8
@@ -1733,7 +1733,7 @@ component Koko
                         elif r.kind == "recents"
                           button press=toggleRecents testId="recents" height="28px" margin="15px 0 0 0" padding="0 8px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=4
                             text "Recents" color="text.tertiary"
-                            image (r.open ? "symbol:down-chevron" : "symbol:forward-chevron")
+                            text (r.open ? "▾" : "▸") color="text.tertiary" font-size="11px"
                 // Sidebar resize handle.
                 column width="6px" pan=resizeSidebar testId="sidebar-resize" aria-label="Resize sidebar"
               // Content.
@@ -1927,9 +1927,9 @@ component Koko
                         else
                           text shellFind.countLabel color="text.secondary" font-size="12px" min-width="72px" testId="thread-find-count"
                         button press=findPrev testId="thread-find-previous" aria-label="Previous match" width="26px" height="26px" background-color="transparent" border="none"
-                          image "symbol:up-chevron"
+                          text "▴" color="text.tertiary" font-size="11px"
                         button press=findNext testId="thread-find-next" aria-label="Next match" width="26px" height="26px" background-color="transparent" border="none"
-                          image "symbol:down-chevron"
+                          text "▾" color="text.tertiary" font-size="11px"
                         button press=findClose testId="thread-find-close" aria-label="Close find" width="26px" height="26px" background-color="transparent" border="none"
                           image "symbol:close"
                     list id="transcript" listStyle="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true scroll=transcriptScrolled reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
@@ -2032,7 +2032,7 @@ component Koko
                                     image "symbol:layers"
                                     text r.text color="text.secondary" font-size="13px" testId="work-label"
                                     column flex=1
-                                    image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                    text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                               elif r.kind == "thinking"
                                 column display="flex" flex-direction="column" padding="4px 0"
                                   if r.live
@@ -2043,7 +2043,7 @@ component Koko
                                     button press=toggleDisclosure(r.toggle, r.expanded) testId="thinking-toggle" height="26px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0"
                                       image "symbol:sparkles"
                                       text r.text color="text.secondary" font-size="13px"
-                                      image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                      text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                   if r.expanded && r.detail != ""
                                     text r.detail color="text.secondary" font-size="13px" padding="4px 0 4px 28px" user-select="text" testId="thinking-text"
                               elif r.kind == "prompttoggle"
@@ -2059,7 +2059,7 @@ component Koko
                                   text r.text font-size="13px" font-weight=600 testId="launch-group-title"
                                   text r.detail color=(r.error ? "status.red" : "text.secondary") font-size="12px" testId="launch-group-detail"
                                   column flex=1
-                                  image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                  text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                               elif r.kind == "launchmember"
                                 column display="flex" flex-direction="column" padding-left="22px"
                                   row display="flex" align-items="center" gap=8 height="26px" testId=`launch-member-${r.key}`
@@ -2078,7 +2078,7 @@ component Koko
                               elif r.kind == "run"
                                 button press=toggleDisclosure(r.toggle, r.expanded) testId=`work-run-${r.key}` height="26px" background-color="transparent" border="none" display="flex" align-items="center" gap=6 padding="0"
                                   column width="16px" height="16px" display="flex" align-items="center" justify-content="center"
-                                    image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                    text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                   if r.text != ""
                                     text r.text color="text.secondary" font-size="13px" testId="work-run-label"
                                   if r.detail != ""
@@ -2113,7 +2113,7 @@ component Koko
                                         image "symbol:layers"
                                       text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" testId="tool-verb"
                                       text r.detail line-clamp=1 color=(r.error ? "status.red" : "text.tertiary") font-family="family.mono" font-size="12px" testId="tool-detail"
-                                      image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron") testId=`tool-toggle-${r.key}`
+                                      text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px" testId=`tool-toggle-${r.key}`
                                   else
                                     row display="flex" align-items="center" gap=8 height="24px" testId=`tool-${r.key}`
                                       if r.live
@@ -2195,7 +2195,7 @@ component Koko
                                   if r.live
                                     progress
                                   else
-                                    image "symbol:sf/timer"
+                                    image "symbol:history"
                                   text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" line-clamp=1
                                   text r.detail color="text.tertiary" font-size="12px" line-clamp=1
                               elif r.kind == "failure"
@@ -2227,7 +2227,7 @@ component Koko
                                         button press=toggleDisclosure(r.toggle, r.expanded) testId="failure-details" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
                                           row display="flex" align-items="center" gap=4
                                             text (r.expanded ? "Hide details" : "Show details") color="text.secondary" font-size="13px"
-                                            image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                            text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                     if r.expanded && r.detailText != ""
                                       column background-color="surface.code" border-radius="8px" border="0.6px solid" border-color="border.hairline" padding="8px 10px" gap=6 testId="failure-detail-box"
                                         text r.detailText font-family="family.mono" font-size="12px" user-select="text" testId="failure-detail-text"
@@ -2245,7 +2245,7 @@ component Koko
                                       image "symbol:document"
                                       text r.text font-size="13px" font-weight=600
                                       text r.meta color="text.secondary" font-family="family.mono" font-size="12px"
-                                      image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                      text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                     column flex=1
                                     if r.actionId == "undo"
                                       button press=transcriptAction("undo", "", r.key) testId="files-undo" height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
@@ -2262,7 +2262,7 @@ component Koko
                                     column flex=1
                                     text r.detail color="status.green" font-family="family.mono" font-size="12px"
                                     text r.extra color="status.red" font-family="family.mono" font-size="12px"
-                                    image (r.expanded ? "symbol:down-chevron" : "symbol:forward-chevron")
+                                    text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                   if r.expanded
                                     scroll max-height="320px" margin="4px 14px 8px 14px" background-color="surface.code" border-radius="8px" border="0.6px solid" border-color="border.hairline" padding="8px 10px"
                                       text r.detailText font-family="family.mono" font-size="12px" white-space="pre" user-select="text" testId="file-patch"
@@ -2325,7 +2325,7 @@ component Koko
                     if !transcriptAtTail
                       column position="absolute" left="0" right="0" bottom="188px" display="flex" flex-direction="column" align-items="center"
                         button press=toTranscriptTail testId="scroll-to-bottom" aria-label="Scroll to bottom" width="32px" height="32px" border-radius="999px" background-color="surface.composer" border="0.6px solid" border-color="border.hairline"
-                          image "symbol:down-chevron"
+                          text "▾" color="text.tertiary" font-size="11px"
                     column position="absolute" left="0" right="0" bottom="0" display="flex" flex-direction="column" align-items="center" padding="0 24px 20px 24px"
                       if shellArchivedBar.visible
                         column width="736px" max-width="100%" box-sizing="border-box" margin="0 0 8px 0" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px 14px" testId="archived-bar"
@@ -2341,14 +2341,14 @@ component Koko
                         if queue.length > 0
                           column margin="0 24px -10px 24px" background-color="surface.popover" border-radius="16px 16px 0 0" border="0.6px solid" border-color="border.hairline" padding="10px 14px 18px 14px" gap=6 testId="queue-tray"
                             row display="flex" align-items="center" gap=6
-                              image "symbol:sf/timer" color="text.secondary"
+                              image "symbol:history" color="text.secondary"
                               text `${composer.queueCount} queued` font-size="13px" testId="queue-count"
                               column flex=1
-                              image "symbol:up-chevron"
+                              text "▴" color="text.tertiary" font-size="11px"
                             text "Queued" color="text.secondary" font-size="12px"
                             for q in queue key=q.id
                               row display="flex" align-items="center" gap=8 testId=`queue-item-${q.id}`
-                                image "symbol:sf/timer" color="text.secondary"
+                                image "symbol:history" color="text.secondary"
                                 text q.text line-clamp=1 font-size="13px" testId=`queue-text-${q.id}`
                                 column flex=1
                                 button press=editQueue(q.id) testId=`queue-edit-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
@@ -2538,7 +2538,7 @@ component Koko
                                 if requestStack.badge != ""
                                   text requestStack.badge color="text.tertiary" font-size="12px"
                                 column flex=1
-                                image "symbol:up-chevron"
+                                text "▴" color="text.tertiary" font-size="11px"
                             else
                               for n in [0, 1, 2, 3, 4, 5] key=n
                                 if n < requestStack.slivers
@@ -2782,8 +2782,6 @@ component Koko
                             textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
-                              :focus-visible
-                               
                             if dragOver
                               text "Drop files to attach" color="accent.controlFg" font-size="12px" text-align="center" testId="composer-drop-zone"
                             if composer.feedback != ""
@@ -2800,13 +2798,13 @@ component Koko
                                   image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
                                   if !shellDock.open
                                     text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="thread-composer-permission-label"
-                                    image "symbol:down-chevron"
+                                    text "▾" color="text.tertiary" font-size="11px"
                               column flex=1
                               if composer.hasContext
                                 button press=toggleContext testId="thread-composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
                                   svg width="16px" height="16px" viewBox="0 0 24 24"
                                     circle cx=12 cy=12 r=9 fill="none" stroke="border.hairline" stroke-width=2.5
-                                    circle cx=12 cy=12 r=9 fill="none" stroke=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control") stroke-width=2.5 stroke-dasharray=`${composer.contextPercent * 0.565} 56.5`
+                                    circle cx=12 cy=12 r=9 fill="none" stroke=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control") stroke-width=2.5
                               if composer.effortLevels != ""
                                 button press=toggleEffort testId="thread-composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="flex-end" gap=4
@@ -2816,15 +2814,15 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:sf/globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                                   if !shellDock.open
                                     text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
-                                    image "symbol:down-chevron"
+                                    text "▾" color="text.tertiary" font-size="11px"
                               if composer.running
                                 button press=toggleSteerMode testId="thread-composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="center" gap=4
                                     text (steerMode ? "Steer" : "Queue") color="text.secondary" font-size="13px"
-                                    image "symbol:down-chevron"
+                                    text "▾" color="text.tertiary" font-size="11px"
                                 if composer.sendEnabled
                                   button press=sendDraft testId="thread-composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
                                     image "symbol:send" color="accent.controlText"
@@ -2841,7 +2839,7 @@ component Koko
                     text (shellCoordinator.purpose == "coordinator" ? shellCoordinator.eyebrow : "Let's work in") color="text.secondary" font-size="12px" testId="draft-eyebrow"
                     row display="flex" align-items="center" gap=6
                       text (shellCoordinator.purpose == "coordinator" ? shellCoordinator.projectName : shell.draftLabel) line-clamp=1 font-size="30px" font-weight=700 testId="draft-headline"
-                      image "symbol:down-chevron"
+                      text "▾" color="text.tertiary" font-size="11px"
                     if shellCoordinator.purpose == "coordinator"
                       text shellCoordinator.hint color="text.secondary" font-size="13px" max-width="560px" text-align="center" testId="coordinator-hint"
                       if shellCoordinator.sendReason != ""
@@ -2855,12 +2853,12 @@ component Koko
                             row display="flex" align-items="center" gap=6
                               image "symbol:layers"
                               text composer.checkoutLabel font-size="13px" testId="checkout-label"
-                              image "symbol:down-chevron"
+                              text "▾" color="text.tertiary" font-size="11px"
                           button press=toggleBranch testId="branch-toggle" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
                             row display="flex" align-items="center" gap=6
                               image "symbol:layers"
                               text (composer.branchLabel == "" ? "Branch" : composer.branchLabel) font-size="13px" testId="branch-label"
-                              image "symbol:down-chevron"
+                              text "▾" color="text.tertiary" font-size="11px"
                         if checkoutOpen
                           column position="absolute" left="24px" top="36px" width="220px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="checkout-menu"
                             button press=pickCheckout(false) testId="checkout-pick" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
@@ -2882,14 +2880,14 @@ component Koko
                         if queue.length > 0
                           column margin="0 24px -10px 24px" background-color="surface.popover" border-radius="16px 16px 0 0" border="0.6px solid" border-color="border.hairline" padding="10px 14px 18px 14px" gap=6 testId="queue-tray"
                             row display="flex" align-items="center" gap=6
-                              image "symbol:sf/timer" color="text.secondary"
+                              image "symbol:history" color="text.secondary"
                               text `${composer.queueCount} queued` font-size="13px" testId="queue-count"
                               column flex=1
-                              image "symbol:up-chevron"
+                              text "▴" color="text.tertiary" font-size="11px"
                             text "Queued" color="text.secondary" font-size="12px"
                             for q in queue key=q.id
                               row display="flex" align-items="center" gap=8 testId=`queue-item-${q.id}`
-                                image "symbol:sf/timer" color="text.secondary"
+                                image "symbol:history" color="text.secondary"
                                 text q.text line-clamp=1 font-size="13px" testId=`queue-text-${q.id}`
                                 column flex=1
                                 button press=editQueue(q.id) testId=`queue-edit-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
@@ -3159,8 +3157,6 @@ component Koko
                             textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
-                              :focus-visible
-                               
                             if dragOver
                               text "Drop files to attach" color="accent.controlFg" font-size="12px" text-align="center" testId="composer-drop-zone"
                             if composer.feedback != ""
@@ -3177,13 +3173,13 @@ component Koko
                                   image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
                                   if !shellDock.open
                                     text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="composer-permission-label"
-                                    image "symbol:down-chevron"
+                                    text "▾" color="text.tertiary" font-size="11px"
                               column flex=1
                               if composer.hasContext
                                 button press=toggleContext testId="composer-context" aria-label="Context usage" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
                                   svg width="16px" height="16px" viewBox="0 0 24 24"
                                     circle cx=12 cy=12 r=9 fill="none" stroke="border.hairline" stroke-width=2.5
-                                    circle cx=12 cy=12 r=9 fill="none" stroke=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control") stroke-width=2.5 stroke-dasharray=`${composer.contextPercent * 0.565} 56.5`
+                                    circle cx=12 cy=12 r=9 fill="none" stroke=(composer.contextTone == "critical" ? "status.red" : composer.contextTone == "warning" ? "status.warning" : "accent.control") stroke-width=2.5
                               if composer.effortLevels != ""
                                 button press=toggleEffort testId="composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="flex-end" gap=4
@@ -3193,15 +3189,15 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="composer-effort-label"
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:sf/globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                                   if !shellDock.open
                                     text composer.modelLabel font-size="13px" testId="composer-model-label"
-                                    image "symbol:down-chevron"
+                                    text "▾" color="text.tertiary" font-size="11px"
                               if composer.running
                                 button press=toggleSteerMode testId="composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="center" gap=4
                                     text (steerMode ? "Steer" : "Queue") color="text.secondary" font-size="13px"
-                                    image "symbol:down-chevron"
+                                    text "▾" color="text.tertiary" font-size="11px"
                                 if composer.sendEnabled
                                   button press=sendDraft testId="composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
                                     image "symbol:send" color="accent.controlText"
@@ -3240,7 +3236,7 @@ component Koko
                       if p.open
                         row display="flex" align-items="center" gap=2
                           button press=dockPanel(p.id) testId=`dock-tab-panel-${p.id}` height="26px" border-radius="7px" border="none" padding="0 6px" background-color="transparent" display="flex" align-items="center" gap=5
-                            image (p.id == "agents" ? "symbol:people" : p.id == "project" ? "symbol:document" : p.id == "map" ? "symbol:sf/location" : p.id == "activity" ? "symbol:activity" : p.id == "artifacts" ? "symbol:photo" : p.id == "explorer" ? "symbol:list" : p.id == "notes" ? "symbol:book" : p.id == "tasks" ? "symbol:select" : "symbol:layers") color=(p.active ? "text.primary" : "text.secondary")
+                            image (p.id == "agents" ? "symbol:people" : p.id == "project" ? "symbol:document" : p.id == "map" ? "symbol:search" : p.id == "activity" ? "symbol:activity" : p.id == "artifacts" ? "symbol:photo" : p.id == "explorer" ? "symbol:list" : p.id == "notes" ? "symbol:book" : p.id == "tasks" ? "symbol:select" : "symbol:layers") color=(p.active ? "text.primary" : "text.secondary")
                             text p.label line-clamp=1 font-size="13px" color=(p.active ? "text.primary" : "text.secondary")
                           button press=dockPanelClose(p.id) testId=`dock-panel-close-${p.id}` aria-label="Close panel" width="20px" height="20px" background-color="transparent" border="none"
                             image "symbol:close"
@@ -4077,7 +4073,7 @@ component Koko
                                       text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
                                   button press=toggleSelect(row.id) testId=row.testId disabled=row.disabled height="30px" border-radius="8px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
                                     text row.valueLabel font-size="13px"
-                                    image "symbol:down-chevron"
+                                    text "▾" color="text.tertiary" font-size="11px"
                                 if selectOpen == row.id
                                   column background-color="surface.popover" border-radius="10px" border="0.6px solid" border-color="border.hairline" padding="4px" gap=1 margin="6px 0 0 0"
                                     for option in row.options key=option.value
@@ -4268,7 +4264,7 @@ component Koko
                   text "Name" color="text.secondary" font-size="12px"
                   input value=settingsState.addAccountName input=settingsFireText("accountAddName") placeholder="Account name" aria-label="Account name" testId="add-account-name" color="text.primary" height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                   button press=settingsFire("accountAddAdvanced", "", "", 0, !settingsState.addAccountAdvanced) testId="add-account-advanced" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=6
-                    image (settingsState.addAccountAdvanced ? "symbol:down-chevron" : "symbol:forward-chevron")
+                    text (settingsState.addAccountAdvanced ? "▾" : "▸") color="text.tertiary" font-size="11px"
                     text "Advanced" font-size="13px"
                   if settingsState.addAccountAdvanced
                     text "Folder" color="text.secondary" font-size="12px"
@@ -4442,7 +4438,7 @@ component Koko
                         if onboardingState.skippedLine != ""
                           button press=skippedOpen testId="projects-skipped" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=6
                             text onboardingState.skippedLine color="text.secondary" font-size="12px"
-                            image "symbol:down-chevron"
+                            text "▾" color="text.tertiary" font-size="11px"
                         if onboardingState.skippedOpen
                           column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=8 testId="skipped-groups"
                             row display="flex" align-items="center" gap=8
@@ -4487,7 +4483,7 @@ component Koko
                           if onboardingPrefs.windowCaption != ""
                             text onboardingPrefs.windowCaption color="text.secondary" font-size="12px"
                           button press=prefsAdjust(!onboardingPrefs.adjustOpen) testId="prefs-adjust" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=6
-                            image (onboardingPrefs.adjustOpen ? "symbol:down-chevron" : "symbol:forward-chevron")
+                            text (onboardingPrefs.adjustOpen ? "▾" : "▸") color="text.tertiary" font-size="11px"
                             text "Adjust" font-size="13px"
                           if onboardingPrefs.adjustOpen
                             column gap=8 padding="0 4px"
