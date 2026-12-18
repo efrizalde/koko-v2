@@ -717,8 +717,15 @@ impl QuestionState {
                 if !custom.is_empty() {
                     if q.multi_select {
                         texts.push(custom);
-                    } else {
+                    } else if texts.is_empty() || q.secret || !q.allow_custom {
+                        // No picked option (or an exact/secret
+                        // question): the written text is the answer.
                         texts = vec![custom];
+                    } else {
+                        // Single choice plus a note: [option, note],
+                        // the shape the daemon accepts since 0.2.9.
+                        texts.truncate(1);
+                        texts.push(custom);
                     }
                 }
                 UserInputAnswer {
@@ -1027,5 +1034,23 @@ mod tests {
             ),
             "Declined bash: git status"
         );
+    }
+
+    #[test]
+    fn single_choice_custom_text_becomes_a_note() {
+        let questions = vec![UserInputQuestion {
+            id: "Layout?".into(),
+            question: "Layout?".into(),
+            options: vec![UserInputOption {
+                label: "Grid".into(),
+                ..Default::default()
+            }],
+            allow_custom: true,
+            ..Default::default()
+        }];
+        let mut state = QuestionState::new(&questions);
+        state.custom[0] = "denser on mobile".into();
+        let answers = state.answers(&questions).unwrap();
+        assert_eq!(answers[0].answers, vec!["Grid", "denser on mobile"]);
     }
 }

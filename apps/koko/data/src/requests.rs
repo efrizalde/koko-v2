@@ -1980,6 +1980,13 @@ impl Koko {
     }
 
     fn respond(&mut self, id: &str, decision: ApprovalDecision) -> Vec<String> {
+        // Settle once: a second answer for a card already sending
+        // (double click, keyboard repeat, another surface) must not
+        // emit a second approvals.respond. A failure clears
+        // sending_id, so retry after failure still works.
+        if self.requests.sending(id) {
+            return Vec::new();
+        }
         self.requests.sending_id = id.to_string();
         self.requests.error.clear();
         if let Some(state) = &mut self.requests.question {
@@ -2576,6 +2583,11 @@ impl Koko {
         let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
+        // Settle once, as in respond(): no second threads.answer
+        // while this async request is already sending.
+        if self.requests.sending(&request.id) {
+            return Vec::new();
+        }
         self.requests.sending_id = request.id.clone();
         if let Some(state) = &mut self.requests.async_state {
             state.sending = true;
@@ -3034,6 +3046,12 @@ impl Koko {
         if self.requests.sending_id == approval_id {
             self.requests.sending_id.clear();
         }
+        // A settled secret/askpass value must not linger in view
+        // state (the daemon redacts stored/broadcast copies; the
+        // client drops its draft on settle, success or decline).
+        self.requests.secret_value.clear();
+        self.requests.secret_revealed = false;
+        self.requests.code_text.clear();
         if let Some(state) = &mut self.requests.question {
             state.sending = false;
         }

@@ -112,10 +112,20 @@ pub struct RequestAnswerer {
 /// Tool names whose requests are questions rather than approvals.
 pub const USER_INPUT_TOOLS: &[&str] = &[
     "AskUserQuestion",
+    "koko_request_secret",
+    "koko_visual_answer",
+    "koko_request_pick",
+    "koko_request_login",
+    "koko_askpass",
+    "koko_request_permission",
+    "koko_coordinator_brief",
+    "koko_coordinator_settings",
+    "koko_coordinator_notes",
     "request_user_input",
     "opencode_question",
     "cursor_ask_question",
     "koko_ask_user",
+    "mcp_elicitation",
     "ui_select",
     "ui_input",
     "ui_editor",
@@ -166,7 +176,17 @@ pub fn validate_answers(
         if texts.is_empty() && answer.attachments.is_empty() {
             return Some(MISMATCH);
         }
-        if !question.multi_select && texts.len() > 1 {
+        // A single choice may carry a short note after the picked
+        // option, where a written answer is already accepted:
+        // exactly [option, note]. Exact questions (no written
+        // answer, or a secret) stay one value. Mirrors the daemon's
+        // encode_answers (koko main v0.3.2).
+        let option_note = !question.multi_select
+            && texts.len() == 2
+            && question.allow_custom
+            && !question.secret
+            && question.options.iter().any(|o| o.label == texts[0]);
+        if !question.multi_select && texts.len() > 1 && !option_note {
             return Some(MISMATCH);
         }
         if !question.options.is_empty() && !question.allow_custom {
@@ -272,9 +292,22 @@ pub struct RequestProgress {
     /// The one-time code the page asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_code: Option<String>,
+    /// The terminal a sign-in or terminal request opened (raw
+    /// `TerminalInfo`; the terminal surface types it in M7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<Value>,
     /// Who is signed in, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// `error` in the shape clients word (raw `Problem`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<Value>,
+    /// Loopback callback a login page returns to (raw
+    /// `LoginHandoff`); another computer's daemon catches it via
+    /// `requests.login.handoff`, or the user pastes the address
+    /// with `requests.act` `callback`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback: Option<Value>,
     /// What went wrong, in a sentence that says what to do next.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -469,5 +502,44 @@ mod tests {
         .unwrap();
         assert_eq!(progress.kind, RequestKind::Login);
         assert_eq!(progress.phase, RequestPhase::PasteCode);
+    }
+
+    #[test]
+    fn single_choice_may_carry_a_note() {
+        let questions = vec![question("Layout?", false, true)];
+        let noted = vec![UserInputAnswer {
+            id: "Layout?".into(),
+            answers: vec!["Grid".into(), "denser on mobile".into()],
+            attachments: Vec::new(),
+        }];
+        assert_eq!(validate_answers(&questions, &noted), None);
+
+        // Note-first and exact (no custom) questions stay invalid.
+        let reversed = vec![UserInputAnswer {
+            id: "Layout?".into(),
+            answers: vec!["denser on mobile".into(), "Grid".into()],
+            attachments: Vec::new(),
+        }];
+        assert!(validate_answers(&questions, &reversed).is_some());
+        let exact = vec![question("Layout?", false, false)];
+        assert!(validate_answers(&exact, &noted).is_some());
+    }
+
+    #[test]
+    fn progress_preserves_terminal_problem_and_callback() {
+        let progress: RequestProgress = serde_json::from_value(serde_json::json!({
+            "approval_id": "a1",
+            "thread_id": "t1",
+            "kind": "login",
+            "phase": "waiting",
+            "terminal": {"id": "term1"},
+            "problem": {"kind": "offline"},
+            "callback": {"port": 4317, "path": "/callback"},
+            "updated_at": "2026-12-19T00:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!(progress.terminal.unwrap()["id"], "term1");
+        assert_eq!(progress.problem.unwrap()["kind"], "offline");
+        assert_eq!(progress.callback.unwrap()["port"], 4317);
     }
 }
