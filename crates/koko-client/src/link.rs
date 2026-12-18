@@ -607,6 +607,7 @@ enum Pending {
     M8 {
         method: String,
         thread_id: Option<String>,
+        seq: u64,
     },
 }
 
@@ -630,6 +631,8 @@ pub struct Link {
     last_seq: i64,
     subscription_id: Option<String>,
     thread_subscription: Option<(String, String)>, // (thread_id, subscription_id)
+    m8_next_seq: u64,
+    latest_search_seq: u64,
     /// Daemon info once verified.
     pub info: Option<DaemonInfo>,
 }
@@ -652,6 +655,8 @@ impl Link {
             last_seq: 0,
             subscription_id: None,
             thread_subscription: None,
+            m8_next_seq: 0,
+            latest_search_seq: 0,
             info: None,
         }
     }
@@ -749,11 +754,17 @@ impl Link {
                 .get("thread_id")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            self.m8_next_seq += 1;
+            let seq = self.m8_next_seq;
+            if method == koko_protocol::projects::methods::THREADS_SEARCH {
+                self.latest_search_seq = seq;
+            }
             self.call(
                 &mut out,
                 Pending::M8 {
                     method: method.to_string(),
                     thread_id,
+                    seq,
                 },
                 method,
                 params,
@@ -1750,8 +1761,17 @@ impl Link {
                 out.events.push(LinkEvent::CallSucceeded { method, result });
             }
             Pending::Dock(pending) => Self::on_dock_response(pending, result, out),
-            Pending::M8 { method, thread_id } => {
-                on_m8_response(&method, thread_id, result, out);
+            Pending::M8 {
+                method,
+                thread_id,
+                seq,
+            } => {
+                // A slow earlier palette query must not overwrite a newer one.
+                let stale_search = method == koko_protocol::projects::methods::THREADS_SEARCH
+                    && seq != self.latest_search_seq;
+                if !stale_search {
+                    on_m8_response(&method, thread_id, result, out);
+                }
             }
             Pending::Heartbeat | Pending::FireAndForget => {}
         }
@@ -1898,8 +1918,12 @@ impl Link {
                     message,
                 });
             }
-            Pending::M8 { method, .. } => {
-                out.events.push(LinkEvent::M8CallFailed { method, message });
+            Pending::M8 { method, seq, .. } => {
+                let stale_search = method == koko_protocol::projects::methods::THREADS_SEARCH
+                    && seq != self.latest_search_seq;
+                if !stale_search {
+                    out.events.push(LinkEvent::M8CallFailed { method, message });
+                }
             }
             Pending::GitBranches { .. }
             | Pending::ProvidersList
@@ -2417,47 +2441,56 @@ fn decode_org_list(result: &Value) -> Vec<koko_protocol::projects::ThreadOrg> {
 /// methods answer `M8CallDone` so the driver re-lists.
 fn on_m8_response(method: &str, thread_id: Option<String>, result: Value, out: &mut LinkOutput) {
     use koko_protocol::projects as m8;
+    // Undecodable payloads surface as M8CallFailed, never silent
+    // empty pages: protocol drift must be visible on its surface.
+    macro_rules! decode {
+        ($t:ty) => {
+            match serde_json::from_value::<$t>(result) {
+                Ok(value) => value,
+                Err(err) => {
+                    out.events.push(LinkEvent::M8CallFailed {
+                        method: method.to_string(),
+                        message: format!("{method} response did not decode: {err}"),
+                    });
+                    return;
+                }
+            }
+        };
+    }
     match method {
         m8::methods::PROJECTS_LIST => {
-            if let Ok(list) = serde_json::from_value::<m8::ProjectsListDetailResult>(result) {
-                out.events.push(LinkEvent::ProjectDetails(list.projects));
-            }
+            let list = decode!(m8::ProjectsListDetailResult);
+            out.events.push(LinkEvent::ProjectDetails(list.projects));
         }
         m8::methods::SCHEDULES_LIST => {
-            if let Ok(list) = serde_json::from_value::<m8::SchedulesListResult>(result) {
-                out.events.push(LinkEvent::Schedules(Box::new(list)));
-            }
+            let list = decode!(m8::SchedulesListResult);
+            out.events.push(LinkEvent::Schedules(Box::new(list)));
         }
         m8::methods::NOTES_LIST => {
-            if let Ok(list) = serde_json::from_value::<m8::NotesListResult>(result) {
-                out.events.push(LinkEvent::Notes(Box::new(list)));
-            }
+            let list = decode!(m8::NotesListResult);
+            out.events.push(LinkEvent::Notes(Box::new(list)));
         }
         m8::methods::TASKS_ITEMS_LIST => {
-            if let Ok(list) = serde_json::from_value::<m8::TaskItemsListResult>(result) {
-                out.events.push(LinkEvent::Tasks(Box::new(list)));
-            }
+            let list = decode!(m8::TaskItemsListResult);
+            out.events.push(LinkEvent::Tasks(Box::new(list)));
         }
         m8::methods::THREADS_SEARCH => {
-            if let Ok(page) = serde_json::from_value::<m8::HistorySearchResult>(result) {
-                out.events.push(LinkEvent::HistorySearch(Box::new(page)));
-            }
+            let page = decode!(m8::HistorySearchResult);
+            out.events.push(LinkEvent::HistorySearch(Box::new(page)));
         }
         m8::methods::THREADS_FIND => {
-            if let Ok(page) = serde_json::from_value::<m8::ThreadsFindResult>(result) {
-                out.events.push(LinkEvent::ThreadFind {
-                    thread_id: thread_id.unwrap_or_default(),
-                    result: Box::new(page),
-                });
-            }
+            let page = decode!(m8::ThreadsFindResult);
+            out.events.push(LinkEvent::ThreadFind {
+                thread_id: thread_id.unwrap_or_default(),
+                result: Box::new(page),
+            });
         }
         m8::methods::GIT_LOG => {
-            if let Ok(page) = serde_json::from_value::<m8::GitLogResult>(result) {
-                out.events.push(LinkEvent::GitLog {
-                    thread_id: thread_id.unwrap_or_default(),
-                    result: Box::new(page),
-                });
-            }
+            let page = decode!(m8::GitLogResult);
+            out.events.push(LinkEvent::GitLog {
+                thread_id: thread_id.unwrap_or_default(),
+                result: Box::new(page),
+            });
         }
         _ => out.events.push(LinkEvent::M8CallDone {
             method: method.to_string(),
@@ -2803,5 +2836,27 @@ mod tests {
         assert_eq!(base64_decode("aGk="), Some(b"hi".to_vec()));
         assert_eq!(base64_decode("aGk"), None);
         assert_eq!(base64_decode("a!=="), None);
+    }
+
+    #[test]
+    fn m8_decode_failure_and_stale_search_surface_honestly() {
+        let mut link = live_link();
+        link.call_m8("schedules.list", json!({}));
+        let out = link.on_frame(&json!({"id": 5, "result": {"schedules": "nope"}}).to_string());
+        assert!(matches!(&out.events[0],
+            LinkEvent::M8CallFailed { method, message }
+            if method == "schedules.list" && message.contains("did not decode")));
+        // Two palette queries: the older answer arriving last is dropped.
+        link.call_m8("threads.search", json!({"query": "a"}));
+        link.call_m8("threads.search", json!({"query": "ab"}));
+        let out = link.on_frame(
+            &json!({"id": 7, "result": {"threads": [], "next_cursor": "new"}}).to_string(),
+        );
+        assert!(matches!(&out.events[0], LinkEvent::HistorySearch(page)
+            if page.next_cursor.as_deref() == Some("new")));
+        let out = link.on_frame(
+            &json!({"id": 6, "result": {"threads": [], "next_cursor": "old"}}).to_string(),
+        );
+        assert!(out.events.is_empty());
     }
 }

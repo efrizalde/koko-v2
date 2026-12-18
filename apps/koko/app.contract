@@ -2104,6 +2104,7 @@ component Koko
     send archivedSet = archiveThread(id)
   action openSearch
     searchOpen = true
+    send searched = setSearch(searchText)
   action closeSearch
     searchOpen = false
     searchText = ""
@@ -2261,7 +2262,7 @@ component Koko
                       text "Koko" font-weight=700 font-size="15px" testId="app-name"
                       image "symbol:forward-chevron" rotate=90
                     column flex=1
-                    button press=paletteOpen testId="sidebar-search" aria-label="Search" width="28px" height="28px" background-color="transparent" border="none"
+                    button press=openSearch testId="sidebar-search" aria-label="Search" width="28px" height="28px" background-color="transparent" border="none"
                       image "symbol:search"
                     column position="relative" width="28px" height="28px"
                       button press=bellToggle contextmenu=bellMenu contextPopover="shell-menu" testId="sidebar-bell" aria-label="Notifications" width="28px" height="28px" background-color=(shellBell.filterOn ? "fill.selected" : "transparent") border="none" border-radius="8px"
@@ -4183,6 +4184,8 @@ component Koko
                     text "Archived" font-size="12px"
                   button press=pickSearchTab("all") testId="search-tab-all" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(searchTab == "all" ? "fill.selected" : "transparent")
                     text "All" font-size="12px"
+                if m8.error != ""
+                  text m8.error color="status.red" font-size="12px" padding="8px" testId="search-error"
                 if hits.length > 0
                   text "Threads" color="text.secondary" font-size="12px" padding="4px 8px 0 8px" testId="search-section"
                   for h in hits key=h.id
