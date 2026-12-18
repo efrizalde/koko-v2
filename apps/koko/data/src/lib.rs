@@ -55,6 +55,7 @@ mod shapes {
 }
 
 mod composer;
+pub mod settings;
 use shapes::{
     ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
 };
