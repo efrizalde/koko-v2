@@ -91,6 +91,8 @@ pub struct Koko {
     search_tab: koko_core::projects::PaletteTab,
     /// Next history-search cursor, when more pages exist.
     search_cursor: Option<String>,
+    /// The in-flight history search is a cursor page to append.
+    search_append: bool,
     /// Last M8 call failure, shown on its surface.
     m8_error: String,
     activity: HashMap<String, ThreadActivitySummary>,
@@ -196,6 +198,7 @@ impl Default for Koko {
             sidebar_view: koko_core::projects::SidebarView::Projects,
             search_tab: koko_core::projects::PaletteTab::Active,
             search_cursor: None,
+            search_append: false,
             m8_error: String::new(),
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
@@ -711,6 +714,7 @@ impl Koko {
             schedule_count: self.m8.schedules.len() as f64,
             note_count: self.m8.notes.len() as f64,
             task_count: self.m8.tasks.len() as f64,
+            has_more_search: self.search_cursor.is_some(),
         }
         .to_value()
     }
@@ -979,7 +983,22 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::HistorySearch(page) => {
-                    self.search_results = page.threads;
+                    if self.search_append {
+                        // Cursor page: append, dropping threads that
+                        // moved between pages.
+                        for hit in page.threads {
+                            if !self
+                                .search_results
+                                .iter()
+                                .any(|h| h.thread.id == hit.thread.id)
+                            {
+                                self.search_results.push(hit);
+                            }
+                        }
+                    } else {
+                        self.search_results = page.threads;
+                    }
+                    self.search_append = false;
                     self.search_cursor = page.next_cursor;
                     self.announce();
                 }
@@ -2869,6 +2888,7 @@ impl DataSource for Koko {
                 Ok(self.persist_ui())
             }
             "setSearch" => {
+                self.search_append = false;
                 self.search = arg_str(args, 0);
                 if self.search.trim().is_empty()
                     && self.search_tab == koko_core::projects::PaletteTab::Active
@@ -2974,6 +2994,56 @@ impl DataSource for Koko {
             "taskDelete" => {
                 let req = projects::tasks_delete(&arg_str(args, 0));
                 self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "noteCreate" => {
+                let title = arg_str(args, 0);
+                if !title.trim().is_empty() {
+                    let req = projects::notes_create(&koko_protocol::projects::NotesCreateParams {
+                        scope: koko_protocol::projects::NoteScope::Global,
+                        project_id: None,
+                        title: Some(title.trim().to_string()),
+                        body: None,
+                        project_role: None,
+                        category: None,
+                    });
+                    self.send_m8(store, req);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "taskCreate" => {
+                let title = arg_str(args, 0);
+                if !title.trim().is_empty() {
+                    let req =
+                        projects::tasks_create(&koko_protocol::projects::TaskItemsCreateParams {
+                            scope: koko_protocol::projects::TaskScope::Global,
+                            project_id: None,
+                            title: title.trim().to_string(),
+                            body: None,
+                            status: None,
+                            priority: None,
+                            note_ids: None,
+                            source: None,
+                        });
+                    self.send_m8(store, req);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "loadMoreSearch" => {
+                if self.link.is_live()
+                    && let Some(cursor) = self.search_cursor.clone()
+                {
+                    let mut params =
+                        koko_core::projects::palette_params(self.search_tab, &self.search);
+                    params.cursor = Some(cursor);
+                    if let Ok(value) = serde_json::to_value(&params) {
+                        self.search_append = true;
+                        let out = self
+                            .link
+                            .call_m8(koko_protocol::projects::methods::THREADS_SEARCH, value);
+                        self.send_frames(store, &out.send);
+                    }
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "threadOrgAction" => {

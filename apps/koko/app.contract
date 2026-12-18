@@ -124,6 +124,7 @@ shape M8State
   scheduleCount: number
   noteCount: number
   taskCount: number
+  hasMoreSearch: bool
 
 shape ContinueItem
   id: string
@@ -1241,6 +1242,8 @@ component Koko
   state appliedAnchor = ""
   state selectOpen = ""
   state dockAddOpen = false
+  state noteDraft = ""
+  state taskDraft = ""
   state sessionsAgentMenuOpen = false
   state sessionsProjectMenuOpen = false
   state sidebarView = "projects"
@@ -2184,6 +2187,18 @@ component Koko
     send m8Changed = noteDelete(id)
   action taskRemove(id: string)
     send m8Changed = taskDelete(id)
+  action editNoteDraft(v: string)
+    noteDraft = v
+  action createNote
+    send m8Changed = noteCreate(noteDraft)
+    noteDraft = ""
+  action editTaskDraft(v: string)
+    taskDraft = v
+  action createTask
+    send m8Changed = taskCreate(taskDraft)
+    taskDraft = ""
+  action loadMoreSearch
+    send m8Changed = loadMoreSearch()
   action threadOrg(id: string, action: string)
     send m8Changed = threadOrgAction(id, action)
   action openSettings
@@ -2639,9 +2654,26 @@ component Koko
                                 text (sc.enabled ? "Pause" : "Resume") font-size="12px"
                             button press=scheduleRemove(sc.id) testId=`schedule-delete-${sc.id}` aria-label="Delete schedule" width="26px" height="26px" background-color="transparent" border="none"
                               image "symbol:delete"
+                    text "Projects" font-size="18px" font-weight=700 testId="projects-title"
+                    if projectRows.length == 0
+                      text "No projects yet." color="text.secondary" font-size="12px" testId="projects-empty"
+                    for pr in projectRows key=pr.key
+                      row display="flex" align-items="center" gap=8 height="40px" padding="0 8px" border-radius="8px" testId=`project-${pr.id}`
+                        column flex=1 gap=2
+                          text pr.name line-clamp=1 font-weight=600
+                          text pr.path color="text.tertiary" font-size="11px" line-clamp=1
+                        text `${pr.folderCount} folders` color="text.secondary" font-size="11px"
+                        text `${pr.rootCount} roots` color="text.secondary" font-size="11px"
+                        text `${pr.threadCount} threads` color="text.secondary" font-size="11px"
+                        if pr.attentionCount > 0
+                          text `${pr.attentionCount} need attention` color="status.warning" font-size="11px"
                 else if shellShell.railPage == "notes"
                   column flex=1 min-height=0 display="flex" flex-direction="column" padding="16px" gap=8 testId="page-notes"
                     text "Notes" font-size="18px" font-weight=700
+                    row display="flex" align-items="center" gap=8
+                      input value=noteDraft input=editNoteDraft placeholder="New note title" aria-label="New note title" testId="note-create-input" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                      button press=createNote testId="note-create" disabled=noteDraft == "" height="30px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                        text "Add note" font-size="12px" color="accent.controlText"
                     if m8.error != ""
                       text m8.error color="status.red" font-size="12px" testId="notes-error"
                     if notes.length == 0
@@ -2663,6 +2695,10 @@ component Koko
                 else if shellShell.railPage == "tasks"
                   column flex=1 min-height=0 display="flex" flex-direction="column" padding="16px" gap=8 testId="page-tasks"
                     text "Tasks" font-size="18px" font-weight=700
+                    row display="flex" align-items="center" gap=8
+                      input value=taskDraft input=editTaskDraft placeholder="New task title" aria-label="New task title" testId="task-create-input" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                      button press=createTask testId="task-create" disabled=taskDraft == "" height="30px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                        text "Add task" font-size="12px" color="accent.controlText"
                     if m8.error != ""
                       text m8.error color="status.red" font-size="12px" testId="tasks-error"
                     if tasks.length == 0
@@ -4414,6 +4450,9 @@ component Koko
                         text "archived" color="text.tertiary" font-size="11px"
                       text h.projectName color="text.secondary" font-size="12px"
                       text h.timeLabel color="text.tertiary" font-size="12px"
+                  if m8.hasMoreSearch
+                    button press=loadMoreSearch testId="search-load-more" height="32px" border-radius="8px" background-color="fill.hover" border="none"
+                      text "Load more" font-size="12px"
                 else if searchText != ""
                   text "No matches. Try a thread title or a project name." color="text.secondary" padding="36px 8px" text-align="center" testId="search-empty"
           column id="shell-menu" popover="auto" role="menu" width=(shellMenu.width > 0 ? `${shellMenu.width}px` : "260px") background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=1 testId=shellMenu.testId
