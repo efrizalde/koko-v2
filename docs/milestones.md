@@ -6,17 +6,35 @@ Per the owner's 2026-12-09 direction, milestones run back-to-back
 without a review gate between them; results and breakthrough
 screenshots are reported as they land.
 
-1. **M1 — App shell + window materials + theme system.** Repo scaffold,
-   framework pin, Rust protocol client skeleton connected to a local
-   daemon, shell with materials and both themes, first parity entry,
-   performance numbers, M2 plan.
-2. **M2 — Thread list / sidebar.**
+Reference baseline re-aligned 2026-12-19 against koko main v0.3.2
+(`b482d8f`); see `docs/alignment-2026-12-19.md` for the audit, the
+protocol-drift list, and acceptance criteria per milestone. Parity
+captures from before that date are kokod 0.1.6-era and must be
+re-captured against current main before claiming 1:1.
+
+1. **M1 — App shell + window materials + theme system.** Done.
+2. **M2 — Thread list / sidebar.** Done.
 3. **M3 — Transcript** (Markdown, code blocks, tool cards, images).
    Done: parity log in `parity/transcript/LOG.md`, performance in
    `docs/perf-m3.md`.
 4. **M4 — Composer** (text editing, IME, attachments, mentions). Complete 2026-12-10: multiline editor with token decorations, @/$// completion, attachments, send/queue/steer, model/effort/permission pickers, context ring, draft persistence. Parity 94.4–97.4% across 15 states × 2 themes (`parity/composer/LOG.md`), driver tests 20/20.
-5. **M5 — Requests/approvals, settings, remaining surfaces.**
-6. **M6 — Mobile layouts** (iOS/Android) for the same surfaces.
+5. **M5 — Protocol re-baseline + requests/approvals/questions.**
+   `approvals.list`, `requests.act`, `threads.answer`; approval cards
+   with concrete paths/commands and masked secrets, plan approval,
+   permission-change cancel, catastrophic-delete confirm.
+6. **M6 — Settings, accounts, usage, privacy, icons.** Settings search
+   to the exact control, customized/restore-default, usage/limits
+   card, privacy masking, pickable/downloadable icon sets.
+7. **M7 — Dock.** Files/editor, changes/Git, terminal, preview, pulls.
+8. **M8 — Projects, sidebar refresh, schedules, notes/tasks, search.**
+   Multi-folder projects, Projects/Activity views, settle/snooze/tags.
+9. **M9 — Transcript/composer catch-up.** Compact layouts and chips,
+   queue pause/merge/reorder, steer reporting, image viewer, visual
+   full screen, fork/pin/recap/export/share. The ADR 0001
+   1,000-message scroll gate is measured here at the latest.
+10. **M10 — Mobile layouts, machines/network, updates/crash.**
+11. **M11 — Release parity + performance hardening.** Full-surface
+    parity sweep and ADR 0001 budgets proven, benchmark gates in CI.
 
 Stop-and-ask gates at any milestone: adding a dependency, changing the
 protocol, deviating from 1:1 design, or working around a framework
