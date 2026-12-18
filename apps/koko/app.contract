@@ -730,6 +730,11 @@ component Koko
     send m7DockChanged = dockM7Draft()
   action m7OpenFolder(path: string)
     send m7DockChanged = dockM7OpenFolder(path)
+  action m7OpenEntry(path: string, isDir: bool)
+    if isDir
+      m7OpenFolder(path)
+    else
+      m7OpenFile(path)
   action m7OpenFile(path: string)
     send m7DockChanged = dockM7OpenFile(path)
   action m7EditorEdited(v: string)
@@ -870,7 +875,7 @@ component Koko
     send settingsChanged = settingsClose()
   action settingsTab(tab: string)
     send settingsChanged = settingsTab(tab)
-  action settingsSearch(v: string)
+  action editSettingsSearch(v: string)
     send settingsChanged = settingsSearch(v)
     send settingsSearchEdited = settingsPanelSearch(v)
   action settingsSearchKey(k: string, e: KeyboardEvent)
@@ -1020,7 +1025,7 @@ component Koko
   action applySettingsAnchor
     appliedAnchor = settingsState.anchor
     if settingsState.anchor != ""
-      scrollIntoView("settings-scroll", `settings-section-${settingsState.anchor}`, block="start")
+      scrollIntoView("settings-scroll")
   action openLightbox(src: string)
     lightboxSrc = src
     lightboxZoom = 1
@@ -1056,7 +1061,7 @@ component Koko
       selectOpen = id
   action closeSelect
     selectOpen = ""
-  action railUsage
+  action openRailUsage
     send shellChanged = usageOpen()
   action railPanel(page: string, panel: string)
     send shellChanged = railPanel(page, panel)
@@ -1225,13 +1230,13 @@ component Koko
   action composerPaste(e: ClipboardEvent)
     if e.files.length > 0
       preventDefault()
-      send attachmentChanged = addAttachment(e.files.map(f => `${f.path}\t${f.name}\t${f.size}\t${f.type}`).join("\n"), "", 0, "")
+      send attachmentChanged = addAttachment(e.files.join("\n"), "", 0, "")
     elif e.text.length >= 32768:
       preventDefault()
       send attachmentChanged = pasteLarge(e.text)
   action composerDrop(e: DragEvent)
     dragOver = false
-    send attachmentChanged = addAttachment(e.files.map(f => `${f.path}\t${f.name}\t${f.size}\t${f.type}`).join("\n"), "", 0, "")
+    send attachmentChanged = addAttachment(e.files.join("\n"), "", 0, "")
   action composerDragEnter
     dragOver = true
   action composerDragLeave
@@ -1422,6 +1427,9 @@ component Koko
   action resizeSidebar(dx: number, dy: number)
     sidebarWidth = sidebarWidth + dx < 208 ? 208 : sidebarWidth + dx > 480 ? 480 : sidebarWidth + dx
   action transcriptScrolled(x: number, y: number, e: ScrollEvent)
+    transcriptScrollTop = y
+    transcriptClientHeight = e.clientHeight
+    transcriptScrollHeight = e.scrollHeight
     transcriptFirstOffset = e.firstVisibleOffset
     match e.firstVisibleKey
       case some(k)
@@ -1429,33 +1437,18 @@ component Koko
       case none
         transcriptFirstKey = ""
   action tickTranscript
-    let m = scrollMetrics("transcript")
-    transcriptTailConfirmed = false
-    match m
-      case some(v)
-        transcriptScrollTop = v.scrollTop
-        transcriptClientHeight = v.clientHeight
-        transcriptScrollHeight = v.scrollHeight
-        if v.scrollHeight > v.clientHeight + 50
-          transcriptAtTail = v.scrollTop + v.clientHeight >= v.scrollHeight - 4
-          transcriptTailConfirmed = transcriptAtTail
-        else
-          transcriptAtTail = true
-      case none
-        transcriptScrollTop = 0
-        transcriptClientHeight = 0
-        transcriptScrollHeight = 0
-        transcriptAtTail = true
+    let atTail = transcriptScrollHeight <= transcriptClientHeight + 50 || transcriptScrollTop + transcriptClientHeight >= transcriptScrollHeight - 4
+    let confirmed = transcriptScrollHeight > transcriptClientHeight + 50 && atTail
+    transcriptAtTail = atTail
+    transcriptTailConfirmed = confirmed
     send ticked = tick(clock.utcOffset, transcriptScrollTop, transcriptClientHeight, transcriptScrollHeight, transcriptFirstKey, transcriptFirstOffset)
     if transcriptPinTicks > 0
-      transcriptPinTicks = transcriptPinTicks - 1
-      if transcriptTailConfirmed
-        transcriptPinSettled = transcriptPinSettled + 1
-      else
-        transcriptPinSettled = 0
-      if transcriptPinSettled >= 3
+      let settled = confirmed ? transcriptPinSettled + 1 : 0
+      transcriptPinSettled = settled
+      if settled >= 3
         transcriptPinTicks = 0
       else
+        transcriptPinTicks = transcriptPinTicks - 1
         scrollIntoView("transcript", shell.transcriptTail, block="end")
   action toggleDisclosure(key: string, expanded: bool)
     send toggled = toggleDisclosure(key, expanded)
@@ -1478,7 +1471,7 @@ component Koko
     copyText(text)
 
   view
-    main testId="root" navigationKey=`${top(nav).id}` width="100%" height="100%" key=globalKey focus=windowFocus(true) blur=windowFocus(false)
+    main testId="root" navigationKey=`${top(nav).id}` width="100%" height="100%" keydown=globalKey focus=windowFocus(true) blur=windowFocus(false)
       for e in stack(nav) key=e.id
         column navigationKey=`${e.id}` position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.frame" color="text.primary" font-family="family.text" font-size="14px"
           // Title bar (46px, painted on the frame surface).
@@ -1532,10 +1525,10 @@ component Koko
               button press=railPanel("tasks", "tasks") testId="rail-tasks" aria-label="Tasks" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "tasks" ? "fill.hover" : "transparent")
                 image "symbol:checkmark"
               button press=railPickShell("schedules") testId="rail-schedules" aria-label="Schedules" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "schedules" ? "fill.hover" : "transparent")
-                image "symbol:timer"
+                image "symbol:sf/timer"
               button press=railPickShell("prs") testId="rail-prs" aria-label="Pull requests" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "prs" ? "fill.hover" : "transparent")
                 image "symbol:layers"
-              button press=railUsage testId="rail-usage" aria-label="Usage" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "usage" ? "fill.hover" : "transparent")
+              button press=openRailUsage testId="rail-usage" aria-label="Usage" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "usage" ? "fill.hover" : "transparent")
                 image "symbol:chart"
               column flex=1
               for space in shellSpaces key=space.id
@@ -1573,10 +1566,10 @@ component Koko
                     image "symbol:compose"
                     text "New chat"
                   button press=sessionsOpenCurrent testId="resume-session" height="28px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0 8px"
-                    image "symbol:timer"
+                    image "symbol:sf/timer"
                     text "Resume session"
                   // Thread panel: one virtualized row list.
-                  list id="sidebar-rows" appearance="none" flex=1 min-height=0 testId="sidebar-list"
+                  list id="sidebar-rows" listStyle="none" flex=1 min-height=0 testId="sidebar-list"
                     section
                       for r in rows key=r.key
                         if r.kind == "label"
@@ -1630,7 +1623,7 @@ component Koko
                               else
                                 image "symbol:document"
                             if shellRename.active && shellRename.id == r.id
-                              input value=shellRename.text input=renameEdit key=renameKey testId=shellRename.testId aria-label="Rename" flex=1 height="24px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="accent.control" border-radius="6px" padding="0 6px" color="text.primary"
+                              input value=shellRename.text input=renameEdit keydown=renameKey testId=shellRename.testId aria-label="Rename" flex=1 height="24px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="accent.control" border-radius="6px" padding="0 6px" color="text.primary"
                             else
                               button press=pressProject(r.id, r.active) testId=`project-name-${r.id}` flex=1 height="28px" background-color="transparent" border="none" display="flex" align-items="center" padding="0"
                                 text r.title line-clamp=1 testId=`project-title-${r.id}`
@@ -1643,7 +1636,7 @@ component Koko
                                 elif r.glyph == "working"
                                   progress
                                 else
-                                  image "symbol:timer"
+                                  image "symbol:sf/timer"
                             button press=newDraft(r.id) testId=`project-new-${r.id}` aria-label="New thread" width="20px" height="24px" background-color="transparent" border="none"
                               image "symbol:compose"
                         elif r.kind == "thread"
@@ -1654,7 +1647,7 @@ component Koko
                             column width="12px" height="12px" display="flex" align-items="center" justify-content="center" testId=`thread-mark-${r.id}`
                               image "symbol:sparkles" color=(r.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                             if shellRename.active && shellRename.id == r.id
-                              input value=shellRename.text input=renameEdit key=renameKey testId=shellRename.testId aria-label="Rename" flex=1 height="24px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="accent.control" border-radius="6px" padding="0 6px" color="text.primary"
+                              input value=shellRename.text input=renameEdit keydown=renameKey testId=shellRename.testId aria-label="Rename" flex=1 height="24px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="accent.control" border-radius="6px" padding="0 6px" color="text.primary"
                             else
                               button press=selectThread(r.id) testId=`thread-open-${r.id}` flex=1 height="28px" background-color="transparent" border="none" display="flex" align-items="center" gap=6 padding="0"
                                 text r.title line-clamp=1 color=(r.selected ? "text.primary" : "text.resting") testId=`thread-title-${r.id}`
@@ -1665,9 +1658,9 @@ component Koko
                               if r.tags != ""
                                 text r.tags color="accent.controlFg" font-size="10px" line-clamp=1 testId=`thread-tags-${r.id}`
                               if r.sideChat
-                                image "symbol:branch"
+                                image "symbol:sf/branch"
                               if r.snoozed
-                                image "symbol:timer"
+                                image "symbol:sf/timer"
                             if r.attention != ""
                               column width="6px" height="6px" border-radius="999px" background-color=(r.attention == "blocked" ? "#f0b100" : r.attention == "failed" ? "#fb2c36" : "#2b7fff") testId=`thread-attention-${r.id}`
                             if hoveredRow == r.key
@@ -1677,7 +1670,7 @@ component Koko
                                 image "symbol:delete"
                               if r.snoozed
                                 button press=threadOrg(r.id, "wake") testId=`wake-${r.id}` aria-label="Wake" width="24px" height="24px" background-color="transparent" border="none"
-                                  image "symbol:timer"
+                                  image "symbol:sf/timer"
                               else
                                 button press=threadOrg(r.id, "settle") testId=`settle-${r.id}` aria-label="Settle" width="24px" height="24px" background-color="transparent" border="none"
                                   image "symbol:checkmark"
@@ -1690,7 +1683,7 @@ component Koko
                                 elif r.glyph == "failed" && r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="status.red"
                                 elif r.glyph == "monitoring"
-                                  image "symbol:timer"
+                                  image "symbol:sf/timer"
                                 elif r.glyph == "unread" && r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="accent.brand"
                                 elif r.glyph == "pinned"
@@ -1795,7 +1788,7 @@ component Koko
                       text m8.error color="status.red" font-size="12px" testId="schedules-error"
                     if schedules.length == 0
                       text "No schedules yet." color="text.secondary" font-size="12px" testId="schedules-empty"
-                    list id="schedule-rows" appearance="none" flex=1 min-height=0 testId="schedules-list"
+                    list id="schedule-rows" listStyle="none" flex=1 min-height=0 testId="schedules-list"
                       section
                         for sc in schedules key=sc.key
                           row display="flex" align-items="center" gap=8 height="44px" padding="0 8px" border-radius="8px" testId=`schedule-${sc.id}`
@@ -1839,7 +1832,7 @@ component Koko
                       text m8.error color="status.red" font-size="12px" testId="notes-error"
                     if notes.length == 0
                       text "No notes yet." color="text.secondary" font-size="12px" testId="notes-empty"
-                    list id="note-rows" appearance="none" flex=1 min-height=0 testId="notes-list"
+                    list id="note-rows" listStyle="none" flex=1 min-height=0 testId="notes-list"
                       section
                         for n in notes key=n.key
                           row display="flex" align-items="center" gap=8 height="44px" padding="0 8px" border-radius="8px" testId=`note-${n.id}`
@@ -1864,7 +1857,7 @@ component Koko
                       text m8.error color="status.red" font-size="12px" testId="tasks-error"
                     if tasks.length == 0
                       text "No tasks yet." color="text.secondary" font-size="12px" testId="tasks-empty"
-                    list id="task-rows" appearance="none" flex=1 min-height=0 testId="tasks-list"
+                    list id="task-rows" listStyle="none" flex=1 min-height=0 testId="tasks-list"
                       section
                         for t in tasks key=t.key
                           row display="flex" align-items="center" gap=8 height="40px" padding="0 8px" border-radius="8px" testId=`task-${t.id}`
@@ -1923,7 +1916,7 @@ component Koko
                     if shellFind.open
                       row position="absolute" top="54px" right="18px" z-index=5 display="flex" align-items="center" gap=6 height="40px" padding="0 8px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" testId="thread-find-bar"
                         image "symbol:search" color="text.secondary"
-                        input value=shellFind.query input=findEdit key=findKey placeholder="Find" aria-label="Find in thread" testId="thread-find-field" color="text.primary" width="220px" height="28px" box-sizing="border-box" background-color="transparent" border="none" outline="none"
+                        input value=shellFind.query input=findEdit keydown=findKey placeholder="Find" aria-label="Find in thread" testId="thread-find-field" color="text.primary" width="220px" height="28px" box-sizing="border-box" background-color="transparent" border="none" outline="none"
                         if shellFind.query != ""
                           button press=findEdit("") testId="thread-find-clear" aria-label="Clear find" width="22px" height="22px" background-color="transparent" border="none"
                             image "symbol:close"
@@ -1939,7 +1932,7 @@ component Koko
                           image "symbol:forward-chevron" rotate=90
                         button press=findClose testId="thread-find-close" aria-label="Close find" width="26px" height="26px" background-color="transparent" border="none"
                           image "symbol:close"
-                    list id="transcript" appearance="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true scroll=transcriptScrolled reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
+                    list id="transcript" listStyle="none" virtualized=true flex=1 min-height=0 scroll-start="end" scrollFollowEnd=true scroll=transcriptScrolled reachstart=transcriptReachStart reachend=markTranscriptTail testId="transcript-list"
                         for r in trows key=r.key
                           column display="flex" flex-direction="column" align-items="center" padding="0 24px"
                             column width="736px" max-width="100%" box-sizing="border-box" display="flex" flex-direction="column" padding-left=(r.indent ? "22px" : "0px") id=`trow-${r.key}` testId=`trow-${r.key}` hover=rowHover(r.key)
@@ -2178,7 +2171,7 @@ component Koko
                               elif r.kind == "image"
                                 column margin="6px 0" testId="image-card"
                                   if r.icon == "ready"
-                                    button press=openLightbox(r.extra) testId="image-open" background-color="transparent" border="none" padding="0"
+                                    button press=openLightbox(r.extra) testId="image-open" aria-label="Open image" background-color="transparent" border="none" padding="0"
                                       image r.extra width="280px" border-radius="12px" testId="image-img"
                                   elif r.icon == "error"
                                     column width="280px" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=6 testId="image-error"
@@ -2202,7 +2195,7 @@ component Koko
                                   if r.live
                                     progress
                                   else
-                                    image "symbol:timer"
+                                    image "symbol:sf/timer"
                                   text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" line-clamp=1
                                   text r.detail color="text.tertiary" font-size="12px" line-clamp=1
                               elif r.kind == "failure"
@@ -2343,19 +2336,19 @@ component Koko
                             button press=unarchiveThread(shellArchivedBar.threadId) testId="archived-unarchive" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 12px"
                               text "Unarchive" font-size="13px"
                       column width="736px" max-width="100%" box-sizing="border-box" position="relative" display="flex" flex-direction="column"
-                        input id="attach-input" display="none" change=attachPicked
-                        input id="reattach-input" display="none" change=attachOnePicked
+                        input id="attach-input" display="none" aria-label="Attach files" change=attachPicked
+                        input id="reattach-input" display="none" aria-label="Reattach file" change=attachOnePicked
                         if queue.length > 0
                           column margin="0 24px -10px 24px" background-color="surface.popover" border-radius="16px 16px 0 0" border="0.6px solid" border-color="border.hairline" padding="10px 14px 18px 14px" gap=6 testId="queue-tray"
                             row display="flex" align-items="center" gap=6
-                              image "symbol:timer" color="text.secondary"
+                              image "symbol:sf/timer" color="text.secondary"
                               text `${composer.queueCount} queued` font-size="13px" testId="queue-count"
                               column flex=1
                               image "symbol:forward-chevron" rotate=-90
                             text "Queued" color="text.secondary" font-size="12px"
                             for q in queue key=q.id
                               row display="flex" align-items="center" gap=8 testId=`queue-item-${q.id}`
-                                image "symbol:timer" color="text.secondary"
+                                image "symbol:sf/timer" color="text.secondary"
                                 text q.text line-clamp=1 font-size="13px" testId=`queue-text-${q.id}`
                                 column flex=1
                                 button press=editQueue(q.id) testId=`queue-edit-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
@@ -2550,7 +2543,7 @@ component Koko
                               for n in [0, 1, 2, 3, 4, 5] key=n
                                 if n < requestStack.slivers
                                   column height="6px" margin="0 14px" background-color="surface.popover" border-radius="6px 6px 0 0" border="0.6px solid" border-color="border.hairline" testId="request-sliver"
-                              column tabindex=0 key=requestCardKey box-sizing="border-box" background-color="surface.composer" border-radius="16px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId=requestCard.testId
+                              column tabindex=0 keydown=requestCardKey box-sizing="border-box" background-color="surface.composer" border-radius="16px" border="0.6px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId=requestCard.testId
                                 row display="flex" align-items="center" gap=8
                                   column width="24px" height="24px" border-radius="6px" background-color="fill.hover" display="flex" align-items="center" justify-content="center"
                                     image (requestCard.kind == "secret" || requestCard.kind == "permission" ? "symbol:lock" : requestCard.kind == "login" ? "symbol:person" : requestCard.kind == "coordinator" ? "symbol:sparkles" : requestCard.kind == "visual" ? "symbol:photo" : requestCard.kind == "question" || requestCard.kind == "async" || requestCard.kind == "form" ? "symbol:messages" : "symbol:pencil") aria-hidden=true
@@ -2612,7 +2605,7 @@ component Koko
                                   textarea value=requestCard.briefText input=proposalBrief placeholder="Project brief" aria-label="Project brief" testId="coordinator-brief" color="text.primary" width="100%" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="10px" padding="8px 10px" rows=4 font-size="13px"
                                 for change in requestCard.changes key=change.key
                                   button press=proposalToggle(change.key) testId=change.testId height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                                    image (change.selected ? "symbol:checkmark-circle" : "symbol:circle") color=(change.selected ? "accent.controlFg" : "text.tertiary")
+                                    image (change.selected ? "symbol:select" : "symbol:circle") color=(change.selected ? "accent.controlFg" : "text.tertiary")
                                     text change.label font-size="13px"
                                     if change.detail != ""
                                       text change.detail color="text.tertiary" font-size="12px"
@@ -2643,7 +2636,7 @@ component Koko
                                         text "↵" color="text.tertiary" font-size="12px"
                                     if option.decline && requestCard.declineOpen
                                       column padding="0 10px 10px 36px"
-                                        input value=requestCard.declineNote input=requestDeclineNote key=declineNoteKey placeholder=requestCard.declinePlaceholder aria-label="Decline note" testId="approval-note" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-size="13px"
+                                        input value=requestCard.declineNote input=requestDeclineNote keydown=declineNoteKey placeholder=requestCard.declinePlaceholder aria-label="Decline note" testId="approval-note" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-size="13px"
                                 if requestCard.customOpen
                                   if requestCard.kind == "async"
                                     input value=requestCard.customText input=asyncCustom placeholder="Type your answer" aria-label="Your answer" testId="question-answer" color="text.primary" height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
@@ -2786,7 +2779,7 @@ component Koko
                                           image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
-                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
                               :focus-visible
@@ -2823,7 +2816,7 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:sf/globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                                   if !shellDock.open
                                     text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
                                     image "symbol:forward-chevron" rotate=90
@@ -2884,19 +2877,19 @@ component Koko
                                     if b.current
                                       image "symbol:checkmark" color="text.secondary"
                       column width="736px" max-width="100%" box-sizing="border-box" position="relative" display="flex" flex-direction="column"
-                        input id="attach-input" display="none" change=attachPicked
-                        input id="reattach-input" display="none" change=attachOnePicked
+                        input id="attach-input" display="none" aria-label="Attach files" change=attachPicked
+                        input id="reattach-input" display="none" aria-label="Reattach file" change=attachOnePicked
                         if queue.length > 0
                           column margin="0 24px -10px 24px" background-color="surface.popover" border-radius="16px 16px 0 0" border="0.6px solid" border-color="border.hairline" padding="10px 14px 18px 14px" gap=6 testId="queue-tray"
                             row display="flex" align-items="center" gap=6
-                              image "symbol:timer" color="text.secondary"
+                              image "symbol:sf/timer" color="text.secondary"
                               text `${composer.queueCount} queued` font-size="13px" testId="queue-count"
                               column flex=1
                               image "symbol:forward-chevron" rotate=-90
                             text "Queued" color="text.secondary" font-size="12px"
                             for q in queue key=q.id
                               row display="flex" align-items="center" gap=8 testId=`queue-item-${q.id}`
-                                image "symbol:timer" color="text.secondary"
+                                image "symbol:sf/timer" color="text.secondary"
                                 text q.text line-clamp=1 font-size="13px" testId=`queue-text-${q.id}`
                                 column flex=1
                                 button press=editQueue(q.id) testId=`queue-edit-${q.id}` height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
@@ -3163,7 +3156,7 @@ component Koko
                                           image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
-                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret key=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
                               :focus-visible
@@ -3200,7 +3193,7 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="composer-effort-label"
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:sf/globe" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
                                   if !shellDock.open
                                     text composer.modelLabel font-size="13px" testId="composer-model-label"
                                     image "symbol:forward-chevron" rotate=90
@@ -3247,7 +3240,7 @@ component Koko
                       if p.open
                         row display="flex" align-items="center" gap=2
                           button press=dockPanel(p.id) testId=`dock-tab-panel-${p.id}` height="26px" border-radius="7px" border="none" padding="0 6px" background-color="transparent" display="flex" align-items="center" gap=5
-                            image (p.id == "agents" ? "symbol:people" : p.id == "project" ? "symbol:document" : p.id == "map" ? "symbol:location" : p.id == "activity" ? "symbol:activity" : p.id == "artifacts" ? "symbol:photo" : p.id == "explorer" ? "symbol:list" : p.id == "notes" ? "symbol:book" : p.id == "tasks" ? "symbol:select" : "symbol:layers") color=(p.active ? "text.primary" : "text.secondary")
+                            image (p.id == "agents" ? "symbol:people" : p.id == "project" ? "symbol:document" : p.id == "map" ? "symbol:sf/location" : p.id == "activity" ? "symbol:activity" : p.id == "artifacts" ? "symbol:photo" : p.id == "explorer" ? "symbol:list" : p.id == "notes" ? "symbol:book" : p.id == "tasks" ? "symbol:select" : "symbol:layers") color=(p.active ? "text.primary" : "text.secondary")
                             text p.label line-clamp=1 font-size="13px" color=(p.active ? "text.primary" : "text.secondary")
                           button press=dockPanelClose(p.id) testId=`dock-panel-close-${p.id}` aria-label="Close panel" width="20px" height="20px" background-color="transparent" border="none"
                             image "symbol:close"
@@ -3287,7 +3280,7 @@ component Koko
                           text shellTerminal.emptyText color="text.tertiary" font-size="12px" testId="terminal-empty"
                       row display="flex" align-items="center" gap=6 padding="8px" border-top="0.6px solid" border-color="border.hairline"
                         text "$" font-family="family.mono" font-size="12px" color="text.secondary"
-                        input value=shellTerminal.input input=terminalInput key=terminalKey placeholder="Run a command" aria-label="Terminal input" testId="terminal-input" color="text.primary" flex=1 height="28px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family="family.mono" font-size="12px"
+                        input value=shellTerminal.input input=terminalInput keydown=terminalKey placeholder="Run a command" aria-label="Terminal input" testId="terminal-input" color="text.primary" flex=1 height="28px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family="family.mono" font-size="12px"
                         button press=terminalSend testId="terminal-send" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                           text "Run" font-size="12px"
                       column gap=6 padding="8px" border-top="0.6px solid" border-color="border.hairline" testId="m7-history"
@@ -3376,7 +3369,7 @@ component Koko
                               if m7Files.length == 0
                                 text "No files here." color="text.tertiary" font-size="12px" testId="m7-files-empty"
                               for f in m7Files key=f.key
-                                button press=(f.isDir ? m7OpenFolder(f.path) : m7OpenFile(f.path)) testId=`m7-file-${f.path}` min-height="28px" border-radius="7px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
+                                button press=m7OpenEntry(f.path, f.isDir) testId=`m7-file-${f.path}` min-height="28px" border-radius="7px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
                                   image (f.isDir ? "symbol:document" : "symbol:list") color="text.secondary"
                                   text f.name line-clamp=1 font-size="13px"
                               if m7EditorTabs.length > 0
@@ -3414,7 +3407,7 @@ component Koko
                               for f in m7Changes key=f.key
                                 row display="flex" align-items="center" gap=6 min-height="30px" padding="0 6px" testId=`m7-change-${f.path}`
                                   button press=m7ToggleChecked(f.path) testId=`m7-check-${f.path}` aria-label="Select file" width="22px" height="22px" background-color="transparent" border="none"
-                                    image (f.checked ? "symbol:checkmark-circle" : "symbol:circle") color=(f.checked ? "accent.controlFg" : "text.tertiary")
+                                    image (f.checked ? "symbol:select" : "symbol:circle") color=(f.checked ? "accent.controlFg" : "text.tertiary")
                                   column flex=1 min-width=0
                                     text f.path line-clamp=1 font-size="13px"
                                     text (f.conflicted ? "conflicted" : f.untracked ? "untracked" : f.staged && f.unstaged ? "staged + unstaged" : f.staged ? "staged" : "unstaged") color="text.tertiary" font-size="11px"
@@ -3726,10 +3719,10 @@ component Koko
                     text blocker color="text.secondary" font-size="12px"
                 if shellWorktree.showForce
                   button press=worktreeForce testId="worktree-force" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                    image (shellWorktree.force ? "symbol:checkmark-circle" : "symbol:circle") color=(shellWorktree.force ? "accent.controlFg" : "text.tertiary")
+                    image (shellWorktree.force ? "symbol:select" : "symbol:circle") color=(shellWorktree.force ? "accent.controlFg" : "text.tertiary")
                     text "Force removal" font-size="13px"
                 button press=worktreeDeleteBranch testId="worktree-delete-branch" disabled=!shellWorktree.deleteBranchEnabled height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                  image (shellWorktree.deleteBranch ? "symbol:checkmark-circle" : "symbol:circle") color=(shellWorktree.deleteBranch ? "accent.controlFg" : "text.tertiary")
+                  image (shellWorktree.deleteBranch ? "symbol:select" : "symbol:circle") color=(shellWorktree.deleteBranch ? "accent.controlFg" : "text.tertiary")
                   text "Delete the branch" font-size="13px"
                 if shellWorktree.ignoredLine != ""
                   text shellWorktree.ignoredLine color="text.tertiary" font-size="12px"
@@ -3815,7 +3808,7 @@ component Koko
               column width="672px" max-width="100%" max-height="420px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="8px" gap=4 testId="palette"
                 row display="flex" align-items="center" gap=8 height="40px" padding="0 8px"
                   image "symbol:search" color="text.secondary"
-                  input value=shellPalette.query input=paletteEdit key=paletteKey placeholder=shellPalette.placeholder aria-label="Command palette" testId="palette-input" color="text.primary" flex=1 height="40px" box-sizing="border-box" background-color="transparent" border="none"
+                  input value=shellPalette.query input=paletteEdit keydown=paletteKey placeholder=shellPalette.placeholder aria-label="Command palette" testId="palette-input" color="text.primary" flex=1 height="40px" box-sizing="border-box" background-color="transparent" border="none"
                   button press=paletteClose aria-label="Close" width="24px" height="24px" background-color="transparent" border="none"
                     image "symbol:close"
                 scroll flex=1 min-height=0
@@ -3975,10 +3968,10 @@ component Koko
                 if shellFork.note != ""
                   text shellFork.note color="text.secondary" font-size="12px" testId="fork-note"
                 button press=forkPush testId="fork-push" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                  image (shellFork.pushOrigin ? "symbol:checkmark-circle" : "symbol:circle") color=(shellFork.pushOrigin ? "accent.controlFg" : "text.tertiary")
+                  image (shellFork.pushOrigin ? "symbol:select" : "symbol:circle") color=(shellFork.pushOrigin ? "accent.controlFg" : "text.tertiary")
                   text "Push to origin first" font-size="13px"
                 button press=forkProvision testId="fork-provision" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                  image (shellFork.provision ? "symbol:checkmark-circle" : "symbol:circle") color=(shellFork.provision ? "accent.controlFg" : "text.tertiary")
+                  image (shellFork.provision ? "symbol:select" : "symbol:circle") color=(shellFork.provision ? "accent.controlFg" : "text.tertiary")
                   text "Provision the project on that machine" font-size="13px"
                 if shellFork.error != ""
                   text shellFork.error color="status.red" font-size="12px" testId="fork-error"
@@ -3994,7 +3987,7 @@ component Koko
                   image "symbol:back"
                   text settingsState.backLabel font-size="13px"
                 row display="flex" align-items="center" gap=6
-                  input value=settingsState.search input=settingsSearch key=settingsSearchKey placeholder=settingsState.searchPlaceholder aria-label="Search settings" testId="settings-search" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                  input value=settingsState.search input=editSettingsSearch keydown=settingsSearchKey placeholder=settingsState.searchPlaceholder aria-label="Search settings" testId="settings-search" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                   if settingsState.search != ""
                     button press=settingsClearSearch testId="settings-clear-search" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
                       text settingsState.clearSearchLabel color="accent.controlFg" font-size="12px"
@@ -4071,7 +4064,7 @@ component Koko
                                     column width="20px" height="20px" border-radius="999px" background-color="text.primary"
                               elif row.control == "check"
                                 button press=settingsRowSwitch(row) testId=row.testId disabled=row.disabled min-height="30px" border-radius="8px" border="none" padding="2px 4px" background-color="transparent" display="flex" align-items="center" gap=8
-                                  image (row.flag ? "symbol:checkmark-circle" : "symbol:circle") color=(row.flag ? "accent.controlFg" : "text.tertiary")
+                                  image (row.flag ? "symbol:select" : "symbol:circle") color=(row.flag ? "accent.controlFg" : "text.tertiary")
                                   column flex=1 display="flex" flex-direction="column" align-items="flex-start"
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
@@ -4283,7 +4276,7 @@ component Koko
                   if settingsState.addAccountPhase == "" || settingsState.addAccountPhase == "idle" || settingsState.addAccountPhase == "failed"
                     row display="flex" align-items="center" justify-content="flex-end" gap=8
                       button press=settingsFire("accountAddMakeDefault", "", "", 0, !settingsState.addAccountMakeDefault) testId="add-account-make-default" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                        image (settingsState.addAccountMakeDefault ? "symbol:checkmark-circle" : "symbol:circle") color=(settingsState.addAccountMakeDefault ? "accent.controlFg" : "text.tertiary")
+                        image (settingsState.addAccountMakeDefault ? "symbol:select" : "symbol:circle") color=(settingsState.addAccountMakeDefault ? "accent.controlFg" : "text.tertiary")
                         text "Make this the default account" font-size="13px"
                       column flex=1
                       button press=settingsFire("accountStart", "", "", 0, false) testId="add-account-start" disabled=settingsState.addAccountKind == "" height="30px" border-radius="999px" background-color="accent.control" border="none" padding="0 14px"
@@ -4431,7 +4424,7 @@ component Koko
                           for candidate in onboardingProjects key=candidate.id
                             if !candidate.hidden
                               button press=projectToggle(candidate.id) testId=`project-candidate-${candidate.id}` min-height="44px" border-radius="10px" background-color=(candidate.checked ? "fill.selected" : "surface.panel") border="0.6px solid" border-color="border.hairline" padding="8px 12px" display="flex" align-items="center" gap=10
-                                image (candidate.checked ? "symbol:checkmark-circle" : "symbol:circle") color=(candidate.checked ? "accent.controlFg" : "text.tertiary")
+                                image (candidate.checked ? "symbol:select" : "symbol:circle") color=(candidate.checked ? "accent.controlFg" : "text.tertiary")
                                 column flex=1 display="flex" flex-direction="column" align-items="flex-start" gap=1
                                   row display="flex" align-items="center" gap=6
                                     text candidate.name font-size="13px" font-weight=600
@@ -4520,7 +4513,7 @@ component Koko
                         column gap=6
                           for mode in ["supervised", "accept-edits", "auto", "full-access"] key=mode
                             button press=prefsPermission(mode) testId=`prefs-permission-${mode}` min-height="40px" border-radius="10px" background-color=(onboardingPrefs.permissionMode == mode ? "fill.selected" : "surface.panel") border="0.6px solid" border-color=(onboardingPrefs.permissionMode == mode ? "accent.control" : "border.hairline") padding="8px 12px" display="flex" align-items="center" gap=10
-                              image (onboardingPrefs.permissionMode == mode ? "symbol:checkmark-circle" : "symbol:circle") color=(onboardingPrefs.permissionMode == mode ? "accent.controlFg" : "text.tertiary")
+                              image (onboardingPrefs.permissionMode == mode ? "symbol:select" : "symbol:circle") color=(onboardingPrefs.permissionMode == mode ? "accent.controlFg" : "text.tertiary")
                               text (mode == "supervised" ? "Supervised" : mode == "accept-edits" ? "Accept edits" : mode == "auto" ? "Auto" : "Full access") font-size="13px" color=(mode == "full-access" ? "status.warning" : "text.primary")
                         if onboardingPrefs.warning != ""
                           text onboardingPrefs.warning color="status.warning" font-size="12px" testId="prefs-warning"
@@ -4547,7 +4540,7 @@ component Koko
                         text "Check again" color="accent.controlText" font-size="13px"
           if lightboxSrc != ""
             column position="absolute" inset=0 background-color="surface.scrim" testId="lightbox-backdrop"
-            column position="absolute" inset=0 display="flex" flex-direction="column" tabindex=0 key=lightboxKey testId="lightbox"
+            column position="absolute" inset=0 display="flex" flex-direction="column" tabindex=0 keydown=lightboxKey testId="lightbox"
               row display="flex" align-items="center" gap=8 padding="12px 16px"
                 button press=lightboxZoomOut testId="lightbox-zoom-out" aria-label="Zoom out" width="28px" height="28px" background-color="transparent" border="none"
                   text "−" font-size="16px"
