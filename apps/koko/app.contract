@@ -1730,3 +1730,13 @@ component Koko
                       text h.timeLabel color="text.tertiary" font-size="12px"
                 else if searchText != ""
                   text "No matches. Try a thread title or a project name." color="text.secondary" padding="36px 8px" text-align="center" testId="search-empty"
+
+// ==== M7 dock section (delimited; skeleton) ====
+// Panels: files/editor, changes (per-file stage/discard/stash,
+// discard confirmation naming files, diff comments queued to the
+// composer), terminal (history search, finish/fail badges), preview
+// (zoom/appearance/find), pulls (merge method, queue position).
+// State rows come from data/src/dock.rs `dock_rows`; rendering lands
+// with typed link pendings for dock calls. No live surface is claimed
+// until parity is re-captured against koko v0.3.2.
+// ==== end M7 dock section ====

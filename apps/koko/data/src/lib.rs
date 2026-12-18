@@ -55,6 +55,9 @@ mod shapes {
 }
 
 mod composer;
+// M7 dock translation layer; socket dispatch awaits typed link pendings.
+#[allow(dead_code)]
+mod dock;
 use shapes::{
     ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow,
 };
