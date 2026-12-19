@@ -52,9 +52,7 @@ impl Koko {
             }
             "settings.network_view" => self.settings_apply_network_view(result),
             "settings.providers" => {
-                if let Ok(list) = serde_json::from_value::<
-                    koko_protocol::composer::ProvidersListResult,
-                >(result.clone())
+                if let Ok(list) = koko_protocol::composer::ProvidersListResult::deserialize(result)
                 {
                     self.settings_page.providers = list.providers;
                     self.settings_page.providers_loaded = true;
@@ -82,10 +80,7 @@ impl Koko {
                 }
             }
             "settings.accounts" => {
-                if let Ok(list) = serde_json::from_value::<
-                    koko_protocol::composer::AccountsListResult,
-                >(result.clone())
-                {
+                if let Ok(list) = koko_protocol::composer::AccountsListResult::deserialize(result) {
                     self.settings_page.accounts = list.accounts;
                     self.settings_page.accounts_loaded = true;
                     self.settings_page.accounts_problem.clear();

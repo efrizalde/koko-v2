@@ -65,7 +65,7 @@ impl Koko {
                     store,
                     "settings.integrations.changed",
                     "integrations.login",
-                    json!({ "thread_id": self.selected_id.clone().unwrap_or_default(), "id": arg_str(args, 0) }),
+                    json!({ "thread_id": self.selected_id.as_deref().unwrap_or_default(), "id": arg_str(args, 0) }),
                 );
                 self.announce();
             }
