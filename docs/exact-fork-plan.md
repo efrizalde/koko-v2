@@ -10,11 +10,17 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    modules, commands, link targets, missing format-7 constructs. Plan opens;
    unsupported parts inert/empty. Effort: hours. Risk: engine may fault on
    missing data at runtime — verify on device.
-2. Images (next): Linux host has media pipeline (host/linux desktop/raster.rs,
-   exact-image-api, Host::pictures_with/size_images). Windows painter is
-   shared CPU painter (display crate = exact-linux). Need: decode data:/asset
-   (png/jpeg/svg), cache, blit in painter, image_sizes callback. Effort:
-   days. SVG icons (data:image/svg+xml) first — Koko icon packs.
+2. Images: SLICE LANDED on fork (51c82860d2,
+   host/windows/src/images.rs). The shared CPU painter already blits
+   a Picture per image source (Host::pictures_with); the Windows
+   host now supplies the provider: data:image/svg+xml (percent or
+   base64; exact-svg-file parse + exact-vector record, CPU
+   rasterized — SMIL still values draw), data:image/png|jpeg|webp
+   base64 (image crate, Linux raster limits), and symbol: glyphs
+   in fixed neutral ink, all cached per source. Image nodes admit
+   without degrade (dynamic_images links). Still empty boxes:
+   http(s)/asset sources, symbol tint (provider sees only the
+   source string), inline Svg subtrees, dash/cap/join exactness.
 3. HTTP/source carrier: SLICE LANDED on fork
    (host/windows/src/carrier.rs + module worker thread).
    Answer::Later executes: daemon HTTP (ureq, Linux agent shape),
@@ -53,11 +59,13 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.
-1, 4, and 3 have landed, including live daemon-event refresh via the
+1, 4, 3, and 2 have landed, including live daemon-event refresh via the
 announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
 now build against): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
-watching resources with no input turn. Inputs/images are still inert,
-so it is not usable yet and the Windows preview is untested by Grope
-on a real Windows machine. Images (next), then fields, remain. Retest
-upstream pin monthly; keep fork diff minimal for rebase.
+watching resources with no input turn. Images landed after that
+(51c82860d2): data:/symbol: sources decode and render. Inputs are
+still inert, so it is not usable-complete yet and the Windows
+preview is untested by Grope on a real Windows machine. Text
+fields (5) remain. Retest upstream pin monthly; keep fork diff
+minimal for rebase.
