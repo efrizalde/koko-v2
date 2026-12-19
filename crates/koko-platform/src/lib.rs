@@ -36,3 +36,40 @@ pub fn preferred_material() -> Material {
         Material::Blur
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferred_material_matches_the_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            Material::Vibrancy
+        } else if cfg!(target_os = "windows") {
+            Material::Mica
+        } else {
+            Material::Blur
+        };
+        assert_eq!(preferred_material(), expected);
+        // Translucent surfaces never silently degrade to opaque
+        // on a platform with a native material.
+        assert_ne!(preferred_material(), Material::Solid);
+    }
+
+    #[test]
+    fn materials_are_distinct_copyable_values() {
+        let all = [
+            Material::Solid,
+            Material::Vibrancy,
+            Material::Mica,
+            Material::Blur,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(a == b, i == j);
+            }
+        }
+        let copied = all[0];
+        assert_eq!(copied, Material::Solid);
+    }
+}

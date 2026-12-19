@@ -36,7 +36,13 @@ impl Backoff {
     pub fn next_delay(&mut self, rand_unit: f64) -> Duration {
         let ceiling = self.ceiling();
         self.attempt = self.attempt.saturating_add(1);
-        let unit = rand_unit.clamp(0.0, 1.0);
+        // NaN would panic in `mul_f64`; treat a broken jitter
+        // source as full ceiling rather than hammering reconnect.
+        let unit = if rand_unit.is_nan() {
+            1.0
+        } else {
+            rand_unit.clamp(0.0, 1.0)
+        };
         ceiling.mul_f64(unit)
     }
 }
@@ -55,6 +61,42 @@ mod tests {
             b.next_delay(1.0);
         }
         assert_eq!(b.ceiling(), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn jitter_scales_and_clamps_out_of_range_units() {
+        let mut b = Backoff::new();
+        assert_eq!(b.next_delay(0.0), Duration::ZERO);
+        // Attempt advanced even for a zero delay: ceiling doubled.
+        assert_eq!(b.ceiling(), Duration::from_secs(1));
+        assert_eq!(b.next_delay(0.25), Duration::from_millis(250));
+        assert_eq!(b.next_delay(-3.0), Duration::ZERO);
+        assert_eq!(b.next_delay(7.5), Duration::from_secs(4));
+        assert_eq!(b.next_delay(f64::INFINITY), Duration::from_secs(8));
+        assert_eq!(b.next_delay(f64::NEG_INFINITY), Duration::ZERO);
+    }
+
+    #[test]
+    fn nan_jitter_falls_back_to_ceiling_not_panic() {
+        let mut b = Backoff::new();
+        assert_eq!(b.next_delay(f64::NAN), Duration::from_millis(500));
+        assert_eq!(b.ceiling(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn ceiling_hits_cap_exactly_at_fifth_failure() {
+        let mut b = Backoff::new();
+        let ceilings: Vec<_> = (0..7)
+            .map(|_| {
+                let ceiling = b.ceiling();
+                b.next_delay(0.0);
+                ceiling
+            })
+            .collect();
+        assert_eq!(
+            ceilings,
+            [500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000].map(Duration::from_millis)
+        );
     }
 
     #[test]
