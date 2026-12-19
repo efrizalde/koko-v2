@@ -73,7 +73,7 @@ pub enum ScheduleMachine {
 }
 
 /// Whether runs share one kept thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleThreadPolicy {
     /// Every run is a message in one kept thread.
@@ -94,10 +94,29 @@ impl ScheduleThreadPolicy {
     pub fn keeps_thread(self) -> bool {
         matches!(self, Self::Continue | Self::FreshSession)
     }
+
+    /// Wire string. `Unknown` reads as the new-each default, so
+    /// it must never go back on the wire as the literal
+    /// `"unknown"` a derive would emit (drafts are re-sent whole
+    /// on update).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Continue => "continue",
+            Self::FreshSession => "fresh_session",
+            Self::NewEach | Self::Unknown => "new_each",
+        }
+    }
+}
+
+impl Serialize for ScheduleThreadPolicy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// How a run reaches a busy kept thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleDelivery {
     /// Queue behind the running turn.
@@ -110,8 +129,27 @@ pub enum ScheduleDelivery {
     Unknown,
 }
 
+impl ScheduleDelivery {
+    /// Wire string. `Unknown` reads as the queue default, so it
+    /// must never go back on the wire as the literal `"unknown"`
+    /// a derive would emit (drafts are re-sent whole on update).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SteerOrStart => "steer_or_start",
+            Self::Queue | Self::Unknown => "queue",
+        }
+    }
+}
+
+impl Serialize for ScheduleDelivery {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// What happens to runs missed while the daemon was down.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleMissed {
     /// Run once on return, however many were missed.
@@ -122,6 +160,26 @@ pub enum ScheduleMissed {
     /// A policy this client predates.
     #[serde(other)]
     Unknown,
+}
+
+impl ScheduleMissed {
+    /// Wire string. `Unknown` reads as the run-once default, so
+    /// it must never go back on the wire as the literal
+    /// `"unknown"` a derive would emit (drafts are re-sent whole
+    /// on update).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::RunOnce | Self::Unknown => "run_once",
+        }
+    }
+}
+
+impl Serialize for ScheduleMissed {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// The editable schedule shape (`schedules.create` params, and
@@ -184,7 +242,9 @@ impl ScheduleDelivery {
         reason = "uniform handler signature"
     )] // serde skip_serializing_if signature
     fn is_queue(&self) -> bool {
-        *self == Self::Queue
+        // Unknown reads as queue, so it is omitted like the
+        // default instead of being sent back explicitly.
+        matches!(self, Self::Queue | Self::Unknown)
     }
 }
 

@@ -480,12 +480,14 @@ mod tests {
             (ScheduleThreadPolicy::Continue, "continue", true),
             (ScheduleThreadPolicy::NewEach, "new_each", false),
             (ScheduleThreadPolicy::FreshSession, "fresh_session", true),
-            // A policy this client predates never keeps a thread.
-            (ScheduleThreadPolicy::Unknown, "unknown", false),
+            // A policy this client predates never keeps a thread
+            // and re-saves as the new-each default it reads as,
+            // never the literal "unknown".
+            (ScheduleThreadPolicy::Unknown, "new_each", false),
         ] {
             assert_eq!(policy.keeps_thread(), keeps, "{wire}");
+            assert_eq!(serde_json::to_value(policy).unwrap(), json!(wire));
             if policy != ScheduleThreadPolicy::Unknown {
-                assert_eq!(serde_json::to_value(policy).unwrap(), json!(wire));
                 let back: ScheduleThreadPolicy = serde_json::from_value(json!(wire)).unwrap();
                 assert_eq!(back, policy);
             }
@@ -523,6 +525,35 @@ mod tests {
         assert_eq!(delivery, ScheduleDelivery::Unknown);
         let missed: ScheduleMissed = serde_json::from_value(json!("catch_up_all")).unwrap();
         assert_eq!(missed, ScheduleMissed::Unknown);
+        // Unknowns re-save as the defaults they read as, never
+        // the literal "unknown" (drafts are re-sent whole).
+        assert_eq!(serde_json::to_value(delivery).unwrap(), json!("queue"));
+        assert_eq!(serde_json::to_value(missed).unwrap(), json!("run_once"));
+    }
+
+    #[test]
+    fn schedule_draft_with_unknown_policies_resaves_defaults() {
+        // A schedule from a newer daemon, decoded and turned
+        // back into an update draft: every policy this client
+        // predates must land on the wire as its default, and
+        // the queue-default delivery is omitted entirely.
+        let draft: ScheduleDraft = serde_json::from_value(json!({
+            "name": "nightly",
+            "prompt": "tidy",
+            "project_id": "p1",
+            "provider": {"kind": "codex", "instance": "default"},
+            "machine": {"kind": "home"},
+            "timing": {"kind": "daily", "time": "09:00"},
+            "thread_policy": "rotate",
+            "delivery": "interrupt",
+            "missed": "catch_up_all"
+        }))
+        .expect("draft parses");
+        assert_eq!(draft.thread_policy, ScheduleThreadPolicy::Unknown);
+        let wire = serde_json::to_value(&draft).expect("draft serializes");
+        assert_eq!(wire["thread_policy"], "new_each");
+        assert_eq!(wire["missed"], "run_once");
+        assert!(wire.get("delivery").is_none(), "{wire}");
     }
 
     #[test]

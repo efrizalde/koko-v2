@@ -103,9 +103,7 @@ impl Transport {
                         resolve(&pending_reader, resp).await;
                     }
                     Ok(Inbound::Notification(notif)) => {
-                        if notif_reader.send(notif).is_err() {
-                            break;
-                        }
+                        fan_out(&notif_reader, notif);
                     }
                     Err(_) => {
                         // Unparseable frames are ignored; the heartbeat
@@ -144,11 +142,19 @@ impl Transport {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
         let request = Request::new(RequestId::Number(id), method, params);
-        let frame = serde_json::to_string(&request).map_err(|e| ClientError::Protocol(e.into()))?;
-        self.out
-            .send(frame)
-            .await
-            .map_err(|_| ClientError::ConnectionLost)?;
+        let frame = match serde_json::to_string(&request) {
+            Ok(frame) => frame,
+            Err(e) => {
+                // Never leave a pending entry for a call that
+                // was not sent; nothing will ever resolve it.
+                self.pending.lock().await.remove(&id);
+                return Err(ClientError::Protocol(e.into()));
+            }
+        };
+        if self.out.send(frame).await.is_err() {
+            self.pending.lock().await.remove(&id);
+            return Err(ClientError::ConnectionLost);
+        }
         match tokio::time::timeout(Duration::from_secs(30), rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ClientError::ConnectionLost),
@@ -158,6 +164,15 @@ impl Transport {
             }
         }
     }
+}
+
+/// Fans one notification out to subscribers. Having no
+/// subscribers yet is not an error: the session layer calls
+/// `daemon.info` before anyone subscribes, and a notification
+/// arriving in that window must be dropped, not kill the reader
+/// task (which would fail every call in flight).
+fn fan_out(notifications: &broadcast::Sender<Notification>, notif: Notification) {
+    drop(notifications.send(notif));
 }
 
 async fn resolve(pending: &Pending, resp: Response) {
@@ -279,6 +294,53 @@ mod tests {
         )
         .await;
         assert_eq!(rx.await.unwrap().unwrap(), json!(3));
+    }
+
+    #[tokio::test]
+    async fn fan_out_without_subscribers_drops_instead_of_failing() {
+        // The reader task calls this before the session layer
+        // subscribes; no receivers must not be treated as a
+        // dead socket.
+        let (tx, rx) = broadcast::channel::<Notification>(4);
+        drop(rx);
+        fan_out(
+            &tx,
+            Notification {
+                method: "event".to_string(),
+                params: json!({}),
+            },
+        );
+        // A later subscriber still receives new notifications.
+        let mut rx = tx.subscribe();
+        fan_out(
+            &tx,
+            Notification {
+                method: "events.ready".to_string(),
+                params: json!({"head_seq": 3}),
+            },
+        );
+        let got = rx.recv().await.unwrap();
+        assert_eq!(got.method, "events.ready");
+        assert_eq!(got.params["head_seq"], 3);
+    }
+
+    #[tokio::test]
+    async fn call_with_dead_writer_clears_pending() {
+        // Writer task gone (socket closed): the call fails as
+        // connection-lost and leaves no pending entry behind
+        // for a response that can never arrive.
+        let (out_tx, out_rx) = tokio::sync::mpsc::channel::<String>(1);
+        drop(out_rx);
+        let (notif_tx, _) = broadcast::channel::<Notification>(4);
+        let transport = Transport {
+            out: out_tx,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(AtomicI64::new(1)),
+            notifications: notif_tx,
+        };
+        let result = transport.call("daemon.info", json!({})).await;
+        assert!(matches!(result, Err(ClientError::ConnectionLost)));
+        assert_eq!(transport.pending.lock().await.len(), 0);
     }
 
     #[tokio::test]
