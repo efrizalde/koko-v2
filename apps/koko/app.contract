@@ -1674,12 +1674,21 @@ component Koko
                                 image "symbol:bookmark"
                               button press=archiveThread(r.id) testId=`archive-${r.id}` aria-label="Archive" width="24px" height="24px" background-color="transparent" border="none"
                                 image "symbol:delete"
+                              if r.sideChat
+                                button press=threadOrg(r.id, "promote") testId=`promote-${r.id}` aria-label="Promote side chat" width="24px" height="24px" background-color="transparent" border="none"
+                                  image "symbol:reply"
                               if r.snoozed
                                 button press=threadOrg(r.id, "wake") testId=`wake-${r.id}` aria-label="Wake" width="24px" height="24px" background-color="transparent" border="none"
                                   image "symbol:history"
                               else
-                                button press=threadOrg(r.id, "settle") testId=`settle-${r.id}` aria-label="Settle" width="24px" height="24px" background-color="transparent" border="none"
-                                  image "symbol:checkmark"
+                                button press=threadOrg(r.id, "snooze") testId=`snooze-${r.id}` aria-label="Snooze" width="24px" height="24px" background-color="transparent" border="none"
+                                  image "symbol:history"
+                                if r.older
+                                  button press=threadOrg(r.id, "reopen") testId=`reopen-${r.id}` aria-label="Reopen" width="24px" height="24px" background-color="transparent" border="none"
+                                    image "symbol:compose"
+                                else
+                                  button press=threadOrg(r.id, "settle") testId=`settle-${r.id}` aria-label="Settle" width="24px" height="24px" background-color="transparent" border="none"
+                                    image "symbol:checkmark"
                             else
                               column width="15px" height="15px" display="flex" align-items="center" justify-content="center" testId=`thread-glyph-${r.id}`
                                 if r.glyph == "pending" && r.attention == ""

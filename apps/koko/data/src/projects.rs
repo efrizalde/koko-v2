@@ -2,17 +2,16 @@
 //! schedules, notes, and tasks. Row derivation lives in
 //! `koko_core::projects` and renders through generated shapes in
 //! `lib.rs`; this file only names wire methods and params.
-//! Builders with no caller yet (create/update/preview, roots,
-//! find, git log) stay because their surfaces are the next M8
-//! slices; row JSON builders were deleted once shapes replaced
-//! them.
+//! Builders with no caller yet (create/update/preview) stay
+//! because their surfaces are the next M8 slices; roots/find/
+//! git-log builders were deleted until their UI lands (protocol
+//! types and event folds remain).
 
 use koko_protocol::projects::{
-    FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
-    NotesPinParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams, RootDraft, ScheduleDraft,
-    ScheduleRef, SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams,
+    FederatedListParams, HistorySearchParams, NotesCreateParams, NotesIdParams, NotesPinParams,
+    ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams,
     SchedulesPreviewParams, SchedulesSetEnabledParams, SchedulesUpdateParams,
-    TaskItemsCreateParams, TaskItemsIdParams, ThreadsFindParams, methods,
+    TaskItemsCreateParams, TaskItemsIdParams, methods,
 };
 use serde_json::Value;
 
@@ -37,110 +36,20 @@ macro_rules! req {
     };
 }
 
-/// `projects.roots.preview` for picked folders.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn roots_preview(project_id: &str, paths: Vec<String>) -> Option<Request> {
-    req!(
-        methods::PROJECTS_ROOTS_PREVIEW,
-        &ProjectsRootsPreviewParams {
-            project_id: project_id.to_string(),
-            paths,
-            draft: None,
-        },
-    )
-}
-
-/// `projects.roots.apply` with the revision the edit started at.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn roots_apply(
-    project_id: &str,
-    expected_revision: u64,
-    roots: Vec<RootDraft>,
-) -> Option<Request> {
-    req!(
-        methods::PROJECTS_ROOTS_APPLY,
-        &ProjectsRootsApplyParams {
-            project_id: project_id.to_string(),
-            expected_revision,
-            roots,
-        },
-    )
-}
-
 /// `threads.search` page (palette/history).
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn history_search(params: &HistorySearchParams) -> Option<Request> {
     req!(methods::THREADS_SEARCH, params)
 }
 
-/// `threads.find` page.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn thread_find(thread_id: &str, query: &str, offset: u32) -> Option<Request> {
-    req!(
-        methods::THREADS_FIND,
-        &ThreadsFindParams {
-            thread_id: thread_id.to_string(),
-            query: query.to_string(),
-            case_sensitive: None,
-            limit: None,
-            offset: Some(offset),
-            from_at: None,
-            to_at: None,
-        },
-    )
-}
-
-/// `git.log` page with optional search.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn git_log(thread_id: &str, query: Option<String>, offset: u32) -> Option<Request> {
-    req!(
-        methods::GIT_LOG,
-        &GitLogParams {
-            thread_id: thread_id.to_string(),
-            limit: None,
-            offset: Some(offset),
-            all_branches: true,
-            query,
-        },
-    )
-}
-
 /// `schedules.list`, optionally one project.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_list(project_id: Option<String>) -> Option<Request> {
     req!(methods::SCHEDULES_LIST, &SchedulesListParams { project_id })
 }
 
 /// `schedules.get` with run history.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
     req!(
         methods::SCHEDULES_GET,
@@ -153,20 +62,12 @@ pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
 
 /// `schedules.create` from an editor draft.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_create(draft: &ScheduleDraft) -> Option<Request> {
     req!(methods::SCHEDULES_CREATE, draft)
 }
 
 /// `schedules.update` from an editor draft.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_update(id: &str, draft: ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_UPDATE,
@@ -209,10 +110,6 @@ pub fn schedules_delete(id: &str) -> Option<Request> {
 
 /// `schedules.preview` for the editor as the person types.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_PREVIEW,
@@ -226,10 +123,6 @@ pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
 
 /// `notes.list`, optionally federated (`machine: "all"`).
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn notes_list(machine: Option<String>) -> Option<Request> {
     req!(methods::NOTES_LIST, &FederatedListParams { machine })
 }
@@ -260,10 +153,6 @@ pub fn notes_delete(id: &str) -> Option<Request> {
 
 /// `tasks.items.list`, optionally federated.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn tasks_list(machine: Option<String>) -> Option<Request> {
     req!(methods::TASKS_ITEMS_LIST, &FederatedListParams { machine })
 }
@@ -295,8 +184,5 @@ mod tests {
             "all"
         );
         assert_eq!(tasks_delete("k1").unwrap().method, "tasks.items.delete");
-        let find = thread_find("t1", "bug", 500).unwrap();
-        assert_eq!(find.method, "threads.find");
-        assert_eq!(find.params["offset"], 500);
     }
 }

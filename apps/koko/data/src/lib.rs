@@ -583,6 +583,11 @@ impl Koko {
                     kind: "thread".to_string(),
                     snoozed: snoozed_until.is_some()
                         || self.m8.org.get(&id).is_some_and(|o| o.snoozed_indefinitely),
+                    older: self
+                        .threads
+                        .iter()
+                        .find(|t| t.id == id)
+                        .is_some_and(|t| t.older_at.is_some()),
                     key: id.clone(),
                     id,
                     project_id,
@@ -1323,6 +1328,22 @@ impl Koko {
                         self.fatal = true;
                         self.connection = ConnectionState::NeedsPairing;
                     }
+                }
+                LinkEvent::ThreadFind { thread_id, result } => {
+                    // Typed path folds into the same find state the
+                    // surface call uses; stale threads are dropped.
+                    if self.shell.find.thread_id == thread_id
+                        || self.selected_id.as_deref() == Some(thread_id.as_str())
+                    {
+                        let reading = self.shell.find.reading;
+                        self.shell.find.state.apply_result(*result, reading);
+                        frames.extend(self.shell_find_jump());
+                        self.announce();
+                    }
+                }
+                LinkEvent::GitLog { thread_id, result } => {
+                    self.m8.fold_git_log(thread_id, *result);
+                    self.announce();
                 }
                 _ => {}
             }
