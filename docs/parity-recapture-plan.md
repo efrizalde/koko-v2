@@ -1,8 +1,10 @@
 # Parity recapture plan (M11)
 
 Audit 2026-12-19 against `feat/integration-m5-m11` at `cf81bee`;
-re-audited same day at `6030b64` — capture counts below are
-unchanged and nothing has been re-captured since. Reference:
+re-audited same day at `6030b64` and again at `a12fd75` —
+capture counts below are unchanged (shell 22, sidebar 32,
+transcript 33, composer 61, settings LOG only) and nothing has
+been re-captured since. Reference:
 koko main `b482d8f` (v0.3.2). No new screenshots are
 claimed here; this lists exactly what is owed and what host each
 capture needs. Existing captures predate M5–M11 surfaces and the
@@ -11,7 +13,9 @@ need a fresh pass where the contract changed under them.
 Surfaces landed since `cf81bee` join the owed list below:
 group-from-scan and add-project group scan step, members/map
 panels, schedule runs, notes search/tidy offer, icon-pack glyph
-rows, dock history paging.
+rows, dock history paging, expired-question restore notice,
+cross-machine login handoff card, remote account sign-in
+fallback note.
 
 ## What exists
 

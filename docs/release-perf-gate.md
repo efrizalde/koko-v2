@@ -69,8 +69,8 @@ This VM is shared and throttled, so treat these as upper
 bounds, not named-hardware absolutes. Painted scroll and
 windowed idle remain unmeasured (below).
 
-The gate runs in CI on every PR and is green at integration
-HEAD `6030b64`; budgets are still provisional — the local
+The gate runs in CI on every PR (the perf job passed on the
+`a12fd75` run, one of 9 CI jobs); budgets are still provisional — the local
 numbers above predate the Rust 1.100.1 pin — and M11 calibrates
 them from CI medians (tighten to ~2× median,
 never loosen past half a frame without an ADR note). No new

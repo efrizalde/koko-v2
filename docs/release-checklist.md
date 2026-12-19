@@ -1,6 +1,7 @@
 # Release checklist (M11)
 
-State at 2026-12-19, Exact pin `23ac7cd` (`docs/framework-pin.md`).
+State at 2026-12-19, integration HEAD `a12fd75`, Exact pin
+`23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
 against pin `b80c346` and the old `exact.mjs` native verbs; those
@@ -68,31 +69,38 @@ this file is the release gate on top of it.
   version heading fails as an unfinished finalization, and an
   existing `vX.Y.Z` tag fails: the dry-run is the pre-tag gate
   and cannot prove verified release artifacts.
-- CI gates: fmt/clippy/test, no-JS, commit messages, Exact contract
-  check with a warning ceiling of 1
+- CI gates (9 jobs): fmt/clippy/test, no-JS, commit messages,
+  Exact contract check with a warning ceiling of 1
   (`scripts/check-exact-warnings.sh`; the one remaining warning is
-  the documented bounded row-lookup), desktop cargo-check matrix,
-  perf gate (`docs/release-perf-gate.md`).
+  the documented bounded row-lookup), desktop cargo-check matrix
+  (Windows/macOS/Linux), perf gate (`docs/release-perf-gate.md`),
+  and release-script self-tests (`scripts/test-scripts.sh`).
+  `cargo-deny` is not among them: `deny.toml` exists but no
+  workflow runs it yet.
 
 ## Blockers before a first real release
 
 Framework (upstream or Exact fork, cannot fake in-repo):
 
 1. **Windows**: no `exact build windows` packager in the toolchain.
-   Preview host (`exact-windows`/`exact-windows-form`) lacks text
-   fields/images/HTTP; the native-module slice has landed
-   (`koko_logic.dll` ships in the preview artifact and answers
-   app-source calls, staged HTTP/socket work refused by name), and
-   the `efrizalde/exact` fork degrade slice
-   (`EXACT_WINDOWS_DEGRADE=1`) is meant to open the plan with
-   inputs/images inert — but no run on a real Windows machine has
-   confirmed it opens Koko's UI yet, so even the degrade claim is
-   unverified on device. A usable Windows app needs the remaining
-   fork slices (HTTP carrier → images → text fields,
-   `docs/exact-fork-plan.md`) or an upstream packager. The fork is
-   consumed as the floating `koko-windows-host` branch: CI records
-   its HEAD in the artifact (`FORK.txt`) and keys the host cache on
-   it, but the branch itself is not pinned to a SHA.
+   The `efrizalde/exact` fork slices for degradation
+   (`EXACT_WINDOWS_DEGRADE=1`, inputs/images inert), the native
+   module (`koko_logic.dll` ships in the preview artifact and
+   answers app-source calls), the HTTP/WebSocket/storage carrier
+   (staged daemon work executes; non-socket streams, surface/
+   native/auth, continuations, listeners, and declared plan
+   fetches still refused by name), and live daemon-event refresh
+   (topic announce across the logic ABI) have all landed — but no
+   run on a real Windows machine has confirmed the preview opens
+   Koko's UI yet, so even the degrade claim is unverified on
+   device. A usable Windows app needs the remaining fork slices
+   (images → text fields, `docs/exact-fork-plan.md`) or an
+   upstream packager. The preview host is built from the fork's
+   floating `koko-windows-host` branch: CI records its HEAD in
+   the artifact (`FORK.txt`) and keys the host cache on it, but
+   the branch itself is not pinned to a SHA; the data/logic
+   crates are pinned to fork rev `59458e6a98` in their
+   `Cargo.toml`s.
 2. **macOS**: `exact build macos` refuses — `Use
    host.macos.store with store.rs to call koko-logic on the Mac,
    or supply app.ts.` No `.app` until the store shim/binding lands.
@@ -136,7 +144,8 @@ Release engineering (human decisions, in order):
     `dtolnay/rust-toolchain@master` floats; the Tauri MVP shell has
     no `Cargo.lock`, so its dependencies float (the workspace build
     itself now builds `--locked`). Decide whether to pin actions to
-    full SHAs (and the exact fork to a SHA) before a first release;
+    full SHAs (and the fork host branch to a SHA; data/logic
+    already pin a fork rev) before a first release;
     until then a compromised/moved tag could change release bits.
     Checkouts no longer persist credentials, and both workflows run
     `contents: read` only.

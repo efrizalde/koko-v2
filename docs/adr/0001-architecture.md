@@ -2,6 +2,14 @@
 
 Status: accepted (M1)
 
+> Re-audit note (2026-12-19, HEAD `a12fd75`): the quality-gate
+> list below is the decision, not all of it is wired. fmt/clippy
+> `-D warnings`, workspace `unsafe_code = "forbid"`, and typed
+> errors are in force and CI-gated (9 jobs); `cargo-deny` has a
+> `deny.toml` but no workflow runs it, and accessibility/i18n
+> are not yet designed into components in any verifiable way.
+> Treat those two as open, not done.
+
 ## Context
 
 Koko v2 rebuilds the Koko client in Rust on a declarative-UI framework,
