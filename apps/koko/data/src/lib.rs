@@ -172,7 +172,7 @@ pub struct Koko {
     /// Shell surfaces state (M5).
     shell: shell_ui::ShellUi,
     /// Settings page state (M5).
-    settings: settings_ui::SettingsUi,
+    settings_page: settings_ui::SettingsUi,
     /// Onboarding state (M5).
     onboarding: onboarding_ui::OnboardingUi,
     /// Fetched PR details by number (M5).
@@ -182,7 +182,7 @@ pub struct Koko {
     /// Visual frame URLs by visual id (M5).
     visual_urls: std::collections::HashMap<String, String>,
     /// Settings/usage/privacy panel state (M6).
-    settings_ui: settings::SettingsUi,
+    settings_panel: settings::SettingsUi,
     /// Dock state (M7): folded from typed dock link events.
     dock: koko_core::dock::DockState,
     /// Last unix-ms reading (for folds without a store).
@@ -253,12 +253,12 @@ impl Default for Koko {
             requests: requests::RequestsUi::default(),
             request_toasts: Vec::new(),
             shell: shell_ui::ShellUi::default(),
-            settings: settings_ui::SettingsUi::default(),
+            settings_page: settings_ui::SettingsUi::default(),
             onboarding: onboarding_ui::OnboardingUi::default(),
             pr_details: std::collections::HashMap::new(),
             pr_requested: std::collections::HashSet::new(),
             visual_urls: std::collections::HashMap::new(),
-            settings_ui: settings::SettingsUi::default(),
+            settings_panel: settings::SettingsUi::default(),
             dock: koko_core::dock::DockState::default(),
             last_now_ms: 0,
         }

@@ -5229,9 +5229,9 @@ impl Koko {
         self.shell.zoom_rev += 1;
         self.shell.persist_dirty = true;
         // Keep the settings prefs copy in sync (app.json persistence).
-        if (self.settings.prefs.ui_zoom - zoom).abs() > f64::EPSILON {
-            self.settings.prefs.ui_zoom = zoom;
-            self.settings.dirty.app = true;
+        if (self.settings_page.prefs.ui_zoom - zoom).abs() > f64::EPSILON {
+            self.settings_page.prefs.ui_zoom = zoom;
+            self.settings_page.dirty.app = true;
         }
     }
 }
