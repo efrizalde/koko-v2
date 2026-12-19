@@ -8,6 +8,35 @@ No installer, no signing, no notarization, no signed APK.
 Release gate, version discipline, and signing decisions:
 `docs/release-checklist.md`; history: `CHANGELOG.md`.
 
+## Artifact verification (smoke gate)
+
+Every staged artifact passes `scripts/verify-mvp-artifact.sh`
+before upload. Three outcomes only:
+
+- **Real**: expected payload present and non-trivial. Windows
+  Exact preview requires `app.plan` (>=100 KiB; verified build is
+  537 KB), `exact-windows-form.exe` and `exact-windows.exe`
+  (each >=1 MiB with MZ magic; verified host is 8.9 MB),
+  `hello.plan`, `windows-plan.log`, `README.txt`. Likewise a
+  macOS `.app` zip (>=1 MiB, PK magic), a Tauri `.exe`
+  (>=1 MiB, MZ), or a web `site/` (>=10 KiB with real HTML).
+  "Real" means the bits exist, not that the app is usable.
+- **Refusal**: the framework refused; only the log (+ README)
+  is staged. The artifact is renamed
+  `<base>-REFUSAL-NOT-A-BUILD-<sha>` and contains
+  `NOT-A-BUILD.txt` saying so, so a refusal log can never be
+  mistaken for a usable build.
+- **Invalid**: a payload is present but a sibling is missing or
+  trivially small (stub exe, truncated plan). The job fails and
+  nothing uploads.
+
+Each artifact carries `MANIFEST.txt` (kind, status, per-file
+size + SHA-256, commit) and `SHA256SUMS.txt` (verify a download
+with `sha256sum -c SHA256SUMS.txt`); the same table is appended
+to the job summary. This is a smoke gate on artifact shape, not
+a run test: whether the Windows preview opens Koko's UI still
+needs a device run.
+
 ## Per platform
 
 ### macOS — plan passes, build refuses on logic binding
@@ -17,8 +46,9 @@ macos-latest refuses (exit 4, confirmed run 50465730274):
 koko-logic on the Mac, or supply app.ts.` The rust.module binding
 needs the macOS store shim; until that lands there is no .app.
 The CI job records the refusal log (+ README) as the
-`koko-mvp-macos-unsigned-<sha>` artifact and succeeds, like the
-web/attempt jobs; once the binding exists the same job produces
+`koko-mvp-macos-unsigned-REFUSAL-NOT-A-BUILD-<sha>` artifact and
+succeeds, like the web/attempt jobs; once the binding exists the
+same job produces `koko-mvp-macos-unsigned-<sha>` containing
 `Koko-macos-unsigned-<sha>.zip` instead.
 
 ### Web — blocked by static emitter
@@ -104,9 +134,14 @@ records current state only. No APK, signed or otherwise.
 ## How to get the MVP
 
 Actions > "MVP build (unsigned dev artifacts)" > latest run >
-Artifacts. Currently every artifact except
-`koko-mvp-windows-exact-preview-<sha>` contains a build log proving
-the framework refusal, not an app — including macOS (no .app until
-the store binding lands) and the Tauri Windows job (no .exe until
-the static web build passes). When a macOS .app does appear in
+Artifacts (job summary lists each artifact's status, sizes, and
+SHA-256). Currently every artifact except
+`koko-mvp-windows-exact-preview-<sha>` is a
+`*-REFUSAL-NOT-A-BUILD-<sha>` artifact containing a build log
+proving the framework refusal, not an app — including macOS
+(no .app until the store binding lands) and the Tauri Windows
+job (no .exe until the static web build passes). If the Windows
+preview itself ever refuses, it is renamed
+`koko-mvp-windows-exact-preview-REFUSAL-NOT-A-BUILD-<sha>` too.
+When a macOS .app does appear in
 `koko-mvp-macos-unsigned-<sha>`: unzip, right-click Koko.app > Open.
