@@ -721,3 +721,64 @@ fn group_turns_interleaved_order_markers_and_second_prompt() {
     assert_eq!(groups[1].end, Some(6));
     assert_eq!(groups[1].work, Vec::<usize>::new());
 }
+
+#[test]
+fn tool_output_text_shapes_and_priority() {
+    assert_eq!(tool_output_text(&json!("raw")), "raw");
+    assert_eq!(tool_output_text(&Value::Null), "");
+    assert_eq!(tool_output_text(&json!(42)), "42");
+    assert_eq!(tool_output_text(&json!(true)), "true");
+    // First known string key wins, in documented priority order.
+    assert_eq!(
+        tool_output_text(&json!({"stdout": "out", "text": "txt"})),
+        "txt"
+    );
+    assert_eq!(
+        tool_output_text(&json!({"message": "msg", "stdout": "out"})),
+        "out"
+    );
+    // Non-string values under known keys fall through.
+    assert_eq!(
+        tool_output_text(&json!({"text": 3, "output": "fallback"})),
+        "fallback"
+    );
+    // Content-block arrays concatenate their text blocks.
+    assert_eq!(
+        tool_output_text(&json!({"content": [{"text": "a"}, {"type": "image"}, {"text": "b"}]})),
+        "ab"
+    );
+    assert_eq!(
+        tool_output_text(&json!([{"text": "x"}, {"text": "y"}])),
+        "xy"
+    );
+    // Unknown shapes render as pretty JSON rather than vanishing.
+    assert!(tool_output_text(&json!({"weird": [1]})).contains("\"weird\""));
+    assert!(tool_output_text(&json!([1, 2])).contains('1'));
+}
+
+#[test]
+fn tool_result_language_from_file_name_only() {
+    let call = |name: &str, path: &str| ToolCall {
+        id: "1".into(),
+        name: name.into(),
+        input: json!({"file_path": path}),
+        parent_id: None,
+    };
+    assert_eq!(tool_result_language(&call("Read", "/a/b/main.rs")), "rs");
+    assert_eq!(tool_result_language(&call("Read", "/a/b/Main.RS")), "rs");
+    assert_eq!(tool_result_language(&call("view", "C:\\src\\lib.rs")), "rs");
+    // Dotted directory, no extension on the file itself.
+    assert_eq!(tool_result_language(&call("Read", "/a.b/Makefile")), "text");
+    assert_eq!(tool_result_language(&call("Read", "/a/file.")), "text");
+    assert_eq!(tool_result_language(&call("Read", "/a/.gitignore")), "text");
+    assert_eq!(
+        tool_result_language(&call("Read", "/a/archive.tar.gz")),
+        "gz"
+    );
+    // Non-read tools never claim a language.
+    assert_eq!(tool_result_language(&call("Bash", "/a/main.rs")), "text");
+    assert_eq!(
+        tool_result_language(&call("Read", "/a/file.verylongextension")),
+        "text"
+    );
+}

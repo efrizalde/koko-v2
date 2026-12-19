@@ -454,3 +454,49 @@ impl GitFileStatus {
         self.staged && !self.conflicted
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_pause_on_operation_or_conflicts() {
+        let clean = GitStatus {
+            is_git: true,
+            ..GitStatus::default()
+        };
+        assert!(!clean.writes_paused());
+        let operating = GitStatus {
+            operation: Some("rebase".to_string()),
+            ..clean.clone()
+        };
+        assert!(operating.writes_paused());
+        let conflicted = GitStatus {
+            conflicted_files: 1,
+            ..clean
+        };
+        assert!(conflicted.writes_paused());
+    }
+
+    #[test]
+    fn stage_and_unstage_offer_matrix() {
+        let file = |staged, unstaged, untracked, conflicted| GitFileStatus {
+            path: "a.rs".to_string(),
+            staged,
+            unstaged,
+            untracked,
+            conflicted,
+            ..GitFileStatus::default()
+        };
+        assert!(file(false, true, false, false).can_stage());
+        assert!(file(false, false, true, false).can_stage());
+        assert!(!file(true, false, false, false).can_stage());
+        assert!(!file(false, false, false, false).can_stage());
+        // Conflicted files offer neither direction.
+        assert!(!file(true, true, false, true).can_stage());
+        assert!(!file(true, true, false, true).can_unstage());
+        assert!(file(true, false, false, false).can_unstage());
+        assert!(file(true, true, false, false).can_unstage());
+        assert!(!file(false, true, false, false).can_unstage());
+    }
+}

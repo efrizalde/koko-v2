@@ -341,3 +341,92 @@ fn diff_comments_append_below_draft_text() {
     assert_eq!(append_diff_comments_text("keep\n", &[]), "keep\n");
     assert_eq!(append_diff_comments_text("", &[]), "");
 }
+
+#[test]
+fn preview_zoom_steps_to_nearest_rung_and_clamps() {
+    let mut c = PreviewControls::default();
+    c.zoom_step(ZoomDirection::In);
+    assert_eq!(c.zoom_percent, 125);
+    c.zoom_step(ZoomDirection::Out);
+    assert_eq!(c.zoom_percent, 100);
+    // Off-ladder values land on the next rung in that direction.
+    c.zoom_percent = 90;
+    c.zoom_step(ZoomDirection::In);
+    assert_eq!(c.zoom_percent, 100);
+    c.zoom_percent = 90;
+    c.zoom_step(ZoomDirection::Out);
+    assert_eq!(c.zoom_percent, 75);
+    // Past either end clamps instead of resetting to 100.
+    c.zoom_percent = 900;
+    c.zoom_step(ZoomDirection::In);
+    assert_eq!(c.zoom_percent, 400);
+    c.zoom_percent = 900;
+    c.zoom_step(ZoomDirection::Out);
+    assert_eq!(c.zoom_percent, 400);
+    c.zoom_percent = 10;
+    c.zoom_step(ZoomDirection::Out);
+    assert_eq!(c.zoom_percent, 25);
+    c.zoom_percent = 10;
+    c.zoom_step(ZoomDirection::In);
+    assert_eq!(c.zoom_percent, 25);
+}
+
+#[test]
+fn preview_find_wraps_and_survives_stale_index() {
+    let mut c = PreviewControls {
+        find_index: 2,
+        find_total: 3,
+        ..PreviewControls::default()
+    };
+    c.find_next(FindDirection::Forward);
+    assert_eq!(c.find_index, 0);
+    c.find_next(FindDirection::Backward);
+    assert_eq!(c.find_index, 2);
+    // Stale index past the total normalizes instead of overflowing.
+    c.find_index = u32::MAX;
+    c.find_next(FindDirection::Forward);
+    assert!(c.find_index < 3);
+    c.find_index = u32::MAX;
+    c.find_next(FindDirection::Backward);
+    assert!(c.find_index < 3);
+    c.find_total = 0;
+    c.find_index = 7;
+    c.find_next(FindDirection::Forward);
+    assert_eq!(c.find_index, 0);
+}
+
+#[test]
+fn change_rows_conflicted_first_then_path_and_checked_paths_filter() {
+    let mut s = DockState::default();
+    assert!(s.change_rows().is_empty());
+    assert!(!s.git_writes_allowed(), "no status yet");
+    assert!(s.checked_paths().is_empty());
+    let mut st = status();
+    st.files.push(GitFileStatus {
+        path: "0-conflict.rs".into(),
+        conflicted: true,
+        ..Default::default()
+    });
+    st.files.push(GitFileStatus {
+        path: "a-conflict.rs".into(),
+        conflicted: true,
+        ..Default::default()
+    });
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(st)));
+    let paths: Vec<&str> = s.change_rows().iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["0-conflict.rs", "a-conflict.rs", "a.rs", "b.rs"]);
+    assert!(s.git_writes_allowed());
+    s.checked = ["b.rs".into(), "gone.rs".into(), "a.rs".into()]
+        .into_iter()
+        .collect();
+    assert_eq!(s.checked_paths(), ["a.rs", "b.rs"]);
+    // Conflicts pause writes even with no operation running.
+    let mut conflicted = status();
+    conflicted.conflicted_files = 1;
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(conflicted)));
+    assert!(!s.git_writes_allowed());
+    let mut not_git = status();
+    not_git.is_git = false;
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(not_git)));
+    assert!(!s.git_writes_allowed());
+}

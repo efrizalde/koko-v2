@@ -168,16 +168,23 @@ impl PreviewControls {
     /// Step zoom through the usual ladder, clamped.
     pub fn zoom_step(&mut self, direction: ZoomDirection) {
         const LADDER: [u32; 9] = [25, 50, 75, 100, 125, 150, 200, 300, 400];
-        let cur = LADDER
-            .iter()
-            .position(|z| *z >= self.zoom_percent)
-            .unwrap_or(3);
-        let next = if direction == ZoomDirection::In {
-            (cur + 1).min(LADDER.len() - 1)
+        // Off-ladder values step to the nearest rung in the
+        // pressed direction (90 -> 100 in, 75 out); values past
+        // either end clamp to that end instead of resetting.
+        self.zoom_percent = if direction == ZoomDirection::In {
+            LADDER
+                .iter()
+                .copied()
+                .find(|z| *z > self.zoom_percent)
+                .unwrap_or(LADDER[LADDER.len() - 1])
         } else {
-            cur.saturating_sub(1)
+            LADDER
+                .iter()
+                .copied()
+                .rev()
+                .find(|z| *z < self.zoom_percent)
+                .unwrap_or(LADDER[0])
         };
-        self.zoom_percent = LADDER[next];
     }
 
     /// Advance find selection, wrapping.
@@ -186,10 +193,14 @@ impl PreviewControls {
             self.find_index = 0;
             return;
         }
+        // Widen before stepping: a stale index at u32::MAX must
+        // wrap into range, not overflow.
+        let total = u64::from(self.find_total);
+        let index = u64::from(self.find_index) % total;
         self.find_index = if direction == FindDirection::Forward {
-            (self.find_index + 1) % self.find_total
+            u32::try_from((index + 1) % total).unwrap_or(0)
         } else {
-            (self.find_index + self.find_total - 1) % self.find_total
+            u32::try_from((index + total - 1) % total).unwrap_or(0)
         };
     }
 }

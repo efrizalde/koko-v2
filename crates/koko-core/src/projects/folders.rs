@@ -159,7 +159,7 @@ pub fn root_draft_problems(drafts: &[RootDraft]) -> Vec<(usize, RootProblem)> {
                         conflict_path: None,
                     },
                 ));
-            } else if let Some(first) = aliases.insert(alias.to_lowercase(), i) {
+            } else if let Some(&first) = aliases.get(&alias.to_lowercase()) {
                 problems.push((
                     i,
                     RootProblem {
@@ -168,9 +168,19 @@ pub fn root_draft_problems(drafts: &[RootDraft]) -> Vec<(usize, RootProblem)> {
                         conflict_path: Some(drafts[first].path.clone()),
                     },
                 ));
+            } else {
+                aliases.insert(alias.to_lowercase(), i);
             }
         }
-        if !draft.path.starts_with('/') && !draft.path.contains(":\\") {
+        // Absolute: POSIX root, a drive-letter root ("C:\\"),
+        // or a UNC share ("\\\\server\\share"). A drive
+        // pattern buried mid-path stays relative.
+        let bytes = draft.path.as_bytes();
+        let drive_root = bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/');
+        if !draft.path.starts_with('/') && !drive_root && !draft.path.starts_with("\\\\") {
             problems.push((
                 i,
                 RootProblem {
