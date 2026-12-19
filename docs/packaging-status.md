@@ -95,7 +95,6 @@ the artifact folder (full steps in its `README.txt`):
 
 ```powershell
 .\exact-windows.exe --check-module .\koko_logic.dll .\app.plan
-$env:EXACT_WINDOWS_DEGRADE=1
 $env:EXACT_WINDOWS_MODULE="$PWD\koko_logic.dll"
 .\exact-windows.exe .\app.plan
 ```
@@ -130,11 +129,10 @@ with a bitmap font. Text fields type in the routed host (fork
 text end, single-line field paint, no IME). Images render for
 data:/symbol: sources (fork 51c82860d2; http(s) sources and
 symbol tint do not), and daemon events refresh the UI live via
-topic announce. Degrade mode (`EXACT_WINDOWS_DEGRADE=1`) is
-still required for declared plan fetches and the remaining
-constructs (drop/pan/paste/selectionchange handlers,
-decorations, row insets, window-policy; inline Svg + host
-commands landed, fork 4515e5c130). So this is not yet a usable-complete Windows app
+topic announce. No degrade flag is needed or exists (fork
+348a723a19): declared fetches, drop/pan/paste/selectionchange
+handlers, decorations, row insets, and window-policy all work.
+So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity unproven.
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native
