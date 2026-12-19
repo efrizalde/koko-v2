@@ -20,8 +20,8 @@ use koko_core::composer::{
     send_gate, skill_items, thread_token, token_ranges_utf16, utf16_len,
 };
 use koko_protocol::composer::{
-    BranchInfo, PermissionMode, ProviderCommand, ProviderStatus, QueuedMessage, SessionTarget,
-    SkillInfo, ThreadTargetParams, ThreadsCreateParams, ThreadsUpdateParams,
+    BranchInfo, PermissionMode, ProviderCommand, ProviderStatus, QueuedMessage, SkillInfo,
+    ThreadTargetParams, ThreadsCreateParams, ThreadsUpdateParams,
 };
 use koko_protocol::model::{ProviderInstance, ThreadStatus};
 use koko_protocol::transcript::{ContentPart, UserMessage};
@@ -3036,10 +3036,4 @@ fn epoch_time(epoch_ms: i64) -> String {
     let secs = epoch_ms.div_euclid(1000);
     let day = secs.rem_euclid(86_400);
     format!("{:02}:{:02}", day / 3600, (day % 3600) / 60)
-}
-
-// Keep SessionTarget import used by target plumbing docs.
-#[allow(dead_code, reason = "kept for the next surface")]
-fn _session_target(target: &ComposerTarget) -> SessionTarget {
-    target.session_target()
 }
