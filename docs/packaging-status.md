@@ -26,6 +26,12 @@ Markdown formatting, so it was not removed. Needs an emitter that
 accepts computed Markdown, or rows restructured so every Markdown
 text is a direct row field. CI web job records the refusal log as
 an artifact; if the build ever passes it uploads the site too.
+Even with Markdown stripped (experiment, reverted) and
+exact-web-bake installed, the next refusal is
+`web.rust-bake-carrier: App source link: The source still needs a
+carrier for runtime arguments or refresh` — the static emitter
+cannot carry the live daemon link source at all. Web MVP needs a
+runtime carrier, not just Markdown fixes.
 
 ### Windows — Exact preview exists, severe limits
 No `exact build windows` packager and no `exact dev windows`, but
