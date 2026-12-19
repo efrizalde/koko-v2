@@ -1,8 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `a34cfb1`; CI is 10 jobs including `cargo-deny`
-> (run 50541474028, all passing), and
+> HEAD `370dfdd`; CI is 10 jobs including `cargo-deny`
+> (run 50543150211, all passing), and
 > the Windows carrier preview ships `koko-logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, and inline Svg + host commands, but degrade
