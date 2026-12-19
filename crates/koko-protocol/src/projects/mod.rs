@@ -1,0 +1,393 @@
+//! M8 wire types: projects (multi-folder/group), sidebar
+//! organization (settle/reopen, tags, snooze, side chats), history
+//! search + find-in-thread, commit graph, schedules, notes, tasks.
+//!
+//! Shapes mirror koko main v0.3.2 (`b482d8f`): `methods.rs`
+//! projects/threads/notes/tasks sections, `model.rs` `Project` /
+//! `Thread` organization fields, and `schedule.rs`. Unknown fields
+//! are ignored and unknown enum values decode as `Unknown` where
+//! the wire allows it, so additive daemon changes never break an
+//! older client. Timestamps stay RFC 3339 strings (the M1-M4
+//! convention in [`crate::model`]); ids stay strings.
+//!
+//! Method names live here, not in [`crate::methods`], so each
+//! milestone owns its registry slice without merge conflicts.
+
+use serde::{Deserialize, Deserializer};
+
+/// Method names for this milestone's surface.
+pub mod methods {
+    /// List projects (`refresh_git` optional).
+    pub const PROJECTS_LIST: &str = "projects.list";
+    /// Browse daemon-host directories for the add-project picker.
+    pub const PROJECTS_BROWSE: &str = "projects.browse";
+    /// Add a single or group project.
+    pub const PROJECTS_ADD: &str = "projects.add";
+    /// Update project fields / group members.
+    pub const PROJECTS_UPDATE: &str = "projects.update";
+    /// Remove a project (folders are never touched).
+    pub const PROJECTS_REMOVE: &str = "projects.remove";
+    /// Retry adding group members another machine added.
+    pub const PROJECTS_MEMBERS_RETRY: &str = "projects.members.retry";
+    /// Live group-member state.
+    pub const PROJECTS_MEMBERS_STATUS: &str = "projects.members.status";
+    /// Validate additional folders before they join (#997/#1011).
+    pub const PROJECTS_ROOTS_PREVIEW: &str = "projects.roots.preview";
+    /// Replace additional folders, revision-guarded.
+    pub const PROJECTS_ROOTS_APPLY: &str = "projects.roots.apply";
+    /// Scan a folder for group-member repositories.
+    pub const PROJECTS_SCAN_REPOS: &str = "projects.scan_repos";
+    /// Daemon-built project map.
+    pub const PROJECTS_MAP: &str = "projects.map";
+    /// Create shared instruction files in a group folder.
+    pub const PROJECTS_INSTRUCTIONS_CREATE: &str = "projects.instructions.create";
+    /// Plan adding this project to another machine.
+    pub const PROJECTS_PROVISION_PLAN: &str = "projects.provision_plan";
+    /// Add this project to another machine.
+    pub const PROJECTS_PROVISION: &str = "projects.provision";
+    /// Provisioning progress.
+    pub const PROJECTS_PROVISION_STATUS: &str = "projects.provision.status";
+    /// Full thread-history search with dates and paging (#703).
+    pub const THREADS_SEARCH: &str = "threads.search";
+    /// Find in one thread's whole persisted history.
+    pub const THREADS_FIND: &str = "threads.find";
+    /// Settle/reopen/tags/snooze and other thread fields.
+    pub const THREADS_UPDATE: &str = "threads.update";
+    /// Fork a thread; `side_chat: true` makes a side chat.
+    pub const THREADS_FORK: &str = "threads.fork";
+    /// Commit-history branch graph with search (#1018).
+    pub const GIT_LOG: &str = "git.log";
+    /// List schedules (optionally one project).
+    pub const SCHEDULES_LIST: &str = "schedules.list";
+    /// One schedule plus its runs.
+    pub const SCHEDULES_GET: &str = "schedules.get";
+    /// Create a schedule from a draft.
+    pub const SCHEDULES_CREATE: &str = "schedules.create";
+    /// Replace a schedule from a draft.
+    pub const SCHEDULES_UPDATE: &str = "schedules.update";
+    /// Pause/resume a schedule.
+    pub const SCHEDULES_SET_ENABLED: &str = "schedules.set_enabled";
+    /// Point a kept-thread schedule at a (moved) thread or none.
+    pub const SCHEDULES_KEEP_THREAD: &str = "schedules.keep_thread";
+    /// Delete a schedule, optionally its run sessions.
+    pub const SCHEDULES_DELETE: &str = "schedules.delete";
+    /// Run now; the next due time does not move.
+    pub const SCHEDULES_RUN: &str = "schedules.run";
+    /// Preview the next run times of a timing.
+    pub const SCHEDULES_PREVIEW: &str = "schedules.preview";
+    /// Hand a schedule to the machine it runs on.
+    pub const SCHEDULES_MOVE: &str = "schedules.move";
+    /// Approve a repository-shared schedule on this machine.
+    pub const SCHEDULES_APPROVE: &str = "schedules.approve";
+    /// Write a schedule into the repository file.
+    pub const SCHEDULES_SHARE: &str = "schedules.share";
+    /// Clear unseen failed-run count.
+    pub const SCHEDULES_MARK_SEEN: &str = "schedules.mark_seen";
+    /// List notes (optionally federated across machines).
+    pub const NOTES_LIST: &str = "notes.list";
+    /// One note by id or thread.
+    pub const NOTES_GET: &str = "notes.get";
+    /// Create a note.
+    pub const NOTES_CREATE: &str = "notes.create";
+    /// Update a note, revision-guarded.
+    pub const NOTES_UPDATE: &str = "notes.update";
+    /// Pin/unpin a note (pinned gallery).
+    pub const NOTES_PIN: &str = "notes.pin";
+    /// Move a note between scopes.
+    pub const NOTES_MOVE: &str = "notes.move";
+    /// Soft-delete a note (30 days in Recently deleted).
+    pub const NOTES_DELETE: &str = "notes.delete";
+    /// Restore a soft-deleted note.
+    pub const NOTES_RESTORE: &str = "notes.restore";
+    /// Permanently remove a deleted note.
+    pub const NOTES_PURGE: &str = "notes.purge";
+    /// Search notes (optionally federated).
+    pub const NOTES_SEARCH: &str = "notes.search";
+    /// Whether stale project notes should be tidied.
+    pub const NOTES_TIDY_OFFER: &str = "notes.tidy_offer";
+    /// Snooze the tidy offer for 7 days.
+    pub const NOTES_TIDY_SNOOZE: &str = "notes.tidy_snooze";
+    /// Ask the Coordinator to tidy stale notes.
+    pub const NOTES_TIDY_START: &str = "notes.tidy_start";
+    /// List user tasks (optionally federated).
+    pub const TASKS_ITEMS_LIST: &str = "tasks.items.list";
+    /// One task by id or key.
+    pub const TASKS_ITEMS_GET: &str = "tasks.items.get";
+    /// Create a task.
+    pub const TASKS_ITEMS_CREATE: &str = "tasks.items.create";
+    /// Update/reorder a task.
+    pub const TASKS_ITEMS_UPDATE: &str = "tasks.items.update";
+    /// Soft-delete a task (30 days).
+    pub const TASKS_ITEMS_DELETE: &str = "tasks.items.delete";
+    /// Restore a soft-deleted task.
+    pub const TASKS_ITEMS_RESTORE: &str = "tasks.items.restore";
+    /// Send a task to an agent thread.
+    pub const TASKS_ITEMS_SEND: &str = "tasks.items.send";
+    /// Send several tasks, separate or combined.
+    pub const TASKS_ITEMS_SEND_BATCH: &str = "tasks.items.send_batch";
+    /// Follow up on a task's run.
+    pub const TASKS_ITEMS_FOLLOWUP: &str = "tasks.items.followup";
+}
+
+/// Notification names for this surface.
+pub mod notifications {
+    /// Projects changed; params carry the full list.
+    pub const PROJECTS_CHANGED: &str = "projects.changed";
+    /// A schedule or run changed.
+    pub const SCHEDULES_CHANGED: &str = "schedules.changed";
+    /// A note changed or was purged.
+    pub const NOTES_CHANGED: &str = "notes.changed";
+    /// A task changed or was deleted.
+    pub const TASK_ITEMS_CHANGED: &str = "tasks.items.changed";
+    /// Provisioning progress changed.
+    pub const PROJECTS_PROVISION_CHANGED: &str = "projects.provision.changed";
+}
+
+/// Deserializes a present field (value or `null`) as `Some(..)`;
+/// pair with `#[serde(default)]` so absent stays `None`. This is
+/// how the daemon encodes "leave it" vs "clear it".
+#[allow(
+    clippy::option_option,
+    reason = "absent vs explicitly null on the wire"
+)] // absent vs null vs value is the wire contract
+fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+mod core;
+mod notes;
+mod org;
+mod schedules;
+mod tasks;
+
+pub use core::*;
+pub use notes::*;
+pub use org::*;
+pub use schedules::*;
+pub use tasks::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn project_detail_decodes_group_and_roots_and_defaults() {
+        let p: ProjectDetail = serde_json::from_value(json!({
+            "id": "p1", "name": "Group", "path": "/g", "is_git": false,
+            "kind": "group",
+            "members": [{"path": "api", "name": "api", "status": "ok"}],
+            "roots": [{"id": "r1", "alias": "docs", "path": "/docs",
+                       "is_git": true, "access": "read_write", "status": "ok"}],
+            "roots_revision": 3, "future_field": {"x": 1}
+        }))
+        .unwrap();
+        assert_eq!(p.kind, ProjectKind::Group);
+        assert_eq!(p.members[0].status, MemberStatus::Ok);
+        assert_eq!(p.roots[0].access, RootAccess::ReadWrite);
+        assert_eq!(p.roots_revision, 3);
+        assert!(p.worktree_seed, "seed defaults on like main");
+
+        let old: ProjectDetail =
+            serde_json::from_value(json!({"id": "p0", "name": "Old"})).unwrap();
+        assert_eq!(old.kind, ProjectKind::Single);
+        assert!(old.roots.is_empty() && old.members.is_empty());
+    }
+
+    #[test]
+    #[allow(
+        clippy::option_option,
+        reason = "absent vs explicitly null on the wire"
+    )] // absent vs null vs value is the wire contract
+    fn present_or_null_distinguishes_absent_from_clear() {
+        let absent: ProjectsUpdateParams =
+            serde_json::from_value(json!({"project_id": "p1"})).unwrap();
+        assert_eq!(absent.worktrees_default, None);
+        let clear: ProjectsUpdateParams =
+            serde_json::from_value(json!({"project_id": "p1", "worktrees_default": null})).unwrap();
+        assert_eq!(clear.worktrees_default, Some(None));
+        // And back: Some(None) encodes as explicit null, None omits.
+        let wire = serde_json::to_value(&clear).unwrap();
+        assert_eq!(wire["worktrees_default"], Value::Null);
+        let wire = serde_json::to_value(&absent).unwrap();
+        assert!(wire.get("worktrees_default").is_none());
+
+        let mut wake = ThreadsUpdateOrgParams::new("t1");
+        wake.snoozed_until = Some(None);
+        let wire = serde_json::to_value(&wake).unwrap();
+        assert_eq!(wire["snoozed_until"], Value::Null);
+        assert!(wire.get("settle").is_none(), "false flags stay off wire");
+    }
+
+    #[test]
+    fn thread_org_decodes_tags_snooze_side_chat() {
+        let org: ThreadOrg = serde_json::from_value(json!({
+            "id": "t1", "tags": ["urgent"], "snoozed_indefinitely": true,
+            "forked_from": {"thread_id": "t0", "side_chat": true},
+            "roots": [{"root_id": "r1", "alias": "docs",
+                       "source_path": "/docs", "effective_path": "/wt/docs",
+                       "access": "read_only"}]
+        }))
+        .unwrap();
+        assert!(org.is_side_chat());
+        assert!(org.has_snooze());
+        assert_eq!(org.roots[0].access, RootAccess::ReadOnly);
+        let plain: ThreadOrg = serde_json::from_value(json!({"id": "t2"})).unwrap();
+        assert!(!plain.is_side_chat() && !plain.has_snooze());
+    }
+
+    #[test]
+    fn tags_normalize_like_the_daemon() {
+        let tags = vec![
+            " urgent ".to_string(),
+            "Urgent".to_string(),
+            String::new(),
+            "waiting  on review".to_string(),
+        ];
+        assert_eq!(
+            normalize_thread_tags(&tags),
+            ["urgent", "waiting on review"]
+        );
+        assert_eq!(
+            normalize_thread_tags(&["x".repeat(40)]),
+            ["x".repeat(MAX_THREAD_TAG_CHARS)]
+        );
+        let many: Vec<String> = (0..20).map(|i| format!("t{i}")).collect();
+        assert_eq!(normalize_thread_tags(&many).len(), MAX_THREAD_TAGS);
+    }
+
+    #[test]
+    fn schedule_timing_tagged_and_unknown_tolerated() {
+        let daily: ScheduleTiming =
+            serde_json::from_value(json!({"kind": "daily", "time": "09:00"})).unwrap();
+        assert_eq!(
+            daily,
+            ScheduleTiming::Daily {
+                time: "09:00".to_string()
+            }
+        );
+        let weekly = ScheduleTiming::Weekly {
+            days: vec![1, 3],
+            time: "08:30".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(&weekly).unwrap(),
+            json!({"kind": "weekly", "days": [1, 3], "time": "08:30"})
+        );
+        // A future timing kind must not break listing old clients.
+        let future: ScheduleTiming =
+            serde_json::from_value(json!({"kind": "moon_phase", "phase": "full"})).unwrap();
+        assert_eq!(future, ScheduleTiming::Unknown);
+        let machine: ScheduleMachine =
+            serde_json::from_value(json!({"kind": "fixed", "machine_id": "m1", "name": "Desk"}))
+                .unwrap();
+        assert!(matches!(machine, ScheduleMachine::Fixed { .. }));
+    }
+
+    #[test]
+    fn schedule_list_and_repo_states() {
+        let list: SchedulesListResult = serde_json::from_value(json!({
+            "schedules": [{
+                "id": "s1", "name": "Nightly", "prompt": "check",
+                "project_id": "p1",
+                "provider": {"kind": "codex", "instance": "default"},
+                "machine": {"kind": "home"},
+                "timing": {"kind": "cron", "expr": "0 9 * * 1"},
+                "time_zone": "Asia/Jakarta", "enabled": true,
+                "repo": {"key": "nightly", "content_hash": "abc"}
+            }],
+            "time_zone": "Asia/Jakarta"
+        }))
+        .unwrap();
+        let s = &list.schedules[0];
+        assert_eq!(s.repo.as_ref().unwrap().state(), ScheduleRepoState::Pending);
+        assert_eq!(s.draft().name, "Nightly");
+        assert_eq!(s.thread_policy, ScheduleThreadPolicy::NewEach);
+    }
+
+    #[test]
+    fn notes_tasks_and_federation_decode() {
+        let notes: NotesListResult = serde_json::from_value(json!({
+            "notes": [{"id": "n1", "scope": "project", "project_id": "p1",
+                       "title": "Brief", "preview": "hi", "pinned": true,
+                       "revision": 2, "checklist": {"done": 1, "total": 3}}],
+            "federation": {"sections": [], "skipped": [
+                {"machine_id": "m2", "machine_name": "Laptop", "reason": "offline"}],
+                "footer": "Laptop offline"}
+        }))
+        .unwrap();
+        assert!(notes.notes[0].pinned);
+        assert_eq!(
+            notes.federation.unwrap().skipped[0].reason,
+            FederationSkipReason::Offline
+        );
+
+        let note: Note = serde_json::from_value(json!({
+            "id": "n1", "scope": "global", "title": "T", "preview": "",
+            "body": "# hi"
+        }))
+        .unwrap();
+        assert_eq!(note.body, "# hi");
+        assert_eq!(note.summary.title, "T");
+
+        let tasks: TaskItemsListResult = serde_json::from_value(json!({
+            "tasks": [{"id": "k1", "key": "ADE-1", "scope": "project",
+                       "title": "Do", "status": "needs_review", "rank": 1.5,
+                       "runs": []}]
+        }))
+        .unwrap();
+        assert_eq!(tasks.tasks[0].status, TaskStatus::NeedsReview);
+        assert!(!tasks.tasks[0].status.is_user_settable());
+    }
+
+    #[test]
+    fn search_find_and_git_log_decode_with_defaults() {
+        let params = HistorySearchParams {
+            all_projects: true,
+            archived_only: true,
+            ..Default::default()
+        };
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["limit"], THREAD_SEARCH_DEFAULT_LIMIT);
+        assert_eq!(wire["archived_only"], true);
+
+        let find: ThreadsFindResult = serde_json::from_value(json!({
+            "hits": [{"seq": 7, "part": "tool_output", "item_id": "c1",
+                      "offset": 3, "length": 4, "snippet": "..hit.."}],
+            "truncated": true, "total": 900, "through_seq": 42
+        }))
+        .unwrap();
+        assert_eq!(find.hits[0].part, ThreadFindPart::ToolOutput);
+        assert_eq!(find.total, Some(900));
+
+        let log: GitLogResult = serde_json::from_value(json!({
+            "commits": [{"hash": "abc", "subject": "s", "lane": 1,
+                         "incoming": [0, 1], "through": [0],
+                         "outgoing": [1], "lane_count": 2, "is_head": true}],
+            "branch": "main", "has_more": true
+        }))
+        .unwrap();
+        assert_eq!(log.commits[0].lane_count, 2);
+        assert!(log.has_more);
+    }
+
+    #[test]
+    fn unknown_enum_values_decode_as_unknown() {
+        let status: TaskStatus = serde_json::from_value(json!("blocked")).unwrap();
+        assert_eq!(status, TaskStatus::Unknown);
+        let access: RootAccess = serde_json::from_value(json!("admin")).unwrap();
+        assert_eq!(access, RootAccess::Unknown);
+        assert_eq!(
+            access.narrowest(RootAccess::ReadWrite),
+            RootAccess::ReadOnly
+        );
+    }
+}
