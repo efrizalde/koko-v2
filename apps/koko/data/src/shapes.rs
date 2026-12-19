@@ -129,6 +129,11 @@ pub struct AddProjectView {
     pub primary_label: ::std::string::String,
     pub can_add: ::core::primitive::bool,
     pub entries: ::std::vec::Vec<BrowseEntryView>,
+    pub group: ::core::primitive::bool,
+    pub scan_step: ::core::primitive::bool,
+    pub scan_note: ::std::string::String,
+    pub scan_rows: ::std::vec::Vec<ScanRow>,
+    pub can_group: ::core::primitive::bool,
 }
 impl ContractValue for AddProjectView {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -145,6 +150,11 @@ impl ContractValue for AddProjectView {
                 self.primary_label.to_value(),
                 self.can_add.to_value(),
                 self.entries.to_value(),
+                self.group.to_value(),
+                self.scan_step.to_value(),
+                self.scan_note.to_value(),
+                self.scan_rows.to_value(),
+                self.can_group.to_value(),
             ]
             .into(),
         )
@@ -153,7 +163,7 @@ impl ContractValue for AddProjectView {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 11 {
+        if fields.len() != 16 {
             return None;
         }
         Some(Self {
@@ -168,6 +178,11 @@ impl ContractValue for AddProjectView {
             primary_label: ContractValue::from_value(&fields[8])?,
             can_add: ContractValue::from_value(&fields[9])?,
             entries: ContractValue::from_value(&fields[10])?,
+            group: ContractValue::from_value(&fields[11])?,
+            scan_step: ContractValue::from_value(&fields[12])?,
+            scan_note: ContractValue::from_value(&fields[13])?,
+            scan_rows: ContractValue::from_value(&fields[14])?,
+            can_group: ContractValue::from_value(&fields[15])?,
         })
     }
 }

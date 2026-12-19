@@ -226,7 +226,7 @@ type WelcomeView = { state: string, title: string, body: string, envName: string
 
 type BrowseEntryView = { name: string, path: string }
 
-type AddProjectView = { open: bool, title: string, description: string, path: string, parent: string, loading: bool, problem: string, hasMore: bool, primaryLabel: string, canAdd: bool, entries: BrowseEntryView[] }
+type AddProjectView = { open: bool, title: string, description: string, path: string, parent: string, loading: bool, problem: string, hasMore: bool, primaryLabel: string, canAdd: bool, entries: BrowseEntryView[], group: bool, scanStep: bool, scanNote: string, scanRows: ScanRow[], canGroup: bool }
 // M6 settings/usage/privacy rows, mounted inside the settings page.
 type SettingsPanelState = { loaded: bool, loading: bool, error: string, privacyMask: bool, notifications: bool, dirty: bool, saving: bool, iconSet: string }
 
@@ -1060,6 +1060,12 @@ component Koko
     send onboardingChanged = addProjectParent()
   action addProjectAdd
     send onboardingChanged = addProjectAdd()
+  action addProjectGroup(group: bool)
+    send onboardingChanged = addProjectGroup(group)
+  action addProjectBack
+    send onboardingChanged = addProjectBack()
+  action addProjectToggleMember(path: string)
+    send onboardingChanged = addProjectToggleMember(path)
   action welcomeAddProject
     send onboardingChanged = welcomeAddProject()
   action welcomeReconnect
@@ -4319,10 +4325,17 @@ component Koko
                     text addProjectState.description color="text.secondary" font-size="12px"
                   button press=addProjectClose aria-label="Close" width="24px" height="24px" background-color="transparent" border="none"
                     image "symbol:close"
-                row display="flex" align-items="center" gap=6
-                  button press=addProjectParent testId="add-project-parent" aria-label="Parent folder" width="28px" height="28px" background-color="transparent" border="none"
-                    image "symbol:back"
-                  input value=addProjectState.path input=addProjectPath placeholder="Folder path" aria-label="Folder path" testId="add-project-path" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family="family.mono" font-size="12px"
+                if addProjectState.canGroup && !addProjectState.scanStep
+                  row display="flex" align-items="center" gap=6 testId="add-project-mode"
+                    button press=addProjectGroup(false) testId="add-project-mode-single" height="26px" border-radius="999px" border="none" padding="0 12px" background-color=(!addProjectState.group ? "fill.selected" : "transparent")
+                      text "Single project" font-size="12px"
+                    button press=addProjectGroup(true) testId="add-project-mode-group" height="26px" border-radius="999px" border="none" padding="0 12px" background-color=(addProjectState.group ? "fill.selected" : "transparent")
+                      text "Group project" font-size="12px"
+                if !addProjectState.scanStep
+                  row display="flex" align-items="center" gap=6
+                    button press=addProjectParent testId="add-project-parent" aria-label="Parent folder" width="28px" height="28px" background-color="transparent" border="none"
+                      image "symbol:back"
+                    input value=addProjectState.path input=addProjectPath placeholder="Folder path" aria-label="Folder path" testId="add-project-path" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px" font-family="family.mono" font-size="12px"
                 if addProjectState.problem != ""
                   text addProjectState.problem color="status.red" font-size="12px" testId="add-project-problem"
                 scroll flex=1 min-height=0
@@ -4331,11 +4344,32 @@ component Koko
                       row display="flex" align-items="center" gap=8 padding="12px 0"
                         progress
                         text "Loading…" color="text.secondary" font-size="13px"
-                    for entry in addProjectState.entries key=entry.path
-                      button press=addProjectOpenFolder(entry.path) testId=`add-project-entry-${entry.name}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
-                        image "symbol:document" color="text.secondary"
-                        text entry.name line-clamp=1 font-size="13px"
+                    if !addProjectState.scanStep
+                      for entry in addProjectState.entries key=entry.path
+                        button press=addProjectOpenFolder(entry.path) testId=`add-project-entry-${entry.name}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
+                          image "symbol:document" color="text.secondary"
+                          text entry.name line-clamp=1 font-size="13px"
+                    if addProjectState.scanStep && !addProjectState.loading
+                      for sr in addProjectState.scanRows key=sr.key
+                        if sr.pickable
+                          button press=addProjectToggleMember(sr.path) testId=`add-project-member-${sr.key}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(sr.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                            text (sr.selected ? "✓" : "○") font-size="13px" color="text.secondary"
+                            text sr.name font-size="13px"
+                            text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
+                            if sr.badge != ""
+                              text sr.badge color="text.secondary" font-size="11px"
+                        else
+                          row display="flex" align-items="center" gap=8 height="32px" padding="0 8px" testId=`add-project-member-${sr.key}`
+                            text sr.name font-size="13px" color="text.tertiary"
+                            text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
+                            if sr.badge != ""
+                              text sr.badge color="status.warning" font-size="11px"
+                if addProjectState.scanNote != ""
+                  text addProjectState.scanNote color="text.tertiary" font-size="11px" testId="add-project-scan-note"
                 row display="flex" align-items="center" justify-content="flex-end" gap=8
+                  if addProjectState.scanStep
+                    button press=addProjectBack testId="add-project-back" height="30px" border-radius="999px" background-color="transparent" border="0.6px solid" border-color="border.hairline" padding="0 14px"
+                      text "Back" font-size="13px"
                   button press=addProjectClose testId="add-project-cancel" height="30px" border-radius="999px" background-color="transparent" border="0.6px solid" border-color="border.hairline" padding="0 14px"
                     text "Cancel" font-size="13px"
                   button press=addProjectAdd testId="add-project-add" disabled=!addProjectState.canAdd height="30px" border-radius="999px" background-color=(addProjectState.canAdd ? "accent.control" : "fill.hover") border="none" padding="0 14px"
