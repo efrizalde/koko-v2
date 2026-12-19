@@ -155,6 +155,11 @@ pub struct Koko {
     m8_browse: Option<koko_protocol::projects::ProjectsBrowseResult>,
     /// Last `projects.scan_repos` result (folders-editor scan).
     m8_scan: Option<koko_protocol::projects::ProjectsScanReposResult>,
+    /// Group-member paths selected from the scan (relative to
+    /// the group folder); preselected from current members when
+    /// the scan covers the group folder, so applying replaces
+    /// the list without silently dropping unscanned members.
+    m8_scan_selected: Vec<String>,
     /// Last `projects.members.status` (live group members) and
     /// the project it was asked for; the result carries no id.
     m8_members: Option<koko_protocol::projects::ProjectsMembersStatusResult>,
@@ -164,6 +169,8 @@ pub struct Koko {
     /// Open project detail panel: "members", "map", or "".
     m8_detail_kind: String,
     m8_detail_project: String,
+    /// Copy-large retry confirm is showing (members panel).
+    m8_retry_confirm: bool,
     activity: HashMap<String, ThreadActivitySummary>,
     archived_counts: HashMap<String, u32>,
     omitted: HashMap<String, u32>,
@@ -293,11 +300,13 @@ impl Default for Koko {
             m8_tidy_offer: None,
             m8_browse: None,
             m8_scan: None,
+            m8_scan_selected: Vec::new(),
             m8_members: None,
             m8_members_project: String::new(),
             m8_project_map: None,
             m8_detail_kind: String::new(),
             m8_detail_project: String::new(),
+            m8_retry_confirm: false,
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
             omitted: HashMap::new(),
@@ -1133,6 +1142,7 @@ impl Koko {
                     badge,
                     // Submodules are listed, not selectable.
                     pickable: c.submodule_of.is_none(),
+                    selected: self.m8_scan_selected.iter().any(|p| p == &c.path),
                 }
             })
             .collect();
@@ -1147,6 +1157,7 @@ impl Koko {
                     detail: r.reason.clone(),
                     badge: "rejected".to_string(),
                     pickable: false,
+                    selected: false,
                 }),
         );
         rows
@@ -1172,6 +1183,112 @@ impl Koko {
             }
             None => String::new(),
         }
+    }
+
+    /// The editor project when a scan can select its group
+    /// members: a group project whose own folder was scanned
+    /// (member paths are relative to it). `projects.update`
+    /// replaces members for groups only, so a single project
+    /// cannot be converted from a scan here.
+    fn scan_group_project(&self) -> Option<&koko_protocol::projects::ProjectDetail> {
+        use koko_protocol::projects::ProjectKind;
+        if self.m8_editor.kind != "roots" {
+            return None;
+        }
+        let scan = self.m8_scan.as_ref()?;
+        let project = self
+            .m8
+            .projects
+            .iter()
+            .find(|p| p.id == self.m8_editor.id)?;
+        let same = scan.path.trim_end_matches('/') == project.path.trim_end_matches('/');
+        (project.kind == ProjectKind::Group && same).then_some(project)
+    }
+
+    fn scan_members_note(&self) -> String {
+        use koko_protocol::projects::ProjectKind;
+        if self.m8_editor.kind != "roots" || self.m8_scan.is_none() {
+            return String::new();
+        }
+        if self.scan_group_project().is_some() {
+            let count = self.m8_scan_selected.len();
+            let need = if count < 2 {
+                " Select at least 2 members."
+            } else {
+                ""
+            };
+            return format!(
+                "{count} selected \u{b7} applying replaces the member list; \
+                 current members outside this scan stay selected.{need}"
+            );
+        }
+        match self.m8.projects.iter().find(|p| p.id == self.m8_editor.id) {
+            Some(project) if project.kind == ProjectKind::Group => format!(
+                "Scan the group folder itself ({}) to select members; \
+                 picks here only fill the folder path.",
+                project.path
+            ),
+            Some(_) => "Member selection needs a group project; \
+                        picks here only fill the folder path."
+                .to_string(),
+            None => String::new(),
+        }
+    }
+
+    fn scan_can_apply_members(&self) -> bool {
+        self.scan_group_project().is_some() && self.m8_scan_selected.len() >= 2
+    }
+
+    /// Toggles one scan candidate in the member selection.
+    /// Submodules and ineligible scans never toggle.
+    fn toggle_scan_member(&mut self, path: &str) {
+        if self.scan_group_project().is_none() {
+            return;
+        }
+        let Some(scan) = &self.m8_scan else { return };
+        let pickable = scan
+            .candidates
+            .iter()
+            .any(|c| c.path == path && c.submodule_of.is_none());
+        if !pickable {
+            return;
+        }
+        if let Some(i) = self.m8_scan_selected.iter().position(|p| p == path) {
+            self.m8_scan_selected.remove(i);
+        } else {
+            self.m8_scan_selected.push(path.to_string());
+        }
+    }
+
+    /// Apply request for the scan selection, primary first
+    /// (scan candidate order), then preserved members the scan
+    /// did not list, in their previous order.
+    fn scan_apply_members_request(&self) -> Option<projects::Request> {
+        if !self.scan_can_apply_members() {
+            return None;
+        }
+        let scan = self.m8_scan.as_ref()?;
+        let mut members: Vec<String> = scan
+            .candidates
+            .iter()
+            .filter(|c| self.m8_scan_selected.contains(&c.path))
+            .map(|c| c.path.clone())
+            .collect();
+        for path in &self.m8_scan_selected {
+            if !members.contains(path) {
+                members.push(path.clone());
+            }
+        }
+        projects::projects_update_members(&self.m8_editor.id, members)
+    }
+
+    /// Retry request; copy-large only after the confirm step.
+    fn members_retry_request(&mut self, copy_large: bool) -> Option<projects::Request> {
+        if !self.detail_can_retry() || (copy_large && !self.m8_retry_confirm) {
+            return None;
+        }
+        self.m8_retry_confirm = false;
+        projects::projects_members_retry(&self.m8_detail_project, copy_large)
     }
 
     fn member_rows(&self) -> Vec<shapes::MemberRow> {
@@ -1244,8 +1361,10 @@ impl Koko {
         rows
     }
 
-    /// Cap on rendered map rows; the summary says when it cut.
-    const MAP_ROW_CAP: usize = 80;
+    /// Per-section caps on rendered map rows (80 total), so a
+    /// long layout cannot starve commands/busy/removed; the
+    /// summary says when any section was cut.
+    const MAP_SECTION_CAPS: [usize; 5] = [20, 25, 15, 10, 10];
 
     fn map_rows(&self) -> Vec<shapes::MapRow> {
         if self.m8_detail_kind != "map" {
@@ -1258,7 +1377,7 @@ impl Koko {
             return Vec::new();
         }
         let map = &result.map;
-        let mut rows: Vec<shapes::MapRow> = Vec::new();
+        let mut sections: Vec<Vec<shapes::MapRow>> = vec![Vec::new(); 5];
         for repo in &map.repos {
             let mut detail = format!("{} \u{b7} {} files", repo.path, repo.files);
             if repo.truncated {
@@ -1276,16 +1395,31 @@ impl Koko {
                 " \u{b7} {}",
                 repo.head.chars().take(7).collect::<String>()
             ));
-            rows.push(shapes::MapRow {
-                key: format!("repo-{}", rows.len()),
+            sections[0].push(shapes::MapRow {
+                key: String::new(),
                 title: repo.name.clone(),
                 detail,
                 badge: "repo".to_string(),
             });
         }
+        for area in &map.layout {
+            let mut detail = format!("{} \u{b7} {} files", area.repo, area.files);
+            if let Some(manifest) = &area.manifest {
+                detail.push_str(&format!(" \u{b7} {manifest}"));
+            }
+            if let Some(name) = &area.name {
+                detail.push_str(&format!(" \u{b7} {name}"));
+            }
+            sections[1].push(shapes::MapRow {
+                key: String::new(),
+                title: area.path.clone(),
+                detail,
+                badge: "layout".to_string(),
+            });
+        }
         for command in &map.commands {
-            rows.push(shapes::MapRow {
-                key: format!("command-{}", rows.len()),
+            sections[2].push(shapes::MapRow {
+                key: String::new(),
                 title: command.name.clone(),
                 detail: format!(
                     "{} \u{b7} {} \u{b7} {}",
@@ -1295,14 +1429,37 @@ impl Koko {
             });
         }
         for busy in &map.busy {
-            rows.push(shapes::MapRow {
-                key: format!("busy-{}", rows.len()),
+            sections[3].push(shapes::MapRow {
+                key: String::new(),
                 title: busy.path.clone(),
                 detail: format!("{} \u{b7} {} commits in 30 days", busy.repo, busy.commits),
                 badge: "busy".to_string(),
             });
         }
-        rows.truncate(Self::MAP_ROW_CAP);
+        for change in &map.removed {
+            let mut detail = format!("{} \u{b7} {}", change.repo, change.date);
+            if let Some(from) = &change.from {
+                detail.push_str(&format!(" \u{b7} from {from}"));
+            }
+            detail.push_str(&format!(
+                " \u{b7} {} \u{b7} {}",
+                change.subject,
+                change.commit.chars().take(7).collect::<String>()
+            ));
+            sections[4].push(shapes::MapRow {
+                key: String::new(),
+                title: change.path.clone(),
+                detail,
+                badge: change.kind.clone(),
+            });
+        }
+        let mut rows: Vec<shapes::MapRow> = Vec::new();
+        for (section, cap) in sections.into_iter().zip(Self::MAP_SECTION_CAPS) {
+            for mut row in section.into_iter().take(cap) {
+                row.key = format!("{}-{}", row.badge, rows.len());
+                rows.push(row);
+            }
+        }
         rows
     }
 
@@ -1358,16 +1515,24 @@ impl Koko {
             "map" => match &self.m8_project_map {
                 Some(result) if result.project_id == self.m8_detail_project => {
                     let map = &result.map;
-                    let total = map.repos.len() + map.commands.len() + map.busy.len();
+                    let total = map.repos.len()
+                        + map.layout.len()
+                        + map.commands.len()
+                        + map.busy.len()
+                        + map.removed.len();
                     let mut out = format!(
-                        "Built {} \u{b7} {} repos \u{b7} {} commands \u{b7} {} busy areas",
+                        "Built {} \u{b7} {} repos \u{b7} {} layout areas \u{b7} \
+                         {} commands \u{b7} {} busy areas \u{b7} {} removed/renamed",
                         map.built_at,
                         map.repos.len(),
+                        map.layout.len(),
                         map.commands.len(),
-                        map.busy.len()
+                        map.busy.len(),
+                        map.removed.len()
                     );
-                    if total > Self::MAP_ROW_CAP {
-                        out.push_str(&format!(" \u{b7} showing first {} rows", Self::MAP_ROW_CAP));
+                    let shown = self.map_rows().len();
+                    if shown < total {
+                        out.push_str(&format!(" \u{b7} showing {shown} of {total} rows"));
                     }
                     out
                 }
@@ -1452,10 +1617,15 @@ impl Koko {
                 String::new()
             },
             scan_summary: self.scan_summary(),
+            scan_members_note: self.scan_members_note(),
+            scan_members_eligible: self.scan_group_project().is_some(),
+            scan_can_apply_members: self.scan_can_apply_members(),
+            scan_selected_count: self.m8_scan_selected.len() as f64,
             detail_kind: self.m8_detail_kind.clone(),
             detail_title: self.detail_title(),
             detail_summary: self.detail_summary(),
             detail_can_retry: self.detail_can_retry(),
+            detail_retry_confirm: self.m8_retry_confirm && self.detail_can_retry(),
         }
         .to_value()
     }
@@ -1900,6 +2070,13 @@ impl Koko {
             }
             LinkEvent::ScanRepos(scan) => {
                 self.m8_scan = Some((**scan).clone());
+                // Preselect current members when this scan can
+                // replace them; any other scan clears selection
+                // so stale relative paths never apply.
+                self.m8_scan_selected = self
+                    .scan_group_project()
+                    .map(|project| project.members.iter().map(|m| m.path.clone()).collect())
+                    .unwrap_or_default();
             }
             LinkEvent::MembersStatus(status) => {
                 self.m8_members = Some((**status).clone());
@@ -2049,8 +2226,9 @@ impl Koko {
                         self.m8_editor = M8Editor::default();
                         self.m8_browse = None;
                         self.m8_scan = None;
+                        self.m8_scan_selected.clear();
                     }
-                    if method == "projects.members.retry"
+                    if (method == "projects.members.retry" || method == "projects.update")
                         && self.m8_detail_kind == "members"
                         && !self.m8_detail_project.is_empty()
                     {
@@ -4411,6 +4589,7 @@ impl DataSource for Koko {
                 let id = arg_str(args, 1);
                 self.m8_browse = None;
                 self.m8_scan = None;
+                self.m8_scan_selected.clear();
                 self.m8_editor = M8Editor {
                     kind: kind.clone(),
                     id: id.clone(),
@@ -4575,6 +4754,7 @@ impl DataSource for Koko {
                 self.m8_editor = M8Editor::default();
                 self.m8_browse = None;
                 self.m8_scan = None;
+                self.m8_scan_selected.clear();
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -4677,7 +4857,19 @@ impl DataSource for Koko {
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
+            "rootsScanToggleMember" => {
+                self.toggle_scan_member(&arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsScanApplyMembers" => {
+                let req = self.scan_apply_members_request();
+                self.send_m8(store, req);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
             "projectMembers" => {
+                self.m8_retry_confirm = false;
                 let id = arg_str(args, 0);
                 if self.m8_detail_kind == "members" && self.m8_detail_project == id {
                     self.m8_detail_kind.clear();
@@ -4694,6 +4886,7 @@ impl DataSource for Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMap" => {
+                self.m8_retry_confirm = false;
                 let id = arg_str(args, 0);
                 if self.m8_detail_kind == "map" && self.m8_detail_project == id {
                     self.m8_detail_kind.clear();
@@ -4708,15 +4901,31 @@ impl DataSource for Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMembersRetry" => {
+                let req = self.members_retry_request(false);
+                self.send_m8(store, req);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembersRetryLarge" => {
                 if self.detail_can_retry() {
-                    let id = self.m8_detail_project.clone();
-                    let req = projects::projects_members_retry(&id);
-                    self.send_m8(store, req);
+                    self.m8_retry_confirm = true;
                 }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
+            "projectMembersRetryConfirm" => {
+                let req = self.members_retry_request(true);
+                self.send_m8(store, req);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembersRetryCancel" => {
+                self.m8_retry_confirm = false;
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
             "projectDetailClose" => {
+                self.m8_retry_confirm = false;
                 self.m8_detail_kind.clear();
                 self.m8_detail_project.clear();
                 self.announce();
@@ -6073,21 +6282,143 @@ mod m8_detail_fold_tests {
                 "repos": [{"path": ".", "name": "api", "branch": "main",
                     "default_branch": "main",
                     "head": "abcdef123456", "files": 42}],
+                "layout": [{"repo": ".", "path": "src", "files": 30,
+                    "name": "api", "manifest": "cargo"}],
                 "commands": [{"repo": ".", "source": "package.json",
                     "name": "test", "run": "bun test"}],
-                "busy": [{"repo": ".", "path": "src", "commits": 5}]}
+                "busy": [{"repo": ".", "path": "src", "commits": 5}],
+                "removed": [{"repo": ".", "kind": "renamed",
+                    "path": "src/new.rs", "from": "src/old.rs",
+                    "commit": "1234567890ab", "date": "2026-12-18",
+                    "subject": "rename module"}]}
         }))
         .unwrap();
         assert!(koko.fold_m8_detail(&LinkEvent::ProjectMap(Box::new(map))));
         let rows = koko.map_rows();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[0].badge, "repo");
         assert!(rows[0].detail.contains("42 files"));
         assert!(rows[0].detail.contains("abcdef1"));
-        assert_eq!(rows[1].badge, "command");
-        assert_eq!(rows[2].badge, "busy");
+        assert_eq!(rows[1].badge, "layout");
+        assert_eq!(rows[1].title, "src");
+        assert!(rows[1].detail.contains("30 files"));
+        assert!(rows[1].detail.contains("cargo"));
+        assert_eq!(rows[2].badge, "command");
+        assert_eq!(rows[3].badge, "busy");
+        assert_eq!(rows[4].badge, "renamed");
+        assert_eq!(rows[4].title, "src/new.rs");
+        assert!(rows[4].detail.contains("from src/old.rs"));
+        assert!(rows[4].detail.contains("rename module"));
         assert!(koko.detail_summary().contains("1 repos"));
+        assert!(koko.detail_summary().contains("1 layout areas"));
+        assert!(koko.detail_summary().contains("1 removed/renamed"));
         koko.m8_detail_project = "p2".to_string();
         assert!(koko.map_rows().is_empty());
+    }
+
+    fn group_koko(kind: &str, path: &str) -> Koko {
+        let mut koko = roots_editor_koko();
+        let project: koko_protocol::projects::ProjectDetail = serde_json::from_value(json!({
+            "id": "p1", "name": "group", "path": path, "kind": kind,
+            "members": [
+                {"path": "api", "name": "api"},
+                {"path": "legacy", "name": "legacy"}
+            ]
+        }))
+        .unwrap();
+        koko.m8.fold_projects(vec![project]);
+        koko
+    }
+
+    fn fold_scan(koko: &mut Koko, path: &str) {
+        let scan: koko_protocol::projects::ProjectsScanReposResult =
+            serde_json::from_value(json!({
+                "path": path, "name": "group", "is_git": false,
+                "candidates": [
+                    {"path": "web", "name": "web", "branch": "main"},
+                    {"path": "api", "name": "api", "branch": "main"},
+                    {"path": "api/vendor", "name": "vendor",
+                     "submodule_of": "api"}
+                ],
+                "rejected": []
+            }))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::ScanRepos(Box::new(scan))));
+    }
+
+    #[test]
+    fn scan_member_selection_preselects_toggles_and_applies() {
+        let mut koko = group_koko("group", "/home/u/group");
+        fold_scan(&mut koko, "/home/u/group");
+        // Current members preselected, including unscanned
+        // "legacy", so apply cannot silently drop it.
+        assert_eq!(koko.m8_scan_selected, ["api", "legacy"]);
+        assert!(koko.scan_can_apply_members());
+        let rows = koko.scan_rows();
+        assert!(!rows[0].selected && rows[1].selected);
+        // Submodules never toggle.
+        koko.toggle_scan_member("api/vendor");
+        assert_eq!(koko.m8_scan_selected, ["api", "legacy"]);
+        koko.toggle_scan_member("web");
+        let req = koko.scan_apply_members_request().unwrap();
+        assert_eq!(req.method, "projects.update");
+        // Scan order first (primary = web), preserved member last.
+        assert_eq!(req.params["members"], json!(["web", "api", "legacy"]));
+        // Dropping below two members blocks apply.
+        koko.toggle_scan_member("web");
+        koko.toggle_scan_member("api");
+        assert_eq!(koko.m8_scan_selected, ["legacy"]);
+        assert!(!koko.scan_can_apply_members());
+        assert!(koko.scan_apply_members_request().is_none());
+        assert!(koko.scan_members_note().contains("at least 2"));
+    }
+
+    #[test]
+    fn scan_member_apply_needs_group_folder_scan() {
+        // Single project: no conversion via projects.update.
+        let mut koko = group_koko("single", "/home/u/group");
+        fold_scan(&mut koko, "/home/u/group");
+        assert!(koko.m8_scan_selected.is_empty());
+        assert!(!koko.scan_can_apply_members());
+        assert!(koko.scan_members_note().contains("group project"));
+        koko.toggle_scan_member("web");
+        assert!(koko.m8_scan_selected.is_empty());
+        // Group project but a different folder scanned.
+        let mut koko = group_koko("group", "/home/u/group");
+        fold_scan(&mut koko, "/home/u/elsewhere");
+        assert!(koko.m8_scan_selected.is_empty());
+        assert!(!koko.scan_can_apply_members());
+        assert!(koko.scan_members_note().contains("/home/u/group"));
+        assert!(koko.scan_apply_members_request().is_none());
+    }
+
+    #[test]
+    fn members_retry_copy_large_needs_confirm() {
+        let mut koko = roots_editor_koko();
+        koko.m8_detail_kind = "members".to_string();
+        koko.m8_detail_project = "p1".to_string();
+        koko.m8_members_project = "p1".to_string();
+        let members: koko_protocol::projects::ProjectsMembersStatusResult =
+            serde_json::from_value(json!({
+                "members": [],
+                "pending": [{"path": "web", "name": "web"}]
+            }))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::MembersStatus(Box::new(members))));
+        assert!(koko.detail_can_retry());
+        // Copy-large without the confirm step sends nothing.
+        assert!(koko.members_retry_request(true).is_none());
+        // Plain retry omits copy_large and clears any confirm.
+        koko.m8_retry_confirm = true;
+        let req = koko.members_retry_request(false).unwrap();
+        assert_eq!(req.method, "projects.members.retry");
+        assert!(req.params.get("copy_large").is_none());
+        assert!(!koko.m8_retry_confirm);
+        // Confirm step, then copy-large goes out once.
+        koko.m8_retry_confirm = true;
+        let req = koko.members_retry_request(true).unwrap();
+        assert_eq!(req.params["copy_large"], true);
+        assert!(!koko.m8_retry_confirm);
+        assert!(koko.members_retry_request(true).is_none());
     }
 }
