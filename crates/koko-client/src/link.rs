@@ -633,6 +633,20 @@ enum Pending {
     },
 }
 
+/// Whether a queue call enqueues a new follow-up or replaces one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueOp {
+    Add,
+    Update,
+}
+
+/// Whether a link failure kills the connection or is recoverable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureSeverity {
+    Fatal,
+    Recoverable,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     AwaitingInfo,
@@ -1263,19 +1277,20 @@ impl Link {
 
     /// Enqueues a follow-up for delivery when the thread settles.
     pub fn queue_add(&mut self, message: &koko_protocol::composer::QueuedMessage) -> LinkOutput {
-        self.queue_call(message, true)
+        self.queue_call(message, QueueOp::Add)
     }
 
     /// Replaces a queued follow-up.
     pub fn queue_update(&mut self, message: &koko_protocol::composer::QueuedMessage) -> LinkOutput {
-        self.queue_call(message, false)
+        self.queue_call(message, QueueOp::Update)
     }
 
     fn queue_call(
         &mut self,
         message: &koko_protocol::composer::QueuedMessage,
-        add: bool,
+        op: QueueOp,
     ) -> LinkOutput {
+        let add = op == QueueOp::Add;
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live
             && let Ok(value) = serde_json::to_value(message)
@@ -1669,7 +1684,8 @@ impl Link {
         }
     }
 
-    fn fail(&mut self, out: &mut LinkOutput, message: String, fatal: bool) {
+    fn fail(&mut self, out: &mut LinkOutput, message: String, severity: FailureSeverity) {
+        let fatal = severity == FailureSeverity::Fatal;
         if fatal {
             self.stage = Stage::Dead;
         }
@@ -1989,7 +2005,15 @@ impl Link {
                     message,
                 });
             }
-            _ => self.fail(out, message, fatal),
+            _ => self.fail(
+                out,
+                message,
+                if fatal {
+                    FailureSeverity::Fatal
+                } else {
+                    FailureSeverity::Recoverable
+                },
+            ),
         }
     }
 
@@ -2274,7 +2298,7 @@ impl Link {
             self.fail(
                 out,
                 "The daemon sent an unexpected reply.".to_string(),
-                true,
+                FailureSeverity::Fatal,
             );
             return;
         };
@@ -2285,7 +2309,7 @@ impl Link {
                     "This daemon speaks protocol {}, this app speaks {}. Update one of them.",
                     info.protocol_version, PROTOCOL_VERSION
                 ),
-                true,
+                FailureSeverity::Fatal,
             );
             return;
         }
