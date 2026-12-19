@@ -100,6 +100,12 @@ pub struct Koko {
     search_append: bool,
     /// Last M8 call failure, shown on its surface.
     m8_error: String,
+    /// Commit-graph search text (Changes panel, M8).
+    git_graph_query: String,
+    /// A `git.log` graph fetch is in flight.
+    git_graph_loading: bool,
+    /// Last `git.log` failure, shown on the graph surface.
+    git_graph_error: String,
     activity: HashMap<String, ThreadActivitySummary>,
     archived_counts: HashMap<String, u32>,
     omitted: HashMap<String, u32>,
@@ -206,6 +212,9 @@ impl Default for Koko {
             search_cursor: None,
             search_append: false,
             m8_error: String::new(),
+            git_graph_query: String::new(),
+            git_graph_loading: false,
+            git_graph_error: String::new(),
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
             omitted: HashMap::new(),
@@ -708,6 +717,92 @@ impl Koko {
         )
     }
 
+    /// The folded `git.log` page, only while it belongs to the
+    /// selected thread — a previous thread's graph never shows.
+    fn git_graph_page(&self) -> Option<&koko_protocol::projects::GitLogResult> {
+        match (&self.m8.git_log, &self.selected_id) {
+            (Some((thread_id, page)), Some(selected)) if thread_id == selected => Some(page),
+            _ => None,
+        }
+    }
+
+    fn git_graph_rows_value(&self) -> Value {
+        let Some(page) = self.git_graph_page() else {
+            return Value::list(Vec::new());
+        };
+        Value::list(
+            koko_core::projects::graph_rows(&page.commits)
+                .into_iter()
+                .map(|r| {
+                    shapes::GitGraphRow {
+                        key: r.hash.clone(),
+                        hash: r.hash.clone(),
+                        short_hash: r.short_hash.clone(),
+                        subject: r.subject.clone(),
+                        author: r.author.clone(),
+                        date: r.date.clone(),
+                        refs: r.refs.join(", "),
+                        lanes: koko_core::projects::graph_lane_glyphs(&r),
+                        lane: f64::from(r.lane),
+                        lane_count: f64::from(r.lane_count),
+                        is_head: r.is_head,
+                        is_merge: r.is_merge,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    /// Empty-state line for the commit graph ("" while rows
+    /// show, a fetch runs, or an error owns the surface).
+    fn git_graph_empty_text(&self) -> String {
+        if self.git_graph_loading || !self.git_graph_error.is_empty() {
+            return String::new();
+        }
+        if self.selected_id.is_none() {
+            return "Select a thread to see its commit graph.".to_string();
+        }
+        match self.git_graph_page() {
+            None => "Commit history not loaded yet.".to_string(),
+            Some(page) if page.commits.is_empty() => {
+                if self.git_graph_query.trim().is_empty() {
+                    "No commits yet.".to_string()
+                } else {
+                    format!(
+                        "No commits match \u{201c}{}\u{201d}.",
+                        self.git_graph_query.trim()
+                    )
+                }
+            }
+            Some(_) => String::new(),
+        }
+    }
+
+    /// Issues `git.log` for the selected thread's checkout
+    /// through the typed M8 link; the answer folds into
+    /// `ProjectsState::git_log` (stale searches drop in the
+    /// link). No thread or not live: no call, not loading.
+    fn git_graph_fetch(&mut self) -> Vec<String> {
+        let Some(thread_id) = self.selected_id.clone() else {
+            self.git_graph_loading = false;
+            return Vec::new();
+        };
+        if !self.link.is_live() {
+            self.git_graph_loading = false;
+            return Vec::new();
+        }
+        self.git_graph_loading = true;
+        self.git_graph_error.clear();
+        match projects::git_log(&thread_id, &self.git_graph_query) {
+            Some(req) => self.link.call_m8(req.method, req.params).send,
+            None => {
+                self.git_graph_loading = false;
+                Vec::new()
+            }
+        }
+    }
+
     fn m8_state_value(&self) -> Value {
         shapes::M8State {
             sidebar_view: match self.sidebar_view {
@@ -726,6 +821,15 @@ impl Koko {
             note_count: self.m8.notes.len() as f64,
             task_count: self.m8.tasks.len() as f64,
             has_more_search: self.search_cursor.is_some(),
+            git_graph_query: self.git_graph_query.clone(),
+            git_graph_loading: self.git_graph_loading,
+            git_graph_error: self.git_graph_error.clone(),
+            git_graph_branch: self
+                .git_graph_page()
+                .and_then(|page| page.branch.clone())
+                .unwrap_or_default(),
+            git_graph_has_more: self.git_graph_page().is_some_and(|page| page.has_more),
+            git_graph_empty: self.git_graph_empty_text(),
         }
         .to_value()
     }
@@ -1062,8 +1166,13 @@ impl Koko {
                     }
                     self.announce();
                 }
-                LinkEvent::M8CallFailed { message, .. } => {
-                    self.m8_error = message;
+                LinkEvent::M8CallFailed { method, message } => {
+                    if method == koko_protocol::projects::methods::GIT_LOG {
+                        self.git_graph_loading = false;
+                        self.git_graph_error = message;
+                    } else {
+                        self.m8_error = message;
+                    }
                     self.announce();
                 }
                 LinkEvent::SearchResults(hits) => {
@@ -1358,8 +1467,15 @@ impl Koko {
                     }
                 }
                 LinkEvent::GitLog { thread_id, result } => {
-                    self.m8.fold_git_log(thread_id, *result);
-                    self.announce();
+                    // Only the selected thread's graph folds; a
+                    // page for a thread the person left is dropped
+                    // rather than shown under the new selection.
+                    if self.selected_id.as_deref() == Some(thread_id.as_str()) {
+                        self.m8.fold_git_log(thread_id, *result);
+                        self.git_graph_loading = false;
+                        self.git_graph_error.clear();
+                        self.announce();
+                    }
                 }
                 _ => {}
             }
@@ -2520,7 +2636,7 @@ impl DataSource for Koko {
             "composerState" => Ok(self.composer_value()),
             "completionRows" | "attachmentRows" | "queueRows" | "modelRows" | "permissionRows"
             | "branchRows" | "quoteRows" | "contextRows" | "stashRows" | "scheduleRows"
-            | "projectRows" | "noteRows" | "taskRows" => Ok(Value::list(vec![])),
+            | "projectRows" | "noteRows" | "taskRows" | "gitGraphRows" => Ok(Value::list(vec![])),
             // M6 settings panel bake: unloaded, mask off, Anime icons.
             "settingsPanel" => Ok(self.settings_panel_value()),
             "railUsageRows" | "usageSummaryRows" | "accountListRows" | "settingsSearchRows"
@@ -3096,6 +3212,23 @@ impl DataSource for Koko {
             "m8State" => {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.m8_state_value()))
+            }
+            "gitGraphRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.git_graph_rows_value()))
+            }
+            "gitGraphSearch" => {
+                self.git_graph_query = arg_str(args, 0);
+                let frames = self.git_graph_fetch();
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "gitGraphRefresh" => {
+                let frames = self.git_graph_fetch();
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "refreshM8" => {
                 if self.link.is_live() {

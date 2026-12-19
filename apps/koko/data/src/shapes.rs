@@ -1889,6 +1889,77 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for ForkState {
     }
 }
 
+/// Contract `shape GitGraphRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GitGraphRow {
+    pub key: ::std::string::String,
+    pub hash: ::std::string::String,
+    pub short_hash: ::std::string::String,
+    pub subject: ::std::string::String,
+    pub author: ::std::string::String,
+    pub date: ::std::string::String,
+    pub refs: ::std::string::String,
+    pub lanes: ::std::string::String,
+    pub lane: ::core::primitive::f64,
+    pub lane_count: ::core::primitive::f64,
+    pub is_head: ::core::primitive::bool,
+    pub is_merge: ::core::primitive::bool,
+}
+impl ContractValue for GitGraphRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.hash.to_value(),
+                self.short_hash.to_value(),
+                self.subject.to_value(),
+                self.author.to_value(),
+                self.date.to_value(),
+                self.refs.to_value(),
+                self.lanes.to_value(),
+                self.lane.to_value(),
+                self.lane_count.to_value(),
+                self.is_head.to_value(),
+                self.is_merge.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 12 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            hash: ContractValue::from_value(&fields[1])?,
+            short_hash: ContractValue::from_value(&fields[2])?,
+            subject: ContractValue::from_value(&fields[3])?,
+            author: ContractValue::from_value(&fields[4])?,
+            date: ContractValue::from_value(&fields[5])?,
+            refs: ContractValue::from_value(&fields[6])?,
+            lanes: ContractValue::from_value(&fields[7])?,
+            lane: ContractValue::from_value(&fields[8])?,
+            lane_count: ContractValue::from_value(&fields[9])?,
+            is_head: ContractValue::from_value(&fields[10])?,
+            is_merge: ContractValue::from_value(&fields[11])?,
+        })
+    }
+}
+impl ::core::convert::From<&GitGraphRow> for ::exact_data_seam::Value {
+    fn from(v: &GitGraphRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for GitGraphRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a GitGraphRow")
+    }
+}
+
 /// Contract `shape HandoffState`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HandoffState {
@@ -2689,6 +2760,12 @@ pub struct M8State {
     pub note_count: ::core::primitive::f64,
     pub task_count: ::core::primitive::f64,
     pub has_more_search: ::core::primitive::bool,
+    pub git_graph_query: ::std::string::String,
+    pub git_graph_loading: ::core::primitive::bool,
+    pub git_graph_error: ::std::string::String,
+    pub git_graph_branch: ::std::string::String,
+    pub git_graph_has_more: ::core::primitive::bool,
+    pub git_graph_empty: ::std::string::String,
 }
 impl ContractValue for M8State {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -2701,6 +2778,12 @@ impl ContractValue for M8State {
                 self.note_count.to_value(),
                 self.task_count.to_value(),
                 self.has_more_search.to_value(),
+                self.git_graph_query.to_value(),
+                self.git_graph_loading.to_value(),
+                self.git_graph_error.to_value(),
+                self.git_graph_branch.to_value(),
+                self.git_graph_has_more.to_value(),
+                self.git_graph_empty.to_value(),
             ]
             .into(),
         )
@@ -2709,7 +2792,7 @@ impl ContractValue for M8State {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 7 {
+        if fields.len() != 13 {
             return None;
         }
         Some(Self {
@@ -2720,6 +2803,12 @@ impl ContractValue for M8State {
             note_count: ContractValue::from_value(&fields[4])?,
             task_count: ContractValue::from_value(&fields[5])?,
             has_more_search: ContractValue::from_value(&fields[6])?,
+            git_graph_query: ContractValue::from_value(&fields[7])?,
+            git_graph_loading: ContractValue::from_value(&fields[8])?,
+            git_graph_error: ContractValue::from_value(&fields[9])?,
+            git_graph_branch: ContractValue::from_value(&fields[10])?,
+            git_graph_has_more: ContractValue::from_value(&fields[11])?,
+            git_graph_empty: ContractValue::from_value(&fields[12])?,
         })
     }
 }
