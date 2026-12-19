@@ -229,34 +229,80 @@ fn shell_quote(word: &str) -> String {
 }
 
 /// Splits a command into shell segments on `&&`, `||`, `;`, `|`.
+/// Operators inside quotes, backticks, parentheses (subshells
+/// and `$(...)`), or escaped with a backslash do not split:
+/// the approval card must show the command as the shell reads
+/// it, not fragments of a quoted string.
 #[must_use]
 pub fn command_segments(command: &str) -> Vec<String> {
     let mut segments = Vec::new();
     let mut current = String::new();
     let chars: Vec<char> = command.chars().collect();
     let mut i = 0;
+    let mut quote: Option<char> = None;
+    let mut depth = 0usize;
     while i < chars.len() {
         let c = chars[i];
-        if (c == '&' || c == '|') && chars.get(i + 1) == Some(&c) {
-            segments.push(current.trim().to_string());
-            current = String::new();
-            i += 2;
-        } else if c == ';' || c == '|' {
-            segments.push(current.trim().to_string());
-            current = String::new();
-            i += 1;
-        } else {
-            current.push(c);
-            i += 1;
+        match quote {
+            Some('\'') => {
+                // Backslash is literal inside single quotes.
+                current.push(c);
+                if c == '\'' {
+                    quote = None;
+                }
+                i += 1;
+            }
+            Some(q) => {
+                current.push(c);
+                if c == '\\' && q == '"' {
+                    if let Some(next) = chars.get(i + 1) {
+                        current.push(*next);
+                        i += 1;
+                    }
+                } else if c == q {
+                    quote = None;
+                }
+                i += 1;
+            }
+            None => {
+                if c == '\\' {
+                    current.push(c);
+                    if let Some(next) = chars.get(i + 1) {
+                        current.push(*next);
+                        i += 1;
+                    }
+                    i += 1;
+                } else if c == '\'' || c == '"' || c == '`' {
+                    quote = Some(c);
+                    current.push(c);
+                    i += 1;
+                } else if c == '(' {
+                    depth += 1;
+                    current.push(c);
+                    i += 1;
+                } else if c == ')' {
+                    depth = depth.saturating_sub(1);
+                    current.push(c);
+                    i += 1;
+                } else if depth == 0 && (c == '&' || c == '|') && chars.get(i + 1) == Some(&c) {
+                    segments.push(current.trim().to_string());
+                    current = String::new();
+                    i += 2;
+                } else if depth == 0 && (c == ';' || c == '|') {
+                    segments.push(current.trim().to_string());
+                    current = String::new();
+                    i += 1;
+                } else {
+                    current.push(c);
+                    i += 1;
+                }
+            }
         }
     }
     if !current.trim().is_empty() {
         segments.push(current.trim().to_string());
     }
     segments.retain(|s| !s.is_empty());
-    if segments.is_empty() && !command.trim().is_empty() {
-        segments.push(command.trim().to_string());
-    }
     segments
 }
 

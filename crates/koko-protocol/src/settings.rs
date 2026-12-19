@@ -707,4 +707,26 @@ mod tests {
             assert_eq!(SettingsDocument::from_value(value).to_value(), json!({}));
         }
     }
+
+    #[test]
+    fn to_document_and_from_typed_without_base() {
+        let mut settings = Settings {
+            notifications: false,
+            ..Settings::default()
+        };
+        settings
+            .extra
+            .insert("future_field".to_string(), json!({"nested": [1]}));
+        let doc = settings.to_document();
+        assert_eq!(doc.get_path("notifications"), Some(&json!(false)));
+        assert_eq!(doc.get_path("future_field.nested"), Some(&json!([1])));
+        // Without a base the wire form omits `base` entirely
+        // rather than sending null.
+        let wire = serde_json::to_value(SettingsUpdateParams::from_typed(&settings, None))
+            .expect("encode");
+        assert_eq!(wire["settings"]["notifications"], false);
+        assert!(wire.get("base").is_none());
+        let decoded: SettingsUpdateParams = serde_json::from_value(wire).expect("decode");
+        assert_eq!(decoded.base, None);
+    }
 }

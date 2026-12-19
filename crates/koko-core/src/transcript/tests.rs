@@ -782,3 +782,90 @@ fn tool_result_language_from_file_name_only() {
         "text"
     );
 }
+
+#[test]
+fn prepend_page_merges_older_blocks_and_moves_cursor() {
+    let page = |entries: &[Value], next_before_seq: Value| {
+        serde_json::from_value::<koko_protocol::transcript::ThreadsGetResult>(json!({
+            "thread": {"id": "t1", "last_seq": 10},
+            "transcript": entries,
+            "next_before_seq": next_before_seq,
+            "as_of_seq": 10,
+        }))
+        .unwrap()
+    };
+    let user = |id: &str, seq: i64, text: &str| {
+        json!({"role": "user", "id": id, "turn_id": "turn1", "seq": seq,
+               "message": {"parts": [{"type": "text", "text": text}]},
+               "at": "2026-12-09T06:00:00Z"})
+    };
+    let mut state = TranscriptState::new("t1");
+    state.seed(&page(&[user("m2", 5, "newer copy")], json!(5)));
+    assert_eq!(state.next_before_seq, Some(5));
+
+    // Loading/error state is keyed to the current cursor only.
+    assert!(!state.page_loading());
+    state.note_page_started(5);
+    assert!(state.page_loading());
+    state.note_page_failed(5, "boom");
+    assert!(!state.page_loading());
+    assert_eq!(state.page_error_text(), Some("boom"));
+    // Retrying the same cursor clears the error.
+    state.note_page_started(5);
+    assert_eq!(state.page_error_text(), None);
+
+    // The older page carries an earlier beginning of m2 (seq 4)
+    // plus m1; the older beginning wins, order is by seq.
+    state.prepend_page(&page(
+        &[user("m1", 2, "first"), user("m2", 4, "older beginning")],
+        json!(2),
+    ));
+    let ids: Vec<String> = state.blocks.iter().map(Block::id).collect();
+    assert_eq!(ids, vec!["user:m1", "user:m2"]);
+    assert_eq!(state.blocks[1].seq(), 4);
+    assert_eq!(state.next_before_seq, Some(2));
+    assert!(!state.page_loading());
+    assert_eq!(state.page_error_text(), None);
+
+    // An equal-seq copy in a later page does not replace the
+    // existing block, and a null cursor ends paging.
+    state.prepend_page(&page(&[user("m1", 2, "stale copy")], Value::Null));
+    assert_eq!(state.blocks.len(), 2);
+    match &state.blocks[0] {
+        Block::User { message, .. } => assert_eq!(user_text(message), "first"),
+        other => panic!("expected user block, got {other:?}"),
+    }
+    assert_eq!(state.next_before_seq, None);
+    state.note_page_started(2);
+    assert!(!state.page_loading());
+}
+
+#[test]
+fn user_message_part_helpers() {
+    let message: koko_protocol::transcript::UserMessage = serde_json::from_value(json!({
+        "parts": [
+            {"type": "text", "text": "see "},
+            {"type": "file_mention", "path": "src/main.rs"},
+            {"type": "text", "text": " and "},
+            {"type": "skill", "name": "deploy", "path": "/skills/deploy"},
+            {"type": "attachment", "asset_id": "a1", "name": "log.txt",
+             "media_type": "text/plain"},
+            {"type": "image", "media_type": "image/png", "data": "AAAA"},
+        ]
+    }))
+    .unwrap();
+    assert_eq!(user_text(&message), "see @src/main.rs and $deploy");
+    assert_eq!(system_row_text(&message), None);
+    assert_eq!(
+        user_attachments(&message),
+        vec![(
+            "log.txt".to_string(),
+            "text/plain".to_string(),
+            "a1".to_string()
+        )]
+    );
+    assert_eq!(
+        user_images(&message),
+        vec!["data:image/png;base64,AAAA".to_string()]
+    );
+}

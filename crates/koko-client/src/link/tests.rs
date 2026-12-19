@@ -998,3 +998,65 @@ fn create_thread_gates_on_live_and_keeps_client_ids() {
     assert!(out.send[0].contains("\"thread_id\":\"thread-1\""));
     assert!(out.send[0].contains("\"message_id\":\"msg-1\""));
 }
+
+#[test]
+fn admin_calls_wait_for_live_stage() {
+    let provider = koko_protocol::model::ProviderInstance {
+        kind: "codex".to_string(),
+        instance: "default".to_string(),
+    };
+    let update = koko_protocol::composer::ThreadsUpdateParams {
+        thread_id: "t1".to_string(),
+        title: Some("Renamed".to_string()),
+        pinned: None,
+        permission_mode: None,
+        keep_out_of_older: None,
+        move_out_of_older: false,
+    };
+    let target = koko_protocol::composer::ThreadTargetParams {
+        thread_id: "t1".to_string(),
+        target: koko_protocol::composer::SessionTarget {
+            provider: provider.clone(),
+            model: None,
+            effort: None,
+        },
+        inherit_account: false,
+    };
+    let skills = koko_protocol::composer::SkillsListParams {
+        instance: None,
+        project_id: "p1".to_string(),
+        provider: "codex".to_string(),
+        include_other_agents: false,
+    };
+
+    // Before the link is live every admin call is a silent
+    // no-op: nothing is queued onto a dead transport.
+    let mut link = Link::new();
+    assert_eq!(link.update_thread(&update).send.len(), 0);
+    assert_eq!(link.target_set(&target).send.len(), 0);
+    assert_eq!(link.accounts_catalog(&provider, Some("p1")).send.len(), 0);
+    assert_eq!(link.skills_list("k1", &skills).send.len(), 0);
+
+    let mut link = live_link();
+    let out = link.update_thread(&update);
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("threads.update"), "{}", out.send[0]);
+    assert!(out.send[0].contains("Renamed"), "{}", out.send[0]);
+    let out = link.target_set(&target);
+    assert_eq!(out.send.len(), 1);
+    assert!(
+        out.send[0].contains("threads.target.set"),
+        "{}",
+        out.send[0]
+    );
+    let out = link.accounts_catalog(&provider, None);
+    assert_eq!(out.send.len(), 1);
+    assert!(
+        out.send[0].contains("providers.accounts.catalog"),
+        "{}",
+        out.send[0]
+    );
+    let out = link.skills_list("k1", &skills);
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("skills.list"), "{}", out.send[0]);
+}

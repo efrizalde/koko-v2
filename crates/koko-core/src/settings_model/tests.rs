@@ -592,3 +592,93 @@ fn material_defaults_and_surface_opacity_by_platform() {
         42
     );
 }
+
+#[test]
+fn store_provider_and_mcp_setters_are_idempotent() {
+    let mut store = SettingsStore::new(Settings::default());
+    assert!(
+        store
+            .set_provider_disabled("codex", ProviderAccess::Disabled)
+            .is_some()
+    );
+    assert_eq!(store.current().disabled_providers, vec!["codex"]);
+    // Re-disabling while a write flies queues, never duplicates.
+    assert!(
+        store
+            .set_provider_disabled("codex", ProviderAccess::Disabled)
+            .is_none()
+    );
+    assert_eq!(store.current().disabled_providers, vec!["codex"]);
+    let saved = store.current().clone();
+    assert!(store.write_succeeded(saved).is_some());
+    assert!(
+        store
+            .set_provider_disabled("codex", ProviderAccess::Enabled)
+            .is_none()
+    );
+    assert_eq!(store.current().disabled_providers.len(), 0);
+
+    let mut store = SettingsStore::new(Settings::default());
+    assert!(
+        store
+            .set_coordinator_mcp("codex", "github", McpAccess::Allowed)
+            .is_some()
+    );
+    assert!(
+        store
+            .set_coordinator_mcp("codex", "github", McpAccess::Allowed)
+            .is_none()
+    );
+    assert_eq!(
+        store.current().coordinator_mcp_servers["codex"],
+        vec!["github"]
+    );
+    let saved = store.current().clone();
+    assert!(store.write_succeeded(saved).is_some());
+    assert!(
+        store
+            .set_coordinator_mcp("codex", "github", McpAccess::Denied)
+            .is_none()
+    );
+    assert_eq!(store.current().coordinator_mcp_servers["codex"].len(), 0);
+}
+
+#[test]
+fn store_read_problem_clears_on_success_and_remote_change() {
+    let mut store = SettingsStore::new(Settings::default());
+    store.read_failed("could not load");
+    assert_eq!(store.read_problem(), Some("could not load"));
+    store.settings_changed(Settings::default());
+    assert_eq!(store.read_problem(), None);
+
+    store.read_failed("again");
+    assert!(store.set_notifications(SwitchState::Off).is_some());
+    assert!(!store.current().notifications);
+    let saved = store.current().clone();
+    assert!(store.write_succeeded(saved).is_none());
+    assert_eq!(store.read_problem(), None);
+    assert!(!store.confirmed().notifications);
+}
+
+#[test]
+fn settings_value_at_reads_nested_paths_only() {
+    let mut settings = Settings::default();
+    settings
+        .coordinator_mcp_servers
+        .insert("codex".to_string(), vec!["github".to_string()]);
+    assert_eq!(
+        settings_value_at(&settings, "notifications"),
+        Some(json!(true))
+    );
+    assert_eq!(
+        settings_value_at(&settings, "coordinator_mcp_servers.codex"),
+        Some(json!(["github"]))
+    );
+    assert_eq!(
+        settings_value_at(&settings, "coordinator_mcp_servers.pi"),
+        None
+    );
+    assert_eq!(settings_value_at(&settings, "notifications.deeper"), None);
+    assert_eq!(settings_value_at(&settings, ""), None);
+    assert_eq!(settings_value_at(&settings, ".notifications"), None);
+}

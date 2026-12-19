@@ -50,7 +50,12 @@ pub fn checklist_label(note: &NoteSummary) -> String {
     if note.checklist.total == 0 {
         String::new()
     } else {
-        format!("{}/{}", note.checklist.done, note.checklist.total)
+        // Clamp a malformed daemon count: done never exceeds total.
+        format!(
+            "{}/{}",
+            note.checklist.done.min(note.checklist.total),
+            note.checklist.total
+        )
     }
 }
 
