@@ -632,7 +632,7 @@ mod tests {
         }
         match decode_entry(&json!({"role": "outside_repo_changed", "repos": {"a": 1}})) {
             TranscriptEntry::OutsideRepoChanged { repos, .. } => {
-                assert_eq!(repos, [] as [serde_json::Value; 0])
+                assert_eq!(repos, [] as [serde_json::Value; 0]);
             }
             other => panic!("{other:?}"),
         }
