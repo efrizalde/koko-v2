@@ -10,9 +10,9 @@
 //! `PrivacyMask::display_secret`. Editable inputs (paste-code,
 //! pairing address) and link hrefs stay verbatim: masking is
 //! display-only and must not corrupt what submits. Icon-pack
-//! selection persists and marks the picker, but no pack glyph
-//! assets ship in this repo yet, so file/tab icons do not change
-//! with the selection; that needs the asset bundle, not a stub.
+//! glyphs are hand-authored SVG in `koko_core::icons`, delivered
+//! as data URLs on file/change/tab/project rows; picking a set
+//! re-skins those rows and the picker previews each pack.
 //! The settings document has one owner, the M5 page store
 //! (`settings_ui::SettingsUi::store`); this module never issues
 //! `settings.get`/`settings.update` and keeps no document copy.
@@ -509,6 +509,14 @@ impl Koko {
                 .into_iter()
                 .map(|row| {
                     shapes::IconPackRow {
+                        preview_folder: koko_core::icons::icon_data_url(
+                            row["id"].as_str().unwrap_or_default(),
+                            koko_core::icons::IconKind::Folder,
+                        ),
+                        preview_file: koko_core::icons::icon_data_url(
+                            row["id"].as_str().unwrap_or_default(),
+                            koko_core::icons::IconKind::Code,
+                        ),
                         id: row["id"].as_str().unwrap_or_default().to_string(),
                         name: row["name"].as_str().unwrap_or_default().to_string(),
                         subtitle: row["subtitle"].as_str().unwrap_or_default().to_string(),
