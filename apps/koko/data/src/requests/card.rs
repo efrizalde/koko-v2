@@ -494,7 +494,12 @@ fn approval_card_view(
                 "failed" => card.progress_error.clone(),
                 _ => "Choose how to sign in.".to_string(),
             };
-            card.options = login_options(card, ui, remote.is_some() && port.is_some());
+            let remote_callback = if remote.is_some() && port.is_some() {
+                RemoteCallback::Present
+            } else {
+                RemoteCallback::Absent
+            };
+            card.options = login_options(card, ui, remote_callback);
             card.primary_label = if card.progress_phase == "paste_code" {
                 "Continue".to_string()
             } else {
@@ -683,7 +688,7 @@ fn question_card_view(
 fn login_options(
     card: &RequestCardView,
     ui: &RequestsUi,
-    remote_callback: bool,
+    remote_callback: RemoteCallback,
 ) -> Vec<RequestOptionView> {
     let sending = card.sending;
     let mut rows: Vec<RequestOptionView> = Vec::new();
@@ -714,7 +719,7 @@ fn login_options(
             push("cancel", "login-row-cancel", "Cancel", "", true);
         }
         "waiting" | "verifying" => {
-            if remote_callback {
+            if remote_callback == RemoteCallback::Present {
                 push(
                     "open",
                     "login-row-open",

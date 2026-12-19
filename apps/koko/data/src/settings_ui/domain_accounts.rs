@@ -81,8 +81,15 @@ impl Koko {
                 // browser mode becomes the code fallback on a
                 // remote daemon (see `account_login`).
                 let mode = if add.mode == "browser" {
-                    crate::account_login::account_login_mode(&add.kind, self.daemon_remote)
-                        .to_string()
+                    crate::account_login::account_login_mode(
+                        &add.kind,
+                        if self.daemon_remote {
+                            crate::account_login::DaemonLocality::Remote
+                        } else {
+                            crate::account_login::DaemonLocality::Local
+                        },
+                    )
+                    .to_string()
                 } else {
                     add.mode.clone()
                 };
@@ -245,7 +252,12 @@ impl Koko {
             }
             "accountSignIn" => {
                 let kind = arg_str(args, 0);
-                let mode = crate::account_login::account_login_mode(&kind, self.daemon_remote);
+                let locality = if self.daemon_remote {
+                    crate::account_login::DaemonLocality::Remote
+                } else {
+                    crate::account_login::DaemonLocality::Local
+                };
+                let mode = crate::account_login::account_login_mode(&kind, locality);
                 self.surface_call(
                     store,
                     "settings.login",

@@ -101,3 +101,13 @@ pub enum DeadlineState {
     )]
     Running,
 }
+
+/// Whether a remote sign-in's loopback callback is known, so
+/// the sign-in page can be offered again while waiting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoteCallback {
+    /// Remote machine and callback port both known.
+    Present,
+    /// Local sign-in, or the callback is not known yet.
+    Absent,
+}
