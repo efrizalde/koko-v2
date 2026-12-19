@@ -42,7 +42,7 @@ impl SettingsUi {
         if !self.acp_loaded {
             rows.push(note_row("acp-loading", "Looking for agents\u{2026}", ""));
         } else if !self.acp_problem.is_empty() {
-            rows.push(note_row("acp-problem", &self.acp_problem.clone(), ""));
+            rows.push(note_row("acp-problem", &self.acp_problem, ""));
         }
         for agent in &self.acp_agents {
             let mut row = SettingsRow::new(
@@ -142,17 +142,18 @@ impl SettingsUi {
             installed.agent.get("registry_id").and_then(Json::as_str) == Some(agent.id.as_str())
         });
         let publisher = agent.version.clone();
-        let mut description = agent.description.clone().unwrap_or_default();
-        if let Some(reason) = &agent.unavailable_reason {
-            description = reason.clone();
-        }
+        let description = agent
+            .unavailable_reason
+            .as_deref()
+            .or(agent.description.as_deref())
+            .unwrap_or_default();
         let mut row = SettingsRow::new(
             &format!("acp-registry-{}", agent.id),
             &format!("acp-registry-{}", agent.id),
             &agent.name,
             "agent",
         )
-        .desc(&description)
+        .desc(description)
         .fires("acpInstall", &agent.id);
         row.status = publisher;
         row.value = if added {

@@ -96,7 +96,7 @@ pub(super) fn project_rows(
     // Children follow their root thread's group. While scope.is_narrowing(),
     // only descendants of shown threads appear.
     let shown_top: HashSet<&str> = threads.iter().map(|t| t.id.as_str()).collect();
-    let mut allowed: HashSet<&str> = shown_top.clone();
+    let mut allowed: HashSet<&str> = shown_top;
     if scope.is_narrowing() {
         loop {
             let before = allowed.len();
@@ -130,7 +130,7 @@ pub(super) fn project_rows(
     let omitted_in_older = if older.is_empty() { 0 } else { omitted };
     let omitted_here = omitted - omitted_in_older;
 
-    let mut recent_all: Vec<&ThreadSummary> = recent.clone();
+    let mut recent_all: Vec<&ThreadSummary> = recent;
     recent_all.extend(recent_children.iter().copied());
     let nested = nested_thread_rows(
         &recent_all,
@@ -179,7 +179,7 @@ pub(super) fn project_rows(
             open: older_open,
         });
         if older_open {
-            let mut older_all: Vec<&ThreadSummary> = older.clone();
+            let mut older_all: Vec<&ThreadSummary> = older;
             older_all.extend(older_children.iter().copied());
             let nested_older = nested_thread_rows(
                 &older_all,

@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use koko_protocol::model::ThreadSummary;
 use koko_protocol::projects::ThreadOrg;
+use serde::Deserialize;
 use serde_json::Value;
 
 /// A thread row decoded whole: the M2 [`ThreadSummary`] plus the
@@ -45,8 +46,8 @@ impl ThreadWithOrg {
     /// payloads decode as unorganized.
     #[must_use]
     pub fn decode(value: &Value) -> Option<Self> {
-        let summary: ThreadSummary = serde_json::from_value(value.clone()).ok()?;
-        let mut org: ThreadOrg = serde_json::from_value(value.clone()).unwrap_or_default();
+        let summary = ThreadSummary::deserialize(value).ok()?;
+        let mut org = ThreadOrg::deserialize(value).unwrap_or_default();
         if org.id.is_empty() {
             org.id.clone_from(&summary.id);
         }

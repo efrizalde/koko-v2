@@ -255,7 +255,7 @@ impl Koko {
                     self.m8_note_search_pending = false;
                 } else {
                     self.m8_note_search_pending = true;
-                    let req = projects::notes_search(&self.m8_note_search_query.clone());
+                    let req = projects::notes_search(&self.m8_note_search_query);
                     self.send_m8(store, req);
                 }
                 self.announce();
@@ -277,7 +277,7 @@ impl Koko {
                 if !self.m8_tidy_project.is_empty()
                     && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
                 {
-                    let req = projects::notes_tidy_start(&self.m8_tidy_project.clone());
+                    let req = projects::notes_tidy_start(&self.m8_tidy_project);
                     self.send_m8(store, req);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -286,7 +286,7 @@ impl Koko {
                 if !self.m8_tidy_project.is_empty()
                     && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
                 {
-                    let req = projects::notes_tidy_snooze(&self.m8_tidy_project.clone());
+                    let req = projects::notes_tidy_snooze(&self.m8_tidy_project);
                     self.send_m8(store, req);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))

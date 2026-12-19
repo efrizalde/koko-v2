@@ -31,8 +31,8 @@ impl Koko {
                     self.requests.manual_secret = false;
                     self.requests.manual_value.clear();
                     self.composer.feedback = koko_core::composer::secret_stored_feedback(
-                        &self.requests.secret_name.clone(),
-                        &self.requests.secret_file.clone(),
+                        &self.requests.secret_name,
+                        &self.requests.secret_file,
                         result
                             .get("gitignore_updated")
                             .and_then(serde_json::Value::as_bool)
@@ -308,7 +308,7 @@ impl Koko {
         let Some(thread_id) = self.selected_id.clone() else {
             return false;
         };
-        let merged = merge_restore_text(&self.draft_mut().text.clone(), &lines);
+        let merged = merge_restore_text(&self.draft_mut().text, &lines);
         self.draft_mut().text = merged.clone();
         self.composer.persist_dirty = true;
         let caret = utf16_len(&merged);

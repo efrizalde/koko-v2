@@ -75,7 +75,7 @@ impl SettingsUi {
         if !self.integrations_problem.is_empty() {
             rows.push(note_row(
                 "integrations-problem",
-                &self.integrations_problem.clone(),
+                &self.integrations_problem,
                 "",
             ));
         } else if ctx.projects.is_empty() {
@@ -129,7 +129,7 @@ impl SettingsUi {
         let mut skill_rows = Vec::new();
         let mut folder_rows = Vec::new();
         if !self.skills_problem.is_empty() {
-            skill_rows.push(note_row("skills-problem", &self.skills_problem.clone(), ""));
+            skill_rows.push(note_row("skills-problem", &self.skills_problem, ""));
         }
         match &self.skills {
             None => skill_rows.push(note_row("skills-loading", "Loading skills\u{2026}", "")),
@@ -273,11 +273,7 @@ impl SettingsUi {
         )];
         let mut plugin_rows = Vec::new();
         if !self.plugins_problem.is_empty() {
-            plugin_rows.push(note_row(
-                "plugins-problem",
-                &self.plugins_problem.clone(),
-                "",
-            ));
+            plugin_rows.push(note_row("plugins-problem", &self.plugins_problem, ""));
         }
         match &self.plugins {
             None => plugin_rows.push(note_row("plugins-loading", "Loading plugins\u{2026}", "")),
@@ -466,7 +462,7 @@ impl SettingsUi {
         } else if !self.worktrees_problem.is_empty() {
             worktree_rows.push(note_row(
                 "worktrees-problem",
-                &self.worktrees_problem.clone(),
+                &self.worktrees_problem,
                 "Reopen this page to try again.",
             ));
         } else if self.worktrees.is_empty() {

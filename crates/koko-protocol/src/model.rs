@@ -123,7 +123,7 @@ impl RawEvent {
     /// events, when this event has one.
     pub fn thread_payload(&self) -> Option<ThreadSummary> {
         let thread = self.body.get("thread")?;
-        serde_json::from_value(thread.clone()).ok()
+        ThreadSummary::deserialize(thread).ok()
     }
 }
 

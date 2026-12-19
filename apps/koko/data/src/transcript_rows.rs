@@ -1,6 +1,7 @@
 //! Transcript values, image fetch, and persisted sidebar UI state (split from `lib.rs`).
 
 use crate::*;
+use serde::Deserialize;
 
 impl Koko {
     pub(crate) fn fold_event(&mut self, event: &koko_protocol::model::RawEvent) -> Vec<String> {
@@ -39,8 +40,7 @@ impl Koko {
         match kind {
             "thread_created" | "thread_updated" => {
                 if let Some(raw) = event.body.get("thread")
-                    && let Ok(org) =
-                        serde_json::from_value::<koko_protocol::projects::ThreadOrg>(raw.clone())
+                    && let Ok(org) = koko_protocol::projects::ThreadOrg::deserialize(raw)
                 {
                     self.m8.fold_thread_org(org);
                 }

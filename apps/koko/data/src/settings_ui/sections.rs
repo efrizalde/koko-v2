@@ -358,7 +358,7 @@ impl SettingsUi {
             let mut retry = button_row(
                 "settings-retry",
                 "settings-retry",
-                &self.read_problem.clone(),
+                &self.read_problem,
                 "",
                 READ_RETRY_LABEL,
                 "settingsRetry",

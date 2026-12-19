@@ -9,13 +9,15 @@ use super::{
     worktree_clean_line, worktree_usage_line,
 };
 
+use serde::Deserialize;
+
 impl Koko {
     /// Folds a surface-call result for settings tags.
     pub fn settings_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
         match tag {
             "settings.get" => {
                 self.settings_page.loading = false;
-                match serde_json::from_value::<Settings>(result.clone()) {
+                match Settings::deserialize(result) {
                     Ok(document) => {
                         self.settings_page.store = Some(SettingsStore::new(document));
                         self.settings_page.read_problem.clear();
@@ -27,7 +29,7 @@ impl Koko {
                 }
             }
             "settings.update" => {
-                if let Ok(saved) = serde_json::from_value::<Settings>(result.clone()) {
+                if let Ok(saved) = Settings::deserialize(result) {
                     let next = self
                         .settings_page
                         .store
@@ -124,14 +126,14 @@ impl Koko {
                 );
             }
             "settings.acp.agents" => {
-                if let Ok(list) = serde_json::from_value::<AcpAgentsListResult>(result.clone()) {
+                if let Ok(list) = AcpAgentsListResult::deserialize(result) {
                     self.settings_page.acp_agents = list.agents;
                     self.settings_page.acp_loaded = true;
                     self.settings_page.acp_problem.clear();
                 }
             }
             "settings.acp.registry" => {
-                if let Ok(list) = serde_json::from_value::<AcpRegistryResult>(result.clone()) {
+                if let Ok(list) = AcpRegistryResult::deserialize(result) {
                     self.settings_page.acp_registry = list.agents;
                     self.settings_page.acp_registry_loaded = true;
                 }
@@ -182,7 +184,7 @@ impl Koko {
             "settings.login" => self.settings_apply_login(store, result),
             "settings.pairing.create" => {
                 self.settings_page.pairing.creating = false;
-                if let Ok(created) = serde_json::from_value::<PairingCreateResult>(result.clone()) {
+                if let Ok(created) = PairingCreateResult::deserialize(result) {
                     self.settings_page.pairing.code = created.code;
                     self.settings_page.pairing.expires_at = created.expires_at;
                     self.settings_page.pairing.endpoints = created.endpoints;
@@ -195,7 +197,7 @@ impl Koko {
                 }
             }
             "settings.tokens" => {
-                if let Ok(list) = serde_json::from_value::<AccessTokensResult>(result.clone()) {
+                if let Ok(list) = AccessTokensResult::deserialize(result) {
                     self.settings_page.tokens = list.tokens;
                     self.settings_page.tokens_loaded = true;
                 }
@@ -213,7 +215,7 @@ impl Koko {
                 self.settings_page.exposure_problem.clear();
             }
             "settings.storage.stats" => {
-                if let Ok(stats) = serde_json::from_value::<StorageStats>(result.clone()) {
+                if let Ok(stats) = StorageStats::deserialize(result) {
                     let moving = json_bool(result, "moving_images");
                     self.settings_page.storage = Some(stats);
                     self.settings_page.storage_phase = if moving {
@@ -237,7 +239,7 @@ impl Koko {
             }
             "settings.daemon_update.status" | "settings.daemon_update.check" => {
                 self.settings_page.daemon_update_busy = false;
-                if let Ok(status) = serde_json::from_value::<DaemonUpdateStatus>(result.clone()) {
+                if let Ok(status) = DaemonUpdateStatus::deserialize(result) {
                     self.settings_page.daemon_update = Some(status);
                     self.settings_page.daemon_update_problem.clear();
                 }

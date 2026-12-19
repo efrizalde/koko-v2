@@ -11,12 +11,9 @@ use super::{
 impl SettingsUi {
     pub(super) fn machines_sections(&self, ctx: &SettingsCtx) -> Vec<SettingsSection> {
         let doc = self.doc();
-        let network = doc
-            .extra
-            .get("network")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let status = self.network_status.clone().unwrap_or_else(|| json!({}));
+        let empty = json!({});
+        let network = doc.extra.get("network").unwrap_or(&empty);
+        let status = self.network_status.as_ref().unwrap_or(&empty);
         let mut sections = Vec::new();
 
         let mut machine_rows = Vec::new();
@@ -28,11 +25,7 @@ impl SettingsUi {
                     "",
                 ));
             } else {
-                machine_rows.push(note_row(
-                    "machines-problem",
-                    &self.machines_problem.clone(),
-                    "",
-                ));
+                machine_rows.push(note_row("machines-problem", &self.machines_problem, ""));
             }
         }
         let members: Vec<&Json> = status
@@ -99,7 +92,7 @@ impl SettingsUi {
         }
         sections.push(SettingsSection::new("machines", "Machines", machine_rows));
 
-        let enabled = json_bool(&status, "enabled") || json_bool(&network, "enabled");
+        let enabled = json_bool(status, "enabled") || json_bool(network, "enabled");
         let mut network_rows = Vec::new();
         if !enabled {
             let mut off = SettingsRow::new(
@@ -190,7 +183,7 @@ impl SettingsUi {
                 "Share clipboard automatically",
                 "Copies you make here appear on your other machines that also turned this on. Anything that looks like a password or a key is never shared.",
                 "network.clipboard_auto",
-                json_bool(&network, "clipboard_auto"),
+                json_bool(network, "clipboard_auto"),
             )],
         ));
 
@@ -295,7 +288,7 @@ impl SettingsUi {
             } else {
                 format!("Address: {}", self.machine_code_endpoints.join(", "))
             };
-            let mut shown = note_row("machines-shown-code", &self.machine_code.clone(), &address);
+            let mut shown = note_row("machines-shown-code", &self.machine_code, &address);
             shown.test_id = "machines-shown-code".to_string();
             shown.status = "The code works for ten minutes.".to_string();
             shown.mono = true;
@@ -307,7 +300,7 @@ impl SettingsUi {
             "Keep this machine reachable when Koko is closed",
             "",
             "network.keep_reachable",
-            json_bool(&status, "keep_reachable"),
+            json_bool(status, "keep_reachable"),
         );
         reachable.action = "machinesKeepReachable".to_string();
         code_rows.push(reachable);
@@ -347,7 +340,7 @@ impl SettingsUi {
             "Keep all machines on the same version",
             "A machine updates itself, once it is idle, when another one runs a newer version. A deb or rpm install shows the command to run instead.",
             "network.follow_updates",
-            json_bool(&status, "follow_updates"),
+            json_bool(status, "follow_updates"),
         )];
         update_rows[0].action = "machinesFollowUpdates".to_string();
         let mut updates = SettingsSection::new("machine-updates", "Updates", update_rows);
@@ -442,14 +435,15 @@ impl SettingsUi {
 
     pub(super) fn pairing_rows(&self, env: &str, privacy: PrivacyMask) -> Vec<SettingsRow> {
         let mut rows = Vec::new();
-        let exposure = self.exposure.clone().unwrap_or_else(|| json!({}));
+        let empty = json!({});
+        let exposure = self.exposure.as_ref().unwrap_or(&empty);
         let mut tailscale_row = switch_row(
             "environment-tailscale",
             "environment-tailscale",
             "Reachable over Tailscale",
-            &tailscale_hint(&exposure),
+            &tailscale_hint(exposure),
             "exposure.tailscale",
-            json_bool(&exposure, "tailscale"),
+            json_bool(exposure, "tailscale"),
         );
         tailscale_row.action = "exposureToggle".to_string();
         rows.push(tailscale_row);
@@ -459,9 +453,9 @@ impl SettingsUi {
             "Connection mode",
             "segmented",
         )
-        .desc(tailscale_mode_caption(&exposure))
+        .desc(tailscale_mode_caption(exposure))
         .fires("exposureMode", "");
-        mode.value = json_str(&exposure, "tailscale_mode");
+        mode.value = json_str(exposure, "tailscale_mode");
         if mode.value.is_empty() {
             mode.value = "magic_dns_https".to_string();
         }

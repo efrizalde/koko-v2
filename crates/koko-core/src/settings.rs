@@ -565,15 +565,15 @@ pub fn account_rows(accounts: &[AccountSummary], mask: PrivacyMask) -> Vec<Accou
         .map(|account| {
             let identity = account.identity.as_ref();
             let detail = identity
-                .and_then(|i| i.email.clone())
-                .filter(|email| email != &account.name)
-                .or_else(|| identity.and_then(|i| i.plan.clone()))
+                .and_then(|i| i.email.as_deref())
+                .filter(|email| *email != account.name)
+                .or_else(|| identity.and_then(|i| i.plan.as_deref()))
                 .unwrap_or_default();
             AccountRow {
                 kind: account.provider.kind.clone(),
                 instance: account.provider.instance.clone(),
                 name: mask.display(&account.name),
-                detail: mask.display(&detail),
+                detail: mask.display(detail),
                 status: account.status,
                 is_default: account.is_default,
                 can_sign_out: account.can_sign_out,

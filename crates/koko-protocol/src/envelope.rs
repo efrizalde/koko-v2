@@ -90,7 +90,7 @@ impl RpcError {
         self.data
             .as_ref()
             .and_then(|d| d.get("problem"))
-            .and_then(|p| serde_json::from_value(p.clone()).ok())
+            .and_then(|p| crate::model::Problem::deserialize(p).ok())
     }
 
     /// `data.retry_after_ms`, present on capacity refusals (safe to retry:
