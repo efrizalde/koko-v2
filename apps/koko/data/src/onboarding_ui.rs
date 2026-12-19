@@ -644,13 +644,16 @@ pub struct BrowseEntryView {
     pub name: String,
     /// Full path.
     pub path: String,
+    /// Icon-pack folder glyph, filled when the view is built so a
+    /// pack pick re-skins entries already listed.
+    pub icon: String,
 }
 
 impl BrowseEntryView {
     /// The Contract record (field order is the shape order).
     #[must_use]
     pub fn to_value(&self) -> Value {
-        Value::record(vec![text(&self.name), text(&self.path)])
+        Value::record(vec![text(&self.name), text(&self.path), text(&self.icon)])
     }
 }
 
@@ -769,7 +772,9 @@ pub struct AddProjectState {
 pub fn picker_scan_rows(
     scan: &ProjectsScanReposResult,
     selected: &[String],
+    pack: &str,
 ) -> Vec<shapes::ScanRow> {
+    let icon = koko_core::icons::icon_data_url(pack, koko_core::icons::IconKind::Folder);
     let mut rows: Vec<shapes::ScanRow> = scan
         .candidates
         .iter()
@@ -799,6 +804,7 @@ pub fn picker_scan_rows(
                 badge,
                 pickable: c.submodule_of.is_none(),
                 selected: selected.iter().any(|p| p == &c.path),
+                icon: icon.clone(),
             }
         })
         .collect();
@@ -814,6 +820,7 @@ pub fn picker_scan_rows(
                 badge: "rejected".to_string(),
                 pickable: false,
                 selected: false,
+                icon: icon.clone(),
             }),
     );
     rows
@@ -1618,14 +1625,27 @@ impl Koko {
                 } else {
                     !state.path.is_empty()
                 },
-            entries: state.entries.clone(),
+            entries: state
+                .entries
+                .iter()
+                .map(|entry| BrowseEntryView {
+                    icon: self.row_icon(&entry.name, true),
+                    ..entry.clone()
+                })
+                .collect(),
             group: state.group,
             scan_step: state.step_scan,
             scan_note: scan
                 .map(|scan| picker_scan_note(scan, &state.scan_selected, &known))
                 .unwrap_or_default(),
             scan_rows: scan
-                .map(|scan| picker_scan_rows(scan, &state.scan_selected))
+                .map(|scan| {
+                    picker_scan_rows(
+                        scan,
+                        &state.scan_selected,
+                        self.settings_panel.icons.selected(),
+                    )
+                })
                 .unwrap_or_default(),
             can_group: state.purpose == AddProjectPurpose::Shell,
         }
@@ -2278,6 +2298,8 @@ impl Koko {
                             .map(|entry| BrowseEntryView {
                                 name: entry.name.clone(),
                                 path: entry.path.clone(),
+                                // Filled in `add_project_view`.
+                                icon: String::new(),
                             })
                             .collect();
                     }
@@ -2672,7 +2694,7 @@ mod tests {
 
     #[test]
     fn picker_scan_rows_mark_selection_and_unpickable() {
-        let rows = picker_scan_rows(&picker_scan(), &["api".to_string()]);
+        let rows = picker_scan_rows(&picker_scan(), &["api".to_string()], "anime");
         assert_eq!(rows.len(), 4);
         assert!(rows[0].pickable && !rows[0].selected);
         assert!(rows[0].detail.contains("main"));

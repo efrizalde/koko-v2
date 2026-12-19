@@ -51,13 +51,13 @@ type M8State = { sidebarView: string, searchTab: string, error: string, schedule
 
 type PickerRow = { key: string, id: string, label: string, selected: bool }
 
-type RootRow = { key: string, id: string, alias: string, path: string, access: string, problem: string }
+type RootRow = { key: string, id: string, alias: string, path: string, access: string, problem: string, icon: string }
 
-type BrowseRow = { key: string, name: string, path: string }
+type BrowseRow = { key: string, name: string, path: string, icon: string }
 
-type ScanRow = { key: string, name: string, path: string, detail: string, badge: string, pickable: bool, selected: bool }
+type ScanRow = { key: string, name: string, path: string, detail: string, badge: string, pickable: bool, selected: bool, icon: string }
 
-type MemberRow = { key: string, name: string, path: string, status: string, detail: string, pending: bool }
+type MemberRow = { key: string, name: string, path: string, status: string, detail: string, pending: bool, icon: string }
 
 type MapRow = { key: string, title: string, detail: string, badge: string }
 
@@ -81,7 +81,7 @@ type StashRow = { id: string, preview: string, at: string }
 
 type CompletionRow = { key: string, section: string, firstInSection: bool, title: string, detail: string, trailing: string, icon: string, attached: bool, index: number }
 
-type AttachmentRow = { label: string, name: string, state: string, detail: string, image: string, isImage: bool }
+type AttachmentRow = { label: string, name: string, state: string, detail: string, image: string, isImage: bool, icon: string }
 
 type QueueRow = { id: string, text: string, editing: bool }
 
@@ -228,7 +228,7 @@ type SkippedGroupView = { provider: string, label: string, chats: SkippedChatVie
 
 type WelcomeView = { state: string, title: string, body: string, envName: string, showSpinner: bool, showAddProject: bool }
 
-type BrowseEntryView = { name: string, path: string }
+type BrowseEntryView = { name: string, path: string, icon: string }
 
 type AddProjectView = { open: bool, title: string, description: string, path: string, parent: string, loading: bool, problem: string, hasMore: bool, primaryLabel: string, canAdd: bool, entries: BrowseEntryView[], group: bool, scanStep: bool, scanNote: string, scanRows: ScanRow[], canGroup: bool }
 // M6 settings/usage/privacy rows, mounted inside the settings page.
@@ -399,7 +399,7 @@ component Koko
   mutation settingsRefreshed as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
-  mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks, m7Files, m7Changes, m7EditorTabs, projectRows
+  mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks, m7Files, m7Changes, m7EditorTabs, projectRows, rootsRows, browseRows, scanRows, memberRows, attachments, addProjectState
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits, editorProjects, editorProviders, editorModels, rootsRows, browseRows, scanRows, memberRows, mapRows, scheduleRunRows, noteSearchRows
   mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, patchLines, composer
   state draftText = ""
@@ -2052,6 +2052,7 @@ component Koko
                         text "Additional folders" font-size="14px" font-weight=700
                         for rr in rootsRows key=rr.key
                           row display="flex" align-items="center" gap=8 testId=`root-${rr.key}`
+                            image rr.icon width="16px" height="16px" aria-hidden=true
                             column flex=1 gap=2
                               text rr.alias font-weight=600 font-size="12px"
                               text rr.path color="text.tertiary" font-size="11px" line-clamp=1
@@ -2079,6 +2080,7 @@ component Koko
                             for br in browseRows key=br.key
                               button press=rootsBrowsePick(br.path) testId=`browse-${br.key}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
                                 row display="flex" align-items="center" gap=8
+                                  image br.icon width="15px" height="15px" aria-hidden=true
                                   text br.name font-size="12px"
                                   text br.path color="text.tertiary" font-size="11px" line-clamp=1
                             if m8.browseHasMore
@@ -2091,6 +2093,7 @@ component Koko
                                 row display="flex" align-items="center" gap=8
                                   button press=rootsScanPick(sr.path) testId=`scan-${sr.key}` flex=1 height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
                                     row display="flex" align-items="center" gap=8
+                                      image sr.icon width="15px" height="15px" aria-hidden=true
                                       text sr.name font-size="12px"
                                       text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
                                       if sr.badge != ""
@@ -2100,6 +2103,7 @@ component Koko
                                       text (sr.selected ? "✓ member" : "Add member") font-size="11px"
                               else
                                 row display="flex" align-items="center" gap=8 height="26px" padding="0 8px" testId=`scan-${sr.key}`
+                                  image sr.icon width="15px" height="15px" aria-hidden=true
                                   text sr.name font-size="12px" color="text.tertiary"
                                   text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
                                   if sr.badge != ""
@@ -2147,6 +2151,7 @@ component Koko
                             text "No group members reported." color="text.secondary" font-size="12px" testId="members-empty"
                           for mr in memberRows key=mr.key
                             row display="flex" align-items="center" gap=8 testId=`member-${mr.key}`
+                              image mr.icon width="16px" height="16px" aria-hidden=true
                               column flex=1 gap=2
                                 row display="flex" align-items="center" gap=6
                                   text mr.name font-weight=600 font-size="12px"
@@ -3170,7 +3175,7 @@ component Koko
                                           else
                                             image "symbol:photo" color="text.tertiary"
                                       else
-                                        image "symbol:document" color="text.secondary"
+                                        image a.icon width="16px" height="16px" aria-hidden=true
                                       text a.name line-clamp=1 max-width="180px" font-size="12px"
                                       text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
                                       text `@${a.label}` color="text.tertiary" font-size="11px"
@@ -3538,7 +3543,7 @@ component Koko
                                           else
                                             image "symbol:photo" color="text.tertiary"
                                       else
-                                        image "symbol:document" color="text.secondary"
+                                        image a.icon width="16px" height="16px" aria-hidden=true
                                       text a.name line-clamp=1 max-width="180px" font-size="12px"
                                       text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
                                       text `@${a.label}` color="text.tertiary" font-size="11px"
@@ -4412,19 +4417,21 @@ component Koko
                     if !addProjectState.scanStep
                       for entry in addProjectState.entries key=entry.path
                         button press=addProjectOpenFolder(entry.path) testId=`add-project-entry-${entry.name}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
-                          image "symbol:document" color="text.secondary"
+                          image entry.icon width="16px" height="16px" aria-hidden=true
                           text entry.name line-clamp=1 font-size="13px"
                     if addProjectState.scanStep && !addProjectState.loading
                       for sr in addProjectState.scanRows key=sr.key
                         if sr.pickable
                           button press=addProjectToggleMember(sr.path) testId=`add-project-member-${sr.key}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(sr.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
                             text (sr.selected ? "✓" : "○") font-size="13px" color="text.secondary"
+                            image sr.icon width="15px" height="15px" aria-hidden=true
                             text sr.name font-size="13px"
                             text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
                             if sr.badge != ""
                               text sr.badge color="text.secondary" font-size="11px"
                         else
                           row display="flex" align-items="center" gap=8 height="32px" padding="0 8px" testId=`add-project-member-${sr.key}`
+                            image sr.icon width="15px" height="15px" aria-hidden=true
                             text sr.name font-size="13px" color="text.tertiary"
                             text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
                             if sr.badge != ""

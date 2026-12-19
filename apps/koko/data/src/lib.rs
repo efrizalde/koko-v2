@@ -392,7 +392,7 @@ impl Default for Koko {
 
 impl Koko {
     /// Icon-pack glyph for a row, in the selected set (M6).
-    fn row_icon(&self, name: &str, is_dir: bool) -> String {
+    pub(crate) fn row_icon(&self, name: &str, is_dir: bool) -> String {
         let kind = if is_dir {
             koko_core::icons::IconKind::Folder
         } else {
@@ -1119,6 +1119,7 @@ impl Koko {
                             .get(i)
                             .cloned()
                             .unwrap_or_default(),
+                        icon: self.row_icon(&r.path, true),
                     }
                     .to_value()
                 })
@@ -1200,6 +1201,7 @@ impl Koko {
                     key: i.to_string(),
                     name: d.name.clone(),
                     path: d.path.clone(),
+                    icon: self.row_icon(&d.name, true),
                 })
                 .collect(),
             None => Vec::new(),
@@ -1243,6 +1245,7 @@ impl Koko {
                     // Submodules are listed, not selectable.
                     pickable: c.submodule_of.is_none(),
                     selected: self.m8_scan_selected.iter().any(|p| p == &c.path),
+                    icon: self.row_icon(&c.name, true),
                 }
             })
             .collect();
@@ -1258,6 +1261,7 @@ impl Koko {
                     badge: "rejected".to_string(),
                     pickable: false,
                     selected: false,
+                    icon: self.row_icon(&r.path, true),
                 }),
         );
         rows
@@ -1521,6 +1525,7 @@ impl Koko {
                     .to_string(),
                     detail: parts.join(" \u{b7} "),
                     pending: false,
+                    icon: self.row_icon(&m.name, true),
                 }
             })
             .collect();
@@ -1544,6 +1549,7 @@ impl Koko {
                 status: "pending".to_string(),
                 detail: parts.join(" \u{b7} "),
                 pending: true,
+                icon: self.row_icon(&m.name, true),
             }
         }));
         rows

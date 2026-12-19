@@ -998,6 +998,7 @@ impl Koko {
                         detail,
                         image,
                         is_image: a.is_image(),
+                        icon: self.row_icon(&a.name, false),
                     }
                     .to_value()
                 })

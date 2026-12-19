@@ -5,9 +5,20 @@
 //! image sources). Each pack is a real style — palette, ink, and
 //! decoration differ — so picking a set visibly re-skins every file,
 //! folder, change, editor-tab, and project row that carries an
-//! `icon` field. Downloadable packs still need the fetch/sanitize/
-//! verify install path; until then selection resolves to a
-//! predownloaded set (see `settings::IconSelection`).
+//! `icon` field. Anime/Kawaii/Kubai/Current are the animated sets
+//! (#1087): their glyphs carry a small self-contained SMIL motion,
+//! which runs inside an image context; Line/Clay stay static.
+//! The tintable sets (Current/Line) cannot actually follow the
+//! caller's tint through this channel — an SVG loaded as an image
+//! inherits nothing, so `currentColor` would resolve to black —
+//! so they ship fixed mid-tone ink that reads on light and dark
+//! surfaces instead of claiming a tint they cannot receive.
+//! Downloadable packs still need the fetch/sanitize/verify install
+//! path, and no pack catalogue, artwork, or install protocol
+//! exists in this repo or in `koko-protocol`; until one lands,
+//! selection resolves to a predownloaded set (see
+//! `settings::IconSelection`) and the picker does not offer
+//! downloadable packs rather than offering them broken.
 
 /// What a glyph depicts. Extension decides for files; directories
 /// and projects are always `Folder`.
@@ -27,30 +38,78 @@ pub enum IconKind {
     Archive,
     /// Audio glyph.
     Audio,
+    /// Video glyph.
+    Video,
     /// File glyph.
     File,
 }
 
 impl IconKind {
-    /// Classify a file name by extension (case-insensitive).
+    /// Classify a file name (or path; only the last component
+    /// counts) by well-known name, then extension, case-insensitive.
+    /// Dotfiles classify by their full name (`.gitignore` is config,
+    /// not an extension), and a trailing dot is no extension.
     #[must_use]
     pub fn for_file_name(name: &str) -> Self {
-        let ext = name
-            .rsplit('.')
+        let base = name
+            .rsplit(['/', '\\'])
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        match ext.as_str() {
-            "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "h" | "cpp" | "hpp"
-            | "java" | "kt" | "swift" | "rb" | "sh" | "html" | "css" | "sql" => Self::Code,
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" => Self::Image,
-            "md" | "txt" | "pdf" | "doc" | "docx" | "rtf" | "odt" => Self::Doc,
-            "toml" | "json" | "yaml" | "yml" | "ini" | "cfg" | "env" | "lock" => Self::Config,
-            "zip" | "tar" | "gz" | "xz" | "7z" | "rar" => Self::Archive,
-            "mp3" | "wav" | "flac" | "ogg" | "m4a" => Self::Audio,
+        match base.as_str() {
+            "dockerfile" | "makefile" | "cmakelists.txt" | "justfile" | "rakefile" | "gemfile"
+            | "vagrantfile" | "brewfile" => return Self::Code,
+            "license" | "licence" | "copying" | "notice" | "authors" | "changelog" | "readme"
+            | "contributing" => return Self::Doc,
+            ".gitignore" | ".gitattributes" | ".gitmodules" | ".dockerignore" | ".editorconfig"
+            | ".npmrc" | ".nvmrc" | ".tool-versions" => {
+                return Self::Config;
+            }
+            _ if base == ".env" || base.starts_with(".env.") => return Self::Config,
+            _ => {}
+        }
+        let ext = match base.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => ext,
+            _ => return Self::File,
+        };
+        match ext {
+            "rs" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "py" | "pyi"
+            | "go" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "java" | "kt" | "kts"
+            | "swift" | "rb" | "sh" | "bash" | "zsh" | "fish" | "html" | "htm" | "css" | "scss"
+            | "sass" | "less" | "sql" | "vue" | "svelte" | "php" | "cs" | "fs" | "ex" | "exs"
+            | "erl" | "clj" | "cljs" | "scala" | "pl" | "pm" | "lua" | "r" | "dart" | "groovy"
+            | "ps1" | "bat" | "cmd" | "hs" | "ml" | "zig" | "nim" | "sol" => Self::Code,
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" | "tif"
+            | "tiff" | "heic" | "heif" => Self::Image,
+            "md" | "markdown" | "txt" | "pdf" | "doc" | "docx" | "rtf" | "odt" | "epub"
+            | "mobi" | "tex" | "csv" | "tsv" | "xls" | "xlsx" | "ods" | "ppt" | "pptx" | "odp" => {
+                Self::Doc
+            }
+            "toml" | "json" | "jsonc" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "env"
+            | "lock" | "properties" | "gradle" | "plist" | "xml" => Self::Config,
+            "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "zst" | "7z" | "rar" | "deb" | "rpm"
+            | "dmg" | "iso" | "jar" | "war" => Self::Archive,
+            "mp3" | "wav" | "flac" | "ogg" | "oga" | "m4a" | "aac" | "opus" | "mid" | "midi"
+            | "aiff" => Self::Audio,
+            "mp4" | "m4v" | "mov" | "webm" | "mkv" | "avi" | "wmv" | "mpg" | "mpeg" => Self::Video,
             _ => Self::File,
         }
     }
+}
+
+/// A pack's idle motion. The animated sets (#1087) move a little;
+/// the rest are static. Motion is SMIL inside the SVG, so it runs
+/// in an image context with no host support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    /// No motion (Line, Clay).
+    Still,
+    /// Gentle vertical bob (Anime, Kawaii).
+    Bob,
+    /// The offset shadow layer breathes (Kubai).
+    LayerPulse,
+    /// The duotone accent breathes (Current).
+    AccentPulse,
 }
 
 /// One pack's drawing style.
@@ -76,6 +135,8 @@ struct Style {
     highlight: bool,
     /// Outline only, no fill (line).
     outline: bool,
+    /// Idle motion for the animated sets.
+    motion: Motion,
 }
 
 fn style(pack: &str) -> Style {
@@ -90,6 +151,7 @@ fn style(pack: &str) -> Style {
             layered: false,
             highlight: false,
             outline: false,
+            motion: Motion::Bob,
         },
         "kubai" => Style {
             fills: ["#4a7dd4", "#3b6bc0", "#5b8fe0", "#2f5aa8", "#6ea3e8"],
@@ -101,6 +163,7 @@ fn style(pack: &str) -> Style {
             layered: true,
             highlight: false,
             outline: false,
+            motion: Motion::LayerPulse,
         },
         "current" => Style {
             fills: ["#5b6b7f", "#5b6b7f", "#5b6b7f", "#5b6b7f", "#5b6b7f"],
@@ -112,6 +175,7 @@ fn style(pack: &str) -> Style {
             layered: false,
             highlight: false,
             outline: false,
+            motion: Motion::AccentPulse,
         },
         "line" => Style {
             fills: ["none", "none", "none", "none", "none"],
@@ -123,6 +187,7 @@ fn style(pack: &str) -> Style {
             layered: false,
             highlight: false,
             outline: true,
+            motion: Motion::Still,
         },
         "clay" => Style {
             fills: ["#f2b880", "#9fc5e8", "#f7d774", "#c3a6e0", "#a8d8b9"],
@@ -134,6 +199,7 @@ fn style(pack: &str) -> Style {
             layered: false,
             highlight: true,
             outline: false,
+            motion: Motion::Still,
         },
         // anime (default): cel colour, ink outlines.
         _ => Style {
@@ -146,6 +212,7 @@ fn style(pack: &str) -> Style {
             layered: false,
             highlight: false,
             outline: false,
+            motion: Motion::Bob,
         },
     }
 }
@@ -156,7 +223,11 @@ fn fill_for(style: &Style, kind: IconKind) -> &'static str {
         IconKind::Code => style.fills[1],
         IconKind::Image => style.fills[2],
         IconKind::Doc => style.fills[3],
-        IconKind::Config | IconKind::Archive | IconKind::Audio | IconKind::File => style.fills[4],
+        IconKind::Config
+        | IconKind::Archive
+        | IconKind::Audio
+        | IconKind::Video
+        | IconKind::File => style.fills[4],
     }
 }
 
@@ -181,6 +252,7 @@ fn mark(kind: IconKind, colour: &str) -> String {
         IconKind::Audio => format!(
             "<path d='M10 16.5V8l6-1.5v8' fill='none' stroke='{colour}' stroke-width='1.6' stroke-linejoin='round'/><circle cx='8' cy='16.5' r='2' fill='{colour}'/><circle cx='14' cy='14.5' r='2' fill='{colour}'/>"
         ),
+        IconKind::Video => format!("<path d='M9.5 8.5v8l7-4z' fill='{colour}'/>"),
         IconKind::Folder | IconKind::File => String::new(),
     }
 }
@@ -202,12 +274,28 @@ fn svg(pack: &str, kind: IconKind) -> String {
     };
     let mut body = String::new();
     if s.layered {
+        // Kubai's shadow layer breathes behind the body.
+        let pulse = if s.motion == Motion::LayerPulse {
+            "<animate attributeName='opacity' values='0.45;0.18;0.45' dur='3.6s' repeatCount='indefinite'/>"
+        } else {
+            ""
+        };
         let _ = write!(
             body,
-            "<rect x='5.5' y='5.5' width='14' height='14' rx='{}' fill='{}' opacity='0.45'/>",
+            "<rect x='5.5' y='5.5' width='14' height='14' rx='{}' fill='{}' opacity='0.45'>{pulse}</rect>",
             s.radius, s.accent
         );
     }
+    // Current's duotone accent breathes; other packs keep it flat.
+    let accent_pulse = |base: &str| -> String {
+        if s.motion == Motion::AccentPulse {
+            format!(
+                "<animate attributeName='opacity' values='{base};0.55;{base}' dur='3.2s' repeatCount='indefinite'/>"
+            )
+        } else {
+            String::new()
+        }
+    };
     if kind == IconKind::Folder {
         let _ = write!(
             body,
@@ -216,8 +304,9 @@ fn svg(pack: &str, kind: IconKind) -> String {
         if !s.outline {
             let _ = write!(
                 body,
-                "<path d='M3 10h18v7.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z' fill='{}' opacity='0.35'/>",
-                s.accent
+                "<path d='M3 10h18v7.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z' fill='{}' opacity='0.35'>{}</path>",
+                s.accent,
+                accent_pulse("0.35")
             );
         }
     } else {
@@ -227,8 +316,9 @@ fn svg(pack: &str, kind: IconKind) -> String {
         );
         let _ = write!(
             body,
-            "<path d='M13.5 2v5.5H19z' fill='{}'{stroke} stroke-linejoin='round'/>",
-            s.accent
+            "<path d='M13.5 2v5.5H19z' fill='{}'{stroke} stroke-linejoin='round'>{}</path>",
+            s.accent,
+            accent_pulse("1")
         );
         body.push_str(&mark(kind, mark_colour));
     }
@@ -236,10 +326,18 @@ fn svg(pack: &str, kind: IconKind) -> String {
         body.push_str("<ellipse cx='9' cy='7' rx='4.5' ry='2' fill='#ffffff' opacity='0.45'/>");
     }
     if s.face {
+        // Kawaii blinks: the eyes squash briefly once per cycle.
+        let blink = "<animate attributeName='r' values='1;1;0.15;1;1' keyTimes='0;0.86;0.9;0.94;1' dur='3.4s' repeatCount='indefinite'/>";
         let _ = write!(
             body,
-            "<circle cx='9.5' cy='13' r='1' fill='{0}'/><circle cx='14.5' cy='13' r='1' fill='{0}'/><path d='M10.8 15.4q1.2 1 2.4 0' fill='none' stroke='{0}' stroke-width='1.1' stroke-linecap='round'/>",
+            "<circle cx='9.5' cy='13' r='1' fill='{0}'>{blink}</circle><circle cx='14.5' cy='13' r='1' fill='{0}'>{blink}</circle><path d='M10.8 15.4q1.2 1 2.4 0' fill='none' stroke='{0}' stroke-width='1.1' stroke-linecap='round'/>",
             s.ink
+        );
+    }
+    if s.motion == Motion::Bob {
+        // Anime/Kawaii idle bob, under a pixel at row size.
+        body = format!(
+            "<g><animateTransform attributeName='transform' type='translate' values='0 0;0 -0.7;0 0' dur='2.8s' repeatCount='indefinite'/>{body}</g>"
         );
     }
     format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>{body}</svg>")
@@ -255,6 +353,8 @@ fn encode(svg: &str) -> String {
             b'>' => out.push_str("%3E"),
             b'"' => out.push_str("%22"),
             b' ' => out.push_str("%20"),
+            // SMIL value lists; a raw ';' invites mediatype parsing.
+            b';' => out.push_str("%3B"),
             _ => out.push(b as char),
         }
     }
@@ -292,11 +392,44 @@ mod tests {
     }
 
     #[test]
+    fn animated_sets_move_and_static_sets_do_not() {
+        for pack in ["anime", "kawaii", "kubai", "current"] {
+            for kind in [IconKind::Folder, IconKind::Code] {
+                let url = icon_data_url(pack, kind);
+                assert!(url.contains("animate"), "{pack} {kind:?} must move: {url}");
+                assert!(!url.contains(';'), "raw ; in data URL: {url}");
+            }
+        }
+        for pack in ["line", "clay"] {
+            assert!(
+                !icon_data_url(pack, IconKind::Folder).contains("animate"),
+                "{pack} is a static set"
+            );
+        }
+    }
+
+    #[test]
     fn kinds_and_extensions_classify() {
         assert_eq!(IconKind::for_file_name("main.rs"), IconKind::Code);
         assert_eq!(IconKind::for_file_name("PHOTO.PNG"), IconKind::Image);
         assert_eq!(IconKind::for_file_name("Cargo.toml"), IconKind::Config);
-        assert_eq!(IconKind::for_file_name("README"), IconKind::File);
+        assert_eq!(IconKind::for_file_name("README"), IconKind::Doc);
+        assert_eq!(IconKind::for_file_name("clip.mp4"), IconKind::Video);
+        assert_eq!(IconKind::for_file_name("song.opus"), IconKind::Audio);
+        assert_eq!(IconKind::for_file_name("backup.tar.gz"), IconKind::Archive);
+        assert_eq!(IconKind::for_file_name("sheet.xlsx"), IconKind::Doc);
+        // Well-known names and dotfiles, not extensions.
+        assert_eq!(IconKind::for_file_name("Dockerfile"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("LICENSE"), IconKind::Doc);
+        assert_eq!(IconKind::for_file_name(".gitignore"), IconKind::Config);
+        assert_eq!(IconKind::for_file_name(".env.local"), IconKind::Config);
+        // Paths classify by last component; a dot in a directory or
+        // a trailing dot is not an extension.
+        assert_eq!(IconKind::for_file_name("src/main.rs"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("my.dir/Makefile"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("my.dir/plain"), IconKind::File);
+        assert_eq!(IconKind::for_file_name("notes."), IconKind::File);
+        assert_eq!(IconKind::for_file_name("mystery.xyz"), IconKind::File);
         assert_ne!(
             icon_data_url("anime", IconKind::Code),
             icon_data_url("anime", IconKind::Doc)

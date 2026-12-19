@@ -16,7 +16,10 @@ pub struct IconPack {
     pub subtitle: &'static str,
     /// Ships in the app and works offline with no download.
     pub predownloaded: bool,
-    /// `currentColor` ink: the caller's tint colours the glyph.
+    /// `currentColor` ink in main's artwork. The data-URL glyph
+    /// channel cannot inherit a tint (an SVG loaded as an image
+    /// resolves `currentColor` to black), so these packs draw in
+    /// fixed mid-tone ink here; see `crate::icons`.
     pub tintable: bool,
 }
 
@@ -70,7 +73,7 @@ pub const PREDOWNLOADED_PACKS: &[IconPack] = &[
         "Duotone silhouettes",
         PackTint::Tintable,
     ),
-    predownloaded_pack("line", "Line", "Tint-following outline", PackTint::Tintable),
+    predownloaded_pack("line", "Line", "Mid-tone outline", PackTint::Tintable),
     predownloaded_pack("clay", "Clay", "Soft faux-3D clay", PackTint::Fixed),
 ];
 
