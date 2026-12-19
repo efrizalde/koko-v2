@@ -653,3 +653,204 @@ fn prefs_apply_tolerates_partial_documents() {
         GlobalNotesHome::Separate
     );
 }
+
+#[test]
+fn validate_settings_edit_boundaries_per_path() {
+    let koko = Koko::default();
+    let check = |path: &str, value: Json| koko.validate_settings_edit(path, &value);
+    // Ask deadline: 1 minute to 4 hours, numbers only.
+    assert!(check("ask_deadlines.max_seconds", json!(59)).is_some());
+    assert_eq!(check("ask_deadlines.max_seconds", json!(60)), None);
+    assert_eq!(check("ask_deadlines.max_seconds", json!(14_400)), None);
+    assert!(check("ask_deadlines.max_seconds", json!(14_401)).is_some());
+    assert!(check("ask_deadlines.max_seconds", json!("600")).is_some());
+    assert!(check("ask_deadlines.max_seconds", json!(-60)).is_some());
+    assert!(check("ask_deadlines.max_seconds", json!(600.0)).is_some());
+    // Orchestration counts and depth.
+    for path in [
+        "orchestration.max_active_children",
+        "orchestration.lead_max_children",
+    ] {
+        assert!(check(path, json!(0)).is_some(), "{path}");
+        assert_eq!(check(path, json!(1)), None, "{path}");
+        assert_eq!(check(path, json!(16)), None, "{path}");
+        assert!(check(path, json!(17)).is_some(), "{path}");
+    }
+    assert!(check("orchestration.max_depth", json!(0)).is_some());
+    assert_eq!(check("orchestration.max_depth", json!(4)), None);
+    assert!(check("orchestration.max_depth", json!(5)).is_some());
+    // Rotation budget: 0 is off, otherwise at least 50k.
+    assert_eq!(
+        check("orchestration.rotation_budget_tokens", json!(0)),
+        None
+    );
+    assert!(check("orchestration.rotation_budget_tokens", json!(49_999)).is_some());
+    assert_eq!(
+        check("orchestration.rotation_budget_tokens", json!(50_000)),
+        None
+    );
+    // Background fields share the ceiling; unknown background
+    // sub-paths and unrelated paths are not validated here.
+    assert_eq!(check("background.session_idle_minutes", json!(0)), None);
+    assert_eq!(
+        check("background.daemon_idle_exit_minutes", json!(100_000)),
+        None
+    );
+    assert!(check("background.max_idle_sessions", json!(100_001)).is_some());
+    assert_eq!(check("background.something_new", json!(999_999_999)), None);
+    assert_eq!(check("default_provider", json!("codex")), None);
+}
+
+#[test]
+fn validate_settings_edit_rejects_u32_wraparound() {
+    // Regression: the u64 -> u32 cast wrapped, so 2^32+1
+    // validated as a max-children count of 1 (and 2^32 as a
+    // background value of 0) and the huge value was written.
+    let koko = Koko::default();
+    let wrapped = u64::from(u32::MAX) + 2; // wraps to 1
+    assert!(
+        koko.validate_settings_edit("orchestration.max_active_children", &json!(wrapped))
+            .is_some()
+    );
+    assert!(
+        koko.validate_settings_edit("orchestration.max_depth", &json!(wrapped))
+            .is_some()
+    );
+    assert!(
+        koko.validate_settings_edit(
+            "background.session_idle_minutes",
+            &json!(u64::from(u32::MAX) + 1)
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn validate_settings_edit_compaction_threshold() {
+    let koko = Koko::default();
+    let path = "compaction.auto_compact_tokens.claude-code";
+    // Null is the Default choice.
+    assert_eq!(koko.validate_settings_edit(path, &Json::Null), None);
+    assert_eq!(koko.validate_settings_edit(path, &json!(100_000)), None);
+    assert_eq!(koko.validate_settings_edit(path, &json!(1_000_000)), None);
+    assert!(koko.validate_settings_edit(path, &json!(99_999)).is_some());
+    assert!(
+        koko.validate_settings_edit(path, &json!(1_000_001))
+            .is_some()
+    );
+    // A non-number is not silently Default.
+    for value in [json!("200000"), json!(true), json!(-5), json!(200_000.5)] {
+        assert!(
+            koko.validate_settings_edit(path, &value).is_some(),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn storage_category_prefers_categories_then_extra() {
+    let stats = StorageStats {
+        total_bytes: 0,
+        categories: vec![
+            json!({ "id": "database", "bytes": 10 }),
+            json!({ "id": "database", "bytes": 99 }),
+            json!({ "id": "assets", "bytes": "lots" }),
+            json!({ "bytes": 7 }),
+        ],
+        extra: [
+            ("database_bytes".to_string(), json!(1)),
+            ("assets_bytes".to_string(), json!(5)),
+            ("other_bytes".to_string(), json!(-3)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    // First matching category wins over the extra fallback.
+    assert_eq!(storage_category(&stats, "database"), 10);
+    // A malformed category byte count falls through to extra.
+    assert_eq!(storage_category(&stats, "assets"), 5);
+    // Unknown and malformed-extra categories read as zero.
+    assert_eq!(storage_category(&stats, "missing"), 0);
+    assert_eq!(storage_category(&stats, "other"), 0);
+}
+
+#[test]
+fn worktree_usage_line_states() {
+    assert_eq!(
+        worktree_usage_line(&json!({ "measuring": true, "bytes": 2048 })),
+        "Measuring…"
+    );
+    assert_eq!(worktree_usage_line(&json!({ "bytes": 2048 })), "2.0 KB");
+    assert_eq!(worktree_usage_line(&json!({ "bytes": 0 })), "0 B");
+    assert_eq!(
+        worktree_usage_line(&json!({ "bytes": 3072, "build_bytes": 1024 })),
+        "3.0 KB · 1.0 KB build output"
+    );
+    // Build bytes alone do not invent a total.
+    assert_eq!(
+        worktree_usage_line(&json!({ "build_bytes": 1024 })),
+        "Size unknown"
+    );
+    assert_eq!(worktree_usage_line(&json!({})), "Size unknown");
+    assert_eq!(
+        worktree_usage_line(&json!({ "bytes": "big" })),
+        "Size unknown"
+    );
+}
+
+#[test]
+fn worktree_clean_line_freed_removed_and_kept() {
+    assert_eq!(
+        worktree_clean_line(&json!({ "freed_bytes": 2048, "removed": true })),
+        "Freed 2.0 KB."
+    );
+    // Freed wins even when entries were kept; kept lines follow.
+    let line = worktree_clean_line(&json!({
+        "freed_bytes": 1024,
+        "kept": [
+            { "path": "a", "reason": "in use" },
+            { "path": "b" },
+        ],
+    }));
+    assert_eq!(line, "Freed 1.0 KB.\nKept a: in use.\nKept b: .");
+    let removed = worktree_clean_line(&json!({ "freed_bytes": 0, "removed": true }));
+    assert!(removed.contains("disk gained no space"), "{removed}");
+    assert_eq!(
+        worktree_clean_line(&json!({ "kept": "not-a-list" })),
+        "Nothing to remove."
+    );
+}
+
+#[test]
+fn on_this_computer_and_pairing_expiry_copy() {
+    let mut remote = ctx();
+    remote.local_daemon = false;
+    remote.machine_name = "fedora".to_string();
+    assert_eq!(on_this_computer(&ctx()), "on this computer");
+    assert_eq!(on_this_computer(&remote), "on fedora");
+    remote.machine_name.clear();
+    assert_eq!(on_this_computer(&remote), "on the connected computer");
+
+    let mut ui = SettingsUi::default();
+    assert_eq!(ui.pairing_expiry_hint(), "");
+    ui.pairing.code = "123 456".to_string();
+    assert_eq!(ui.pairing_expiry_hint(), "Use once before it expires");
+    ui.pairing.expires_at = "2026-12-10T01:00:00Z".to_string();
+    assert_eq!(
+        ui.pairing_expiry_hint(),
+        "Use once before 2026-12-10T01:00:00Z"
+    );
+}
+
+#[test]
+fn format_bytes_unit_boundaries() {
+    assert_eq!(format_bytes(0), "0 B");
+    assert_eq!(format_bytes(1023), "1023 B");
+    assert_eq!(format_bytes(1024), "1.0 KB");
+    assert_eq!(format_bytes(1536), "1.5 KB");
+    assert_eq!(format_bytes(1024 * 1024), "1.0 MB");
+    assert_eq!(format_bytes(1024 * 1024 * 1024), "1.0 GB");
+    assert_eq!(format_bytes(1024_u64.pow(4)), "1.0 TB");
+    // TB is the top unit; larger sizes stay in TB.
+    assert_eq!(format_bytes(1024_u64.pow(5)), "1024.0 TB");
+}

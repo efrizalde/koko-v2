@@ -700,3 +700,284 @@ fn deadline_pause_dedupes_same_state() {
     );
     assert!(koko.requests.deadline_paused);
 }
+
+#[test]
+fn parse_rfc3339_ms_offsets_fraction_and_impossible_dates() {
+    let zulu = parse_rfc3339_ms("2026-12-10T00:00:00Z").expect("zulu");
+    // The same instant spelled with offsets parses identically.
+    assert_eq!(parse_rfc3339_ms("2026-12-10T09:00:00+09:00"), Some(zulu));
+    assert_eq!(parse_rfc3339_ms("2026-12-09T19:00:00-05:00"), Some(zulu));
+    // Fractional seconds count, to millisecond precision.
+    assert_eq!(
+        parse_rfc3339_ms("2026-12-10T00:00:00.500Z"),
+        Some(zulu + 500)
+    );
+    assert_eq!(
+        parse_rfc3339_ms("2026-12-10T00:00:00.5+00:00"),
+        Some(zulu + 500)
+    );
+    // Impossible or malformed stamps are no instant at all, not
+    // a neighbouring one: Feb 31, hour 99, signed fields, a
+    // missing zone, and trailing junk all reject.
+    for stamp in [
+        "2026-02-31T00:00:00Z",
+        "2026-12-10T99:00:00Z",
+        "2026-13-10T00:00:00Z",
+        "+202-12-10T00:00:00Z",
+        "2026-12-10T00:00:00",
+        "2026-12-10T00:00:00Zjunk",
+        "2026-12-10T00:00:00+24:00",
+        "2026/12/10T00:00:00Z",
+        "",
+    ] {
+        assert_eq!(parse_rfc3339_ms(stamp), None, "{stamp}");
+    }
+    // Leap day exists only in leap years.
+    assert!(parse_rfc3339_ms("2028-02-29T00:00:00Z").is_some());
+    assert_eq!(parse_rfc3339_ms("2026-02-29T00:00:00Z"), None);
+}
+
+#[test]
+fn wait_text_rounds_up_at_unit_boundaries() {
+    assert_eq!(wait_text(1), "1 s");
+    assert_eq!(wait_text(59_000), "59 s");
+    // A partial minute still reads as the minute it ends in.
+    assert_eq!(wait_text(59_001), "1 min");
+    assert_eq!(wait_text(119_000), "1 min");
+    assert_eq!(wait_text(3_599_000), "59 min");
+    assert_eq!(wait_text(3_600_000), "1 h");
+    assert_eq!(wait_text(3_660_000), "1 h 1 min");
+    assert_eq!(wait_text(90_000_000), "25 h");
+}
+
+#[test]
+fn deadline_label_held_expired_and_unparseable() {
+    assert_eq!(deadline_label(None, 0), "");
+    let held = RequestProgress {
+        phase: RequestPhase::Held,
+        remaining_ms: Some(90_000),
+        ..Default::default()
+    };
+    // Held wins over any remaining time the daemon last sent.
+    assert_eq!(deadline_label(Some(&held), 0), "Waiting for you");
+    let spent = RequestProgress {
+        remaining_ms: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(deadline_label(Some(&spent), 0), "Answering automatically…");
+    // ends_at in the past reads the same; a malformed ends_at
+    // is no countdown rather than a wrong one.
+    let past = RequestProgress {
+        ends_at: Some("2026-12-10T00:00:00Z".to_string()),
+        ..Default::default()
+    };
+    let end = parse_rfc3339_ms("2026-12-10T00:00:00Z").expect("end");
+    assert_eq!(
+        deadline_label(Some(&past), end + 1),
+        "Answering automatically…"
+    );
+    assert_eq!(
+        deadline_label(Some(&past), end - 45_000),
+        "Answering automatically in 45 s"
+    );
+    let broken = RequestProgress {
+        ends_at: Some("2026-02-31T00:00:00Z".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(deadline_label(Some(&broken), 0), "");
+    assert_eq!(deadline_label(Some(&RequestProgress::default()), 0), "");
+}
+
+#[test]
+fn question_title_and_body_split_first_paragraph() {
+    let question = |header: Option<&str>, text: &str| UserInputQuestion {
+        header: header.map(str::to_string),
+        question: text.to_string(),
+        ..Default::default()
+    };
+    let q = question(Some("Layout"), "  Pick one?  \n\nGrid or list.\n\nMore.");
+    assert_eq!(question_title(&q), "Pick one?");
+    assert_eq!(question_body(&q), "Grid or list.\n\nMore.");
+    // No second paragraph: empty body, title is the whole text.
+    let q = question(None, "Only this?");
+    assert_eq!(question_title(&q), "Only this?");
+    assert_eq!(question_body(&q), "");
+    // Empty text falls back to the header, then to "Question".
+    assert_eq!(
+        question_title(&question(Some("Scope"), " \n\nbody")),
+        "Scope"
+    );
+    assert_eq!(question_title(&question(None, "")), "Question");
+    // The cap counts chars, not bytes.
+    let long = question(None, &"é".repeat(TITLE_CAP + 50));
+    assert_eq!(question_title(&long).chars().count(), TITLE_CAP);
+}
+
+#[test]
+fn clamped_well_diff_budget_marks_and_labels() {
+    let well = |kind: &'static str, lines: usize, marks: Vec<String>| CardWell {
+        kind,
+        lines: (0..lines).map(|i| format!("line {i}")).collect(),
+        marks,
+        file: String::new(),
+        dir: String::new(),
+        added: 0,
+        removed: 0,
+    };
+    // Diffs clamp at DIFF_CLAMP, commands at COMMAND_CLAMP.
+    let diff = well("diff", DIFF_CLAMP + 2, vec!["+".to_string()]);
+    let (lines, label) = clamped_well(&diff, WellState::Closed);
+    assert_eq!(lines.len(), DIFF_CLAMP);
+    assert_eq!(label, format!("Show all {} lines", DIFF_CLAMP + 2));
+    // A supplied mark wins; missing diff marks stay blank
+    // rather than borrowing the command gutter.
+    assert_eq!(lines[0].mark, "+");
+    assert_eq!(lines[1].mark, "");
+    let (lines, label) = clamped_well(&diff, WellState::Open);
+    assert_eq!(lines.len(), DIFF_CLAMP + 2);
+    assert_eq!(label, "Show less");
+    // Exactly at budget: no expand label in either state.
+    let exact = well("command", COMMAND_CLAMP, Vec::new());
+    for state in [WellState::Closed, WellState::Open] {
+        let (lines, label) = clamped_well(&exact, state);
+        assert_eq!(lines.len(), COMMAND_CLAMP);
+        assert_eq!(label, "");
+    }
+    // Command gutter: `$` first, `&&` after, unless marked.
+    let command = well("command", 3, vec![String::new(), "*".to_string()]);
+    let (lines, _) = clamped_well(&command, WellState::Closed);
+    let marks: Vec<&str> = lines.iter().map(|line| line.mark.as_str()).collect();
+    assert_eq!(marks, ["", "*", "&&"]);
+    let plain = well("command", 2, Vec::new());
+    let (lines, _) = clamped_well(&plain, WellState::Closed);
+    assert_eq!(lines[0].mark, "$");
+    assert_eq!(lines[1].mark, "&&");
+}
+
+#[test]
+fn callback_port_and_fallback_classification() {
+    let progress = |callback: Option<serde_json::Value>| RequestProgress {
+        callback,
+        ..Default::default()
+    };
+    assert_eq!(
+        callback_port(&progress(Some(serde_json::json!({"port": 4317})))),
+        Some(4317)
+    );
+    // No callback, no port, a zero/string/negative port: the
+    // page has no loopback return to catch.
+    for callback in [
+        None,
+        Some(serde_json::json!({})),
+        Some(serde_json::json!({"port": 0})),
+        Some(serde_json::json!({"port": "4317"})),
+        Some(serde_json::json!({"port": -1})),
+        Some(serde_json::json!(4317)),
+    ] {
+        assert_eq!(callback_port(&progress(callback)), None);
+    }
+    assert_eq!(
+        fallback_for_error("listen tcp 127.0.0.1:4317: address already IN USE"),
+        CallbackFallback::Busy
+    );
+    assert_eq!(
+        fallback_for_error("the other machine went away"),
+        CallbackFallback::Unreachable
+    );
+    assert_eq!(fallback_for_error(""), CallbackFallback::Unreachable);
+}
+
+#[test]
+fn stack_kind_words_and_blocking_by_tool() {
+    let kind = |tool: &str| {
+        let item = approval(tool, serde_json::json!({}));
+        (item.kind_word(), item.blocking(), item.id().to_string())
+    };
+    assert_eq!(kind("Bash"), ("approval", false, "a1".to_string()));
+    assert_eq!(kind("koko_visual_answer").0, "visual");
+    assert!(kind("koko_visual_answer").1, "visual replaces composer");
+    // Proposal tools read coordinator even when the card kind
+    // alone would not (koko_git).
+    assert_eq!(kind("koko_git").0, "coordinator");
+    assert_eq!(kind("koko_coordinator_notes").0, "coordinator");
+    assert_eq!(kind("ui_confirm"), ("form", true, "a1".to_string()));
+    assert_eq!(kind("ui_input").0, "form");
+    assert_eq!(kind("koko_request_secret"), ("secret", true, "a1".into()));
+    assert_eq!(kind("koko_askpass").0, "secret");
+    assert_eq!(kind("koko_request_login"), ("login", false, "a1".into()));
+    assert_eq!(kind("koko_request_permission").0, "permission");
+    assert!(!kind("koko_request_permission").1);
+    assert_eq!(kind("koko_request_pick"), ("pick", true, "a1".into()));
+    // Async questions never block the composer.
+    let async_item = StackItem::Async(Box::new(AsyncQuestionRequest {
+        id: "async-1".to_string(),
+        ..Default::default()
+    }));
+    assert_eq!(async_item.kind_word(), "async");
+    assert!(!async_item.blocking());
+    assert_eq!(async_item.id(), "async-1");
+}
+
+#[test]
+fn card_height_estimate_grows_with_each_region() {
+    // Start from a real card, then blank every region the
+    // estimate reads: padding + title row + hints footer only.
+    let ui = RequestsUi::default();
+    let item = approval("Bash", serde_json::json!({"command": "ls"}));
+    let mut empty = card_view(&ui, &item, "claude-code", "", 0, PrivacyMask::default());
+    empty.meta.clear();
+    empty.body.clear();
+    empty.body_hint.clear();
+    empty.well_kind.clear();
+    empty.well_lines.clear();
+    empty.well_file.clear();
+    empty.well_expand_label.clear();
+    empty.progress_phase.clear();
+    empty.progress_url.clear();
+    empty.progress_code.clear();
+    empty.progress_error.clear();
+    let options: Vec<_> = empty.options.iter().take(2).cloned().collect();
+    assert_eq!(options.len(), 2);
+    empty.options.clear();
+    empty.primary_label.clear();
+    empty.secondary_label.clear();
+    empty.error.clear();
+    empty.decline_open = false;
+    assert_eq!(card_height_estimate(&empty), 62.0);
+
+    let mut card = empty.clone();
+    card.meta = "Claude \u{b7} now".to_string();
+    card.body = "short".to_string();
+    let with_meta_body = card_height_estimate(&card);
+    assert!(with_meta_body > 62.0 + 28.0, "{with_meta_body}");
+    // A long body clamps instead of growing without bound.
+    card.body = "x".repeat(100_000);
+    let clamped = card_height_estimate(&card);
+    card.body = "x".repeat(20_000);
+    assert_eq!(card_height_estimate(&card), clamped);
+
+    // Options, well, progress, actions and error each add.
+    let mut full = empty;
+    full.well_kind = "diff".to_string();
+    full.well_file = "main.rs".to_string();
+    full.well_expand_label = "Show all 9 lines".to_string();
+    full.progress_phase = "waiting".to_string();
+    full.primary_label = "Run".to_string();
+    full.error = "failed".to_string();
+    full.well_lines = (0..3)
+        .map(|i| RequestWellLine {
+            text: format!("line {i}"),
+            mark: "+".to_string(),
+        })
+        .collect();
+    full.options = options;
+    let height = card_height_estimate(&full);
+    // 62 + well 26+19+3*17+24 + progress 70 + options 10+72+4
+    // + actions 40 + error 26.
+    assert_eq!(height, 62.0 + 120.0 + 70.0 + 86.0 + 40.0 + 26.0);
+    // The decline field only counts while options render.
+    full.decline_open = true;
+    assert_eq!(card_height_estimate(&full), height + 27.0);
+    full.options.clear();
+    assert_eq!(card_height_estimate(&full), height - 86.0);
+}

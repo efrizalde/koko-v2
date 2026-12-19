@@ -3,10 +3,10 @@
 //! re-exported by the parent module.
 
 use super::{
-    BackgroundField, Json, Koko, Settings, SettingsStore, SettingsTab, SettingsUpdateParams,
-    StoragePhase, Store, json, methods, settings_value_at, validate_ask_deadline_max,
-    validate_background_value, validate_compaction_threshold, validate_delegation_depth,
-    validate_max_children, validate_rotation_budget,
+    BackgroundField, COMPACTION_THRESHOLD_ERROR, Json, Koko, Settings, SettingsStore, SettingsTab,
+    SettingsUpdateParams, StoragePhase, Store, json, methods, settings_value_at,
+    validate_ask_deadline_max, validate_background_value, validate_compaction_threshold,
+    validate_delegation_depth, validate_max_children, validate_rotation_budget,
 };
 
 use serde::Deserialize;
@@ -74,12 +74,12 @@ impl Koko {
                 .map_or(Some("Pick a wait between 1 minute and 4 hours."), |()| None),
             "orchestration.max_active_children" | "orchestration.lead_max_children" => value
                 .as_u64()
-                .is_some_and(|count| validate_max_children(count as u32))
+                .is_some_and(|count| u32::try_from(count).is_ok_and(validate_max_children))
                 .then_some(())
                 .map_or(Some("Use a number from 1 to 16."), |()| None),
             "orchestration.max_depth" => value
                 .as_u64()
-                .is_some_and(|depth| validate_delegation_depth(depth as u32))
+                .is_some_and(|depth| u32::try_from(depth).is_ok_and(validate_delegation_depth))
                 .then_some(())
                 .map_or(Some("Use a number from 1 to 4."), |()| None),
             "orchestration.rotation_budget_tokens" => value
@@ -88,12 +88,15 @@ impl Koko {
                 .then_some(())
                 .map_or(Some("Use 0 (off) or at least 50 000 tokens."), |()| None),
             _ if path.starts_with("compaction.auto_compact_tokens.") => {
-                let tokens = if value.is_null() {
+                // Null is Default; a non-number is not silently
+                // Default too.
+                if value.is_null() {
                     None
+                } else if let Some(tokens) = value.as_u64() {
+                    validate_compaction_threshold(Some(tokens)).err()
                 } else {
-                    value.as_u64()
-                };
-                validate_compaction_threshold(tokens).err()
+                    Some(COMPACTION_THRESHOLD_ERROR)
+                }
             }
             _ if path.starts_with("background.") => {
                 let field = match path {
@@ -105,7 +108,10 @@ impl Koko {
                 };
                 value
                     .as_u64()
-                    .is_some_and(|count| validate_background_value(field, count as u32))
+                    .is_some_and(|count| {
+                        u32::try_from(count)
+                            .is_ok_and(|count| validate_background_value(field, count))
+                    })
                     .then_some(())
                     .map_or(Some("That number is too large."), |()| None)
             }
