@@ -616,7 +616,7 @@ pub enum SkillScope {
 }
 
 /// One skill a provider can invoke in a project.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct SkillInfo {
     /// Invocation name.
     #[serde(default)]
@@ -642,6 +642,23 @@ pub struct SkillInfo {
     /// Provider plugin this skill comes from, when any.
     #[serde(default)]
     pub plugin: Option<String>,
+}
+
+impl Default for SkillInfo {
+    /// Matches the serde field defaults, so fallback construction
+    /// agrees with decoding an empty object (`enabled` is true).
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            display_name: None,
+            description: None,
+            path: String::new(),
+            scope: SkillScope::default(),
+            enabled: default_true(),
+            home: None,
+            plugin: None,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -972,5 +989,16 @@ mod tests {
         assert_eq!(value["message"]["parts"][0]["text"], json!("hi"));
         let empty: QueueListResult = serde_json::from_value(json!({})).unwrap();
         assert_eq!(empty.messages.len(), 0);
+    }
+
+    #[test]
+    fn skill_info_default_matches_serde_defaults() {
+        // `SkillInfo::default()` (fallback construction) must agree
+        // with decoding `{}`: a skill with no `enabled` field is
+        // enabled, not disabled.
+        let decoded: SkillInfo = serde_json::from_value(json!({})).unwrap();
+        assert!(decoded.enabled);
+        assert!(SkillInfo::default().enabled);
+        assert_eq!(SkillInfo::default().scope, decoded.scope);
     }
 }

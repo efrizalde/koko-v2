@@ -1140,3 +1140,346 @@ fn tool_line_titled_calls_name_the_kind() {
     assert_eq!(tl.kind, "command");
     assert_eq!(tl.detail, "Pondering deeply");
 }
+
+fn problem(kind: &str, subject: Option<&str>) -> Problem {
+    let mut value = json!({ "kind": kind, "detail": "raw detail" });
+    if let Some(subject) = subject {
+        value["subject"] = json!(subject);
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn failure_card_signed_out_without_subject_names_provider() {
+    // No subject: the title must not start with a blank label
+    // (" is signed out"); the thread's provider names it instead,
+    // like the guarded update/not-found branches fall back.
+    let card = failure_card(
+        Some(&problem("signed_out", None)),
+        "err",
+        "Claude Code",
+        None,
+    );
+    assert_eq!(card.title, "Claude Code is signed out");
+    assert_eq!(card.primary.unwrap().id, "sign_in");
+    let remote = failure_card(
+        Some(&problem("signed_out", Some(""))),
+        "err",
+        "Codex",
+        Some("box"),
+    );
+    assert_eq!(remote.title, "Codex is signed out on box");
+    // A named subject still wins over the provider label.
+    let named = failure_card(
+        Some(&problem("signed_out", Some("gh"))),
+        "err",
+        "Claude Code",
+        None,
+    );
+    assert_eq!(named.title, "GitHub CLI is signed out");
+    // Neither subject nor provider: still a readable title.
+    let bare = failure_card(Some(&problem("signed_out", None)), "err", "", None);
+    assert_eq!(bare.title, "Your agent is signed out");
+}
+
+#[test]
+fn failure_card_access_kinds_matrix() {
+    let offline = failure_card(Some(&problem("offline", None)), "err", "Codex", Some("box"));
+    assert_eq!(offline.title, "Couldn't reach Codex on box");
+    assert_eq!(offline.tone, "neutral");
+    assert_eq!(offline.detail, "raw detail");
+
+    let update = failure_card(
+        Some(&problem("update_needed", Some("codex"))),
+        "err",
+        "Codex",
+        None,
+    );
+    assert_eq!(update.title, "Update Codex");
+    assert_eq!(update.primary.unwrap().id, "update_agent");
+    let update_koko = failure_card(
+        Some(&problem("update_needed", None)),
+        "err",
+        "Codex",
+        Some("box"),
+    );
+    assert_eq!(update_koko.title, "Update Koko to send your message");
+    assert_eq!(update_koko.body, "This needs a newer Koko on box.");
+
+    // A model subject offers another model; attachment/gh subjects
+    // are plain not-found with a refresh.
+    let model = failure_card(
+        Some(&problem("not_found", Some("gpt-9"))),
+        "err",
+        "Codex",
+        None,
+    );
+    assert_eq!(model.title, "Gpt-9 couldn't use this model");
+    assert_eq!(model.primary.unwrap().id, "choose_model");
+    for subject in ["attachment", "github_remote", "gh"] {
+        let card = failure_card(
+            Some(&problem("not_found", Some(subject))),
+            "err",
+            "Codex",
+            None,
+        );
+        assert_eq!(card.title, "Couldn't send your message", "{subject}");
+        assert_eq!(card.primary.unwrap().label, "Refresh", "{subject}");
+    }
+
+    let invalid = failure_card(Some(&problem("invalid_input", None)), "err", "Codex", None);
+    assert_eq!(invalid.title, "Couldn't send your message");
+    assert!(invalid.primary.is_none());
+    assert_eq!(invalid.tone, "warning");
+
+    let conflict = failure_card(Some(&problem("conflict", None)), "err", "Codex", None);
+    assert_eq!(conflict.primary.unwrap().id, "retry");
+    assert_eq!(conflict.tone, "warning");
+
+    // Unknown kinds keep the generic stopped card.
+    let unknown = failure_card(Some(&problem("quantum", None)), "err", "Codex", None);
+    assert_eq!(unknown.title, "Codex stopped before it could answer");
+    assert_eq!(unknown.tone, "danger");
+}
+
+#[test]
+fn failure_card_rate_limit_reset_and_daemon_action_override() {
+    let mut p = problem("permission", Some("rate_limit"));
+    p.hint = Some("Your limit resets at 9pm. More words follow.".to_string());
+    let card = failure_card(Some(&p), "err", "Codex", None);
+    assert_eq!(card.title, "Codex reached its usage limit");
+    assert_eq!(
+        card.body,
+        "Your limit resets at 9pm. Wait for the limit to reset, \
+         or use another account or model, then send your message again."
+    );
+    assert_eq!(card.primary.unwrap().id, "use_another_account");
+
+    // A hint that is not a reset sentence is not spliced in.
+    p.hint = Some("Slow down.".to_string());
+    let card = failure_card(Some(&p), "err", "Codex", None);
+    assert!(card.body.starts_with("Wait for the limit"));
+
+    // Daemon-supplied actions replace the built-in ones.
+    let p: Problem = serde_json::from_value(json!({
+        "kind": "offline",
+        "action": {"id": "reconnect", "label": "Reconnect"},
+        "secondary": {"id": "details", "label": "Details"}
+    }))
+    .unwrap();
+    let card = failure_card(Some(&p), "err", "Codex", None);
+    assert_eq!(card.primary.unwrap().id, "reconnect");
+    assert_eq!(card.secondary.unwrap().id, "details");
+    // No daemon detail: the raw error becomes the detail.
+    assert_eq!(card.detail, "err");
+}
+
+fn pr_detail(value: Value) -> koko_protocol::surfaces::PullRequestDetail {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn pr_presentation_state_and_merge_block_matrix() {
+    let cases = [
+        (json!({"state": "merged"}), "Merged", "Already merged"),
+        (json!({"state": "closed"}), "Closed", "Closed"),
+        (
+            json!({"state": "open", "draft": true}),
+            "Draft",
+            "Draft pull request",
+        ),
+        (
+            json!({"state": "open", "merge_state_status": "BLOCKED"}),
+            "Open",
+            "Blocked by branch protection",
+        ),
+        (
+            json!({"state": "open", "merge_state_status": "behind"}),
+            "Open",
+            "Branch is behind base",
+        ),
+        (
+            json!({"state": "open", "merge_state_status": "clean"}),
+            "Open",
+            "",
+        ),
+        (json!({"state": ""}), "Open", ""),
+        (json!({"state": "queued"}), "Queued", ""),
+    ];
+    for (value, word, block) in cases {
+        let p = pull_request_presentation(&pr_detail(value));
+        assert_eq!(p.state_word, word);
+        assert_eq!(p.merge_block_reason, block);
+        assert_eq!(p.can_merge, block.is_empty());
+        // Untitled PRs fall back to their number.
+        assert_eq!(p.title, "#0");
+        assert_eq!(p.branch_label, "");
+    }
+    // Draft beats a blocked merge state in the reason, conflicts
+    // beat draft in the state word.
+    let p = pull_request_presentation(&pr_detail(
+        json!({"state": "open", "draft": true, "merge_state_status": "dirty"}),
+    ));
+    assert_eq!(p.state_word, "Has conflicts");
+    assert_eq!(p.merge_block_reason, "Draft pull request");
+}
+
+#[test]
+fn pr_presentation_review_labels() {
+    let cases = [
+        ("approved", "open", "Approved"),
+        ("changes_requested", "open", "Changes requested"),
+        ("commented", "open", "Commented"),
+        ("dismissed", "open", "Review dismissed"),
+        ("review_required", "open", "Needs review"),
+        ("", "open", "Needs review"),
+        ("", "merged", ""),
+        ("awaiting_re_review", "open", "Awaiting re review"),
+    ];
+    for (decision, state, label) in cases {
+        let p = pull_request_presentation(&pr_detail(
+            json!({"state": state, "review_decision": decision}),
+        ));
+        assert_eq!(p.review_label, label, "{decision}/{state}");
+    }
+}
+
+#[test]
+fn pr_checks_label_shapes() {
+    let label = |checks: Value| {
+        pull_request_presentation(&pr_detail(json!({"state": "open", "checks": checks})))
+            .checks_label
+    };
+    assert_eq!(label(json!("success")), "Checks passing");
+    assert_eq!(label(json!("FAILURE")), "Checks failing");
+    assert_eq!(label(json!("running")), "Checks pending");
+    assert_eq!(label(json!("")), "No checks");
+    assert_eq!(label(json!("skipped")), "skipped");
+    assert_eq!(label(json!(null)), "No checks");
+    assert_eq!(label(json!({})), "No checks");
+    assert_eq!(label(json!({"state": "passing"})), "Checks passing");
+    assert_eq!(label(json!({"status": "failing"})), "Checks failing");
+    // Counts: failing outranks pending, total grows to the sum.
+    assert_eq!(
+        label(json!({"passed": 2, "failed": 1, "pending": 3, "total": 4})),
+        "1 failing"
+    );
+    assert_eq!(
+        label(json!({"passed": 2, "pending": 1, "total": 2})),
+        "1 pending"
+    );
+    assert_eq!(
+        label(json!({"passed": 2, "total": 1})),
+        "2/2 checks passing"
+    );
+    assert_eq!(label(json!({"total": 0})), "No checks");
+    // Array of runs: conclusion wins, unknown words are pending.
+    assert_eq!(
+        label(json!([
+            {"conclusion": "success"},
+            {"conclusion": "timed_out"},
+            {"status": "in_progress"},
+            {"conclusion": "cancelled"}
+        ])),
+        "2 failing"
+    );
+    assert_eq!(
+        label(json!([{"conclusion": "success"}, {"state": "passed"}])),
+        "2/2 checks passing"
+    );
+    assert_eq!(label(json!([])), "No checks");
+}
+
+#[test]
+fn pr_checks_label_huge_counts_do_not_overflow() {
+    // Daemon-supplied counts near u64::MAX must saturate, not
+    // overflow-panic (debug) or wrap to a small total (release).
+    let p = pull_request_presentation(&pr_detail(json!({
+        "state": "open",
+        "checks": {"passed": u64::MAX, "failed": 0, "pending": 1}
+    })));
+    assert_eq!(p.checks_label, "1 pending");
+    let p = pull_request_presentation(&pr_detail(json!({
+        "state": "open",
+        "checks": {"passed": u64::MAX, "total": u64::MAX}
+    })));
+    assert_eq!(p.checks_label, format!("{0}/{0} checks passing", u64::MAX));
+}
+
+#[test]
+fn visual_presentation_live_and_approval_decisions() {
+    let visual = HtmlVisual {
+        id: "v1".to_string(),
+        title: "  Chart  ".to_string(),
+        height: 0,
+    };
+    let live = visual_presentation(&visual, VisualSupport::Live);
+    assert_eq!(live.title, "  Chart  ");
+    assert_eq!(live.status, "Live visual");
+    assert_eq!(live.mode, "live");
+    assert_eq!(live.height, 0);
+
+    let approval = ApprovalRequest {
+        summary: "run the tests".to_string(),
+        ..Default::default()
+    };
+    let text = |decision: Option<&ApprovalDecision>| {
+        approval_row_text(&approval, decision, ApprovalOrigin::Manual)
+    };
+    assert_eq!(
+        text(Some(&ApprovalDecision::AllowAlways)),
+        "Always allowed run the tests"
+    );
+    assert_eq!(
+        text(Some(&ApprovalDecision::Deny { reason: None })),
+        "Denied run the tests"
+    );
+    assert_eq!(
+        text(Some(&ApprovalDecision::Submit {
+            response: json!({})
+        })),
+        "Answered: run the tests"
+    );
+    assert_eq!(text(None), "Waiting to approve run the tests");
+    assert_eq!(
+        text(Some(&ApprovalDecision::Unknown)),
+        "Waiting to approve run the tests"
+    );
+
+    // No summary: the tool line's detail names the action.
+    let bare = ApprovalRequest {
+        tool_name: "Read".to_string(),
+        input: json!({"file_path": "/home/x/src/main.rs"}),
+        ..Default::default()
+    };
+    assert_eq!(
+        approval_row_text(
+            &bare,
+            Some(&ApprovalDecision::AllowOnce),
+            ApprovalOrigin::Manual
+        ),
+        "Allowed …/src/main.rs"
+    );
+}
+
+#[test]
+fn markdown_table_escaped_pipes_and_empty_cells() {
+    // `\|` inside a cell is a literal pipe (union types in prose
+    // tables), not a cell boundary; empty cells keep their place.
+    let mut rows = Vec::new();
+    markdown_rows(
+        "| Type | Note |\n| --- | --- |\n| string \\| null | |\n| a | b \\| c |",
+        "k",
+        &mut rows,
+    );
+    let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["Type\tNote", "string | null\t", "a\tb | c"]);
+    assert_eq!(rows[0].extra, "header");
+
+    // A separator-looking line without a header pipe run is prose,
+    // and a lone header with no separator stays prose too.
+    let mut rows = Vec::new();
+    markdown_rows("| just | pipes |\nno separator here", "k", &mut rows);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "prose");
+}
