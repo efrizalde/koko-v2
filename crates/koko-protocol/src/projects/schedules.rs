@@ -251,6 +251,7 @@ impl ScheduleRepoSource {
     #[must_use]
     pub fn approved(&self) -> bool {
         self.retired_at.is_none()
+            && self.problem.is_none()
             && !self.content_hash.is_empty()
             && self.approved_hash.as_deref() == Some(self.content_hash.as_str())
     }
@@ -259,6 +260,10 @@ impl ScheduleRepoSource {
     pub fn state(&self) -> ScheduleRepoState {
         if self.retired_at.is_some() {
             ScheduleRepoState::Retired
+        } else if self.problem.is_some() {
+            // An entry that does not parse is invalid even when
+            // its hash still matches a past approval.
+            ScheduleRepoState::Invalid
         } else if self.approved() {
             ScheduleRepoState::Approved
         } else if self.content_hash.is_empty() {
