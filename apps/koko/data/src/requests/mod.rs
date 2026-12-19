@@ -16,7 +16,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use exact_data_seam::{Store, Value};
 use koko_core::composer::utf16_len;
-use koko_core::composer::{SecretCatch, SecretCatchPhase, SecretTargetCheck};
+use koko_core::composer::{
+    GitignoreUpdate, SecretCatch, SecretCatchPhase, SecretTargetCheck, WorkspacePresence,
+};
 use koko_core::coordinator::{
     BriefSave, GitAction, ProposalCard, ProposalChange, ProposalKind, brief_card, git_card,
     notes_card, proposal_kind_for_tool, settings_card,

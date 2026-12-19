@@ -9,7 +9,9 @@ use super::tool_line::{
     ToolCompletion, ToolResultFlags, tool_line, tool_output_text, tool_result_language,
 };
 use super::turns::TurnGroup;
-use super::{Block, MarkerKind, MediaRef, PatchState, ToolCall, TranscriptState, Value};
+use super::{
+    Block, DisclosureDefault, MarkerKind, MediaRef, PatchState, ToolCall, TranscriptState, Value,
+};
 
 pub(super) fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRow>) {
     let Block::Tool {
@@ -35,7 +37,7 @@ pub(super) fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<T
     );
     let key = format!("tool:{}", call.id);
     let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
-    let expanded = state.disclosure(&key, false);
+    let expanded = state.disclosure(&key, DisclosureDefault::Closed);
     let mut r = row("tool", key.clone());
     if *is_error {
         r.text = failed_tool_label(&tl);
@@ -240,8 +242,11 @@ pub(super) fn files_row(
         return;
     }
     let key = format!("files:{}", group.turn_id);
-    let expanded = state.disclosure(&key, true);
-    let show_all = state.disclosure(&format!("files-all:{}", group.turn_id), false);
+    let expanded = state.disclosure(&key, DisclosureDefault::Open);
+    let show_all = state.disclosure(
+        &format!("files-all:{}", group.turn_id),
+        DisclosureDefault::Closed,
+    );
     let mut r = row("files", key.clone());
     r.text = format!(
         "Edited {} file{}",
@@ -279,7 +284,7 @@ pub(super) fn files_row(
             fr.detail = format!("+{}", f.additions);
             fr.extra = format!("-{}", f.deletions);
             fr.toggle = format!("patch:{}:{}", group.turn_id, f.path);
-            fr.expanded = state.disclosure(&fr.toggle, false);
+            fr.expanded = state.disclosure(&fr.toggle, DisclosureDefault::Closed);
             if fr.expanded {
                 fr.detail_text = patch_text(state, &group.turn_id, &f.path);
             }

@@ -297,10 +297,19 @@ pub fn can_steer(kind: &str) -> bool {
     matches!(kind, "claude-code" | "codex" | "cursor" | "pi" | "omp")
 }
 
+/// Whether the thread has a live provider session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderSession {
+    /// A provider session exists to compact.
+    Present,
+    /// No provider session yet.
+    Absent,
+}
+
 /// Whether `/compact` applies to this provider.
 #[must_use]
-pub fn can_compact(kind: &str, has_session: bool) -> bool {
-    has_session
+pub fn can_compact(kind: &str, session: ProviderSession) -> bool {
+    session == ProviderSession::Present
         && matches!(
             kind,
             "codex" | "pi" | "omp" | "opencode" | "cursor" | "claude-code"

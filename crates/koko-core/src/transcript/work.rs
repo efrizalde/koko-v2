@@ -10,7 +10,7 @@ use super::tool_line::{
     leaf_name, normalized, tool_line,
 };
 use super::turns::TurnGroup;
-use super::{Block, TranscriptState};
+use super::{Block, DisclosureDefault, TranscriptState};
 
 /// One piece of a turn's work area: a block, or one half of an
 /// assistant block (reasoning joins a run; narration stands alone).
@@ -440,7 +440,7 @@ fn launch_member_rows(
         let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
         if has_result {
             let key = format!("tool:{}", call.id);
-            let expanded = state.disclosure(&key, false);
+            let expanded = state.disclosure(&key, DisclosureDefault::Closed);
             r.toggle = key;
             r.expanded = expanded;
             if expanded {
@@ -550,7 +550,7 @@ pub(super) fn emit_work_chunks(
                 };
                 let (label, live, failed) = run_summary(state, &members, run_activity);
                 let key = format!("group:{}", member_id(state, group, members[0]));
-                let expanded = state.disclosure(&key, false);
+                let expanded = state.disclosure(&key, DisclosureDefault::Closed);
                 let mut r = row("run", key.clone());
                 r.text = label;
                 r.detail = live;
@@ -584,12 +584,18 @@ pub(super) fn emit_work_chunks(
                     kind.key_prefix(),
                     member_id(state, group, launches[0])
                 );
-                let default_open = if working > 0 {
-                    working <= 3
+                let default = if working > 0 {
+                    if working <= 3 {
+                        DisclosureDefault::Open
+                    } else {
+                        DisclosureDefault::Closed
+                    }
+                } else if failed > 0 {
+                    DisclosureDefault::Open
                 } else {
-                    failed > 0
+                    DisclosureDefault::Closed
                 };
-                let expanded = state.disclosure(&key, default_open);
+                let expanded = state.disclosure(&key, default);
                 let mut r = row("launchgroup", key.clone());
                 r.text = kind.title(launches.len());
                 r.detail = segments;

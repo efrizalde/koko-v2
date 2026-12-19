@@ -33,10 +33,15 @@ impl Koko {
                     self.composer.feedback = koko_core::composer::secret_stored_feedback(
                         &self.requests.secret_name.clone(),
                         &self.requests.secret_file.clone(),
-                        result
+                        if result
                             .get("gitignore_updated")
                             .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false),
+                            .unwrap_or(false)
+                        {
+                            GitignoreUpdate::Updated
+                        } else {
+                            GitignoreUpdate::Unchanged
+                        },
                     );
                 }
                 if let Some(catch) = self.requests.secret_catch.take() {
@@ -57,10 +62,15 @@ impl Koko {
                     self.composer.feedback = koko_core::composer::secret_stored_feedback(
                         &name,
                         &self.requests.secret_file,
-                        result
+                        if result
                             .get("gitignore_updated")
                             .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false),
+                            .unwrap_or(false)
+                        {
+                            GitignoreUpdate::Updated
+                        } else {
+                            GitignoreUpdate::Unchanged
+                        },
                     );
                 }
                 self.requests.secret_check = None;

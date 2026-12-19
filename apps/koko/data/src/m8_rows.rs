@@ -61,7 +61,7 @@ impl Koko {
 
     pub(crate) fn note_rows_value(&self) -> Value {
         let mut notes: Vec<_> = self.m8.notes.iter().collect();
-        koko_core::projects::sort_notes(&mut notes, false);
+        koko_core::projects::sort_notes(&mut notes, koko_core::projects::DeletedNotes::Exclude);
         Value::list(
             notes
                 .into_iter()

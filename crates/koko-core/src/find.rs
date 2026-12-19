@@ -21,17 +21,6 @@ pub enum CaseSensitivity {
     Sensitive,
 }
 
-impl From<bool> for CaseSensitivity {
-    /// From the find bar's match-case toggle.
-    fn from(case_sensitive: bool) -> Self {
-        if case_sensitive {
-            Self::Sensitive
-        } else {
-            Self::Insensitive
-        }
-    }
-}
-
 /// Find-bar state for the open thread.
 #[derive(Debug, Clone, Default)]
 pub struct FindState {

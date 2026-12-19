@@ -6,10 +6,19 @@ use koko_protocol::projects::{NoteScope, NoteSummary, TaskItem, TaskStatus};
 
 // ---- notes / tasks ----
 
+/// Whether soft-deleted notes stay in a listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletedNotes {
+    /// Keep soft-deleted notes.
+    Include,
+    /// Drop soft-deleted notes.
+    Exclude,
+}
+
 /// Notes for the pinned gallery + list: pinned first, then most
 /// recently updated; soft-deleted only when asked.
-pub fn sort_notes(notes: &mut Vec<&NoteSummary>, include_deleted: bool) {
-    notes.retain(|n| include_deleted || n.deleted_at.is_none());
+pub fn sort_notes(notes: &mut Vec<&NoteSummary>, deleted: DeletedNotes) {
+    notes.retain(|n| deleted == DeletedNotes::Include || n.deleted_at.is_none());
     notes.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)

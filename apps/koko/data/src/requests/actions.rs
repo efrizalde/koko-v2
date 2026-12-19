@@ -96,7 +96,11 @@ impl Koko {
                 SecretCatchPhase::Name => "name".to_string(),
             },
             title: koko_core::composer::SECRET_DETECTED_TITLE.to_string(),
-            line: catch.secret.detected_line(has_workspace),
+            line: catch.secret.detected_line(if has_workspace {
+                WorkspacePresence::Present
+            } else {
+                WorkspacePresence::Absent
+            }),
             name: self.requests.secret_name.clone(),
             file: self.requests.secret_file.clone(),
             check_text: check.map_or_else(String::new, |check| {

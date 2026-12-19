@@ -19,13 +19,31 @@ pub enum Delivery {
     Queue,
 }
 
+/// Whether a turn is running on the thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnState {
+    /// A turn is running.
+    Running,
+    /// No turn is running.
+    Idle,
+}
+
+/// Whether the user asked to steer the running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SteerRequest {
+    /// Steer was requested for this submit.
+    Requested,
+    /// Plain submit; queue behind a running turn.
+    NotRequested,
+}
+
 /// Picks the delivery route: idle → send; running → steer when
 /// the user asked and the provider can, else queue.
 #[must_use]
-pub fn delivery_for(running: bool, steer_requested: bool, provider_kind: &str) -> Delivery {
-    if !running {
+pub fn delivery_for(turn: TurnState, steer: SteerRequest, provider_kind: &str) -> Delivery {
+    if turn == TurnState::Idle {
         Delivery::Send
-    } else if steer_requested && can_steer(provider_kind) {
+    } else if steer == SteerRequest::Requested && can_steer(provider_kind) {
         Delivery::Steer
     } else {
         Delivery::Queue

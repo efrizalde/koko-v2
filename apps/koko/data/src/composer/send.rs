@@ -264,8 +264,16 @@ impl Koko {
         };
         let target = self.composer.target.clone();
         let delivery = delivery_for(
-            self.composer_running(),
-            mode == SendMode::Steer,
+            if self.composer_running() {
+                TurnState::Running
+            } else {
+                TurnState::Idle
+            },
+            if mode == SendMode::Steer {
+                SteerRequest::Requested
+            } else {
+                SteerRequest::NotRequested
+            },
             &target.provider.kind,
         );
         let message_id = self.next_id(store);
