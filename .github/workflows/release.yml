@@ -2,8 +2,11 @@ name: Release artifacts (unsigned, dev)
 
 # Honest scope: builds the Rust workspace in release mode per desktop OS
 # and uploads the artifacts with checksums. There is no Windows
-# installer, no Authenticode signing, and no signed APK yet
-# (docs/release-checklist.md). Do not present these as a release.
+# installer/packager, no Authenticode signing, no notarization, and no
+# signed APK yet; the macOS .app job records the framework refusal
+# until the host.macos.store binding lands (docs/packaging-status.md,
+# docs/release-checklist.md). Do not present these as a release.
+# A vX.Y.Z tag must equal the workspace version (check-version.sh).
 
 on:
   workflow_dispatch:
@@ -27,6 +30,17 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
+      - name: Version guard (tag must match workspace version)
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            bash scripts/release/check-version.sh "${{ github.ref_name }}"
+          else
+            bash scripts/release/check-version.sh
+          fi
+          v=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -43,26 +57,44 @@ jobs:
           # platform libraries/executables the workspace produced.
           find target/release -maxdepth 1 -type f \
             \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' -o -name '*.exe' \) \
-            -exec cp {} dist/ \; || true
+            -exec cp {} dist/ \;
+          if [ -z "$(ls -A dist)" ]; then
+            echo "error: workspace release build produced no library/executable" >&2
+            ls target/release >&2 || true
+            exit 1
+          fi
+          cp CHANGELOG.md dist/
+          printf 'Unsigned dev artifacts, not a release.\nNo installer, no signing, no notarization (docs/release-checklist.md).\nVerify downloads against SHA256SUMS.txt.\n' > dist/README.txt
           ls -la dist
           cd dist
           if command -v sha256sum >/dev/null; then
-            sha256sum * > SHA256SUMS.txt || true
+            sha256sum -- * > SHA256SUMS.txt
           else
-            shasum -a 256 * > SHA256SUMS.txt || true
+            shasum -a 256 -- * > SHA256SUMS.txt
           fi
-          cat SHA256SUMS.txt || true
+          cat SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-unsigned-dev-${{ matrix.os }}-${{ github.sha }}
+          name: koko-unsigned-dev-v${{ steps.version.outputs.version }}-${{ matrix.os }}-${{ github.sha }}
           path: dist/
-          if-no-files-found: warn
+          if-no-files-found: error
 
   macos-app:
     name: macOS .app (unsigned dev)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Version guard (tag must match workspace version)
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            bash scripts/release/check-version.sh "${{ github.ref_name }}"
+          else
+            bash scripts/release/check-version.sh
+          fi
+          v=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -82,15 +114,28 @@ jobs:
           git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
           git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
           cargo install --locked --path "$RUNNER_TEMP/exact/cli"
-      - name: Build macOS app (unsigned)
+      - name: Build macOS app (unsigned, capture result either way)
         working-directory: apps/koko
-        run: exact build macos --unsigned --out "$RUNNER_TEMP/koko-macos"
-      - name: Zip .app
+        run: |
+          set +e
+          exact build macos --unsigned --out "$RUNNER_TEMP/koko-macos" > "$RUNNER_TEMP/macos-build.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/macos-build.log"
+          echo "macos build exit: $code" >> "$RUNNER_TEMP/macos-build.log"
+          exit 0
+      - name: Zip .app or record refusal
         run: |
           mkdir -p dist
-          app=$(find "$RUNNER_TEMP/koko-macos" -maxdepth 3 -name '*.app' | head -1)
-          if [ -z "$app" ]; then echo "No .app produced"; ls -R "$RUNNER_TEMP/koko-macos"; exit 1; fi
-          ditto -c -k --keepParent "$app" "dist/Koko-macos-unsigned-${{ github.sha }}.zip"
+          cp "$RUNNER_TEMP/macos-build.log" dist/
+          cp CHANGELOG.md dist/
+          app=$(find "$RUNNER_TEMP/koko-macos" -maxdepth 3 -name '*.app' 2>/dev/null | head -1)
+          if [ -n "$app" ]; then
+            ditto -c -k --keepParent "$app" "dist/Koko-macos-unsigned-v${{ steps.version.outputs.version }}-${{ github.sha }}.zip"
+          else
+            echo "No .app produced: exact build macos refused (see macos-build.log)."
+            printf 'No macOS .app in this artifact.\nThe Exact macOS build refused; macos-build.log records the refusal verbatim.\nKnown blocker: rust.module binding needs host.macos.store with store.rs (docs/packaging-status.md).\nUnsigned dev artifacts; not a release.\n' > dist/README.txt
+          fi
+          ls -lh dist
           shasum -a 256 dist/* > dist/SHA256SUMS.txt; cat dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
