@@ -97,6 +97,7 @@ mod surface_fold;
 mod values;
 mod views;
 
+pub(crate) use attention::OrgScan;
 pub use dialog_state::*;
 pub use dock_state::*;
 pub use dock_views::*;

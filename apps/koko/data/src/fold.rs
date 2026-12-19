@@ -18,17 +18,17 @@ impl Koko {
             // Events that can carry fresh thread org: a snooze
             // wake hiding in one owes a one-time reminder.
             let org_scan = match &event {
-                LinkEvent::Threads { .. } => Some(true),
+                LinkEvent::Threads { .. } => Some(shell_ui::OrgScan::Full),
                 LinkEvent::ThreadsRefreshed { .. }
                 | LinkEvent::ThreadUpdated { .. }
-                | LinkEvent::ThreadCreated { .. } => Some(false),
+                | LinkEvent::ThreadCreated { .. } => Some(shell_ui::OrgScan::Partial),
                 LinkEvent::Event(ev)
                     if matches!(
                         ev.event.kind.as_deref(),
                         Some("thread_created" | "thread_updated")
                     ) =>
                 {
-                    Some(false)
+                    Some(shell_ui::OrgScan::Partial)
                 }
                 _ => None,
             };
@@ -566,8 +566,8 @@ impl Koko {
                 }
                 _ => {}
             }
-            if let Some(full) = org_scan {
-                for (thread_id, title) in self.snooze_wake_reminders(full) {
+            if let Some(scan) = org_scan {
+                for (thread_id, title) in self.snooze_wake_reminders(scan) {
                     self.shell_push_toast(
                         store,
                         shell_ui::ToastKind::Notice,
