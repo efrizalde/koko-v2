@@ -139,6 +139,17 @@ offer; a started tidy claims only the hand-over, since the
 Coordinator thread id rides the untyped answer). Failed
 get/search/offer asks clear their loading lines and surface
 on the page error.
+The notes page groups rows by scope (global, each project's,
+thread, unknown-scope last; pinned then recency inside a
+group) and labels each row with its scope, naming the owning
+project/thread when loaded. A timed snooze that wakes owes
+one reminder toast ("Snooze ended — this thread is back."):
+the seen `snooze_woke_at` per thread persists in sidebar UI
+state, the first scan on a fresh client seeds historical
+wakes silently, and a wake that lands while the app is closed
+reminds on next launch. The open thread records seen without
+a toast.
+
 `threads.update` / `threads.fork` issued through `call_m8`
 answer `ThreadUpdated` / `ThreadCreated` with `ThreadOrg`
 decoded from the same payload, so org actions (settle/tags/
