@@ -69,6 +69,65 @@ daemon, clock pinned to capture moment (per existing LOG method).
   built app. Until then parity percentages stay at their
   M1–M4 values and must not be quoted as current.
 
+## Tooling (landed 2026-12-19, no captures taken)
+
+Recapture is one command once a host exists; nothing below
+claims parity, it only makes the owed pass mechanical:
+
+- `scripts/parity/manifest.tsv` — every scene above as
+  surface/state/themes/size rows (89 states × dark+light = 178
+  scenes at 1280×820). Existing M1–M4 state names are kept so old
+  captures pair by name; they are stale and must be re-shot.
+  Expected files:
+  `parity/<surface>/{reference,new}/<state>-<theme>-<size>.png`.
+  Settings tabs each need their own row when shooting (the single
+  `panel` row is a placeholder, noted in the manifest).
+- `scripts/parity/run.sh` — compares the whole tree and writes
+  diff images to `parity/<surface>/diffs/` (gitignored).
+  `--surface NAME` narrows it; extra args pass through.
+- `scripts/parity/compare.py` — stdlib-only PNG compare (own
+  decoder: colour types 0/2/3/4/6, bit depths 1/2/4/8/16,
+  interlaced or not; no PIL/ImageMagick needed on the host).
+  `pair REF NEW` compares two files; `tree` walks the manifest.
+  Metric: % of pixels whose worst channel delta is within
+  `--tolerance` (default 8/255), plus mean/max delta. This is
+  not the old framework-compare percentage in the M1–M4 LOGs —
+  do not mix the two series in one table.
+- Exit codes are honest: 0 = every expected pair compared and
+  at/above `--min-similarity`; 1 = compared but below threshold
+  or size-mismatched; 2 = missing/unreadable captures (a missing
+  shot is never a pass; `--allow-missing` opts out of exit 2 but
+  still lists them, and zero compared pairs still exits 2).
+  Files on disk that the manifest does not expect print as
+  UNLISTED warnings — stale shots never count as coverage.
+- `--min-similarity` defaults to 95.0 uncalibrated (no real
+  recapture pair has ever been measured with this metric; the
+  stale M4 draft-dark pair scores 94.90). Calibrate on the first
+  host run and record the chosen value in each surface LOG.
+- `scripts/parity/test_parity.py` — self-tests on generated
+  fixture PNGs (all colour types/filters/interlace, threshold and
+  tolerance boundaries, missing/size-mismatch exit codes, tree
+  mode, SWAR stats vs brute force); registered in
+  `scripts/test-scripts.sh`.
+
+Run steps when a host exists:
+
+1. Seed the daemon as in M1–M4, pin the clock, window 1280×820.
+2. Shoot reference (koko v0.3.2) and new app per manifest row,
+   both themes, into `parity/<surface>/reference|new/` with the
+   exact `<state>-<theme>-1280x820.png` names.
+3. `scripts/parity/run.sh` (or `--surface NAME` per surface).
+   Fix or accept-with-reason every FAIL/MISSING/UNLISTED line;
+   inspect `parity/<surface>/diffs/*.diff.png` for the failures.
+4. Record per-surface results in `parity/<surface>/LOG.md`
+   (found / fixed / accepted), including the calibrated
+   `--min-similarity`. Only final accepted pairs are committed.
+
+Still needs the running host: every capture itself (reference
+GPUIX + new app at identical size/theme/seed), hover states,
+glass/vibrancy on macOS/Windows, and threshold calibration.
+Until then the percentages above stay stale M1–M4 values.
+
 ## Rules
 
 - Only final accepted pairs committed, compressed; intermediates

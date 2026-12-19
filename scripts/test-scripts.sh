@@ -403,10 +403,16 @@ run bash "$ROOT/scripts/release/dry-run.sh" --bogus
 expect_status "dry-run unknown flag" 2
 expect_contains "dry-run unknown flag named" "unknown option"
 
+echo "== parity compare =="
+run python3 "$ROOT/scripts/parity/test_parity.py"
+expect_status "parity compare self-tests" 0
+expect_contains "parity self-tests all pass" "0 failed"
+
 echo "== script hygiene =="
 for s in scripts/check-exact-warnings.sh scripts/verify-mvp-artifact.sh \
          scripts/release/check-version.sh scripts/release/collect-artifacts.sh \
          scripts/release/dry-run.sh scripts/release/measure-idle.sh \
+         scripts/parity/run.sh \
          scripts/test-scripts.sh; do
   run bash -n "$ROOT/$s"
   expect_status "bash -n $s" 0
