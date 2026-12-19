@@ -80,7 +80,7 @@ status=""
 detail=""
 problems=""
 
-size_of() { wc -c < "$1" 2>/dev/null | tr -d ' '; }
+size_of() { { wc -c < "$1"; } 2>/dev/null | tr -d ' '; }
 
 # require_file <path> <min-bytes> <label>
 require_file() {
@@ -92,7 +92,12 @@ require_file() {
   case "$size" in
     # An unreadable file yields no size; comparing "" with -lt
     # errors and would silently pass the floor check.
-    ''|*[!0-9]*) problems="$problems unreadable:$3" ;;
+    ''|*[!0-9]*)
+      case " $problems " in
+        *" unreadable:"*) ;;
+        *) problems="$problems unreadable:$3" ;;
+      esac
+      ;;
     *)
       if [ "$size" -lt "$2" ]; then
         problems="$problems trivial:$3(${size}B<$2B)"
@@ -103,7 +108,7 @@ require_file() {
 
 # require_magic <path> <two-char-magic> <label>
 require_magic() {
-  if [ -f "$1" ] && [ "$(head -c 2 "$1" | tr -d '\0')" != "$2" ]; then
+  if [ -f "$1" ] && [ "$(head -c 2 "$1" 2>/dev/null | tr -d '\0')" != "$2" ]; then
     problems="$problems bad-magic:$3(expected-$2)"
   fi
 }
@@ -111,7 +116,7 @@ require_magic() {
 # require_magic_hex <path> <space-separated allowed 4-byte hex> <label>
 require_magic_hex() {
   [ -f "$1" ] || return 0
-  hex=$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')
+  hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
   case " $2 " in
     *" $hex "*) ;;
     *) problems="$problems bad-magic:$3(got-${hex:-none})" ;;
@@ -151,6 +156,11 @@ while IFS= read -r -d '' entry; do
   esac
   if [ -L "$entry" ]; then
     problems="$problems symlink:$rel"
+  elif [ ! -r "$entry" ]; then
+    # Unreadable payload cannot be sized/hashed; it must not ride
+    # along unchecksummed. Invalid, not an I/O error: the staging
+    # is wrong, and the manifest below still records it.
+    problems="$problems unreadable:$rel"
   fi
 done < "$scan"
 
@@ -197,7 +207,7 @@ case "$kind" in
     if [ -d "$dir/site" ]; then
       total=0
       while IFS= read -r -d '' site_file; do
-        total=$((total + $(size_of "$site_file")))
+        sz=$(size_of "$site_file"); total=$((total + ${sz:-0}))
       done < <(find "$dir/site" -type f -print0 2>/dev/null)
       html=$(find "$dir/site" -name '*.html' -type f 2>/dev/null | head -1)
       [ "${total:-0}" -ge "$MIN_SITE" ] ||
@@ -350,18 +360,16 @@ while IFS= read -r -d '' rel; do
     MANIFEST.txt|SHA256SUMS.txt) continue ;;
     *$'\n'*|*\\*) continue ;;
   esac
-  hash=$(sha_of "$dir/$rel")
+  hash=$(sha_of "$dir/$rel" 2>/dev/null)
   size=$(size_of "$dir/$rel")
-  case "$hash" in
-    ''|*[!0-9a-f]*)
-      echo "error: cannot hash $dir/$rel" >&2
-      exit 1
-      ;;
-  esac
-  case "$size" in
-    ''|*[!0-9]*)
-      echo "error: cannot size $dir/$rel" >&2
-      exit 1
+  case "$hash:$size" in
+    *[!0-9a-f:]*|:*|*:)
+      # Unreadable file: already invalid above; record it in the
+      # manifest without a checksum instead of dying before the
+      # invalid verdict (exit 1) can print.
+      printf '  %s  unreadable  sha256:none\n' "$rel" \
+        >> "$manifest" || exit 1
+      continue
       ;;
   esac
   printf '%s  %s\n' "$hash" "$rel" >> "$sums" || exit 1
