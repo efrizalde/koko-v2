@@ -22,13 +22,21 @@ mobile surfaces now.
 ## Verified 2026-12-19
 
 `cargo check --workspace` passes for all three desktop targets
-from this Linux host (Rust 1.99.1 workspace pin):
+from this Linux host (then Rust 1.99.1; the workspace pin has
+since moved to 1.100.1, `rust-toolchain.toml`):
 
 - `x86_64-pc-windows-msvc`
 - `aarch64-apple-darwin`
 - `x86_64-unknown-linux-gnu`
 
-That covers protocol/client/core/platform/ui. The Exact app
-shell (`apps/koko`) builds per-platform through Exact verbs
-(`windows`, `mac`, `linux`); those runs are still owed, as is
-`bun exact.mjs verify` driver tests and parity recapture.
+That covers protocol/client/core/platform/ui. Since then CI
+runs a native desktop check matrix (windows/macos/ubuntu
+`cargo check --workspace`, `.github/workflows/ci.yml`), the
+Exact contract check with a warning ceiling of 1, and the
+MVP-build workflow attempts every platform build and records
+framework refusals as `*-REFUSAL-NOT-A-BUILD-*` artifacts
+(`docs/packaging-status.md`): only the Windows Exact preview
+produces a real payload, and it is still untested on a real
+Windows machine. Still owed: hostless driver tests (blocked
+on format-7 constructs — paste/drop/decorations/file picker)
+and parity recapture (needs a running host).

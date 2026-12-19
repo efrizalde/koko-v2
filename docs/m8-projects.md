@@ -217,10 +217,11 @@ What is genuinely still open:
   running host and reference captures.
 - Converting a single project to a group has no daemon wire
   call (see Current state); not faked client-side.
-- Provisioning (`projects.provision*`) and
-  `projects.instructions.create` are method-name constants
-  only in `koko-protocol` — no plan/status shapes and no
-  callers yet; they land with the machines milestone.
+- Provisioning (`projects.provision*`) is method-name
+  constants only in `koko-protocol` — no plan/status shapes
+  and no callers yet; `projects.instructions.create` has a
+  result shape (`ProjectsInstructionsCreateResult`) but no
+  caller. They land with the machines milestone.
 - Commit-graph lane diagonals are not drawn (lane strips
   with refs/HEAD/merge marks only).
 - Perf: row builders are O(n log n) over already-loaded

@@ -1,11 +1,17 @@
 # Parity recapture plan (M11)
 
-Audit 2026-12-19 against `feat/integration-m5-m11` at `cf81bee`.
-Reference: koko main `b482d8f` (v0.3.2). No new screenshots are
+Audit 2026-12-19 against `feat/integration-m5-m11` at `cf81bee`;
+re-audited same day at `6030b64` — capture counts below are
+unchanged and nothing has been re-captured since. Reference:
+koko main `b482d8f` (v0.3.2). No new screenshots are
 claimed here; this lists exactly what is owed and what host each
 capture needs. Existing captures predate M5–M11 surfaces and the
 Exact 3 contract migration, so even previously-paired surfaces
 need a fresh pass where the contract changed under them.
+Surfaces landed since `cf81bee` join the owed list below:
+group-from-scan and add-project group scan step, members/map
+panels, schedule runs, notes search/tidy offer, icon-pack glyph
+rows, dock history paging.
 
 ## What exists
 
@@ -91,3 +97,7 @@ the same missing format-7 constructs. Categorized:
 
 No test is fixable today without deleting a real feature or
 changing reference layout. Re-run after each Exact pin bump.
+The pure logic behind paste/drop/pick/diff-comments is covered
+at core level instead (`docs/m9-transcript-composer.md`,
+driver-test format-7 equivalents); the host constructs
+themselves remain untestable hostless.

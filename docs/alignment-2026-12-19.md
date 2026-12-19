@@ -6,8 +6,10 @@
 > stand. The forward-looking sections below — Protocol drift
 > risk, Stale roadmap status, Proposed sequence, Next
 > implementation slice — describe the pre-integration tree
-> (baseline `5b745c6`) and are superseded: M5–M10 slices have
-> since landed on `feat/integration-m5-m11` (draft PR #11),
+> (baseline `5b745c6`) and are superseded: M5–M9 slices have
+> since landed on `feat/integration-m5-m11` (draft PR #11;
+> M10 mobile surfaces are deferred per `docs/desktop-first.md`,
+> protocol pieces only),
 > the protocol crate now carries the requests/settings/dock/
 > projects/schedules/notes/tasks methods this audit listed as
 > missing, and README no longer claims "Milestone 1 in

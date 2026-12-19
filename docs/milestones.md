@@ -12,6 +12,14 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
+Status at integration HEAD `6030b64` (2026-12-19): M1–M4 done;
+M5–M9 slices have landed on `feat/integration-m5-m11` (draft
+PR #11) but are not parity-proven — recapture needs a running
+host (`docs/parity-recapture-plan.md`). M10 mobile surfaces are
+deferred per `docs/desktop-first.md` (protocol pieces only);
+M11 is in progress and not release-ready — no verified Windows
+exe, no signed APK (`docs/release-checklist.md`).
+
 1. **M1 — App shell + window materials + theme system.** Done.
 2. **M2 — Thread list / sidebar.** Done.
 3. **M3 — Transcript** (Markdown, code blocks, tool cards, images).
@@ -24,15 +32,21 @@ re-captured against current main before claiming 1:1.
    permission-change cancel, catastrophic-delete confirm.
 6. **M6 — Settings, accounts, usage, privacy, icons.** Settings search
    to the exact control, customized/restore-default, usage/limits
-   card, privacy masking, pickable/downloadable icon sets.
+   card, privacy masking, pickable icon sets (downloadable packs
+   still blocked: no fetch/sanitize/verify install path or
+   catalogue artwork in-repo — `crates/koko-core/src/icons.rs`).
 7. **M7 — Dock.** Files/editor, changes/Git, terminal, preview, pulls.
 8. **M8 — Projects, sidebar refresh, schedules, notes/tasks, search.**
    Multi-folder projects, Projects/Activity views, settle/snooze/tags.
 9. **M9 — Transcript/composer catch-up.** Compact layouts and chips,
    queue pause/merge/reorder, steer reporting, image viewer, visual
    full screen, fork/pin/recap/export/share. The ADR 0001
-   1,000-message scroll gate is measured here at the latest.
+   1,000-message scroll gate's CPU side runs in CI here
+   (`docs/release-perf-gate.md`); painted scroll/idle on a real
+   host is still unmeasured.
 10. **M10 — Mobile layouts, machines/network, updates/crash.**
+    Deferred (desktop first); only protocol/client readiness
+    lands until mobile starts.
 11. **M11 — Release parity + performance hardening.** Full-surface
     parity sweep and ADR 0001 budgets proven, benchmark gates in CI.
 
