@@ -53,8 +53,11 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.
-1, 4, and 3 have landed: staged daemon HTTP/WebSocket/storage work runs
-(needs kokod or KOKO_URL+KOKO_TOKEN), but inputs/images are inert and
-daemon-event UI refresh is not wired, so it is not usable yet and the
-Windows preview is untested by Grope. Images/fields remain. Retest
+1, 4, and 3 have landed, including live daemon-event refresh via the
+announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
+now build against): staged daemon HTTP/WebSocket/storage work runs
+(needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
+watching resources with no input turn. Inputs/images are still inert,
+so it is not usable yet and the Windows preview is untested by Grope
+on a real Windows machine. Images (next), then fields, remain. Retest
 upstream pin monthly; keep fork diff minimal for rebase.

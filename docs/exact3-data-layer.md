@@ -1,14 +1,19 @@
 # Exact 3 data layer
 
-State as of 2026-12-19, framework pin
-`23ac7cdcbe918dff76a00f08fe04482780d008e8` (docs/framework-pin.md).
+State as of 2026-12-19 at integration HEAD `a12fd75`, framework
+pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
+contract/platform plans, with the data/logic crates on the
+`efrizalde/exact` fork rev below (docs/framework-pin.md).
 
 ## Wiring
 
 - `apps/koko/data` (`koko-data`) and `apps/koko/logic`
   (`koko-logic`, cdylib) are members of the root workspace.
-- Dependencies are git deps on `expo/exact` at the pin rev:
-  `exact-data-seam` for data, `exact-logic-abi` for logic.
+- Dependencies are git deps on `efrizalde/exact` at fork rev
+  `59458e6a9849437e1563312e4061e55247044bf0` (based on the
+  upstream pin; the fork adds the topic-announce transport):
+  `exact-data-seam` for data, `exact-logic-abi` for logic. Both
+  must stay on the same rev so there is one seam instance.
   Reference apps in the framework repo use path deps because
   they live in-tree; an external app has no SDK path to point
   at, so the pin rev is the reproducible equivalent.
@@ -35,19 +40,25 @@ State as of 2026-12-19, framework pin
     live Exact 3 host**.
 - Topic announcements: `Changed::topic` is gone; the source
   holds a `Native` slot, returns it from `DataSource::native`,
-  and announces with `native.changed(topic)`.
+  and announces with `native.changed(topic)`. On the fork rev
+  those announcements cross the logic ABI and the Windows host
+  re-asks watching resources live (proven by a fork module test
+  on windows-latest, `docs/exact-fork-plan.md`); a module built
+  at the upstream pin announces nothing.
 - Socket sends: the `Socket` handle is gone. The `link`
   resource index is captured in `answer_for`/`parse_for`
   (`Target::Resource`), and frames/close are staged with
-  `Store::stage_socket`. Whether mutation turns should use
-  `stage_answer_socket` instead is unverified against a live
-  host.
+  `Store::stage_socket`. On the Windows fork host mutation
+  calls still carry `target=None` plus a Mutation socket turn
+  (mutation index unmapped, `docs/exact-fork-plan.md` slice 4);
+  other hosts remain unverified live.
 
 ## Verified 2026-12-19
 
 - `cargo check/clippy -D warnings/test -p koko-data -p
-  koko-logic` green (50 data tests then; 156 data tests and
-  198 `koko-core` tests at integration HEAD `6030b64`).
+  koko-logic` green then; the whole workspace (fmt/clippy/test,
+  desktop check matrix, contract, perf, no-JS, script
+  self-tests, commit messages — 9 CI jobs) runs on every PR.
 - `exact check app.contract` passes; CI gates it at a warning
   ceiling of 1 (`scripts/check-exact-warnings.sh`, the bounded
   row-lookup in `docs/m9-transcript-composer.md`).
@@ -68,9 +79,10 @@ State as of 2026-12-19, framework pin
   in-repo fix that keeps real copy behavior. Linux stays
   blocked upstream; pan/drop gestures do not block. See
   docs/linux-gesture-transfer.md.
-- **Windows**: no Windows packager in this toolchain. A
-  degrade-mode preview artifact exists in CI
-  (`docs/packaging-status.md`) but is untested on a real
-  Windows machine; inputs/images are inert in it.
+- **Windows**: no Windows packager in this toolchain. The
+  fork preview artifact in CI (`docs/packaging-status.md`)
+  carries the native module, HTTP/WebSocket/storage carrier,
+  and live refresh, but is untested on a real Windows machine
+  and inputs/images are inert in it.
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).

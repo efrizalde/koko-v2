@@ -95,5 +95,12 @@ Checked against koko main `b482d8f` (v0.3.2)
   are daemon-to-daemon (machine-login scope) and no client
   calls them. The accounts variant
   (`providers.accounts.login.handoff` from Settings/onboarding
-  sign-in) is not wired yet; those flows still assume the
-  account signs in on this computer.
+  sign-in) is still not wired — it needs a second, local-daemon
+  client plus per-machine sign-in entry/features this client
+  does not have, and calling it on the connected remote daemon
+  would ask the wrong machine to catch its own redirect. What
+  landed instead is the no-handoff remote path: Settings
+  sign-in on a remote daemon starts claude-code in paste mode
+  and codex in device-code mode, and the raw page URL is
+  withheld with a note while a loopback return is owed
+  (`apps/koko/data/src/account_login.rs`).

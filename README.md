@@ -21,9 +21,11 @@ Not released. There is no installer and no signed artifact for any
 platform yet; do not treat CI artifacts as a release. Most MVP
 workflow artifacts are currently `*-REFUSAL-NOT-A-BUILD-*` logs
 proving the framework refused that platform, not apps; the one
-real payload, the Windows Exact preview, is untested on a real
-Windows machine and runs in a degrade mode with inputs/images
-inert (`docs/packaging-status.md`).
+real payload, the Windows Exact preview (native module, daemon
+HTTP/WebSocket carrier, and live refresh from the `efrizalde/exact`
+fork), is untested on a real Windows machine and runs in a
+degrade mode with inputs/images inert
+(`docs/packaging-status.md`, `docs/exact-fork-plan.md`).
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,

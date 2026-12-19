@@ -32,12 +32,23 @@ below is unreleased development, summarized from git history
   truncation with popover guards, search palette, transcript
   export. (M9)
 - Exact 3 migration: contract syntax, `app.json`, data/logic seam
-  at framework pin `23ac7cd` (`docs/framework-pin.md`).
-- CI: workspace fmt/clippy/test, no-JS check, commit-message
-  check, Exact contract check, desktop cargo-check matrix
-  (Windows/macOS/Linux), perf gate.
+  at framework pin `23ac7cd`, later moved to the `efrizalde/exact`
+  fork rev `59458e6a98` for live topic-announce refresh
+  (`docs/framework-pin.md`, `docs/exact-fork-plan.md`).
+- Cross-machine login: request-card handoff
+  (`requests.login.handoff` with paste-address fallback) and the
+  remote account sign-in paste/device-code fallback; the true
+  accounts handoff still needs a local-daemon client and is not
+  faked. Expired-question answers restore into the composer via
+  a shell notice.
+- CI (9 jobs): workspace fmt/clippy/test, no-JS check,
+  commit-message check, Exact contract check (warning ceiling
+  1), desktop cargo-check matrix (Windows/macOS/Linux), perf
+  gate, release-script self-tests.
 - Unsigned dev MVP artifacts (`mvp-build.yml`): Windows Exact
-  preview plan via the `efrizalde/exact` fork degrade slice;
+  preview via the `efrizalde/exact` fork (degrade slice, native
+  `koko_logic.dll` module, daemon HTTP/WebSocket/storage
+  carrier, live daemon-event refresh; inputs/images inert);
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
   Every MVP artifact passes `scripts/verify-mvp-artifact.sh`
@@ -60,11 +71,12 @@ below is unreleased development, summarized from git history
 
 ### Known gaps (not shipped, not faked)
 
-- No Windows packager in the Exact toolchain; preview host lacks
-  text fields/images/HTTP (the native-module slice ships
-  `koko_logic.dll` with the preview, and the fork degrade slice is
-  meant to open the plan with inputs/images inert, but no run on a
-  real Windows machine has confirmed it opens Koko's UI yet).
+- No Windows packager in the Exact toolchain; the fork preview
+  host still lacks text fields and images (native module, HTTP/
+  WebSocket carrier, and live refresh have landed, and the
+  degrade slice is meant to open the plan with inputs/images
+  inert, but no run on a real Windows machine has confirmed it
+  opens Koko's UI yet).
 - First-release version line undecided: workspace version is
   `0.1.0`, koko main is at 0.3.2; which line v2 releases on is a
   human decision (`docs/release-checklist.md`).
