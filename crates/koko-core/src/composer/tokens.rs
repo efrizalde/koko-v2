@@ -57,35 +57,45 @@ fn boundary_after(text: &str, end: usize) -> bool {
 /// Finds every boundary-valid occurrence of `needle` (exact or
 /// case-insensitive) in `text`.
 pub(super) fn find_token(text: &str, needle: &str, case: CaseSensitivity) -> Vec<(usize, usize)> {
-    let case_insensitive = case == CaseSensitivity::Insensitive;
     let mut out = Vec::new();
-    if needle.is_empty() || needle.len() > text.len() {
+    if needle.is_empty() {
         return out;
     }
-    let hay = if case_insensitive {
-        text.to_lowercase()
-    } else {
-        text.to_string()
-    };
-    let needle_owned = if case_insensitive {
-        needle.to_lowercase()
-    } else {
-        needle.to_string()
-    };
-    let mut from = 0;
-    while let Some(pos) = hay[from..].find(&needle_owned) {
-        let start = from + pos;
-        let end = start + needle_owned.len();
-        // Lowercasing can shift byte offsets for exotic chars;
-        // only accept matches that still align on char bounds.
-        if text.is_char_boundary(start)
-            && text.is_char_boundary(end.min(text.len()))
-            && boundary_before(text, start)
+    // Match in the original text, never in a lowercased copy:
+    // lowercasing can change byte lengths ('İ' expands, the
+    // Kelvin sign shrinks), so offsets taken from the copy can
+    // land mid-character or past the end of `text`.
+    let needle_lower = needle.to_lowercase();
+    for (start, _) in text.char_indices() {
+        if !boundary_before(text, start) {
+            continue;
+        }
+        let end = match case {
+            CaseSensitivity::Sensitive => text[start..]
+                .starts_with(needle)
+                .then_some(start + needle.len()),
+            CaseSensitivity::Insensitive => {
+                // Walk whole characters until their lowercase
+                // forms cover the needle's lowercase form.
+                let mut folded = String::new();
+                let mut end = None;
+                for (offset, ch) in text[start..].char_indices() {
+                    folded.extend(ch.to_lowercase());
+                    if folded.len() >= needle_lower.len() {
+                        if folded == needle_lower {
+                            end = Some(start + offset + ch.len_utf8());
+                        }
+                        break;
+                    }
+                }
+                end
+            }
+        };
+        if let Some(end) = end
             && boundary_after(text, end)
         {
             out.push((start, end));
         }
-        from = start + 1;
     }
     out
 }
