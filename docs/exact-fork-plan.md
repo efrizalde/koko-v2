@@ -15,18 +15,31 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    shared CPU painter (display crate = exact-linux). Need: decode data:/asset
    (png/jpeg/svg), cache, blit in painter, image_sizes callback. Effort:
    days. SVG icons (data:image/svg+xml) first — Koko icon packs.
-3. HTTP/source carrier: Linux has http_agent + fetches link; windows LINKS
-   fetches:None, data:None. Wire fetches link to a reqwest/ureq-style agent
-   thread + mailbox like linux Host. Effort: days.
+3. HTTP/source carrier: SLICE LANDED on fork
+   (host/windows/src/carrier.rs + module worker thread).
+   Answer::Later executes: daemon HTTP (ureq, Linux agent shape),
+   storage payload files under %LOCALAPPDATA%\exact-windows\<app-id>
+   (EXACT_WINDOWS_DATA_DIR overrides), one two-way WebSocket stream
+   (tungstenite) whose frames fold into the module after the first
+   value commits; reconnect backoff + 45s socket idle are host-owned
+   (deadlines cannot cross the module seam; koko-data no longer sets
+   them). Resource targets thread from the plan so the socket binds
+   to its owning resource; mutation calls send on it. Async answers
+   wake the window loop (tick settles the mailbox). Still refused by
+   name: non-socket streams, surface/native/auth, continuations,
+   listeners; declared plan fetches (LINKS fetches/data still None).
+   Remaining data gap: daemon-event topic announce does not refresh
+   engine resources yet (no data link), so rows update on interaction
+   turns, not live. Attachment upload body_from cannot cross the seam.
 4. Native module (rust.module koko-logic): SLICE LANDED on fork
    (host/windows/src/module.rs). EXACT_WINDOWS_MODULE=<dll> loads the
    logic cdylib via LoadLibrary/GetProcAddress, checks exact_logic_abi,
    runs metadata/bind/activate, answers app-source calls through
    logic/abi call_request/call_reply. `exact-windows --check-module
-   <dll> <plan>` verifies headlessly. Remaining: answers staging host
-   work (Answer::Later: HTTP/socket/storage) refused by name until
-   slice 3 carrier executes them and delivers parse outcomes; resource/
-   mutation targets not yet threaded (calls use target=None).
+   <dll> <plan>` verifies headlessly. Staged host work executes via
+   slice 3; resource targets thread from the plan (mutation index
+   still unmapped: mutation calls carry target=None + Mutation
+   socket turn).
 5. Text fields in routed apps: exact-windows-form apps already does native
    fields but FormPlan::admit refuses sources/resources/modules. After 3+4,
    relax form admission to routed-app admission. Effort: days.

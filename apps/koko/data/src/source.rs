@@ -303,7 +303,9 @@ impl Koko {
                     ticket
                 );
                 self.connection = ConnectionState::Connecting;
-                Ok(Answer::Later(Request::socket(&ws_url).idle_timeout(45_000)))
+                // Host-owned socket idle deadline: an idle timeout
+                // cannot cross the Rust module seam.
+                Ok(Answer::Later(Request::socket(&ws_url)))
             }
             Outcome::Message(msg) if msg.event == "open" => {
                 self.socket_open = true;

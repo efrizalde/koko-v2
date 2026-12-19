@@ -60,9 +60,10 @@ impl Koko {
         let session_url = format!("{}/session", http_base.trim_end_matches("/ws"));
         self.attempt_started_ms = crate::host::monotonic_ms(store);
         self.connection = ConnectionState::Connecting;
+        // No request deadline: it cannot cross the Rust module
+        // seam, so the host carrier owns connect/global timeouts.
         let req = Request::post_json(&session_url, "{}")
-            .header("authorization", &format!("Bearer {}", ep.token))
-            .timeout(10_000);
+            .header("authorization", &format!("Bearer {}", ep.token));
         if delay_ms > 0 {
             let due = (self.attempt_started_ms as u64).saturating_add(delay_ms);
             Ok(req.due(due))
