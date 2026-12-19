@@ -47,7 +47,9 @@ touched states; 1,000-message scroll gate.
 ## Still owed
 
 - Parity re-capture both themes vs koko v0.3.2 for touched
-  states, once Exact verify runs and a reference capture exists.
+  states. `exact check app.contract` already runs in CI;
+  what is missing is a running host plus reference captures,
+  so painted parity is still unproven.
 - Compact layouts + chips audit against v0.3.2 screenshots.
 
 ## Compact/chips audit (2026-12-19, contract-level)
@@ -90,7 +92,10 @@ painted verification):
   media condition (vocab checked at pin) and no resize event,
   so a true breakpoint cannot be expressed contract-side yet.
   Interim: content `min-width` 416 -> 0 (flex shrink), dock
-  floor 416 -> 280; sidebar keeps 208 + manual collapse.
+  contract `min-width` 416 -> 280 (the data-layer dock width
+  clamp is still 416..=1600, so 280 is only the rendered
+  flex-shrink floor, not a selectable width); sidebar keeps
+  208 + manual collapse.
   Windows under ~640px no longer overflow; content shrinks
   instead. Collapse-sidebar-vs-shrink-content parity vs v0.3.2
   still owed at recapture; revisit if Exact gains width
@@ -118,10 +123,9 @@ behind them is covered at core level instead
   re-attach.
 - Diff comments: blank-body queue rejection, index removal,
   drain-exactly-once ordering, and the append join
-  (`dock::append_diff_comments_text`, extracted as the pure
-  seam; the data layer still has its own copy in
-  `append_diff_comments` and should adopt the seam so the two
-  cannot drift).
+  (`dock::append_diff_comments_text`, the pure seam; the data
+  layer's `append_diff_comments` now delegates to it, so the
+  two cannot drift).
 
 Gaps with no pure core seam (not faked): the host constructs
 themselves (clipboard read, drop payload, file-picker dialog,

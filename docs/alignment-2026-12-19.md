@@ -1,5 +1,24 @@
 # Alignment audit — 2026-12-19
 
+> Status note (re-audited 2026-12-19 against integration
+> HEAD): this is the dated audit that produced the M5–M11
+> roadmap. The "what main added" sections are history and
+> stand. The forward-looking sections below — Protocol drift
+> risk, Stale roadmap status, Proposed sequence, Next
+> implementation slice — describe the pre-integration tree
+> (baseline `5b745c6`) and are superseded: M5–M10 slices have
+> since landed on `feat/integration-m5-m11` (draft PR #11),
+> the protocol crate now carries the requests/settings/dock/
+> projects/schedules/notes/tasks methods this audit listed as
+> missing, and README no longer claims "Milestone 1 in
+> progress" (it states M1–M4 complete, M5–M11 landing, not
+> released). Current state lives in `docs/m8-projects.md`,
+> `docs/m9-transcript-composer.md`, `docs/packaging-status.md`,
+> and `docs/release-checklist.md`. Still genuinely open from
+> this audit: parity re-capture vs v0.3.2 (needs a running
+> host) and painted ADR 0001 perf proof; not release-ready
+> without a verified Windows exe and signed APK.
+
 Baseline: koko-v2 HEAD `5b745c6` (2026-12-10, PR #4 M4 composer merged).
 Reference: koko main HEAD `b482d8f` (2026-12-18, PR #1131, v0.3.2).
 Method: `CHANGELOG.md` releases 0.1.9–0.3.2 (2026-12-10 → 12-18),
@@ -102,7 +121,7 @@ No feature below is inferred; each row cites a release/PR.
   history (0.3.0 #1025, 0.3.2 #1127, 0.1.12 #374).
 - Crash file with redacted report offer on next start (0.2.3, #545).
 
-## Protocol drift risk
+## Protocol drift risk (historical, superseded — see status note)
 
 Main `methods.rs` now lists 174 method strings. v2 code references only
 the M1–M4 subset (daemon.info, events.*, threads.* core, queue.*,
@@ -121,7 +140,7 @@ and re-verify event payload shapes (thread.updated, requests.progress,
 notes.changed, spaces.changed, projects.changed) against main before
 coding a surface — payload drift is the silent failure mode.
 
-## Stale roadmap status
+## Stale roadmap status (historical, superseded — see status note)
 
 - README says "Milestone 1 in progress" and "review before the next
   begins" — both wrong: M3 done, M4 complete 2026-12-10 (parity
@@ -138,7 +157,7 @@ coding a surface — payload drift is the silent failure mode.
   instances and idle-after-typing only. Main also got faster meanwhile
   (0.2.10 #1010/#1013/#1014, 0.3.1 #1079), so the bar moved.
 
-## Proposed sequence (M5 onward)
+## Proposed sequence (M5 onward, historical — largely landed)
 
 Each milestone: parity re-capture vs current main (both themes),
 driver tests, perf numbers vs ADR 0001 budgets, known-gaps list.
@@ -176,7 +195,7 @@ Stop-and-ask gates unchanged: new dependency, protocol change,
   parity sweep vs then-current main, ADR 0001 budgets proven
   (scroll, idle CPU, startup, memory), benchmark gates in CI.
 
-## Next implementation slice
+## Next implementation slice (historical, done)
 
 M5 slice 1: protocol re-baseline for requests only —
 `approvals.list`, `requests.act`, `threads.answer` types + codecs in

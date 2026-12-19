@@ -11,9 +11,12 @@ Baseline: koko-v2 `5b745c6` (M1–M4). Reference: koko main
 
 Typed M8 link events fold into `ProjectsState`; schedules,
 notes, and tasks pages render with run/pause/delete,
-pin/delete, and delete; the sidebar search button opens the
-history palette (Active/Archived/All) with decode failures
-surfaced and stale answers dropped; rail navigation refreshes
+pin/delete, and delete, and the schedule/note/task editor is
+mounted (`answer_m8_editor` + `m8_state` issue
+`schedules.create/update`, `notes.create/update`,
+`tasks.items.create/update` through the typed link); the
+sidebar search button opens the history palette
+(Active/Archived/All) with decode failures surfaced and stale answers dropped; rail navigation refreshes
 the lists. The Changes panel now issues `git.log` (all
 branches, searchable) through the typed link and renders the
 folded commit graph as lane strips with refs/HEAD/merge marks;
@@ -176,7 +179,7 @@ mutations, which answer `M8CallDone` and re-list.
   statuses/ranks/runs, federated cross-machine list/search
   with owning-machine sections (0.2.4 #565, 0.1.10 #247).
 
-## This slice
+## This slice (historical, superseded by Current state above)
 
 - `koko-protocol::projects`: method/notification registry and
   codecs for all of the above. Unknown fields ignored, unknown
@@ -199,25 +202,37 @@ mutations, which answer `M8CallDone` and re-list.
 
 ## Known gaps (not claimed)
 
-- No UI: `app.contract` is untouched. The daemon link
-  (`koko-client::link`) drops raw-call responses, so schedules/
-  notes/tasks/search pages cannot fold back until typed link
-  events land for this surface (protocol/client slice). Dead
-  contract UI would fake parity; rows are ready to render once
-  events exist. Parity re-capture vs v0.3.2 is still owed for
-  the sidebar surface before any 1:1 claim.
-- `threads.update` org actions can already be sent via the raw
-  call path; their results fold through the existing
-  `thread_updated` event, but `ThreadSummary` does not yet
-  carry tags/snooze — the shell must also decode `ThreadOrg`
-  from the same payload (one-line fold, shell-owned file).
-- Provisioning (`projects.provision*`) has method names only;
-  its plan/status shapes land with the machines milestone.
-- Perf: row builders are O(n log n) over already-loaded lists;
-  no new per-frame work. ADR 0001 budgets were not re-measured
-  for this slice (no UI change to measure).
+Re-audited 2026-12-19 against HEAD after the integration
+rounds mounted the UI. The earlier version of this section
+("No UI: `app.contract` is untouched", typed link events not
+yet landed, `ThreadOrg` not decoded) is superseded: the
+contract carries schedules/notes/tasks pages and resources,
+typed M8 link events fold every read answer above, and
+`threads.update`/`threads.fork` answers decode `ThreadOrg`
+from the same payload (`koko-client::link::m8::decode_org`).
+What is genuinely still open:
 
-## Round 2 (local-only mounting prep)
+- Parity re-capture vs v0.3.2 is still owed for the sidebar
+  and projects surfaces before any 1:1 claim; it needs a
+  running host and reference captures.
+- Converting a single project to a group has no daemon wire
+  call (see Current state); not faked client-side.
+- Provisioning (`projects.provision*`) and
+  `projects.instructions.create` are method-name constants
+  only in `koko-protocol` — no plan/status shapes and no
+  callers yet; they land with the machines milestone.
+- Commit-graph lane diagonals are not drawn (lane strips
+  with refs/HEAD/merge marks only).
+- Perf: row builders are O(n log n) over already-loaded
+  lists; painted scroll/idle ADR 0001 budgets are still
+  unmeasured on a real host.
+
+## Round 2 (local-only mounting prep, historical)
+
+Superseded by Current state above: typed link events landed,
+the pages mounted, and org fields fold. Kept as slice history;
+the "still drops / still no UI" statements below describe that
+round, not HEAD.
 
 - `koko_core::sidebar::ThreadWithOrg`: decodes `ThreadSummary`
   and `ThreadOrg` from the same thread JSON object (list wrapper
@@ -241,8 +256,8 @@ mutations, which answer `M8CallDone` and re-list.
   schedules/projects/search, because typed link events do not
   yet fold those payloads into `ProjectsState`. Mounting is now
   shape extension + resource wiring once events land.
-- `FindState` dedupe vs PR #5: documented on the type as the
-  canonical find paging state; PR #5's `core/src/find.rs`
-  should re-export/fold around it at merge, not duplicate the
-  loaded/total/truncated triple. Not resolvable from this
-  branch alone (PR #5 code is not in this clone).
+- `FindState` dedupe vs PR #5: resolved by coexistence at
+  HEAD — `koko_core::find::FindState` is the find-bar state
+  and `koko_core::projects::FindState` the projects find
+  paging state; both are in tree and serve different
+  surfaces, so neither re-exports the other.
