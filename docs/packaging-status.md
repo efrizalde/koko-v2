@@ -77,15 +77,15 @@ Markdown admission inside virtualized lists), not contract
 edits. CI web job records the refusal log as an artifact; if
 the build ever passes it uploads the site too.
 
-### Windows — Exact preview with carrier + images, still not usable
+### Windows — Exact preview with carrier, images, fields; not usable
 No `exact build windows` packager and no `exact dev windows`, but
 the preview path is real (exact.expo.dev/docs/platforms/windows,
 2026-12-18): install `contract/cli` + `host/windows` from the exact
 clone, `contract build app.contract --target windows -o app.plan`,
 run `exact-windows app.plan`. CI `windows-exact` job builds the
 preview from the `efrizalde/exact` fork (`koko-windows-host`
-branch: degrade + native-module + HTTP/source carrier + images
-slices,
+branch: degrade + native-module + HTTP/source carrier +
+live-refresh + images + routed-text-fields slices,
 `docs/exact-fork-plan.md`) on windows-latest and uploads
 `exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
@@ -129,7 +129,9 @@ with a bitmap font. Text fields type in the routed host (fork
 text end, single-line field paint, no IME). Images render for
 data:/symbol: sources (fork 51c82860d2; http(s) sources and
 symbol tint do not), and daemon events refresh the UI live via
-topic announce. So this is not yet a usable-complete Windows app
+topic announce. Degrade mode (`EXACT_WINDOWS_DEGRADE=1`) is
+still required for inline Svg, declared plan fetches, and host
+commands. So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity unproven.
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native

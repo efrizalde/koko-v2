@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `faadbc4`, Exact pin
+State at 2026-12-20, integration HEAD `cae2958`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -73,7 +73,8 @@ this file is the release gate on top of it.
   Exact contract check with a warning ceiling of 1
   (`scripts/check-exact-warnings.sh`; the one remaining warning is
   the documented bounded row-lookup), desktop cargo-check matrix
-  (Windows/macOS/Linux), perf gate (`docs/release-perf-gate.md`),
+  (Windows/macOS/Linux), perf gate with calibrated medians
+  ceilings (`docs/release-perf-gate.md`),
   release-script self-tests (`scripts/test-scripts.sh`), and
   `cargo-deny` (`deny.toml`: licenses, advisories, bans, sources;
   the only allowed git source is the rev-pinned `efrizalde/exact`

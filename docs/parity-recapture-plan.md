@@ -1,8 +1,8 @@
 # Parity recapture plan (M11)
 
 Audit 2026-12-19 against `feat/integration-m5-m11` at `cf81bee`;
-re-audited same day at `6030b64` and `a12fd75`, and again
-2026-12-20 at `ed66d54` —
+re-audited same day at `6030b64` and `a12fd75`, again
+2026-12-20 at `ed66d54`, and again at `cae2958` —
 capture counts below are unchanged (shell 22, sidebar 32,
 transcript 33, composer 61, settings LOG only) and nothing has
 been re-captured since. Reference:
@@ -16,7 +16,8 @@ group-from-scan and add-project group scan step, members/map
 panels, schedule runs, notes search/tidy offer, icon-pack glyph
 rows, dock history paging, expired-question restore notice,
 cross-machine login handoff card, remote account sign-in
-fallback note.
+fallback note, stale-machines usage-summary row, scope-grouped
+notes with scope labels, snooze-wake reminder toast.
 
 ## What exists
 

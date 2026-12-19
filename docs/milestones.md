@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `faadbc4` (2026-12-20): M1–M4 done;
+Status at integration HEAD `cae2958` (2026-12-20): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -45,9 +45,10 @@ version line, installer shape, and signing
 9. **M9 — Transcript/composer catch-up.** Compact layouts and chips,
    queue pause/merge/reorder, steer reporting, image viewer, visual
    full screen, fork/pin/recap/export/share. The ADR 0001
-   1,000-message scroll gate's CPU side runs in CI here
-   (`docs/release-perf-gate.md`); painted scroll/idle on a real
-   host is still unmeasured.
+   1,000-message scroll gate's CPU side runs in CI here,
+   including the calibrated medians ceilings wired into the
+   perf job (`docs/release-perf-gate.md`); painted scroll/idle
+   on a real host is still unmeasured.
 10. **M10 — Mobile layouts, machines/network, updates/crash.**
     Deferred (desktop first); only protocol/client readiness
     lands until mobile starts.
