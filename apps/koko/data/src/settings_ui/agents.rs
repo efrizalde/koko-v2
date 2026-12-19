@@ -467,7 +467,6 @@ impl SettingsUi {
             ));
             effort.value = current
                 .effort
-                .clone()
                 .unwrap_or_else(|| "Default effort".to_string());
             rows.push(effort);
         }

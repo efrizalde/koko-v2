@@ -16,21 +16,21 @@ impl Koko {
     ) -> Option<Result<Answer, DataError>> {
         match source {
             "integrationsAgent" => {
-                self.settings_page.integrations_agent = arg_str(args, 0).to_string();
+                self.settings_page.integrations_agent = arg_str(args, 0);
                 self.settings_fetch_tab(store);
                 self.announce();
             }
             "integrationsProject" => {
-                self.settings_page.integrations_project = arg_str(args, 0).to_string();
+                self.settings_page.integrations_project = arg_str(args, 0);
                 self.settings_fetch_tab(store);
                 self.announce();
             }
             "integrationsKind" => {
-                self.settings_page.integrations_kind = arg_str(args, 0).to_string();
+                self.settings_page.integrations_kind = arg_str(args, 0);
                 self.announce();
             }
             "integrationsSearch" => {
-                self.settings_page.integrations_search = arg_str(args, 0).to_string();
+                self.settings_page.integrations_search = arg_str(args, 0);
                 self.announce();
             }
             "integrationsRefresh" => {
@@ -38,7 +38,7 @@ impl Koko {
                 self.announce();
             }
             "integrationsChange" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 let enabled = self
                     .settings_page
                     .integrations
@@ -70,11 +70,11 @@ impl Koko {
                 self.announce();
             }
             "skillsFilter" => {
-                self.settings_page.skills_filter = arg_str(args, 0).to_string();
+                self.settings_page.skills_filter = arg_str(args, 0);
                 self.announce();
             }
             "skillsSearch" => {
-                self.settings_page.skills_search = arg_str(args, 0).to_string();
+                self.settings_page.skills_search = arg_str(args, 0);
                 self.announce();
             }
             "skillsMore" => {
@@ -104,11 +104,11 @@ impl Koko {
                 self.announce();
             }
             "pluginsFilter" => {
-                self.settings_page.plugins_filter = arg_str(args, 0).to_string();
+                self.settings_page.plugins_filter = arg_str(args, 0);
                 self.announce();
             }
             "pluginsSearch" => {
-                self.settings_page.plugins_search = arg_str(args, 0).to_string();
+                self.settings_page.plugins_search = arg_str(args, 0);
                 self.announce();
             }
             "pluginsRefresh" => {
@@ -125,7 +125,7 @@ impl Koko {
                 self.announce();
             }
             "projectsSelect" => {
-                self.settings_page.projects_selected = arg_str(args, 0).to_string();
+                self.settings_page.projects_selected = arg_str(args, 0);
                 self.settings_page.worktrees_loaded = false;
                 self.settings_fetch_tab(store);
                 self.announce();
@@ -162,7 +162,7 @@ impl Koko {
                 self.announce();
             }
             "computerNoteEdit" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 self.settings_page.note_text = self
                     .settings_page
                     .computer_notes
@@ -173,11 +173,11 @@ impl Koko {
                 self.announce();
             }
             "computerNoteText" => {
-                self.settings_page.note_text = arg_str(args, 1).to_string();
+                self.settings_page.note_text = arg_str(args, 1);
                 self.announce();
             }
             "computerNoteSave" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 let app = self
                     .settings_page
                     .computer_notes
@@ -194,7 +194,7 @@ impl Koko {
                 self.announce();
             }
             "computerNoteDelete" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 if let Some(note) = self
                     .settings_page
                     .computer_notes
@@ -230,7 +230,7 @@ impl Koko {
                 self.announce();
             }
             "computerAllowedRemove" => {
-                let app = arg_str(args, 0).to_string();
+                let app = arg_str(args, 0);
                 let mut allowed: Vec<String> = self
                     .settings_page
                     .doc()
@@ -248,7 +248,7 @@ impl Koko {
                 self.settings_edit(store, "computer_use.allowed_apps", json!(allowed));
             }
             "antigravityKey" => {
-                let value = arg_str(args, 0).to_string();
+                let value = arg_str(args, 0);
                 self.settings_edit(
                     store,
                     "antigravity.has_api_key",

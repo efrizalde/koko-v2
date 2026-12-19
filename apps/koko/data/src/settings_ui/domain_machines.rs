@@ -25,7 +25,7 @@ impl Koko {
                 self.announce();
             }
             "pairingRole" => {
-                self.settings_page.pairing.role = arg_str(args, 0).to_string();
+                self.settings_page.pairing.role = arg_str(args, 0);
                 self.announce();
             }
             "pairingElevated" => {
@@ -37,7 +37,7 @@ impl Koko {
                 self.announce();
             }
             "pairingAddress" => {
-                self.settings_page.pairing.address = arg_str(args, 0).to_string();
+                self.settings_page.pairing.address = arg_str(args, 0);
                 self.announce();
             }
             "pairingCreate" => {
@@ -140,7 +140,7 @@ impl Koko {
                 self.announce();
             }
             "harnessUpdate" => {
-                let kind = arg_str(args, 0).to_string();
+                let kind = arg_str(args, 0);
                 self.settings_page.harness_busy.push(kind.clone());
                 self.surface_call(
                     store,
@@ -191,7 +191,7 @@ impl Koko {
                 self.announce();
             }
             "machinePause" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 let paused = self
                     .settings_page
                     .network_status
@@ -223,7 +223,7 @@ impl Koko {
                 self.announce();
             }
             "machineRemoveOpen" => {
-                self.settings_page.remove_machine = arg_str(args, 0).to_string();
+                self.settings_page.remove_machine = arg_str(args, 0);
                 self.settings_page.remove_stolen = false;
                 self.announce();
             }
@@ -263,8 +263,8 @@ impl Koko {
             }
             "machineJoinField" => {
                 match arg_str(args, 0).as_str() {
-                    "code" => self.settings_page.join_code = arg_str(args, 1).to_string(),
-                    _ => self.settings_page.join_address = arg_str(args, 1).to_string(),
+                    "code" => self.settings_page.join_code = arg_str(args, 1),
+                    _ => self.settings_page.join_address = arg_str(args, 1),
                 }
                 self.announce();
             }
