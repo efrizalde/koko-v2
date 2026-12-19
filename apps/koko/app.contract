@@ -43,7 +43,11 @@ type TaskRow = { key: string, id: string, taskKey: string, title: string, status
 
 type GitGraphRow = { key: string, hash: string, shortHash: string, subject: string, author: string, date: string, refs: string, lanes: string, lane: number, laneCount: number, isHead: bool, isMerge: bool }
 
-type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool }
+type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool, editorTimingKind: string, editorDays: string, editorProviderKind: string, editorModel: string }
+
+type PickerRow = { key: string, id: string, label: string, selected: bool }
+
+type RootRow = { key: string, id: string, alias: string, path: string, access: string, problem: string }
 
 type ContinueItem = { id: string, title: string, providerKind: string, timeLabel: string }
 
@@ -312,6 +316,10 @@ component Koko
   resource tasks = taskRows() as shape TaskRow[]
   resource gitGraphRows = gitGraphRows() as shape GitGraphRow[]
   resource m8 = m8State() as shape M8State
+  resource editorProjects = editorProjectRows() as shape PickerRow[]
+  resource editorProviders = editorProviderRows() as shape PickerRow[]
+  resource editorModels = editorModelRows() as shape PickerRow[]
+  resource rootsRows = rootsRows() as shape RootRow[]
   resource exportState = exportState() as shape ExportState
   resource m7Dock = m7Dock() as shape M7DockState
   resource m7Changes = m7ChangeRows() as shape M7ChangeRow[]
@@ -368,7 +376,7 @@ component Koko
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
-  mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits
+  mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits, editorProjects, editorProviders, editorModels, rootsRows
   mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, composer
   state draftText = ""
   state caretPos = 0
@@ -1383,6 +1391,12 @@ component Koko
     send m8Changed = m8EditorClose()
   action previewM8Schedule
     send m8Changed = m8SchedulePreview()
+  action rootsPreview
+    send m8Changed = rootsPreview()
+  action rootsRemove(id: string)
+    send m8Changed = rootsRemove(id)
+  action rootsToggleAccess(id: string)
+    send m8Changed = rootsToggleAccess(id)
   action editNoteDraft(v: string)
     noteDraft = v
   action createNote
@@ -1707,6 +1721,8 @@ component Koko
                                 image "symbol:bookmark"
                               button press=archiveThread(r.id) testId=`archive-${r.id}` aria-label="Archive" width="24px" height="24px" background-color="transparent" border="none"
                                 image "symbol:delete"
+                              button press=openM8Editor("tags", r.id) testId=`tags-${r.id}` aria-label="Edit tags" width="24px" height="24px" background-color="transparent" border="none"
+                                text "#" color="text.secondary" font-size="12px"
                               if r.sideChat
                                 button press=threadOrg(r.id, "promote") testId=`promote-${r.id}` aria-label="Promote side chat" width="24px" height="24px" background-color="transparent" border="none"
                                   image "symbol:reply"
@@ -1782,6 +1798,17 @@ component Koko
                           button press=toggleRecents testId="recents" height="28px" margin="15px 0 0 0" padding="0 8px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=4
                             text "Recents" color="text.tertiary"
                             text (r.open ? "▾" : "▸") color="text.tertiary" font-size="11px"
+                if m8.editorKind == "tags"
+                  column gap=6 padding="10px" margin="8px" border-radius="10px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" testId="tags-editor"
+                    text "Tags (comma separated, max 8)" font-size="12px" font-weight=700
+                    input value=m8.editorTitle input=editM8Editor("title") placeholder="urgent, bug" aria-label="Thread tags" testId="tags-editor-input" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                    if m8.editorProblems != ""
+                      text m8.editorProblems color="status.red" font-size="12px" testId="tags-editor-problems"
+                    row display="flex" align-items="center" gap=8
+                      button press=saveM8Editor testId="tags-editor-save" height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                        text "Save tags" font-size="12px" color="accent.controlText"
+                      button press=closeM8Editor testId="tags-editor-cancel" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                        text "Cancel" font-size="12px"
                 // Sidebar resize handle.
                 column width="6px" pan=resizeSidebar testId="sidebar-resize" aria-label="Resize sidebar"
               // Content.
@@ -1841,9 +1868,40 @@ component Koko
                         text (m8.editorId == "" ? "New schedule" : "Edit schedule") font-size="14px" font-weight=700
                         input value=m8.editorTitle input=editM8Editor("title") placeholder="Name" aria-label="Schedule name" testId="schedule-editor-name" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                         input value=m8.editorBody input=editM8Editor("body") placeholder="Prompt each run sends" aria-label="Schedule prompt" testId="schedule-editor-prompt" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                        text "Project" color="text.secondary" font-size="11px"
+                        row display="flex" align-items="center" gap=6
+                          for pp in editorProjects key=pp.key
+                            button press=editM8Editor("project", pp.id) testId=`schedule-project-${pp.id}` height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(pp.selected ? "fill.selected" : "fill.hover")
+                              text pp.label font-size="12px"
+                        text "Provider" color="text.secondary" font-size="11px"
+                        row display="flex" align-items="center" gap=6
+                          for pv in editorProviders key=pv.key
+                            button press=editM8Editor("provider", pv.id) testId=`schedule-provider-${pv.id}` height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(pv.selected ? "fill.selected" : "fill.hover")
+                              text pv.label font-size="12px"
+                        if editorModels.length > 0
+                          text "Model" color="text.secondary" font-size="11px"
+                          row display="flex" align-items="center" gap=6
+                            for md in editorModels key=md.key
+                              button press=editM8Editor("model", md.id) testId=`schedule-model-${md.id}` height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(md.selected ? "fill.selected" : "fill.hover")
+                                text md.label font-size="12px"
+                        text "Timing" color="text.secondary" font-size="11px"
+                        row display="flex" align-items="center" gap=6
+                          button press=editM8Editor("timing", "daily") testId="schedule-timing-daily" height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(m8.editorTimingKind == "daily" ? "fill.selected" : "fill.hover")
+                            text "Daily" font-size="12px"
+                          button press=editM8Editor("timing", "weekly") testId="schedule-timing-weekly" height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(m8.editorTimingKind == "weekly" ? "fill.selected" : "fill.hover")
+                            text "Weekly" font-size="12px"
+                          button press=editM8Editor("timing", "cron") testId="schedule-timing-cron" height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(m8.editorTimingKind == "cron" ? "fill.selected" : "fill.hover")
+                            text "Cron" font-size="12px"
+                          button press=editM8Editor("timing", "every_hours") testId="schedule-timing-every" height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(m8.editorTimingKind == "every_hours" ? "fill.selected" : "fill.hover")
+                            text "Every N hours" font-size="12px"
+                          button press=editM8Editor("timing", "after_finish") testId="schedule-timing-after" height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(m8.editorTimingKind == "after_finish" ? "fill.selected" : "fill.hover")
+                            text "After finish" font-size="12px"
+                          button press=editM8Editor("timing", "once") testId="schedule-timing-once" height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(m8.editorTimingKind == "once" ? "fill.selected" : "fill.hover")
+                            text "Once" font-size="12px"
                         row display="flex" align-items="center" gap=8
-                          input value=m8.editorTime input=editM8Editor("time") placeholder="09:00" aria-label="Daily time HH:MM" testId="schedule-editor-time" color="text.primary" width="90px" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
-                          input value=m8.editorProjectId input=editM8Editor("project") placeholder="Project id" aria-label="Project id" testId="schedule-editor-project" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                          input value=m8.editorTime input=editM8Editor("time") placeholder=(m8.editorTimingKind == "cron" ? "0 9 * * 1" : m8.editorTimingKind == "once" ? "2026-12-20T09:00:00Z" : m8.editorTimingKind == "every_hours" ? "Hours" : m8.editorTimingKind == "after_finish" ? "Minutes" : "09:00") aria-label="Timing value" testId="schedule-editor-time" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                          if m8.editorTimingKind == "weekly"
+                            input value=m8.editorDays input=editM8Editor("days") placeholder="1,3,5 (0=Sun)" aria-label="Weekdays" testId="schedule-editor-days" color="text.primary" width="130px" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                           button press=previewM8Schedule testId="schedule-editor-preview-btn" height="30px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                             text "Preview" font-size="12px"
                         if m8.editorPreview != ""
@@ -1890,8 +1948,37 @@ component Koko
                         text `${pr.folderCount} folders` color="text.secondary" font-size="11px"
                         text `${pr.rootCount} roots` color="text.secondary" font-size="11px"
                         text `${pr.threadCount} threads` color="text.secondary" font-size="11px"
+                        button press=openM8Editor("roots", pr.id) testId=`project-folders-${pr.id}` height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                          text "Folders" font-size="12px"
                         if pr.attentionCount > 0
                           text `${pr.attentionCount} need attention` color="status.warning" font-size="11px"
+                    if m8.editorKind == "roots"
+                      column gap=6 padding="12px" border-radius="10px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" testId="roots-editor"
+                        text "Additional folders" font-size="14px" font-weight=700
+                        for rr in rootsRows key=rr.key
+                          row display="flex" align-items="center" gap=8 testId=`root-${rr.key}`
+                            column flex=1 gap=2
+                              text rr.alias font-weight=600 font-size="12px"
+                              text rr.path color="text.tertiary" font-size="11px" line-clamp=1
+                              if rr.problem != ""
+                                text rr.problem color="status.red" font-size="11px" testId=`root-problem-${rr.key}`
+                            button press=rootsToggleAccess(rr.key) testId=`root-access-${rr.key}` height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px"
+                              text rr.access font-size="11px"
+                            button press=rootsRemove(rr.key) testId=`root-remove-${rr.key}` aria-label="Remove folder" width="24px" height="24px" background-color="transparent" border="none"
+                              image "symbol:delete"
+                        row display="flex" align-items="center" gap=8
+                          input value=m8.editorBody input=editM8Editor("body") placeholder="/absolute/folder/path" aria-label="Folder path" testId="roots-editor-path" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                          button press=rootsPreview testId="roots-editor-preview" height="30px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                            text "Check folder" font-size="12px"
+                        if m8.editorPreview != ""
+                          text m8.editorPreview color="text.secondary" font-size="12px" testId="roots-editor-preview-text"
+                        if m8.editorProblems != ""
+                          text m8.editorProblems color="status.red" font-size="12px" testId="roots-editor-problems"
+                        row display="flex" align-items="center" gap=8
+                          button press=saveM8Editor testId="roots-editor-save" height="30px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                            text "Save folders" font-size="12px" color="accent.controlText"
+                          button press=closeM8Editor testId="roots-editor-cancel" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                            text "Cancel" font-size="12px"
                 elif shellShell.railPage == "notes"
                   column flex=1 min-height=0 display="flex" flex-direction="column" padding="16px" gap=8 testId="page-notes"
                     text "Notes" font-size="18px" font-weight=700

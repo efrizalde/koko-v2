@@ -94,6 +94,14 @@ struct M8Editor {
     problems: String,
     loading: bool,
     schedule_base: Option<koko_protocol::projects::ScheduleDraft>,
+    timing_kind: String,
+    days: String,
+    provider_kind: String,
+    provider_instance: String,
+    model: String,
+    roots: Vec<koko_protocol::projects::RootDraft>,
+    roots_revision: u64,
+    roots_problems: Vec<String>,
 }
 
 pub struct Koko {
@@ -876,6 +884,120 @@ impl Koko {
         }
     }
 
+    fn picker_rows(rows: Vec<(String, String, bool)>) -> Value {
+        Value::list(
+            rows.into_iter()
+                .map(|(id, label, selected)| {
+                    shapes::PickerRow {
+                        key: id.clone(),
+                        id,
+                        label,
+                        selected,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn editor_project_rows_value(&self) -> Value {
+        Self::picker_rows(
+            self.m8
+                .projects
+                .iter()
+                .map(|p| {
+                    (
+                        p.id.clone(),
+                        p.name.clone(),
+                        p.id == self.m8_editor.project_id,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn editor_provider_rows_value(&self) -> Value {
+        Self::picker_rows(
+            self.composer
+                .providers
+                .iter()
+                .filter(|p| p.available)
+                .map(|p| {
+                    (
+                        p.kind.clone(),
+                        if p.display_name.is_empty() {
+                            koko_core::composer::provider_label(&p.kind)
+                        } else {
+                            p.display_name.clone()
+                        },
+                        p.kind == self.m8_editor.provider_kind,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn editor_model_rows_value(&self) -> Value {
+        let Some(status) = self
+            .composer
+            .providers
+            .iter()
+            .find(|p| p.kind == self.m8_editor.provider_kind)
+        else {
+            return Value::list(vec![]);
+        };
+        let mut rows = vec![(
+            String::new(),
+            "Agent default".to_string(),
+            self.m8_editor.model.is_empty(),
+        )];
+        rows.extend(status.models.iter().map(|m| {
+            (
+                m.id.clone(),
+                if m.display_name.is_empty() {
+                    m.id.clone()
+                } else {
+                    m.display_name.clone()
+                },
+                m.id == self.m8_editor.model,
+            )
+        }));
+        Self::picker_rows(rows)
+    }
+
+    fn roots_rows_value(&self) -> Value {
+        if self.m8_editor.kind != "roots" {
+            return Value::list(vec![]);
+        }
+        Value::list(
+            self.m8_editor
+                .roots
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    shapes::RootRow {
+                        key: i.to_string(),
+                        id: r.id.clone().unwrap_or_default(),
+                        alias: r.alias.clone().unwrap_or_default(),
+                        path: r.path.clone(),
+                        access: match r.access {
+                            koko_protocol::projects::RootAccess::ReadWrite => "read/write",
+                            _ => "read-only",
+                        }
+                        .to_string(),
+                        problem: self
+                            .m8_editor
+                            .roots_problems
+                            .get(i)
+                            .cloned()
+                            .unwrap_or_default(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
     fn m8_state_value(&self) -> Value {
         shapes::M8State {
             sidebar_view: match self.sidebar_view {
@@ -912,6 +1034,10 @@ impl Koko {
             editor_preview: self.m8_editor.preview.clone(),
             editor_problems: self.m8_editor.problems.clone(),
             editor_loading: self.m8_editor.loading,
+            editor_timing_kind: self.m8_editor.timing_kind.clone(),
+            editor_days: self.m8_editor.days.clone(),
+            editor_provider_kind: self.m8_editor.provider_kind.clone(),
+            editor_model: self.m8_editor.model.clone(),
         }
         .to_value()
     }
@@ -954,11 +1080,44 @@ impl Koko {
         draft.name = self.m8_editor.title.trim().to_string();
         draft.prompt = self.m8_editor.body.clone();
         draft.project_id = self.m8_editor.project_id.trim().to_string();
-        if matches!(draft.timing, m8p::ScheduleTiming::Daily { .. }) {
-            draft.timing = m8p::ScheduleTiming::Daily {
-                time: self.m8_editor.time.trim().to_string(),
+        if !self.m8_editor.provider_kind.is_empty() {
+            draft.provider = koko_protocol::model::ProviderInstance {
+                kind: self.m8_editor.provider_kind.clone(),
+                instance: if self.m8_editor.provider_instance.is_empty() {
+                    "default".to_string()
+                } else {
+                    self.m8_editor.provider_instance.clone()
+                },
             };
+            draft.model = (!self.m8_editor.model.is_empty()).then(|| self.m8_editor.model.clone());
         }
+        let value = self.m8_editor.time.trim().to_string();
+        draft.timing = match self.m8_editor.timing_kind.as_str() {
+            "weekly" => m8p::ScheduleTiming::Weekly {
+                days: self
+                    .m8_editor
+                    .days
+                    .split(',')
+                    .filter_map(|d| d.trim().parse::<u8>().ok())
+                    .collect(),
+                time: value,
+            },
+            "cron" => m8p::ScheduleTiming::Cron { expr: value },
+            "once" => m8p::ScheduleTiming::Once { at: value },
+            "every_hours" => m8p::ScheduleTiming::EveryHours {
+                hours: value.parse().unwrap_or(0),
+                // Keep an existing anchor; new schedules count
+                // from the epoch (same cadence, no clock needed).
+                from: match &draft.timing {
+                    m8p::ScheduleTiming::EveryHours { from, .. } => from.clone(),
+                    _ => "1970-01-01T00:00:00Z".to_string(),
+                },
+            },
+            "after_finish" => m8p::ScheduleTiming::AfterFinish {
+                minutes: value.parse().unwrap_or(0),
+            },
+            _ => m8p::ScheduleTiming::Daily { time: value },
+        };
         Some(draft)
     }
 
@@ -982,6 +1141,46 @@ impl Koko {
                 } else {
                     projects::schedules_update(&self.m8_editor.id.clone(), draft)
                 };
+                self.send_m8(store, req);
+            }
+            "tags" => {
+                let tags: Vec<String> = self
+                    .m8_editor
+                    .title
+                    .split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                if let Some(effect) = koko_core::projects::org_effect(
+                    &self.m8_editor.id.clone(),
+                    koko_core::projects::OrgAction::SetTags(tags),
+                    None,
+                ) {
+                    let out = self.link.call_m8(effect.method, effect.params);
+                    self.send_frames(store, &out.send);
+                }
+            }
+            "roots" => {
+                let problems = koko_core::projects::root_draft_problems(&self.m8_editor.roots);
+                if !problems.is_empty() {
+                    self.m8_editor.roots_problems = vec![String::new(); self.m8_editor.roots.len()];
+                    for (i, problem) in &problems {
+                        if let Some(slot) = self.m8_editor.roots_problems.get_mut(*i) {
+                            *slot = problem.message.clone();
+                        }
+                    }
+                    self.m8_editor.problems = problems
+                        .iter()
+                        .map(|(_, p)| p.message.clone())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    return;
+                }
+                let req = projects::roots_apply(
+                    &self.m8_editor.id.clone(),
+                    self.m8_editor.roots_revision,
+                    self.m8_editor.roots.clone(),
+                );
                 self.send_m8(store, req);
             }
             "note" => {
@@ -1406,6 +1605,44 @@ impl Koko {
                     }
                     self.announce();
                 }
+                LinkEvent::RootsPreview(preview) => {
+                    if self.m8_editor.kind == "roots" {
+                        self.m8_editor.roots_revision = preview.revision;
+                        match preview.candidates.first() {
+                            Some(c) if c.problem.is_none() => {
+                                self.m8_editor
+                                    .roots
+                                    .push(koko_protocol::projects::RootDraft {
+                                        id: c.existing_root_id.clone(),
+                                        path: c.canonical.clone().unwrap_or_else(|| c.path.clone()),
+                                        alias: Some(c.alias.clone()),
+                                        access: c.access,
+                                    });
+                                self.m8_editor.body.clear();
+                                self.m8_editor.preview = format!(
+                                    "Added {} ({}). Save folders to apply.",
+                                    c.alias,
+                                    if c.is_git { "git" } else { "folder" }
+                                );
+                                self.m8_editor.problems.clear();
+                            }
+                            Some(c) => {
+                                self.m8_editor.preview.clear();
+                                self.m8_editor.problems = c
+                                    .problem
+                                    .as_ref()
+                                    .map(|p| p.message.clone())
+                                    .unwrap_or_default();
+                            }
+                            None => {
+                                self.m8_editor.preview.clear();
+                                self.m8_editor.problems =
+                                    "The daemon returned no folder candidate.".to_string();
+                            }
+                        }
+                    }
+                    self.announce();
+                }
                 LinkEvent::NoteDetail(result) => {
                     if self.m8_editor.kind == "note"
                         && let Some(note) = &result.note
@@ -1427,7 +1664,11 @@ impl Koko {
                             | "schedules.update"
                             | "notes.update"
                             | "tasks.items.update"
+                            | "projects.roots.apply"
                     ) {
+                        self.m8_editor = M8Editor::default();
+                    }
+                    if method == "threads.update" && self.m8_editor.kind == "tags" {
                         self.m8_editor = M8Editor::default();
                     }
                     self.m8_error.clear();
@@ -3012,7 +3253,8 @@ impl DataSource for Koko {
             "composerState" => Ok(self.composer_value()),
             "completionRows" | "attachmentRows" | "queueRows" | "modelRows" | "permissionRows"
             | "branchRows" | "quoteRows" | "contextRows" | "stashRows" | "scheduleRows"
-            | "projectRows" | "noteRows" | "taskRows" | "gitGraphRows" => Ok(Value::list(vec![])),
+            | "projectRows" | "noteRows" | "taskRows" | "gitGraphRows" | "editorProjectRows"
+            | "editorProviderRows" | "editorModelRows" | "rootsRows" => Ok(Value::list(vec![])),
             // M6 settings panel bake: unloaded, mask off, Anime icons.
             "settingsPanel" => Ok(self.settings_panel_value()),
             "railUsageRows" | "usageSummaryRows" | "accountListRows" | "settingsSearchRows"
@@ -3587,6 +3829,22 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.m8_state_value()))
             }
+            "editorProjectRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.editor_project_rows_value()))
+            }
+            "editorProviderRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.editor_provider_rows_value()))
+            }
+            "editorModelRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.editor_model_rows_value()))
+            }
+            "rootsRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.roots_rows_value()))
+            }
             "gitGraphRows" => {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.git_graph_rows_value()))
@@ -3722,11 +3980,30 @@ impl DataSource for Koko {
                             self.m8_editor.title = sc.name.clone();
                             self.m8_editor.body = sc.prompt.clone();
                             self.m8_editor.project_id = sc.project_id.clone();
-                            if let koko_protocol::projects::ScheduleTiming::Daily { time } =
-                                &sc.timing
-                            {
-                                self.m8_editor.time = time.clone();
-                            }
+                            use koko_protocol::projects::ScheduleTiming as T;
+                            let (kind, value, days) = match &sc.timing {
+                                T::Daily { time } => ("daily", time.clone(), String::new()),
+                                T::Weekly { days, time } => (
+                                    "weekly",
+                                    time.clone(),
+                                    days.iter().map(u8::to_string).collect::<Vec<_>>().join(","),
+                                ),
+                                T::Cron { expr } => ("cron", expr.clone(), String::new()),
+                                T::Once { at } => ("once", at.clone(), String::new()),
+                                T::EveryHours { hours, .. } => {
+                                    ("every_hours", hours.to_string(), String::new())
+                                }
+                                T::AfterFinish { minutes } => {
+                                    ("after_finish", minutes.to_string(), String::new())
+                                }
+                                T::Unknown => ("daily", "09:00".to_string(), String::new()),
+                            };
+                            self.m8_editor.timing_kind = kind.to_string();
+                            self.m8_editor.time = value;
+                            self.m8_editor.days = days;
+                            self.m8_editor.provider_kind = sc.provider.kind.clone();
+                            self.m8_editor.provider_instance = sc.provider.instance.clone();
+                            self.m8_editor.model = sc.model.clone().unwrap_or_default();
                             self.m8_editor.schedule_base =
                                 Some(koko_protocol::projects::ScheduleDraft {
                                     name: sc.name.clone(),
@@ -3758,6 +4035,38 @@ impl DataSource for Koko {
                             .first()
                             .map(|p| p.id.clone())
                             .unwrap_or_default();
+                        self.m8_editor.timing_kind = "daily".to_string();
+                        if let Some(p) = self.composer.providers.iter().find(|p| p.available) {
+                            self.m8_editor.provider_kind = p.kind.clone();
+                            self.m8_editor.provider_instance = p
+                                .instances
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "default".to_string());
+                        }
+                    }
+                    "tags" => {
+                        self.m8_editor.title = self
+                            .m8
+                            .org
+                            .get(&id)
+                            .map(|o| o.tags.join(", "))
+                            .unwrap_or_default();
+                    }
+                    "roots" => {
+                        if let Some(project) = self.m8.projects.iter().find(|p| p.id == id) {
+                            self.m8_editor.roots_revision = project.roots_revision;
+                            self.m8_editor.roots = project
+                                .roots
+                                .iter()
+                                .map(|r| koko_protocol::projects::RootDraft {
+                                    id: Some(r.id.clone()),
+                                    path: r.path.clone(),
+                                    alias: Some(r.alias.clone()),
+                                    access: r.access,
+                                })
+                                .collect();
+                        }
                     }
                     "note" => {
                         if let Some(note) = self.m8.notes.iter().find(|n| n.id == id) {
@@ -3787,6 +4096,33 @@ impl DataSource for Koko {
                     "body" => self.m8_editor.body = value,
                     "time" => self.m8_editor.time = value,
                     "project" => self.m8_editor.project_id = value,
+                    "timing" => {
+                        // Sensible value when switching kinds.
+                        self.m8_editor.time = match value.as_str() {
+                            "cron" => "0 9 * * 1".to_string(),
+                            "every_hours" => "4".to_string(),
+                            "after_finish" => "30".to_string(),
+                            "once" => String::new(),
+                            _ => "09:00".to_string(),
+                        };
+                        if value == "weekly" && self.m8_editor.days.is_empty() {
+                            self.m8_editor.days = "1,2,3,4,5".to_string();
+                        }
+                        self.m8_editor.timing_kind = value;
+                    }
+                    "days" => self.m8_editor.days = value,
+                    "provider" => {
+                        self.m8_editor.provider_kind = value;
+                        self.m8_editor.model.clear();
+                        self.m8_editor.provider_instance = self
+                            .composer
+                            .providers
+                            .iter()
+                            .find(|p| p.kind == self.m8_editor.provider_kind)
+                            .and_then(|p| p.instances.first().cloned())
+                            .unwrap_or_else(|| "default".to_string());
+                    }
+                    "model" => self.m8_editor.model = value,
                     _ => {}
                 }
                 self.announce();
@@ -3802,6 +4138,45 @@ impl DataSource for Koko {
                     let req = projects::schedules_preview(&draft);
                     self.send_m8(store, req);
                 }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsPreview" => {
+                let path = self.m8_editor.body.trim().to_string();
+                if self.m8_editor.kind == "roots" && !path.is_empty() {
+                    self.m8_editor.preview = "Checking folder\u{2026}".to_string();
+                    let draft = self
+                        .m8_editor
+                        .roots
+                        .iter()
+                        .map(|r| r.path.clone())
+                        .collect();
+                    let req = projects::roots_preview(&self.m8_editor.id.clone(), &path, draft);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsRemove" => {
+                if let Ok(i) = arg_str(args, 0).parse::<usize>()
+                    && i < self.m8_editor.roots.len()
+                {
+                    self.m8_editor.roots.remove(i);
+                    self.m8_editor.roots_problems.clear();
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsToggleAccess" => {
+                if let Ok(i) = arg_str(args, 0).parse::<usize>()
+                    && let Some(root) = self.m8_editor.roots.get_mut(i)
+                {
+                    use koko_protocol::projects::RootAccess;
+                    root.access = match root.access {
+                        RootAccess::ReadWrite => RootAccess::ReadOnly,
+                        _ => RootAccess::ReadWrite,
+                    };
+                }
+                self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "m8EditorSave" => {

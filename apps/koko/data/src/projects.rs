@@ -2,18 +2,15 @@
 //! schedules, notes, and tasks. Row derivation lives in
 //! `koko_core::projects` and renders through generated shapes in
 //! `lib.rs`; this file only names wire methods and params.
-//! Builders with no caller yet (create/update/preview) stay
-//! because their surfaces are the next M8 slices; roots/find
-//! builders were deleted until their UI lands (protocol types
-//! and event folds remain). The git-graph caller issues
+//! Roots preview/apply builders serve the folders editor. The git-graph caller issues
 //! [`git_log`] from the Changes panel.
 
 use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
-    NotesPinParams, NotesUpdateParams, ScheduleDraft, ScheduleRef, SchedulesDeleteParams,
-    SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams,
-    SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams,
-    methods,
+    NotesPinParams, NotesUpdateParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
+    RootDraft, ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams,
+    SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams, SchedulesUpdateParams,
+    TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams, methods,
 };
 use serde_json::Value;
 
@@ -236,6 +233,36 @@ pub fn tasks_delete(id: &str) -> Option<Request> {
     req!(
         methods::TASKS_ITEMS_DELETE,
         &TaskItemsIdParams { id: id.to_string() },
+    )
+}
+
+/// `projects.roots.preview` for one candidate folder.
+#[must_use]
+pub fn roots_preview(project_id: &str, path: &str, draft: Vec<String>) -> Option<Request> {
+    req!(
+        methods::PROJECTS_ROOTS_PREVIEW,
+        &ProjectsRootsPreviewParams {
+            project_id: project_id.to_string(),
+            paths: vec![path.to_string()],
+            draft: Some(draft),
+        },
+    )
+}
+
+/// `projects.roots.apply`: complete replacement list.
+#[must_use]
+pub fn roots_apply(
+    project_id: &str,
+    expected_revision: u64,
+    roots: Vec<RootDraft>,
+) -> Option<Request> {
+    req!(
+        methods::PROJECTS_ROOTS_APPLY,
+        &ProjectsRootsApplyParams {
+            project_id: project_id.to_string(),
+            expected_revision,
+            roots,
+        },
     )
 }
 
