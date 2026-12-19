@@ -7987,17 +7987,19 @@ mod tests {
 
     #[test]
     fn account_rows_mask_email_when_privacy_on() {
-        let mut ui = SettingsUi::default();
-        ui.accounts_loaded = true;
-        ui.accounts = vec![
-            serde_json::from_value(json!({
-                "provider": {"kind": "claude-code", "instance": "default"},
-                "name": "Claude",
-                "identity": {"email": "grope@example.com", "plan": "Max"},
-                "status": "signed_in",
-            }))
-            .expect("account summary"),
-        ];
+        let ui = SettingsUi {
+            accounts_loaded: true,
+            accounts: vec![
+                serde_json::from_value(json!({
+                    "provider": {"kind": "claude-code", "instance": "default"},
+                    "name": "Claude",
+                    "identity": {"email": "grope@example.com", "plan": "Max"},
+                    "status": "signed_in",
+                }))
+                .expect("account summary"),
+            ],
+            ..Default::default()
+        };
         let mut masked = ctx();
         masked.privacy.set(true);
         let sections = ui.accounts_sections(&masked);

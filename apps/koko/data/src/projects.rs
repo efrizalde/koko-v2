@@ -38,18 +38,30 @@ macro_rules! req {
 
 /// `threads.search` page (palette/history).
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn history_search(params: &HistorySearchParams) -> Option<Request> {
     req!(methods::THREADS_SEARCH, params)
 }
 
 /// `schedules.list`, optionally one project.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_list(project_id: Option<String>) -> Option<Request> {
     req!(methods::SCHEDULES_LIST, &SchedulesListParams { project_id })
 }
 
 /// `schedules.get` with run history.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
     req!(
         methods::SCHEDULES_GET,
@@ -62,12 +74,20 @@ pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
 
 /// `schedules.create` from an editor draft.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_create(draft: &ScheduleDraft) -> Option<Request> {
     req!(methods::SCHEDULES_CREATE, draft)
 }
 
 /// `schedules.update` from an editor draft.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_update(id: &str, draft: ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_UPDATE,
@@ -110,6 +130,10 @@ pub fn schedules_delete(id: &str) -> Option<Request> {
 
 /// `schedules.preview` for the editor as the person types.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_PREVIEW,
@@ -123,6 +147,10 @@ pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
 
 /// `notes.list`, optionally federated (`machine: "all"`).
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn notes_list(machine: Option<String>) -> Option<Request> {
     req!(methods::NOTES_LIST, &FederatedListParams { machine })
 }
@@ -153,6 +181,10 @@ pub fn notes_delete(id: &str) -> Option<Request> {
 
 /// `tasks.items.list`, optionally federated.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn tasks_list(machine: Option<String>) -> Option<Request> {
     req!(methods::TASKS_ITEMS_LIST, &FederatedListParams { machine })
 }

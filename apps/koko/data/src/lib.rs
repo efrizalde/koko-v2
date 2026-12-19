@@ -1391,30 +1391,27 @@ impl Koko {
         use koko_core::dock::{DockEffect, TerminalBadge};
         let effects = koko_core::dock::reduce(&mut self.dock, intent);
         for effect in &effects {
-            match effect {
-                DockEffect::NotifyTerminal { terminal_id, badge } => {
-                    let title = self
-                        .dock
-                        .terminals
-                        .iter()
-                        .find(|t| &t.info.id == terminal_id)
-                        .map_or_else(|| "Terminal".to_string(), |t| t.info.title.clone());
-                    let (kind, body) = match badge {
-                        TerminalBadge::Finished => (shell_ui::ToastKind::Done, "Command finished"),
-                        TerminalBadge::Failed => (shell_ui::ToastKind::Failed, "Command failed"),
-                        TerminalBadge::Exited => (shell_ui::ToastKind::Notice, "Terminal exited"),
-                    };
-                    self.shell_push_toast(
-                        store,
-                        kind,
-                        title,
-                        body.to_string(),
-                        self.selected_id.clone(),
-                        shell_ui::ToastAction::None,
-                        Some(shell_ui::DEFAULT_TOAST_TTL_MS),
-                    );
-                }
-                _ => {}
+            if let DockEffect::NotifyTerminal { terminal_id, badge } = effect {
+                let title = self
+                    .dock
+                    .terminals
+                    .iter()
+                    .find(|t| &t.info.id == terminal_id)
+                    .map_or_else(|| "Terminal".to_string(), |t| t.info.title.clone());
+                let (kind, body) = match badge {
+                    TerminalBadge::Finished => (shell_ui::ToastKind::Done, "Command finished"),
+                    TerminalBadge::Failed => (shell_ui::ToastKind::Failed, "Command failed"),
+                    TerminalBadge::Exited => (shell_ui::ToastKind::Notice, "Terminal exited"),
+                };
+                self.shell_push_toast(
+                    store,
+                    kind,
+                    title,
+                    body.to_string(),
+                    self.selected_id.clone(),
+                    shell_ui::ToastAction::None,
+                    Some(shell_ui::DEFAULT_TOAST_TTL_MS),
+                );
             }
         }
         self.announce();
