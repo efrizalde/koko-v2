@@ -24,7 +24,15 @@ on:
       - "docs/packaging-status.md"
       - "apps/koko/**"
       - "crates/**"
+      - "mvp/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "docs/framework-pin.md"
+
+concurrency:
+  group: mvp-build-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -37,15 +45,21 @@ jobs:
   macos-app:
     name: macOS .app (unsigned)
     runs-on: macos-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
           targets: wasm32-unknown-unknown
       - name: Read framework pin
         id: pin
-        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
       - name: Cache exact CLI
         id: exact-cache
         uses: actions/cache@v4
@@ -59,6 +73,7 @@ jobs:
         run: |
           git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
           git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          [ "$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)" = "${{ steps.pin.outputs.pin }}" ] || { echo "error: exact checkout is not at the framework pin" >&2; exit 1; }
           cargo install --locked --path "$RUNNER_TEMP/exact/cli"
       - name: Build macOS app (unsigned, capture result either way)
         working-directory: apps/koko
@@ -90,19 +105,26 @@ jobs:
           name: ${{ steps.verify.outputs.artifact_name }}
           path: dist/
           if-no-files-found: error
+          retention-days: 90
 
   web:
     name: Web build (static, record result)
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
           targets: wasm32-unknown-unknown
       - name: Read framework pin
         id: pin
-        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
       - name: Cache exact CLI
         id: exact-cache
         uses: actions/cache@v4
@@ -116,6 +138,7 @@ jobs:
         run: |
           git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
           git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          [ "$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)" = "${{ steps.pin.outputs.pin }}" ] || { echo "error: exact checkout is not at the framework pin" >&2; exit 1; }
           cargo install --locked --path "$RUNNER_TEMP/exact/cli"
       - name: Install exact-web-bake beside exact
         run: |
@@ -146,10 +169,12 @@ jobs:
           name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-web/
           if-no-files-found: error
+          retention-days: 90
 
   attempts:
     name: Attempt ${{ matrix.host }} (record refusal)
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +187,8 @@ jobs:
             os: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -169,7 +196,10 @@ jobs:
       - name: Read framework pin
         id: pin
         shell: bash
-        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
       - name: Cache exact CLI
         id: exact-cache
         uses: actions/cache@v4
@@ -184,6 +214,7 @@ jobs:
         run: |
           git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
           git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          [ "$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)" = "${{ steps.pin.outputs.pin }}" ] || { echo "error: exact checkout is not at the framework pin" >&2; exit 1; }
           cargo install --locked --path "$RUNNER_TEMP/exact/cli"
       - name: Attempt exact build ${{ matrix.host }} --plan and build
         shell: bash
@@ -215,13 +246,17 @@ jobs:
           name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-${{ matrix.host }}/
           if-no-files-found: error
+          retention-days: 90
 
   windows-exe:
     name: Windows .exe (Tauri shell, unsigned dev MVP, fallback)
     needs: web
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -273,24 +308,34 @@ jobs:
           name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-win/
           if-no-files-found: error
+          retention-days: 90
 
   windows-exact:
     name: Windows Exact preview (exact-windows-form + app.plan)
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
       - name: Read framework pin
         id: pin
         shell: bash
-        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
       - name: Clone exact fork (koko-windows-host degradation slice)
+        id: fork
         shell: bash
         run: |
           git clone --filter=blob:none --branch koko-windows-host https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
-          git -C "$RUNNER_TEMP/exact" rev-parse HEAD
+          sha=$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)
+          echo "exact fork HEAD: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@v4
@@ -299,7 +344,7 @@ jobs:
             ~/.cargo/bin/contract.exe
             ~/exact-windows-form.exe
             ~/exact-windows.exe
-          key: exact-windows-form-fork-module-v1-${{ runner.os }}-${{ runner.arch }}
+          key: exact-windows-form-fork-${{ steps.fork.outputs.sha }}-${{ runner.os }}-${{ runner.arch }}
       - name: Install contract CLI + combined Windows preview
         if: steps.win-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -327,6 +372,7 @@ jobs:
           cargo build --release -p koko-logic >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
           cp ../../target/release/koko_logic.dll "$GITHUB_WORKSPACE/dist-win-exact/" || true
           if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
+          printf 'efrizalde/exact branch koko-windows-host\nfork HEAD: ${{ steps.fork.outputs.sha }}\n' > "$GITHUB_WORKSPACE/dist-win-exact/FORK.txt"
           if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
             printf 'Koko Windows MVP (Exact fork, native module slice).\r\nFirst check the module loads (no window):\r\n  .\\exact-windows.exe --check-module .\\koko_logic.dll .\\app.plan\r\nThen run from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  $env:EXACT_WINDOWS_MODULE="$PWD\\koko_logic.dll"\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nThe module answers app-source calls; staged HTTP/socket work is refused by name until the carrier slice (inputs/images still inert; not yet a usable app, docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           else
@@ -334,6 +380,20 @@ jobs:
           fi
           ls -lh "$GITHUB_WORKSPACE/dist-win-exact"
           exit 0
+      - name: Require native module beside a real plan
+        shell: bash
+        run: |
+          # verify-mvp-artifact.sh does not require koko_logic.dll
+          # (scripts/ is owned elsewhere); the README tells the tester
+          # to load it, so a plan without the module must fail here
+          # instead of shipping as a real preview.
+          if [ -f dist-win-exact/app.plan ]; then
+            dll=dist-win-exact/koko_logic.dll
+            [ -f "$dll" ] || { echo "error: app.plan staged without koko_logic.dll" >&2; exit 1; }
+            size=$(wc -c < "$dll" | tr -d ' ')
+            [ "$size" -ge 102400 ] || { echo "error: koko_logic.dll trivial (${size}B)" >&2; exit 1; }
+            echo "koko_logic.dll present (${size}B)"
+          fi
       - name: Verify artifact (real preview or labelled refusal)
         id: verify
         shell: bash
@@ -343,3 +403,4 @@ jobs:
           name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-win-exact/
           if-no-files-found: error
+          retention-days: 90
