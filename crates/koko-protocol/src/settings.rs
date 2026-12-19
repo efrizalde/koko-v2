@@ -92,16 +92,18 @@ impl SettingsDocument {
     /// Raw field access by dotted path (`"usage.untracked_providers"`).
     #[must_use]
     pub fn get_path(&self, path: &str) -> Option<&Value> {
-        let mut cur = None;
+        let mut parts = path.split('.').peekable();
         let mut map = &self.fields;
-        for part in path.split('.') {
-            cur = map.get(part);
-            match cur {
-                Some(Value::Object(next)) => map = next,
-                _ => return cur,
+        while let Some(part) = parts.next() {
+            let cur = map.get(part)?;
+            if parts.peek().is_none() {
+                return Some(cur);
             }
+            // A scalar/array intermediate has no nested field:
+            // the path is absent, not the intermediate value.
+            map = cur.as_object()?;
         }
-        cur
+        None
     }
 
     /// Set a dotted path, creating intermediate objects. Returns the
@@ -639,5 +641,70 @@ mod tests {
         assert_eq!(wire, json!({"all_accounts": true, "pooled": true}));
         let wire = serde_json::to_value(UsageSummaryParams::default()).expect("encode");
         assert_eq!(wire, json!({"group_by": "provider"}));
+    }
+
+    #[test]
+    fn settings_document_scalar_intermediate_is_absent() {
+        // A scalar/array where an object was expected means the
+        // nested path does not exist; it must not read back as
+        // the intermediate value itself.
+        let doc = SettingsDocument::from_value(json!({
+            "usage": true,
+            "list": [1, 2],
+            "deep": {"leaf": "x"}
+        }));
+        assert_eq!(doc.get_path("usage.untracked_providers"), None);
+        assert_eq!(doc.bool_at("usage.enabled"), None);
+        assert_eq!(doc.get_path("list.0"), None);
+        assert_eq!(doc.str_at("deep.leaf.deeper"), None);
+        assert_eq!(doc.str_at("deep.leaf"), Some("x"));
+        assert_eq!(doc.bool_at("usage"), Some(true));
+        assert_eq!(doc.get_path("missing.child"), None);
+        // Type mismatches read as absent, never coerced.
+        assert_eq!(doc.bool_at("deep.leaf"), None);
+        assert_eq!(doc.str_at("usage"), None);
+    }
+
+    #[test]
+    fn settings_document_set_and_remove_through_scalars() {
+        let mut doc = SettingsDocument::from_value(json!({"a": 5, "b": {"c": 1}}));
+        // Setting through a scalar replaces it with an object;
+        // the previous leaf value is what returns.
+        assert_eq!(doc.set_path("a.b", json!(2)), None);
+        assert_eq!(doc.get_path("a.b"), Some(&json!(2)));
+        assert_eq!(doc.set_path("a.b", json!(3)), Some(json!(2)));
+        // Removing through a scalar/array/missing parent is a
+        // no-op, and removing a leaf keeps its (now empty) parent.
+        assert_eq!(doc.remove_path("a.b.c"), None);
+        assert_eq!(doc.remove_path("missing.child"), None);
+        assert_eq!(doc.remove_path("b.c"), Some(json!(1)));
+        assert_eq!(doc.get_path("b"), Some(&json!({})));
+        assert_eq!(doc.remove_path("b.c"), None);
+    }
+
+    #[test]
+    fn untracked_providers_tolerates_malformed_values() {
+        let doc = SettingsDocument::from_value(json!({
+            "usage": {"untracked_providers": ["pi", 7, "pi", null, "codex"]}
+        }));
+        assert_eq!(
+            doc.untracked_providers(),
+            BTreeSet::from(["codex".to_string(), "pi".to_string()])
+        );
+        for value in [
+            json!({"usage": {"untracked_providers": "pi"}}),
+            json!({"usage": true}),
+            json!({}),
+        ] {
+            assert!(
+                SettingsDocument::from_value(value)
+                    .untracked_providers()
+                    .is_empty()
+            );
+        }
+        // Non-object documents of every shape become empty.
+        for value in [json!(null), json!([1]), json!(42), json!(true)] {
+            assert_eq!(SettingsDocument::from_value(value).to_value(), json!({}));
+        }
     }
 }

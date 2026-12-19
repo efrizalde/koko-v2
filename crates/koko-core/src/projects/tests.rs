@@ -1264,3 +1264,133 @@ fn root_draft_absolute_paths_and_duplicate_conflict_target() {
         [RootProblemKind::AliasInvalid, RootProblemKind::AliasInvalid]
     );
 }
+
+#[test]
+fn paging_dedupes_duplicates_inside_one_page() {
+    // A malformed/overlapping page can repeat an entry within
+    // itself, not only against earlier pages; each pager must
+    // keep one copy while the raw count still drives offsets.
+    let mut history = HistorySearchState::default();
+    history
+        .start(palette_params(PaletteTab::All, "bug"))
+        .unwrap();
+    let page = koko_protocol::projects::HistorySearchResult {
+        threads: ["a", "a", "b", "a"]
+            .iter()
+            .map(|id| koko_protocol::model::ThreadSearchHit {
+                thread: thread(id, "p1", "2026-12-19T00:00:00Z"),
+                snippet: None,
+                matched_at: None,
+            })
+            .collect(),
+        next_cursor: None,
+    };
+    assert_eq!(history.fold_page(&page), ["a", "b"]);
+    assert_eq!(history.hit_ids, ["a", "b"]);
+
+    let hit = |seq: i64| {
+        serde_json::json!({"seq": seq, "part": "message",
+            "item_id": format!("m{seq}"), "offset": 0, "length": 1,
+            "snippet": "x"})
+    };
+    let mut find = FindState::default();
+    let result: ThreadsFindResult = serde_json::from_value(serde_json::json!({
+        "hits": [hit(1), hit(1), hit(2)], "truncated": true, "total": 9,
+        "through_seq": 2
+    }))
+    .unwrap();
+    find.fold(&result, 0);
+    assert_eq!(find.hits.len(), 2);
+    assert_eq!(find.loaded, 3, "raw count drives the offset");
+    assert_eq!(find.next_offset(), Some(3));
+
+    let mut graph = GitLogState::default();
+    graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: None,
+        })
+        .unwrap();
+    let page = GitLogResult {
+        commits: ["a", "a", "b"]
+            .iter()
+            .map(|h| GitLogEntry {
+                hash: (*h).to_string(),
+                ..GitLogEntry::default()
+            })
+            .collect(),
+        branch: None,
+        has_more: true,
+    };
+    assert!(graph.fold_page(page, 0));
+    assert_eq!(graph.commits.len(), 2);
+    // Next offset is the raw fetched count, duplicates included.
+    assert_eq!(graph.next_page().unwrap().params["offset"], 3);
+}
+
+#[test]
+fn find_restart_failed_first_page_offers_no_next_page() {
+    // Restarting clears the previous total as well as the
+    // truncated flag: `loaded < total` alone must not offer
+    // the old search's offset under the new query when the
+    // first page fails.
+    let hit = |seq: i64| {
+        serde_json::json!({"seq": seq, "part": "message",
+            "item_id": format!("m{seq}"), "offset": 0, "length": 1,
+            "snippet": "x"})
+    };
+    let params = |query: &str| ThreadsFindParams {
+        thread_id: "t1".to_string(),
+        query: query.to_string(),
+        case_sensitive: None,
+        limit: Some(2),
+        offset: None,
+        from_at: None,
+        to_at: None,
+    };
+    let mut find = FindState::default();
+    find.start(params("x")).unwrap();
+    let page: ThreadsFindResult = serde_json::from_value(serde_json::json!({
+        "hits": [hit(1), hit(2)], "truncated": false, "total": 900,
+        "through_seq": 2
+    }))
+    .unwrap();
+    assert!(find.fold_page(&page, 0));
+    assert_eq!(find.next_offset(), Some(2), "total alone offers more");
+    find.start(params("y")).unwrap();
+    find.fail();
+    assert_eq!(find.next_offset(), None);
+    assert!(find.next_page().is_none());
+    assert_eq!(find.hits.len(), 2, "previous hits stay visible");
+}
+
+#[test]
+fn palette_params_and_find_count_label_edges() {
+    // Whitespace-only queries are no query; inner spacing of a
+    // real query survives trimming.
+    assert_eq!(palette_params(PaletteTab::Active, "   ").query, None);
+    assert_eq!(
+        palette_params(PaletteTab::Active, "  two words ")
+            .query
+            .as_deref(),
+        Some("two words")
+    );
+    let all = palette_params(PaletteTab::All, "");
+    assert!(all.include_archived && !all.archived_only && all.all_projects);
+    let archived = palette_params(PaletteTab::Archived, "");
+    assert!(archived.archived_only && !archived.include_archived);
+    let active = palette_params(PaletteTab::Active, "");
+    assert!(!active.archived_only && !active.include_archived);
+
+    let mut find = FindState::default();
+    assert_eq!(find.count_label(), "0");
+    find.loaded = 3;
+    assert_eq!(find.count_label(), "3");
+    find.truncated = true;
+    assert_eq!(find.count_label(), "3+");
+    find.total = Some(9);
+    assert_eq!(find.count_label(), "3 of 9", "a known total wins");
+}

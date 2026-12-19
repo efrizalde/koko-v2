@@ -524,4 +524,33 @@ mod tests {
         let missed: ScheduleMissed = serde_json::from_value(json!("catch_up_all")).unwrap();
         assert_eq!(missed, ScheduleMissed::Unknown);
     }
+
+    #[test]
+    fn tags_truncation_dedupes_and_cap_ignores_drops() {
+        // Truncation is by character, not byte: 30 two-byte
+        // chars cut to 24 whole chars.
+        let wide = "\u{e9}".repeat(30);
+        assert_eq!(
+            normalize_thread_tags(&[wide]),
+            ["\u{e9}".repeat(MAX_THREAD_TAG_CHARS)]
+        );
+        // Tags differing only past the cut store identically,
+        // so the second is a duplicate of the stored form.
+        let a = format!("{}-alpha", "x".repeat(MAX_THREAD_TAG_CHARS));
+        let b = format!("{}-beta", "x".repeat(MAX_THREAD_TAG_CHARS));
+        assert_eq!(normalize_thread_tags(&[a, b]).len(), 1);
+        // A cut landing on the collapsed space trims it.
+        let spaced = format!("{} tail", "y".repeat(MAX_THREAD_TAG_CHARS - 1));
+        assert_eq!(
+            normalize_thread_tags(&[spaced]),
+            ["y".repeat(MAX_THREAD_TAG_CHARS - 1)]
+        );
+        // Empties and duplicates do not consume cap slots.
+        let mut tags = vec![String::new(), "  ".to_string(), "T0".to_string()];
+        tags.extend((0..MAX_THREAD_TAGS).map(|i| format!("t{i}")));
+        let normalized = normalize_thread_tags(&tags);
+        assert_eq!(normalized.len(), MAX_THREAD_TAGS);
+        assert_eq!(normalized[0], "T0", "first spelling wins");
+        assert_eq!(normalized[MAX_THREAD_TAGS - 1], "t7");
+    }
 }

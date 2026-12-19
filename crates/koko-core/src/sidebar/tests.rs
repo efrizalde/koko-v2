@@ -690,3 +690,79 @@ fn org_enriches_rows_and_tag_search() {
             .any(|r| matches!(r, SidebarRow::Thread { snoozed: false, .. }))
     );
 }
+
+#[test]
+fn attention_helpers_tolerate_unsorted_and_unknown_current() {
+    let item = |id: &str, kind: AttentionKind, seq: i64| AttentionItem {
+        thread_id: id.to_string(),
+        project_id: "p1".to_string(),
+        kind,
+        updated_at: "2026-12-09T00:00:00Z".to_string(),
+        last_seq: seq,
+    };
+    // Bell kind is the most urgent present, whatever the order.
+    let items = vec![
+        item("done", AttentionKind::Done, 1),
+        item("failed", AttentionKind::Failed, 2),
+        item("blocked", AttentionKind::Blocked, 3),
+    ];
+    assert_eq!(bell_kind(&items), Some(AttentionKind::Blocked));
+    assert_eq!(bell_kind(&items[..2]), Some(AttentionKind::Failed));
+    assert_eq!(bell_kind(&[]), None);
+    // An unknown current id (thread dealt with elsewhere)
+    // restarts from the first item; empty stays empty.
+    assert_eq!(next_attention_thread_id(&items, Some("gone")), Some("done"));
+    assert_eq!(next_attention_thread_id(&[], Some("done")), None);
+    assert_eq!(
+        next_attention_thread_id(&items[..1], Some("done")),
+        Some("done"),
+        "single item wraps to itself"
+    );
+
+    // Dismiss-all records every item and preserves dismissals
+    // for threads not in the list; mark-unread lifts only its
+    // own dismissal.
+    let prior = HashMap::from([("other".to_string(), 7), ("done".to_string(), 0)]);
+    let (unread, dismissals) = dismiss_attention_signals(&items, &prior);
+    assert!(unread.is_empty());
+    assert_eq!(dismissals.get("other"), Some(&7));
+    assert_eq!(dismissals.get("done"), Some(&1));
+    assert_eq!(dismissals.get("blocked"), Some(&3));
+    let (unread, dismissals) = mark_unread_signals(&unread, &dismissals, "done");
+    assert!(unread.contains("done"));
+    assert!(!dismissals.contains_key("done"));
+    assert_eq!(dismissals.get("blocked"), Some(&3));
+}
+
+#[test]
+fn thread_attention_archived_and_pending_kind_edges() {
+    // Archived threads never read unread, even with the mark set.
+    let mut t = thread("t1", "p1", "Old", "2026-12-09T00:00:00Z");
+    t.status = ThreadStatus::Archived;
+    let attention = thread_attention(&t, None, ReadState::Unread, None);
+    assert_eq!(attention.kind, None);
+    assert!(!attention.unread);
+    assert_eq!(attention.badge, None);
+    // Pending-kind parsing: only the exact question string is
+    // a question; any other reported kind is an approval, and
+    // no report is no badge input.
+    assert_eq!(
+        PendingKind::parse(Some("question")),
+        Some(PendingKind::Question)
+    );
+    assert_eq!(
+        PendingKind::parse(Some("approval")),
+        Some(PendingKind::Approval)
+    );
+    assert_eq!(
+        PendingKind::parse(Some("future_kind")),
+        Some(PendingKind::Approval)
+    );
+    assert_eq!(PendingKind::parse(None), None);
+    // Rank/as_str stay in urgency order and stable.
+    assert!(AttentionKind::Blocked.rank() < AttentionKind::Failed.rank());
+    assert!(AttentionKind::Failed.rank() < AttentionKind::Done.rank());
+    assert_eq!(AttentionKind::Blocked.as_str(), "blocked");
+    assert_eq!(AttentionKind::Failed.as_str(), "failed");
+    assert_eq!(AttentionKind::Done.as_str(), "done");
+}

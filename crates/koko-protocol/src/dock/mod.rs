@@ -164,4 +164,61 @@ mod tests {
             serde_json::from_value(json!({"terminal_id": "t", "kind": "bell_rang"})).unwrap();
         assert_eq!(n.kind, TerminalActivityKind::Other);
     }
+
+    #[test]
+    fn params_default_matches_serde_defaults() {
+        // `..Default::default()` construction must send the
+        // same params as decoding an empty object: a derived
+        // Default would send max_bytes 0, a 0x0 terminal, an
+        // empty PR state, and commit_first/replay false.
+        assert_eq!(FilesReadParams::default().max_bytes, 512 * 1024);
+        assert_eq!(ThreadFileReadParams::default().max_bytes, 512 * 1024);
+        let create = TerminalsCreateParams::default();
+        assert_eq!((create.cols, create.rows), (120, 32));
+        let list = PrListParams::default();
+        assert_eq!((list.state.as_str(), list.limit), ("open", 30));
+        assert!(PrCreateParams::default().commit_first);
+        assert!(PrCreateGroupParams::default().commit_first);
+        assert!(TerminalsSubscribeParams::default().replay);
+        // And the wire form of a defaulted params value still
+        // omits absent optionals.
+        let wire = serde_json::to_value(FilesReadParams {
+            project_id: "p".into(),
+            path: "a".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            wire,
+            json!({"project_id": "p", "path": "a", "max_bytes": 512 * 1024})
+        );
+    }
+
+    #[test]
+    fn preview_probe_error_and_target_edges() {
+        let err: PreviewProbeError = serde_json::from_value(json!("http_status")).unwrap();
+        assert_eq!(err, PreviewProbeError::HttpStatus);
+        let future: PreviewProbeError = serde_json::from_value(json!("quantum")).unwrap();
+        assert_eq!(future, PreviewProbeError::Other);
+        // Round-trip every target kind; unknown kinds refuse
+        // rather than guessing a shape.
+        for value in [
+            json!({"kind": "file", "path": "/x.html", "root": "/x", "in_project": true}),
+            json!({"kind": "external", "url": "https://example.com"}),
+        ] {
+            let target: PreviewTargetInfo = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&target).unwrap(), value);
+        }
+        assert!(
+            serde_json::from_value::<PreviewTargetInfo>(json!({"kind": "hologram", "url": "x"}))
+                .is_err()
+        );
+        // A port past u16 refuses instead of wrapping.
+        assert!(
+            serde_json::from_value::<PreviewTargetInfo>(
+                json!({"kind": "server", "url": "http://localhost", "port": 70000})
+            )
+            .is_err()
+        );
+    }
 }

@@ -53,7 +53,7 @@ pub struct TerminalInfo {
 }
 
 /// Params of `terminals.create`; command overrides shell (#613).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "wire shape mirrors daemon fields"
@@ -80,6 +80,22 @@ pub struct TerminalsCreateParams {
     /// `command`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<Vec<String>>,
+}
+
+impl Default for TerminalsCreateParams {
+    /// Matches the serde field defaults, so `..Default::default()`
+    /// construction sends the same params as an empty object.
+    fn default() -> Self {
+        Self {
+            terminal_id: None,
+            thread_id: None,
+            cwd: None,
+            root_id: None,
+            cols: super::default_cols(),
+            rows: super::default_rows(),
+            command: None,
+        }
+    }
 }
 
 /// Params of `terminals.list`.
@@ -146,7 +162,7 @@ pub struct TerminalsCloseParams {
 }
 
 /// Params of `terminals.subscribe` (replay scrollback).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "wire shape mirrors daemon fields"
@@ -157,6 +173,17 @@ pub struct TerminalsSubscribeParams {
     /// `replay`.
     #[serde(default = "super::default_true")]
     pub replay: bool,
+}
+
+impl Default for TerminalsSubscribeParams {
+    /// Matches the serde field defaults, so `..Default::default()`
+    /// construction sends the same params as an empty object.
+    fn default() -> Self {
+        Self {
+            terminal_id: String::new(),
+            replay: super::default_true(),
+        }
+    }
 }
 
 /// Params of `terminals.visibility`.
