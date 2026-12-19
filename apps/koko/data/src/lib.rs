@@ -130,6 +130,32 @@ pub struct Koko {
     /// Last `git.log` failure, shown on the graph surface.
     git_graph_error: String,
     m8_editor: M8Editor,
+    /// Last `schedules.get` run history (detail surface).
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_schedule_runs: Vec<koko_protocol::projects::ScheduleRun>,
+    /// Last `notes.search` hits (latest query only; link drops
+    /// stale answers).
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_note_search: Vec<koko_protocol::projects::NoteSearchHit>,
+    /// Last notes tidy offer, when asked.
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_tidy_offer: Option<koko_protocol::projects::TidyOffer>,
+    /// Last `projects.roots.preview` (candidates + revision for
+    /// the revision-guarded apply).
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_roots_preview: Option<koko_protocol::projects::ProjectsRootsPreviewResult>,
+    /// Last `projects.browse` listing (add-project picker).
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_browse: Option<koko_protocol::projects::ProjectsBrowseResult>,
+    /// Last `projects.scan_repos` result (group candidates).
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_scan: Option<koko_protocol::projects::ProjectsScanReposResult>,
+    /// Last `projects.members.status` (live group members).
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_members: Option<koko_protocol::projects::ProjectsMembersStatusResult>,
+    /// Last `projects.map` result.
+    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_project_map: Option<koko_protocol::projects::ProjectsMapResult>,
     activity: HashMap<String, ThreadActivitySummary>,
     archived_counts: HashMap<String, u32>,
     omitted: HashMap<String, u32>,
@@ -250,6 +276,14 @@ impl Default for Koko {
             git_graph_loading: false,
             git_graph_error: String::new(),
             m8_editor: M8Editor::default(),
+            m8_schedule_runs: Vec::new(),
+            m8_note_search: Vec::new(),
+            m8_tidy_offer: None,
+            m8_roots_preview: None,
+            m8_browse: None,
+            m8_scan: None,
+            m8_members: None,
+            m8_project_map: None,
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
             omitted: HashMap::new(),
@@ -1206,10 +1240,70 @@ impl Koko {
         self.link.refresh_threads(Some(self.list_head)).send
     }
 
+    /// Folds typed M8 detail/search answers (schedules.get,
+    /// tasks.items.get, notes.search/tidy, projects roots/
+    /// browse/scan/members/map) into state. True when handled.
+    /// List surfaces fold in `fold`; these answers were dropped
+    /// to `M8CallDone` before typed events landed.
+    fn fold_m8_detail(&mut self, event: &LinkEvent) -> bool {
+        match event {
+            LinkEvent::ScheduleDetail(detail) => {
+                if let Some(existing) = self
+                    .m8
+                    .schedules
+                    .iter_mut()
+                    .find(|sc| sc.id == detail.schedule.id)
+                {
+                    *existing = detail.schedule.clone();
+                } else {
+                    self.m8.schedules.push(detail.schedule.clone());
+                }
+                self.m8_schedule_runs = detail.runs.clone();
+            }
+            LinkEvent::TaskDetail(detail) => {
+                if let Some(task) = &detail.task {
+                    if let Some(existing) = self.m8.tasks.iter_mut().find(|t| t.id == task.id) {
+                        *existing = task.clone();
+                    } else {
+                        self.m8.tasks.push(task.clone());
+                    }
+                }
+            }
+            LinkEvent::NotesSearch(hits) => {
+                self.m8_note_search = hits.results.clone();
+            }
+            LinkEvent::NotesTidyOffer(offer) => {
+                self.m8_tidy_offer = Some((**offer).clone());
+            }
+            LinkEvent::RootsPreview(preview) => {
+                self.m8_roots_preview = Some((**preview).clone());
+            }
+            LinkEvent::ProjectsBrowse(browse) => {
+                self.m8_browse = Some((**browse).clone());
+            }
+            LinkEvent::ScanRepos(scan) => {
+                self.m8_scan = Some((**scan).clone());
+            }
+            LinkEvent::MembersStatus(status) => {
+                self.m8_members = Some((**status).clone());
+            }
+            LinkEvent::ProjectMap(map) => {
+                self.m8_project_map = Some((**map).clone());
+            }
+            _ => return false,
+        }
+        self.m8_error.clear();
+        self.announce();
+        true
+    }
+
     /// Folds link events; returns extra frames to send (refreshes).
     fn fold(&mut self, store: &mut Store, events: Vec<LinkEvent>) -> Vec<String> {
         let mut frames = Vec::new();
         for event in events {
+            if self.fold_m8_detail(&event) {
+                continue;
+            }
             frames.extend(self.fold_composer(&event));
             self.fold_settings(&event);
             frames.extend(self.fold_dock(store, &event));
@@ -3754,8 +3848,10 @@ impl DataSource for Koko {
                 let id = arg_str(args, 0);
                 let pinned = matches!(args.get(1), Some(Value::Bool(true)));
                 if self.link.is_live() {
-                    let out = self.link.call_raw(
-                        "threads.update",
+                    // Typed M8 route: the answer folds summary +
+                    // org, failures surface on the M8 surface.
+                    let out = self.link.call_m8(
+                        koko_protocol::projects::methods::THREADS_UPDATE,
                         json!({ "thread_id": id, "pinned": pinned }),
                     );
                     self.send_frames(store, &out.send);
@@ -4805,5 +4901,40 @@ mod diff_comment_tests {
             "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs:7 (LEFT)\nremoved\n"
         );
         assert!(koko.composer.persist_dirty);
+    }
+}
+
+#[cfg(test)]
+mod m8_detail_fold_tests {
+    use super::*;
+
+    #[test]
+    fn schedule_detail_and_notes_search_fold_into_state() {
+        let mut koko = Koko {
+            m8_error: "stale".to_string(),
+            ..Koko::default()
+        };
+        let detail: koko_protocol::projects::ScheduleDetail =
+            serde_json::from_value(json!({"schedule": {
+                "id": "s1", "name": "Daily", "prompt": "p",
+                "project_id": "p1",
+                "provider": {"kind": "codex", "instance": "default"},
+                "machine": {"kind": "home"},
+                "timing": {"kind": "daily", "time": "09:00"},
+                "enabled": true
+            }, "runs": []}))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::ScheduleDetail(Box::new(detail))));
+        assert_eq!(koko.m8.schedules.len(), 1);
+        assert_eq!(koko.m8.schedules[0].name, "Daily");
+        assert!(koko.m8_error.is_empty());
+        let hits: koko_protocol::projects::NotesSearchResult =
+            serde_json::from_value(json!({"results": [
+                {"id": "n1", "snippet": "hi"}]}))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::NotesSearch(Box::new(hits))));
+        assert_eq!(koko.m8_note_search[0].id, "n1");
+        // Non-detail events are not claimed.
+        assert!(!koko.fold_m8_detail(&LinkEvent::Lagged));
     }
 }

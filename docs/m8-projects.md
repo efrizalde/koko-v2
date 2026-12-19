@@ -21,9 +21,23 @@ stale graph searches drop in the link like palette searches,
 and a previous thread's page never shows. Lane diagonals are
 not drawn, and paging beyond the first 100 commits is only
 noted (`has_more`), not fetched. Still missing:
-create/edit/preview for schedules, notes, and tasks, a
-projects surface for `projectRows`, roots preview/apply UI,
+a projects surface for `projectRows`, roots preview/apply UI,
 and search paging. The slice notes below are history.
+
+Typed link events now also cover the remaining read answers
+that used to drop to `M8CallDone`: `schedules.get` (upserts
+the schedule, keeps run history), `tasks.items.get`
+(upserts), `notes.search` (latest-query only, stale answers
+drop in the link like palette search), `notes.tidy_offer`/
+`snooze`, and `projects.roots.preview` / `browse` /
+`scan_repos` / `members.status` / `map` (folded into shell
+state; mounting is shape extension + resource wiring).
+`threads.update` / `threads.fork` issued through `call_m8`
+answer `ThreadUpdated` / `ThreadCreated` with `ThreadOrg`
+decoded from the same payload, so org actions (settle/tags/
+snooze/pin) fold immediately instead of waiting on the
+`thread_updated` event. Remaining untyped M8 answers are
+mutations, which answer `M8CallDone` and re-list.
 
 ## What main has that M2 did not
 
