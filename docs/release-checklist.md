@@ -140,16 +140,16 @@ Release engineering (human decisions, in order):
    `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
    `ANDROID_KEY_PASSWORD` as Actions secrets, enroll in Play App
    Signing. Losing it before enrollment means a new package id.
-10. **Supply-chain pinning**: workflow actions are pinned by major
-    tag (`actions/*@v4`, `Swatinem/rust-cache@v2`) and
-    `dtolnay/rust-toolchain@master` floats; the Tauri MVP shell has
-    no `Cargo.lock`, so its dependencies float (the workspace build
-    itself now builds `--locked`). Decide whether to pin actions to
-    full SHAs (and the fork host branch to a SHA; data/logic
-    already pin a fork rev) before a first release;
-    until then a compromised/moved tag could change release bits.
-    Checkouts no longer persist credentials, and both workflows run
-    `contents: read` only.
+10. **Supply-chain pinning**: workflow actions are pinned to full
+    commit SHAs (trailing comment keeps the source tag/branch, e.g.
+    `# v4`, `# master`); bump them deliberately, not by tag move.
+    Remaining floaters: the Tauri MVP shell has no `Cargo.lock`, so
+    its dependencies float (the workspace build itself now builds
+    `--locked`), and the Windows MVP job clones the Exact fork's
+    `koko-windows-host` branch HEAD (data/logic already pin a fork
+    rev). Decide whether to pin the fork host branch to a SHA
+    before a first release. Checkouts no longer persist
+    credentials, and both workflows run `contents: read` only.
 11. **Parity + perf proof**: re-capture parity against then-current
     koko main (current captures predate it; "still ugly, not pure
     1:1"), and measure painted scroll / windowed idle on a real
