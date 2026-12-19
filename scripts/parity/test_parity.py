@@ -151,8 +151,9 @@ def main():
     base = solid(10, 10, (30, 60, 90, 255))
     encode_png(path("base.png"), base)
 
-    # Identical pair: 100%, exit 0.
-    code, out = run_cli("pair", path("base.png"), path("base.png"))
+    # Identical pair (a copy, not the same file): 100%, exit 0.
+    encode_png(path("base-copy.png"), base)
+    code, out = run_cli("pair", path("base.png"), path("base-copy.png"))
     check("identical pair exit 0", code == 0, out)
     check("identical pair 100%", "similarity 100.00%" in out, out)
 
@@ -368,7 +369,7 @@ def main():
 
     # Usage errors exit 2.
     code, out = run_cli("--tolerance", "999", "pair",
-                        path("base.png"), path("base.png"))
+                        path("base.png"), path("base-copy.png"))
     check("bad tolerance exits 2", code == 2, out)
 
     # Global options after the subcommand too: run.sh passes
@@ -393,29 +394,28 @@ def main():
                      + _chunk(b"IDAT", zlib.compress(idat))
                      + _chunk(b"IEND", b""))
     raw_png("zero.png", struct.pack(">IIBBBBB", 0, 0, 8, 6, 0, 0, 0))
-    code, out = run_cli("pair", path("zero.png"), path("zero.png"))
+    code, out = run_cli("pair", path("zero.png"), path("base.png"))
     check("zero-dimension PNG exits 2, not 100% pass",
           code == 2 and "zero" in out, out)
     raw_png("short-ihdr.png", b"\x00\x00")
-    code, out = run_cli("pair", path("short-ihdr.png"),
-                        path("short-ihdr.png"))
+    code, out = run_cli("pair", path("short-ihdr.png"), path("base.png"))
     check("short IHDR exits 2 without traceback",
           code == 2 and "Traceback" not in out, out)
     raw_png("huge.png",
             struct.pack(">IIBBBBB", 100000, 100000, 8, 6, 0, 0, 0))
-    code, out = run_cli("pair", path("huge.png"), path("huge.png"))
+    code, out = run_cli("pair", path("huge.png"), path("base.png"))
     check("implausible dimensions exit 2 without traceback",
           code == 2 and "Traceback" not in out, out)
     # IDAT decompressing past the IHDR geometry is corrupt, not
     # silently truncated to the expected size.
     raw_png("bomb.png", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0),
             idat=b"\x00" * 100000)
-    code, out = run_cli("pair", path("bomb.png"), path("bomb.png"))
+    code, out = run_cli("pair", path("bomb.png"), path("base.png"))
     check("oversized image data exits 2", code == 2, out)
 
     # Unwritable diff-out is an error outcome (exit 2).
-    code, out = run_cli("pair", path("base.png"), path("base.png"),
-                        "--diff-out",
+    code, out = run_cli("pair", path("base.png"),
+                        path("changed5.png"), "--diff-out",
                         os.path.join(path("base.png"), "sub", "d.png"))
     check("unwritable diff-out exits 2 without traceback",
           code == 2 and "Traceback" not in out, out)
@@ -431,6 +431,76 @@ def main():
                             "--manifest", bad_manifest)
         check("manifest %s exits 2" % name,
               code == 2 and "manifest field" in out, out)
+
+
+    # Same file on both sides is a fake 100% pass, however it is
+    # spelled: same path, hardlink, or symlink.
+    code, out = run_cli("pair", path("base.png"), path("base.png"))
+    check("same-file pair exits 2, not 100% pass",
+          code == 2 and "same file" in out, out)
+    os.link(path("base.png"), path("base-hardlink.png"))
+    code, out = run_cli("pair", path("base.png"),
+                        path("base-hardlink.png"))
+    check("hardlinked pair exits 2", code == 2
+          and "same file" in out, out)
+    # A diff written over an input destroys the evidence.
+    code, out = run_cli("pair", path("base.png"),
+                        path("changed5.png"),
+                        "--diff-out", path("base.png"))
+    check("diff-out over input exits 2", code == 2
+          and "overwrite" in out, out)
+
+    # Corrupt/truncated captures that still decode pixel-complete
+    # are errors: bad chunk CRC, missing IEND, IDAT stream cut
+    # before its Adler trailer, duplicate IHDR.
+    with open(path("base.png"), "rb") as fh:
+        good = fh.read()
+    bad_crc = bytearray(good)
+    bad_crc[29] ^= 0xFF  # IHDR CRC byte
+    with open(path("bad-crc.png"), "wb") as fh:
+        fh.write(bytes(bad_crc))
+    code, out = run_cli("pair", path("bad-crc.png"), path("base.png"))
+    check("bad CRC exits 2", code == 2 and "CRC" in out, out)
+    with open(path("no-iend.png"), "wb") as fh:
+        fh.write(good[:-12])
+    code, out = run_cli("pair", path("no-iend.png"), path("base.png"))
+    check("missing IEND exits 2", code == 2 and "IEND" in out, out)
+    chunks = []
+    pos = 8
+    while pos < len(good):
+        ln, typ = struct.unpack(">I4s", good[pos:pos + 8])
+        chunks.append((typ, good[pos + 8:pos + 8 + ln]))
+        pos += 12 + ln
+    no_adler = compare.PNG_SIG + b"".join(
+        _chunk(typ, payload[:-4] if typ == b"IDAT" else payload)
+        for typ, payload in chunks)
+    with open(path("no-adler.png"), "wb") as fh:
+        fh.write(no_adler)
+    code, out = run_cli("pair", path("no-adler.png"), path("base.png"))
+    check("truncated IDAT stream exits 2",
+          code == 2 and "truncated IDAT" in out, out)
+    dup_ihdr = compare.PNG_SIG + _chunk(
+        b"IHDR", struct.pack(">IIBBBBB", 10, 10, 8, 6, 0, 0, 0)) \
+        + good[8:]
+    with open(path("dup-ihdr.png"), "wb") as fh:
+        fh.write(dup_ihdr)
+    code, out = run_cli("pair", path("dup-ihdr.png"), path("base.png"))
+    check("duplicate IHDR exits 2",
+          code == 2 and "duplicate IHDR" in out, out)
+
+    # Manifest shape: a sixth column or non-UTF-8 bytes are
+    # exit 2, not silently dropped / a traceback.
+    six = path("six-fields.tsv")
+    with open(six, "w", encoding="utf-8") as fh:
+        fh.write("shell\tempty\tdark\t10x10\tnote\textra\n")
+    code, out = run_cli("tree", "--root", root, "--manifest", six)
+    check("manifest sixth field exits 2", code == 2, out)
+    uni = path("unicode.tsv")
+    with open(uni, "wb") as fh:
+        fh.write(b"shell\tempty\tdark\t10x10\t\n\xff\xfe bad\n")
+    code, out = run_cli("tree", "--root", root, "--manifest", uni)
+    check("non-UTF-8 manifest exits 2 without traceback",
+          code == 2 and "Traceback" not in out, out)
 
     print("test_parity: %d passed, %d failed" % (pass_count, fail_count))
     return 0 if fail_count == 0 else 1

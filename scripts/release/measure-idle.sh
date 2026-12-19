@@ -97,6 +97,13 @@ check_state() { # <state> <when>
     T|t)
       echo "error: process $pid is $2 in state $1 (stopped); resume it before measuring" >&2
       exit 1 ;;
+    D)
+      # Uninterruptible sleep: stuck in the kernel, burning no
+      # CPU by construction like a stopped process. An idle app
+      # sampled in D is hung on I/O, not proven idle; retry when
+      # it is actually running/sleeping normally.
+      echo "error: process $pid is $2 in state D (uninterruptible sleep); not measurable" >&2
+      exit 1 ;;
   esac
 }
 
@@ -108,6 +115,23 @@ rss_kib() {
   # report's %.1f and print as a plausible-looking 0.0 MB.
   awk '/^VmRSS:/ && $2 ~ /^[0-9]+$/ { print $2; exit }' \
     "$proc_root/$pid/status" 2>/dev/null || true
+}
+
+# Monotonic seconds for the elapsed window. /proc/uptime never
+# steps; EPOCHREALTIME (wall clock) can step forward under NTP
+# mid-window and dilute the percentage into a silent pass.
+# Fixture proc roots without an uptime file fall back to
+# EPOCHREALTIME, then to the requested window.
+monotonic_now() {
+  local up
+  up=$(awk '$1 ~ /^[0-9]+(\.[0-9]+)?$/ { print $1; exit }' \
+    "$proc_root/uptime" 2>/dev/null)
+  if [ -n "$up" ]; then
+    printf '%s\n' "$up"
+    return
+  fi
+  local t=${EPOCHREALTIME:-}
+  printf '%s\n' "${t//,/.}"
 }
 
 hz=$(getconf CLK_TCK)
@@ -127,15 +151,10 @@ check_state "${start_rest#* }" "already"
 rss_start=$(rss_kib)
 # Denominator is the actual elapsed window, not the requested
 # one: sleep overshoots on a loaded host, and dividing by the
-# requested seconds would inflate the percentage. EPOCHREALTIME
-# needs bash 5; without it, fall back to the requested window.
-# Its decimal separator follows LC_NUMERIC in some bash builds;
-# normalize commas so awk never parses "123,456" as 123.
-t0=${EPOCHREALTIME:-}
-t0=${t0//,/.}
+# requested seconds would inflate the percentage.
+t0=$(monotonic_now)
 sleep "$seconds"
-t1=${EPOCHREALTIME:-}
-t1=${t1//,/.}
+t1=$(monotonic_now)
 end_sample=$(sample) || {
   echo "error: process $pid exited during the measurement window" >&2
   exit 1

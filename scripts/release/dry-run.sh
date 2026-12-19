@@ -162,6 +162,7 @@ done
 # 5. Artifact directories, when given.
 real=0
 refusals=0
+seen_dirs=""
 # ${dirs[@]+...} keeps empty-array expansion safe under set -u on
 # bash 3.2 (macOS system bash).
 for dir in ${dirs[@]+"${dirs[@]}"}; do
@@ -169,6 +170,16 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
     bad "not a directory: $dir"
     continue
   fi
+  # The same artifact passed twice (any spelling, or via a
+  # symlink) must not count as two platforms covered.
+  canon_dir=$(cd "$dir" && pwd -P)
+  case $'\n'"$seen_dirs"$'\n' in
+    *$'\n'"$canon_dir"$'\n'*)
+      bad "$dir is the same artifact directory as an earlier argument"
+      continue
+      ;;
+  esac
+  seen_dirs="$seen_dirs"$'\n'"$canon_dir"
   if [ ! -f "$dir/MANIFEST.txt" ] || [ ! -f "$dir/SHA256SUMS.txt" ]; then
     bad "$dir lacks MANIFEST.txt/SHA256SUMS.txt (unverified artifact)"
     continue
@@ -192,18 +203,37 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
   fi
   listed=$(awk '{ print substr($0, 67) }' "$dir/SHA256SUMS.txt" |
     LC_ALL=C sort)
-  actual=$(cd "$dir" && find . -type f ! -name MANIFEST.txt \
-    ! -name SHA256SUMS.txt | sed 's|^\./||' | LC_ALL=C sort)
+  # Only the top-level pair is excluded: a nested MANIFEST.txt
+  # is payload the verifier checksummed, and excluding it here
+  # by basename would fail a genuine artifact (or hide a file).
+  actual=$(cd "$dir" && find . -type f ! -path ./MANIFEST.txt \
+    ! -path ./SHA256SUMS.txt | sed 's|^\./||' | LC_ALL=C sort)
   if [ "$listed" != "$actual" ]; then
     bad "$dir SHA256SUMS.txt does not list exactly the artifact files"
     continue
   fi
-  status_count=$(grep -c '^status:' "$dir/MANIFEST.txt" || true)
-  status=$(sed -n 's/^status: //p' "$dir/MANIFEST.txt" | head -1)
-  if [ "$status_count" -ne 1 ]; then
-    bad "$dir manifest has $status_count status lines, want exactly 1"
-    continue
-  fi
+  # The manifest is not itself checksummed, so its shape is the
+  # only evidence the verifier wrote it: exactly one each of
+  # kind/status/detail/commit/files, kind a known verifier kind.
+  # A hand-written 'status: real' alone must not count as a build.
+  manifest_bad=0
+  for key in kind status detail commit files; do
+    key_count=$(grep -c "^$key:" "$dir/MANIFEST.txt" || true)
+    if [ "$key_count" -ne 1 ]; then
+      bad "$dir manifest has $key_count $key lines, want exactly 1"
+      manifest_bad=1
+    fi
+  done
+  [ "$manifest_bad" -eq 0 ] || continue
+  kind=$(sed -n 's/^kind: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
+  case "$kind" in
+    windows-exact|macos|web|windows-tauri|attempt|release-lib) ;;
+    *)
+      bad "$dir manifest kind '${kind:-missing}' is not a verifier kind"
+      continue
+      ;;
+  esac
+  status=$(sed -n 's/^status: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
   case "$status" in
     real)
       if [ -f "$dir/NOT-A-BUILD.txt" ]; then

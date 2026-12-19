@@ -45,6 +45,18 @@ need() { # <file> <fixed-string> <what>
     fail=1
   fi
 }
+need_code() { # <file> <fixed-string> <what>: like need, but a
+  # commented-out line does not count -- commenting out the
+  # measurement/budget/default is exactly the silent shrinkage
+  # this script exists to catch, and the text would still grep.
+  if [ ! -f "$1" ]; then
+    echo "perf coverage: missing file $1" >&2
+    fail=1
+  elif ! grep -vE '^[[:space:]]*(#|//)' "$1" | grep -qF -- "$2"; then
+    echo "perf coverage: $3 -- '$2' not in ${1#"$root"/} (outside comments)" >&2
+    fail=1
+  fi
+}
 forbid() { # <file> <fixed-string> <what>
   if [ ! -f "$1" ]; then
     echo "perf coverage: missing file $1" >&2
@@ -57,7 +69,7 @@ forbid() { # <file> <fixed-string> <what>
 need_count() { # <file> <fixed-string> <count> <what>
   local got=0
   if [ -f "$1" ]; then
-    got=$(grep -oF -- "$2" "$1" | wc -l)
+    got=$(grep -vE '^[[:space:]]*(#|//)' "$1" | grep -oF -- "$2" | wc -l)
     got=${got//[[:space:]]/}
   fi
   if [ "$got" -ne "$3" ]; then
@@ -83,28 +95,36 @@ if [ -z "$perf_job" ]; then
   echo "perf coverage: no perf job in .github/workflows/ci.yml" >&2
   fail=1
 else
-  case "$perf_job" in
+  # Commented-out steps keep the command text while running
+  # nothing; only uncommented lines count as CI running the gate.
+  # Strip YAML comments (full-line and trailing, e.g. a step
+  # neutralized to 'run: # cargo run ...') before matching.
+  perf_job_code=$(printf '%s\n' "$perf_job" | sed 's/[[:space:]]#.*$//')
+  case "$perf_job_code" in
     *"cargo run --release -p koko-core --example perf_gate > perf-gate.log"*) ;;
     *)
       echo "perf coverage: CI perf job does not run perf_gate to perf-gate.log" >&2
       fail=1 ;;
   esac
-  case "$perf_job" in
+  case "$perf_job_code" in
     *"bash scripts/release/check-perf-medians.sh perf-gate.log"*) ;;
     *)
       echo "perf coverage: CI perf job does not run check-perf-medians" >&2
       fail=1 ;;
   esac
-  case "$perf_job" in
-    *"continue-on-error"*)
+  case "$perf_job_code" in
+    *"continue-on-error: true"*)
       echo "perf coverage: perf job has continue-on-error; gate is advisory" >&2
       fail=1 ;;
   esac
-  case "$perf_job" in
-    *"if: false"*)
-      echo "perf coverage: perf job is disabled with if: false" >&2
-      fail=1 ;;
-  esac
+  # Any false condition in the job (job- or step-level, any
+  # spacing or ${{ }} wrapping) disables the gate while keeping
+  # every step text this script greps for.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE '^[[:space:]]*if:.*\bfalse\b'; then
+    echo "perf coverage: perf job/step is disabled with a false if:" >&2
+    fail=1
+  fi
 fi
 
 # The doc claims these do not run in CI. If a workflow slice
@@ -117,7 +137,7 @@ forbid "$ci" "measure-idle" "measure-idle now in CI but doc says manual-only"
 # A measurement removed from either side fails here instead of
 # silently narrowing what a green gate means.
 while IFS='|' read -r label phrase; do
-  need "$gate_rs" "$label" "measurement missing from perf_gate"
+  need_code "$gate_rs" "$label" "measurement missing from perf_gate"
   need "$doc" "$phrase" "measurement missing from perf-gate doc"
 done <<'EOF'
 snapshot fold (1000 messages)|Snapshot fold
@@ -130,8 +150,8 @@ EOF
 # Fixture scale and repetition count are part of the claim:
 # shrinking TURNS or REPS keeps every label and budget while
 # measuring a smaller, noisier thing.
-need "$gate_rs" "const TURNS: i64 = 500;" "fixture turn count changed"
-need "$gate_rs" "const REPS: usize = 51;" "repetition count changed"
+need_code "$gate_rs" "const TURNS: i64 = 500;" "fixture turn count changed"
+need_code "$gate_rs" "const REPS: usize = 51;" "repetition count changed"
 need "$doc" "500 turns, 1,000 messages" "fixture scale missing from doc"
 need "$doc" "medians over 51" "repetition count missing from doc"
 
@@ -142,8 +162,8 @@ need "$doc" "medians over 51" "repetition count missing from doc"
 # FOLD_BUDGET loosens it to 50 ms while both constants and all
 # labels stay put. FRAME_BUDGET = definition + 4 uses,
 # FOLD_BUDGET = definition + 1 use.
-need "$gate_rs" "Duration::from_micros(8_333)" "per-frame budget changed"
-need "$gate_rs" "Duration::from_millis(50)" "fold budget changed"
+need_code "$gate_rs" "Duration::from_micros(8_333)" "per-frame budget changed"
+need_code "$gate_rs" "Duration::from_millis(50)" "fold budget changed"
 need_count "$gate_rs" "FRAME_BUDGET" 5 "per-frame budget uses changed"
 need_count "$gate_rs" "FOLD_BUDGET" 2 "fold budget uses changed"
 need "$doc" "8.33 ms" "per-frame budget missing from doc"
@@ -169,7 +189,8 @@ else
       fail=1
     fi
   done <<EOF
-$(grep -E '\|[0-9]+\.[0-9]+' "$medians" | sed "s/^ceilings='//")
+$(awk '/^ceilings=/{in_c=1} in_c{print} in_c && /'\''$/{in_c=0}' "$medians" \
+    | sed -e "s/^ceilings='//" -e "s/'$//")
 EOF
 fi
 need "$doc" "check-perf-medians.sh" "medians checker missing from doc"
@@ -178,8 +199,8 @@ forbid "$doc" "not yet wired" "doc still calls medians ceilings unwired"
 
 # Idle procedure: script defaults must stay the documented
 # 30 s window at 1% of one core (ADR 0001 operationalization).
-need "$idle" 'seconds="${2:-30}"' "measure-idle default window changed"
-need "$idle" 'budget="${3:-1}"' "measure-idle default budget changed"
+need_code "$idle" 'seconds="${2:-30}"' "measure-idle default window changed"
+need_code "$idle" 'budget="${3:-1}"' "measure-idle default budget changed"
 need "$doc" "measure-idle.sh <pid> 30 1" "idle procedure missing from doc"
 
 # Honesty markers: the doc must keep saying what the gate does

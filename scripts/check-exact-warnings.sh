@@ -56,12 +56,26 @@ if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 
-# Strip ANSI colour escapes before counting: a log saved from a
-# terminal (or a colour-forcing exact) prefixes each warning
-# with ESC[...m, and '^warning' would count none of them.
+# Empty output is no evidence a check ran: a truncated logfile,
+# or EXACT_BIN pointing at /bin/true, would otherwise pass the
+# ceiling with zero warnings by construction.
+if [ -z "$(printf '%s' "$out" | tr -d ' \t\r\n')" ]; then
+  echo "error: exact check produced no output; nothing was verified" >&2
+  exit 1
+fi
+
+# Strip ANSI escapes and a UTF-8 BOM before counting: a log saved
+# from a terminal (or a colour-forcing exact) prefixes each
+# warning with ESC[...m, and '^warning' would count none of them.
+# Count 'warning[' and 'warning:' alike, indented or not: if the
+# diagnostic format drifts, the gate must keep counting warnings
+# rather than silently counting zero of a new spelling.
 esc=$(printf '\033')
+bom=$(printf '\357\273\277')
 count=$(printf '%s\n' "$out" \
-  | sed "s/$esc\[[0-9;]*m//g" | grep -c '^warning\[' || true)
+  | sed -e "s/^$bom//" -e "s/$esc\[[0-9;?]*[A-Za-z]//g" \
+        -e "s/$esc[()][A-Za-z0-9]//g" \
+  | grep -ciE '^[[:space:]]*warning(\[|:)' || true)
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then
   echo "error: $count exact warnings exceed ceiling $ceiling;" >&2

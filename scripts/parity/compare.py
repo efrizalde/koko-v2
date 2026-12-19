@@ -165,12 +165,25 @@ def decode_png(path):
     palette = None
     trns = None
     idat = bytearray()
+    seen_iend = False
     while pos + 8 <= len(data):
         length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
         chunk = data[pos + 8:pos + 8 + length]
         if len(chunk) < length:
             raise PngError("%s: truncated %s chunk" % (path, ctype))
+        # CRC over type+data: a capture corrupted in a way that
+        # still decompresses (flipped palette/geometry bytes)
+        # must not compare as a clean screenshot.
+        crc_stored = data[pos + 8 + length:pos + 12 + length]
+        if len(crc_stored) < 4:
+            raise PngError("%s: truncated %s CRC" % (path, ctype))
+        if struct.unpack(">I", crc_stored)[0] != \
+                zlib.crc32(ctype + chunk) & 0xFFFFFFFF:
+            raise PngError("%s: bad CRC in %s chunk"
+                           % (path, ctype.decode("latin-1")))
         if ctype == b"IHDR":
+            if ihdr is not None:
+                raise PngError("%s: duplicate IHDR chunk" % path)
             if len(chunk) < 13:
                 raise PngError("%s: short IHDR chunk" % path)
             ihdr = struct.unpack(">IIBBBBB", chunk[:13])
@@ -181,10 +194,15 @@ def decode_png(path):
         elif ctype == b"IDAT":
             idat += chunk
         elif ctype == b"IEND":
+            seen_iend = True
             break
         pos += 12 + length
     if ihdr is None:
         raise PngError("%s: missing IHDR" % path)
+    if not seen_iend:
+        # Pixels may be complete, but the file is truncated:
+        # a capture cut short is not evidence of parity.
+        raise PngError("%s: missing IEND (truncated PNG)" % path)
     width, height, bit_depth, color_type, comp, filt, interlace = ihdr
     if width == 0 or height == 0:
         # Invalid PNG; without this it decodes to zero pixels and
@@ -227,6 +245,17 @@ def decode_png(path):
             raise PngError("%s: image data larger than IHDR geometry"
                            % path)
         raw += decomp.flush()
+        # A stream cut before its Adler-32 trailer still yields
+        # every pixel byte; without the eof check a truncated
+        # capture passes as complete. Trailing bytes after the
+        # stream are likewise not a well-formed IDAT payload.
+        if not decomp.eof:
+            raise PngError("%s: truncated IDAT stream" % path)
+        if decomp.unused_data:
+            raise PngError("%s: trailing data after IDAT stream" % path)
+        if len(raw) != expected_raw:
+            raise PngError("%s: image data size does not match IHDR"
+                           % path)
     except zlib.error as exc:
         raise PngError("%s: corrupt IDAT (%s)" % (path, exc))
     # Bytes per pixel for filtering (rounded up, per PNG spec).
@@ -410,6 +439,23 @@ def write_diff(path, ref, new, tolerance, deltas=None):
 def compare_pair(ref_path, new_path, tolerance, diff_out=None):
     """Return (status, stats_or_message).
     status: pass-candidate stats dict, or 'error'/'size-mismatch'."""
+    # Comparing a file with itself (same path, symlink, or
+    # hardlink) is a 100% pass that proves nothing; in tree mode
+    # it would fake a recapture. Likewise a diff written over
+    # an input destroys the evidence for the next run.
+    try:
+        if os.path.exists(ref_path) and os.path.exists(new_path) \
+                and os.path.samefile(ref_path, new_path):
+            return "error", ("reference and new are the same file: %s"
+                             % ref_path)
+        if diff_out and os.path.exists(diff_out):
+            for src in (ref_path, new_path):
+                if os.path.exists(src) \
+                        and os.path.samefile(diff_out, src):
+                    return "error", ("diff output would overwrite "
+                                     "input: %s" % diff_out)
+    except OSError as exc:
+        return "error", str(exc)
     try:
         ref = decode_png(ref_path)
         new = decode_png(new_path)
@@ -468,9 +514,14 @@ def load_manifest(path):
             if not line.strip() or line.startswith("#"):
                 continue
             fields = line.split("\t")
-            if len(fields) < 4:
-                raise PngError("%s:%d: want surface/state/themes/size"
-                               % (path, lineno))
+            if len(fields) not in (4, 5):
+                # Columns are surface/state/themes/size[/notes].
+                # A sixth field (a tab inside the notes, a shifted
+                # row) is silently dropped otherwise, inventing
+                # scenes from the first four fields.
+                raise PngError(
+                    "%s:%d: want surface/state/themes/size[/notes]"
+                    % (path, lineno))
             surface, state, themes, size = (f.strip() for f in fields[:4])
             for theme in themes.split(","):
                 theme = theme.strip()
@@ -499,7 +550,7 @@ def load_manifest(path):
 def cmd_tree(args):
     try:
         rows = load_manifest(args.manifest)
-    except (PngError, OSError) as exc:
+    except (PngError, OSError, UnicodeDecodeError) as exc:
         print("ERROR: %s" % exc, file=sys.stderr)
         return 2
     if args.surface:
@@ -564,7 +615,7 @@ def cmd_tree(args):
                 continue
             for name in sorted(os.listdir(folder)):
                 path = os.path.join(folder, name)
-                if name.endswith(".png") \
+                if name.lower().endswith(".png") \
                         and os.path.normpath(path) not in expected:
                     counts["unlisted"] += 1
                     print("UNLISTED: %s (not in manifest)" % path)

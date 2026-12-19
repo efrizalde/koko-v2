@@ -65,6 +65,9 @@ fail=0
 seen=""
 pass_line=0
 while IFS= read -r line || [ -n "$line" ]; do
+  # A log saved on Windows arrives CRLF; the CR is not part of
+  # the verdict and must not make every line unparseable.
+  line=${line%$'\r'}
   case "$line" in
     "perf gate: PASS") pass_line=1; continue ;;
     "perf gate: FAIL")
@@ -98,6 +101,17 @@ while IFS= read -r line || [ -n "$line" ]; do
       continue ;;
   esac
   seen="$seen|$label"
+  # A zero median at perf_gate's 3-decimal print precision means
+  # the timer or fixture produced nothing: every canonical
+  # measurement (1,000-message fold down to an 80-block derive)
+  # is orders of magnitude above 0.5 us. Zeroes would pass every
+  # ceiling by construction, so they are a broken run, not speed.
+  case "$median" in
+    0|0.0|0.00|0.000)
+      echo "perf medians: '$label' median is zero (broken timer/fixture)" >&2
+      fail=1
+      ;;
+  esac
   if [ "$verdict" != "PASS" ]; then
     echo "perf medians: '$label' blew its perf_gate budget" >&2
     fail=1
