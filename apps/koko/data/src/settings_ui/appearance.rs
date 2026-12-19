@@ -4,9 +4,9 @@
 
 use super::{
     Json, MaterialKind, MaterialPlatform, MaterialVariant, Settings, SettingsCtx, SettingsOption,
-    SettingsRow, SettingsSection, SettingsUi, SystemTheme, ThemePreference, TranscriptDensity,
-    VariantMaterial, ZOOM_FIT_LINE, ZOOM_STEPS, button_row, density_wire, nearest_zoom_index,
-    on_this_computer, switch_row, theme_wire, zoom_label, zoom_step_fits,
+    SettingsRow, SettingsSection, SettingsUi, SwitchState, SystemTheme, ThemePreference,
+    TranscriptDensity, VariantMaterial, ZOOM_FIT_LINE, ZOOM_STEPS, button_row, density_wire,
+    nearest_zoom_index, on_this_computer, switch_row, theme_wire, zoom_label, zoom_step_fits,
 };
 
 impl SettingsUi {
@@ -367,7 +367,11 @@ impl SettingsUi {
                     "Show agent notifications",
                     "When work finishes, fails, or needs your input.",
                     "notifications",
-                    doc.notifications,
+                    if doc.notifications {
+                        SwitchState::On
+                    } else {
+                        SwitchState::Off
+                    },
                 )],
             ),
             SettingsSection::new("system-notifications", "System notifications", vec![access]),

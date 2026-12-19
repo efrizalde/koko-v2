@@ -5,8 +5,8 @@
 use super::{
     ASK_DEADLINE_CHOICES, CoordinatorAutonomy, CoordinatorRole, CoordinatorWorkspace, Json,
     ROTATION_BUDGET_CHOICES, RoleDefault, Settings, SettingsCtx, SettingsOption, SettingsRow,
-    SettingsSection, SettingsUi, json, json_bool, note_row, orchestration_view, provider_label,
-    select_row, switch_row,
+    SettingsSection, SettingsUi, SwitchState, json, json_bool, note_row, orchestration_view,
+    provider_label, select_row, switch_row,
 };
 
 impl SettingsUi {
@@ -20,7 +20,11 @@ impl SettingsUi {
                 "Update harnesses automatically",
                 "Check daily on this machine. Install when the agent\u{2019}s turns and background work are finished.",
                 "auto_update_harnesses",
-                doc.auto_update_harnesses,
+                if doc.auto_update_harnesses {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
             ),
             switch_row(
                 "harness-versions",
@@ -28,7 +32,11 @@ impl SettingsUi {
                 "Show when a harness has a new version",
                 "Ask each harness\u{2019}s release feed once a day. Nothing about you is sent.",
                 "check_harness_versions",
-                doc.check_harness_versions,
+                if doc.check_harness_versions {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
             ),
             note_row(
                 "harness-note",
@@ -43,7 +51,11 @@ impl SettingsUi {
                 "Update the daemon automatically",
                 "Check the release feed daily on this machine. Install and restart when nothing is running.",
                 "auto_update_daemon",
-                doc.auto_update_daemon,
+                if doc.auto_update_daemon {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
             ));
         }
         let mut daemon_row = SettingsRow::new("kokod", "", "kokod", "note");
@@ -326,7 +338,11 @@ impl SettingsUi {
                     "Let agents answer for you after a deadline",
                     "An agent may set a default and a wait. Koko shows the countdown and picks the default when it ends. Off, questions wait for you.",
                     "ask_deadlines.enabled",
-                    doc.ask_deadlines.enabled,
+                    if doc.ask_deadlines.enabled {
+                        SwitchState::On
+                    } else {
+                        SwitchState::Off
+                    },
                 ),
                 max_row,
             ],
@@ -381,7 +397,11 @@ impl SettingsUi {
                 "Push and open pull requests without asking",
                 "Merging a pull request always asks.",
                 "orchestration.lead_push_without_asking",
-                view.push,
+                if view.push {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
             ),
             note_row(
                 "role-defaults-note",
@@ -478,7 +498,11 @@ impl SettingsUi {
                     server,
                     "",
                     &format!("coordinator_mcp_servers.{kind}.{server}"),
-                    allowed.contains(server),
+                    if allowed.contains(server) {
+                        SwitchState::On
+                    } else {
+                        SwitchState::Off
+                    },
                 ));
             }
         }

@@ -4,7 +4,8 @@
 
 use super::{
     DEFAULT_BUILD_FOLDERS, Json, SettingsCtx, SettingsOption, SettingsRow, SettingsSection,
-    SettingsUi, button_row, json, json_bool, json_str, json_u64, note_row, select_row, switch_row,
+    SettingsUi, button_row, json, json_bool, json_str, json_switch, json_u64, note_row, select_row,
+    switch_row,
 };
 
 impl SettingsUi {
@@ -426,7 +427,7 @@ impl SettingsUi {
             "Stop what a thread started when it settles",
             "Dev servers and other processes its agent or terminals left running.",
             &format!("thread_cleanup.{selected}.stop_on_settle"),
-            json_bool(&cleanup, "stop_on_settle"),
+            json_switch(&cleanup, "stop_on_settle"),
         ));
         rows.push(switch_row(
             "projects-clean-on-archive",
@@ -434,7 +435,7 @@ impl SettingsUi {
             "Clean build output when archiving",
             "Removes the build folders below from the thread\u{2019}s worktree. Source, tracked files and files in use stay.",
             &format!("thread_cleanup.{selected}.clean_on_archive"),
-            json_bool(&cleanup, "clean_on_archive"),
+            json_switch(&cleanup, "clean_on_archive"),
         ));
         let mut folders = SettingsRow::new(
             "projects-folders",

@@ -4,8 +4,8 @@
 
 use super::{
     AccessToken, Json, PrivacyMask, SettingsCtx, SettingsOption, SettingsRow, SettingsSection,
-    SettingsUi, button_row, json, json_bool, json_str, note_row, switch_row, tailscale_hint,
-    tailscale_mode_caption,
+    SettingsUi, SwitchState, button_row, json, json_bool, json_str, json_switch, note_row,
+    switch_row, tailscale_hint, tailscale_mode_caption,
 };
 
 impl SettingsUi {
@@ -129,7 +129,7 @@ impl SettingsUi {
                 "Let your machines find each other",
                 "Machines signed in to the same Tailscale account join without a code. Turn this off to leave the network and keep your machines separate.",
                 "network.enabled",
-                true,
+                SwitchState::On,
             );
             enabled_row.action = "machinesEnabled".to_string();
             network_rows.push(enabled_row);
@@ -139,10 +139,15 @@ impl SettingsUi {
                 "Keep network data",
                 "Keep cached project and thread lists from your other machines on this computer.",
                 "network.keep_network_data",
-                network
+                if network
                     .get("keep_network_data")
                     .and_then(Json::as_bool)
-                    .unwrap_or(true),
+                    .unwrap_or(true)
+                {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                },
             ));
             let mut doctor = button_row(
                 "machines-doctor",
@@ -183,7 +188,7 @@ impl SettingsUi {
                 "Share clipboard automatically",
                 "Copies you make here appear on your other machines that also turned this on. Anything that looks like a password or a key is never shared.",
                 "network.clipboard_auto",
-                json_bool(network, "clipboard_auto"),
+                json_switch(network, "clipboard_auto"),
             )],
         ));
 
@@ -300,7 +305,7 @@ impl SettingsUi {
             "Keep this machine reachable when Koko is closed",
             "",
             "network.keep_reachable",
-            json_bool(status, "keep_reachable"),
+            json_switch(status, "keep_reachable"),
         );
         reachable.action = "machinesKeepReachable".to_string();
         code_rows.push(reachable);
@@ -340,7 +345,7 @@ impl SettingsUi {
             "Keep all machines on the same version",
             "A machine updates itself, once it is idle, when another one runs a newer version. A deb or rpm install shows the command to run instead.",
             "network.follow_updates",
-            json_bool(status, "follow_updates"),
+            json_switch(status, "follow_updates"),
         )];
         update_rows[0].action = "machinesFollowUpdates".to_string();
         let mut updates = SettingsSection::new("machine-updates", "Updates", update_rows);
@@ -443,7 +448,7 @@ impl SettingsUi {
             "Reachable over Tailscale",
             &tailscale_hint(exposure),
             "exposure.tailscale",
-            json_bool(exposure, "tailscale"),
+            json_switch(exposure, "tailscale"),
         );
         tailscale_row.action = "exposureToggle".to_string();
         rows.push(tailscale_row);

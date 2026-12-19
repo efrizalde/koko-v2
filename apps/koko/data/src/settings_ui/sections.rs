@@ -6,8 +6,9 @@ use super::{
     BACK_LABEL, Json, OLDER_CHOICES, PermissionMode, READ_RETRY_LABEL, READING_LINE,
     SEARCH_PLACEHOLDER, SETTINGS_TABS, SettingsCtx, SettingsOption, SettingsRow, SettingsSection,
     SettingsStateView, SettingsStore, SettingsTab, SettingsTabRow, SettingsUi, StorageStats,
-    format_bytes, json_bool, json_str, json_u64, no_match_text, notes_home_wire, older_after_label,
-    older_after_wire, permission_mode_name, preview_folders, search_settings, tab_icon,
+    SwitchState, format_bytes, json_bool, json_str, json_u64, no_match_text, notes_home_wire,
+    older_after_label, older_after_wire, permission_mode_name, preview_folders, search_settings,
+    tab_icon,
 };
 
 /// Bytes for one storage category (from categories or extras).
@@ -135,12 +136,12 @@ pub(super) fn switch_row(
     title: &str,
     description: &str,
     path: &str,
-    on: bool,
+    state: SwitchState,
 ) -> SettingsRow {
     let mut row = SettingsRow::new(id, test_id, title, "switch")
         .desc(description)
         .at_path(path);
-    row.flag = on;
+    row.flag = state.is_on();
     row
 }
 
@@ -508,7 +509,11 @@ impl SettingsUi {
                         "Use a worktree for new threads",
                         "Each thread gets its own branch and folder. Projects can override this.",
                         "worktrees_default",
-                        doc.worktrees_default,
+                        if doc.worktrees_default {
+                            SwitchState::On
+                        } else {
+                            SwitchState::Off
+                        },
                     ),
                 ],
             ),
@@ -521,7 +526,11 @@ impl SettingsUi {
                     "Remove eligible archived worktrees",
                     "Automatically remove clean, merged worktrees after archiving. Keeps branches and conversation history; continuing restores the folder.",
                     "automatic_worktree_cleanup",
-                    doc.automatic_worktree_cleanup,
+                    if doc.automatic_worktree_cleanup {
+                        SwitchState::On
+                    } else {
+                        SwitchState::Off
+                    },
                 )],
             ),
             SettingsSection::new(
@@ -534,7 +543,11 @@ impl SettingsUi {
                         "Generate thread titles",
                         "Names the thread from its first message using the agent.",
                         "generate_titles",
-                        doc.generate_titles,
+                        if doc.generate_titles {
+                            SwitchState::On
+                        } else {
+                            SwitchState::Off
+                        },
                     ),
                     select_row(
                         "older-after",
@@ -551,7 +564,11 @@ impl SettingsUi {
                         "Tell agents about Koko",
                         "Adds a short guide to new agent sessions: how to show images, link notes and tasks, and reach other threads.",
                         "tell_agents_about_koko",
-                        doc.tell_agents_about_koko,
+                        if doc.tell_agents_about_koko {
+                            SwitchState::On
+                        } else {
+                            SwitchState::Off
+                        },
                     ),
                     ask_close,
                 ],

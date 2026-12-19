@@ -4,7 +4,7 @@
 
 use super::{
     Json, SettingsCtx, SettingsOption, SettingsRow, SettingsSection, SettingsUi, button_row, json,
-    json_bool, json_str, note_row, select_row, switch_row,
+    json_bool, json_str, json_switch, note_row, select_row, switch_row,
 };
 
 impl SettingsUi {
@@ -49,7 +49,7 @@ impl SettingsUi {
             &format!("Let agents use apps on {where_text}"),
             "Agents can read an app\u{2019}s window and click and type in it. You approve each app the first time a conversation uses it.",
             "computer_use.enabled",
-            json_bool(computer, "enabled"),
+            json_switch(computer, "enabled"),
         ));
         access_rows.push(select_row(
             "computer-foreground",
@@ -70,7 +70,7 @@ impl SettingsUi {
                 "Show the agent\u{2019}s cursor",
                 "Draws a second cursor on screen where agents click. CuaDriver can use over a gigabyte of memory while it\u{2019}s on. The preview in each chat shows every step either way.",
                 "computer_use.show_cursor",
-                json_bool(computer, "show_cursor"),
+                json_switch(computer, "show_cursor"),
             ));
         }
         access_rows.push(note_row(
