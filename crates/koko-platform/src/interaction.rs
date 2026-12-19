@@ -323,4 +323,34 @@ mod tests {
             assert_eq!(target.panned_width(max + 50.0, 0.0), max);
         }
     }
+
+    #[test]
+    fn pan_infinite_width_clamps_to_bounds() {
+        // A corrupt persisted width must not stick at infinity:
+        // any finite pan lands inside the contract bounds.
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(f64::INFINITY, 0.0),
+            480.0
+        );
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(f64::NEG_INFINITY, 10.0),
+            208.0
+        );
+        assert_eq!(ResizeTarget::Dock.panned_width(f64::INFINITY, 0.0), 1600.0);
+        assert_eq!(
+            ResizeTarget::Dock.panned_width(f64::NEG_INFINITY, -10.0),
+            416.0
+        );
+    }
+
+    #[test]
+    fn resize_bounds_are_ordered_and_positive() {
+        for target in [ResizeTarget::Sidebar, ResizeTarget::Dock] {
+            let (min, max) = target.width_bounds();
+            assert!(min > 0.0 && min < max, "{target:?}");
+            // Panning from either bound by zero is identity.
+            assert_eq!(target.panned_width(min, 0.0), min);
+            assert_eq!(target.panned_width(max, 0.0), max);
+        }
+    }
 }

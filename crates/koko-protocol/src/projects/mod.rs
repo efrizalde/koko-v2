@@ -779,4 +779,248 @@ mod tests {
         let future: ScheduleRunOutcome = serde_json::from_value(json!("timed_out")).unwrap();
         assert_eq!(future, ScheduleRunOutcome::Unknown);
     }
+
+    #[test]
+    fn schedule_delete_sessions_unknown_serializes_as_keep() {
+        for (choice, wire) in [
+            (ScheduleSessionsOnDelete::Keep, "keep"),
+            (ScheduleSessionsOnDelete::Archive, "archive"),
+            (ScheduleSessionsOnDelete::Delete, "delete"),
+            // A future choice reads as keep; it must never go
+            // back as the literal "unknown" the daemon refuses.
+            (ScheduleSessionsOnDelete::Unknown, "keep"),
+        ] {
+            assert_eq!(choice.as_str(), wire);
+            assert_eq!(serde_json::to_value(choice).unwrap(), json!(wire));
+        }
+        let future: ScheduleSessionsOnDelete = serde_json::from_value(json!("shred")).unwrap();
+        assert_eq!(future, ScheduleSessionsOnDelete::Unknown);
+        let params = SchedulesDeleteParams {
+            id: "s1".to_string(),
+            sessions: future,
+        };
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            json!({"id": "s1", "sessions": "keep"})
+        );
+        // Absent sessions default to keep on decode.
+        let params: SchedulesDeleteParams = serde_json::from_value(json!({"id": "s1"})).unwrap();
+        assert_eq!(params.sessions, ScheduleSessionsOnDelete::Keep);
+    }
+
+    #[test]
+    fn task_batch_mode_unknown_serializes_as_separate() {
+        for (mode, wire) in [
+            (TaskBatchMode::Separate, "separate"),
+            (TaskBatchMode::Combined, "combined"),
+            (TaskBatchMode::Unknown, "separate"),
+        ] {
+            assert_eq!(mode.as_str(), wire);
+            assert_eq!(serde_json::to_value(mode).unwrap(), json!(wire));
+            if mode != TaskBatchMode::Unknown {
+                let back: TaskBatchMode = serde_json::from_value(json!(wire)).unwrap();
+                assert_eq!(back, mode);
+            }
+        }
+        let future: TaskBatchMode = serde_json::from_value(json!("swarm")).unwrap();
+        assert_eq!(future, TaskBatchMode::Unknown);
+    }
+
+    #[test]
+    fn task_params_omit_unknown_status_and_scope() {
+        // Copying a future status/scope into params omits the
+        // field (daemon default / leave unchanged) instead of
+        // sending "unknown"; known values still go out.
+        let create = TaskItemsCreateParams {
+            scope: TaskScope::Global,
+            project_id: None,
+            title: "Ship".to_string(),
+            body: None,
+            status: Some(TaskStatus::Unknown),
+            priority: None,
+            note_ids: None,
+            source: None,
+        };
+        let wire = serde_json::to_value(&create).unwrap();
+        assert!(wire.get("status").is_none(), "{wire}");
+        assert_eq!(wire["scope"], "global");
+
+        let update = TaskItemsUpdateParams {
+            id: "t1".to_string(),
+            expected_revision: Some(3),
+            title: None,
+            body: None,
+            status: Some(TaskStatus::Unknown),
+            priority: None,
+            scope: Some(TaskScope::Unknown),
+            project_id: None,
+            note_ids: None,
+            pending_followup: None,
+            before_id: None,
+        };
+        let wire = serde_json::to_value(&update).unwrap();
+        assert!(wire.get("status").is_none(), "{wire}");
+        assert!(wire.get("scope").is_none(), "{wire}");
+
+        let known = TaskItemsUpdateParams {
+            status: Some(TaskStatus::Done),
+            scope: Some(TaskScope::Project),
+            ..update
+        };
+        let wire = serde_json::to_value(&known).unwrap();
+        assert_eq!(wire["status"], "done");
+        assert_eq!(wire["scope"], "project");
+    }
+
+    #[test]
+    fn note_params_omit_unknown_category_and_role() {
+        let create = NotesCreateParams {
+            scope: NoteScope::Global,
+            project_id: None,
+            title: Some("Brief".to_string()),
+            body: None,
+            project_role: Some(ProjectNoteRole::Unknown),
+            category: Some(NoteCategory::Unknown),
+        };
+        let wire = serde_json::to_value(&create).unwrap();
+        assert!(wire.get("project_role").is_none(), "{wire}");
+        assert!(wire.get("category").is_none(), "{wire}");
+
+        let update = NotesUpdateParams {
+            id: Some("n1".to_string()),
+            thread_id: None,
+            expected_revision: 2,
+            title: None,
+            body: None,
+            category: Some(NoteCategory::Unknown),
+            clear_category: false,
+        };
+        let wire = serde_json::to_value(&update).unwrap();
+        assert!(wire.get("category").is_none(), "{wire}");
+        // Clearing stays explicit and distinct from omitting.
+        let clearing = NotesUpdateParams {
+            clear_category: true,
+            ..update
+        };
+        let wire = serde_json::to_value(&clearing).unwrap();
+        assert_eq!(wire["clear_category"], true);
+        assert!(wire.get("category").is_none(), "{wire}");
+
+        let known = NotesCreateParams {
+            project_role: Some(ProjectNoteRole::Brief),
+            category: Some(NoteCategory::Decision),
+            ..create
+        };
+        let wire = serde_json::to_value(&known).unwrap();
+        assert_eq!(wire["project_role"], "brief");
+        assert_eq!(wire["category"], "decision");
+    }
+
+    #[test]
+    fn normalize_thread_tags_dedupes_unicode_case() {
+        // Case-insensitive means more than ASCII: the first
+        // spelling wins for accented and Greek tags too.
+        let tags = vec![
+            "\u{c4}nderung".to_string(),
+            "\u{e4}NDERUNG".to_string(),
+            "\u{3a3}igma".to_string(),
+            "\u{3c3}IGMA".to_string(),
+            "plain".to_string(),
+            "PLAIN".to_string(),
+        ];
+        assert_eq!(
+            normalize_thread_tags(&tags),
+            ["\u{c4}nderung", "\u{3a3}igma", "plain"]
+        );
+    }
+
+    #[test]
+    fn normalize_thread_tags_truncation_can_create_duplicates() {
+        // Two tags differing only past the length cap are the
+        // same stored tag; the second is dropped, and a tag
+        // cut at a word boundary keeps no trailing space.
+        let long = format!("{} alpha", "x".repeat(MAX_THREAD_TAG_CHARS - 1));
+        let tags = vec![long.clone(), format!("{long} beta")];
+        let out = normalize_thread_tags(&tags);
+        assert_eq!(out.len(), 1);
+        assert!(!out[0].ends_with(' '), "{out:?}");
+        assert_eq!(out[0].chars().count(), MAX_THREAD_TAG_CHARS - 1);
+    }
+
+    #[test]
+    fn repo_source_state_precedence_edges() {
+        let source = |content: &str, approved: Option<&str>| ScheduleRepoSource {
+            key: "nightly".to_string(),
+            content_hash: content.to_string(),
+            approved_hash: approved.map(str::to_string),
+            retired_at: None,
+            problem: None,
+        };
+        assert_eq!(source("abc", None).state(), ScheduleRepoState::Pending);
+        assert_eq!(
+            source("abc", Some("old")).state(),
+            ScheduleRepoState::Changed
+        );
+        assert_eq!(
+            source("abc", Some("abc")).state(),
+            ScheduleRepoState::Approved
+        );
+        // An empty content hash is invalid even with a past
+        // approval on file, and never counts as approved.
+        let empty = source("", Some("abc"));
+        assert_eq!(empty.state(), ScheduleRepoState::Invalid);
+        assert!(!empty.approved());
+        // A parse problem beats a matching approval; retirement
+        // beats both.
+        let mut broken = source("abc", Some("abc"));
+        broken.problem = Some("bad timing".to_string());
+        assert_eq!(broken.state(), ScheduleRepoState::Invalid);
+        assert!(!broken.approved());
+        broken.retired_at = Some("2026-12-20T00:00:00Z".to_string());
+        assert_eq!(broken.state(), ScheduleRepoState::Retired);
+        assert!(!broken.approved());
+    }
+
+    #[test]
+    fn thread_org_side_chat_and_snooze_edges() {
+        let mut org = ThreadOrg::default();
+        assert!(!org.is_side_chat() && !org.has_snooze());
+        // A plain fork (side_chat absent or false) is not a
+        // side chat; only an explicit true marks one.
+        org.forked_from = Some(ForkLineageSummary::default());
+        assert!(!org.is_side_chat());
+        org.forked_from.as_mut().unwrap().side_chat = Some(false);
+        assert!(!org.is_side_chat());
+        org.forked_from.as_mut().unwrap().side_chat = Some(true);
+        assert!(org.is_side_chat());
+        org.snoozed_until = Some("2026-12-21T09:00:00Z".to_string());
+        assert!(org.has_snooze());
+        org.snoozed_until = None;
+        org.snoozed_indefinitely = true;
+        assert!(org.has_snooze());
+    }
+
+    #[test]
+    fn threads_update_org_wake_is_explicit_null() {
+        // Some(None) wakes: the field goes out as null, which
+        // is distinct from absent (leave the snooze alone).
+        let mut params = ThreadsUpdateOrgParams::new("t1");
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire, json!({"thread_id": "t1"}));
+        params.snoozed_until = Some(None);
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["snoozed_until"], Value::Null);
+        params.snoozed_until = Some(Some("2026-12-21T09:00:00Z".to_string()));
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["snoozed_until"], "2026-12-21T09:00:00Z");
+        // And each form decodes back to itself.
+        for value in [
+            json!({"thread_id": "t1"}),
+            json!({"thread_id": "t1", "snoozed_until": null}),
+            json!({"thread_id": "t1", "snoozed_until": "2026-12-21T09:00:00Z"}),
+        ] {
+            let decoded: ThreadsUpdateOrgParams = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), value);
+        }
+    }
 }

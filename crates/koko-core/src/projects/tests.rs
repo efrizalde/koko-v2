@@ -1504,3 +1504,54 @@ fn scan_group_members_selection_edges() {
     assert!(!scan_can_create_group(&empty));
     assert!(group_add_params(&empty, &selected).is_none());
 }
+
+#[test]
+fn schedule_draft_unknown_machine_is_a_problem() {
+    // A future machine kind cannot be re-sent in a draft
+    // ({"kind":"unknown"} is refused) and must not be guessed
+    // as home, which could move where the run starts.
+    let mut draft = valid_draft();
+    draft.machine = ScheduleMachine::Unknown;
+    let problems = schedule_draft_problems(&draft);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("newer app"), "{problems:?}");
+    // Known machine kinds stay editable.
+    for machine in [
+        ScheduleMachine::Home,
+        ScheduleMachine::Any,
+        ScheduleMachine::Fixed {
+            machine_id: "m1".to_string(),
+            name: "box".to_string(),
+        },
+    ] {
+        draft.machine = machine;
+        assert_eq!(schedule_draft_problems(&draft).len(), 0);
+    }
+}
+
+#[test]
+fn schedule_templates_are_valid_draft_starters() {
+    // Every offered template fills a timing the draft
+    // validator accepts, with a non-empty name and prompt.
+    let templates = schedule_templates();
+    assert_eq!(templates.len(), 3);
+    for template in &templates {
+        assert_ne!(template.name.trim(), "");
+        assert_ne!(template.prompt.trim(), "");
+        let mut draft = valid_draft();
+        draft.name = template.name.to_string();
+        draft.prompt = template.prompt.to_string();
+        draft.timing = template.timing.clone();
+        assert!(
+            schedule_draft_problems(&draft).is_empty(),
+            "{}: {:?}",
+            template.name,
+            schedule_draft_problems(&draft)
+        );
+    }
+    // Template names are distinct picker entries.
+    let mut names: Vec<&str> = templates.iter().map(|t| t.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), templates.len());
+}

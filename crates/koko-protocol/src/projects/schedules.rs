@@ -634,7 +634,7 @@ pub struct SchedulesSetEnabledParams {
 }
 
 /// What deleting a schedule does with its run sessions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleSessionsOnDelete {
     /// Keep run threads.
@@ -647,6 +647,26 @@ pub enum ScheduleSessionsOnDelete {
     /// A choice this client predates.
     #[serde(other)]
     Unknown,
+}
+
+impl ScheduleSessionsOnDelete {
+    /// Wire string. `Unknown` reads as the keep default, so it
+    /// must never go back on the wire as the literal
+    /// `"unknown"` a derive would emit (delete params are sent).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Archive => "archive",
+            Self::Delete => "delete",
+            Self::Keep | Self::Unknown => "keep",
+        }
+    }
+}
+
+impl Serialize for ScheduleSessionsOnDelete {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// Params of `schedules.delete`.

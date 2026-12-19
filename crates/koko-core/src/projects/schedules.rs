@@ -2,7 +2,9 @@
 //! validation, and templates. Split from `projects.rs`
 //! verbatim; public paths are re-exported by the parent module.
 
-use koko_protocol::projects::{Schedule, ScheduleDraft, ScheduleRepoState, ScheduleTiming};
+use koko_protocol::projects::{
+    Schedule, ScheduleDraft, ScheduleMachine, ScheduleRepoState, ScheduleTiming,
+};
 
 // ---- schedules ----
 
@@ -142,6 +144,12 @@ pub fn schedule_draft_problems(draft: &ScheduleDraft) -> Vec<String> {
     }
     if draft.project_id.is_empty() {
         problems.push("Choose a project.".to_string());
+    }
+    if draft.machine == ScheduleMachine::Unknown {
+        // Like an unknown timing: re-sending the draft whole
+        // would put {"kind":"unknown"} on the wire, which the
+        // daemon refuses; guessing "home" could move the run.
+        problems.push("This run machine needs a newer app to edit.".to_string());
     }
     match &draft.timing {
         ScheduleTiming::EveryHours { hours, .. } if *hours == 0 => {

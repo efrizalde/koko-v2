@@ -80,6 +80,30 @@ pub enum NoteScope {
     Unknown,
 }
 
+/// Serde skip for an optional category: a future category
+/// copied into create/update params omits it (no category /
+/// leave unchanged) instead of sending the literal
+/// `"unknown"` the daemon would refuse.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::ref_option,
+    reason = "serde skip_serializing_if signature"
+)]
+fn category_absent_or_unknown(category: &Option<NoteCategory>) -> bool {
+    matches!(category, None | Some(NoteCategory::Unknown))
+}
+
+/// Serde skip for an optional project role: same rule as
+/// [`category_absent_or_unknown`].
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::ref_option,
+    reason = "serde skip_serializing_if signature"
+)]
+fn role_absent_or_unknown(role: &Option<ProjectNoteRole>) -> bool {
+    matches!(role, None | Some(ProjectNoteRole::Unknown))
+}
+
 /// Checklist progress inside a note body.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteChecklist {
@@ -258,10 +282,10 @@ pub struct NotesCreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// Brief/setup role.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "role_absent_or_unknown")]
     pub project_role: Option<ProjectNoteRole>,
     /// Category.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "category_absent_or_unknown")]
     pub category: Option<NoteCategory>,
 }
 
@@ -283,7 +307,7 @@ pub struct NotesUpdateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// New category.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "category_absent_or_unknown")]
     pub category: Option<NoteCategory>,
     /// Clear the category.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
