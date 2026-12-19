@@ -50,8 +50,11 @@ Refs: #12
 - One milestone surface (or one fix) per PR. Fill in the PR template fully —
   parity evidence and performance numbers are required for UI changes, not
   optional garnish.
-- CI must be green: formatting, clippy (`-D warnings`), tests, the
-  no-JavaScript/TypeScript check, and the framework verify step.
+- CI must be green (10 jobs): formatting, clippy (`-D warnings`),
+  tests, the no-JavaScript/TypeScript check, commit messages, the
+  Exact contract check (warning ceiling 1), the desktop
+  cargo-check matrix (Windows/macOS/Linux), the perf gate,
+  release-script self-tests, and `cargo-deny`.
 - UI PRs include the parity log entry (`parity/<surface>/`) with reference
   and new screenshots at identical window sizes, diffs found/fixed/accepted.
 - Dependency additions need a justification in the PR (what, why, license,

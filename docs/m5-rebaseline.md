@@ -72,6 +72,12 @@ Checked against koko main `b482d8f` (v0.3.2)
 
 ## Known gaps (not claimed)
 
+- Deadline pause/resume and question attach/detach exist in
+  the data layer but have no Contract action to call them
+  (no hover/focus action on the request card, no file picker
+  or attachment row on question cards); kept with blocker
+  comments in `apps/koko/data/src/requests/questions.rs`,
+  not faked. Typing already pauses the deadline locally.
 - Mobile half-sheet questions (0.2.6, #762) belong to M10.
 - Parity captures for request cards are pre-v0.3.2; re-capture
   both themes before marking PR #5 ready. Perf numbers for this

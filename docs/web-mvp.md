@@ -3,8 +3,9 @@
 Goal: a web build Grope can open on Windows. (At writing the
 Exact Windows preview could not do images/HTTP/native modules;
 the fork has since landed the native module, HTTP/WebSocket
-carrier, and live refresh — `docs/exact-fork-plan.md` — but
-inputs/images are still inert there and it is untested on a
+carrier, live refresh, and `data:`/`symbol:` image rendering
+— `docs/exact-fork-plan.md` — but text inputs are still inert
+there and it is untested on a
 real Windows machine, so a web build would still help. The
 refusal chain below is unchanged.)
 

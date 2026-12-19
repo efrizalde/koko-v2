@@ -69,7 +69,12 @@ refreshes projects, and drafts into the new group, failures
 surface in the dialog, and Back drops the scan (a late scan
 answer after Back/close never folds). An already-project
 folder shows the conversion note and cannot confirm. The
-slice notes below are history.
+repositories menu action navigates to the schedules rail page
+and opens the members detail panel (`begin_project_members`,
+shared with the projects-page Members button, which keeps its
+toggle), and the Activity dock panel issues `terminals.list`
+so existing terminals load, not only ones created this
+session. The slice notes below are history.
 
 Paging beyond the first page now exists at core+client level
 for all three paged reads. `git.log` and `threads.find` page

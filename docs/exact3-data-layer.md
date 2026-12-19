@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `ed66d54`, framework
+State as of 2026-12-20 at integration HEAD `faadbc4`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -83,7 +83,8 @@ contract/platform plans, with the data/logic crates on the
 - **Windows**: no Windows packager in this toolchain. The
   fork preview artifact in CI (`docs/packaging-status.md`)
   carries the native module, HTTP/WebSocket/storage carrier,
-  and live refresh, but is untested on a real Windows machine
-  and inputs/images are inert in it.
+  live refresh, and `data:`/`symbol:` image rendering, but is
+  untested on a real Windows machine and text inputs are inert
+  in it (text fields in flight on `feat/windows-fields-mvp`).
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).

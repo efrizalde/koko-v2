@@ -24,8 +24,11 @@ proving the framework refused that platform, not apps; the one
 real payload, the Windows Exact preview (native module, daemon
 HTTP/WebSocket carrier, and live refresh from the `efrizalde/exact`
 fork), is untested on a real Windows machine and runs in a
-degrade mode with inputs/images inert
-(`docs/packaging-status.md`, `docs/exact-fork-plan.md`).
+degrade mode with text inputs inert; `data:`/`symbol:` images
+render (fork `51c82860d2`), http(s) sources and symbol tint do
+not (`docs/packaging-status.md`, `docs/exact-fork-plan.md`).
+Text fields are the remaining fork slice, in flight on
+`feat/windows-fields-mvp`, not landed.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,
