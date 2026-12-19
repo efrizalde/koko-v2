@@ -208,7 +208,11 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let sep_at = after + (rest.len() - trimmed.len());
             let rest = trimmed.trim_start();
             if rest.starts_with('=') || rest.starts_with(':') {
-                let value = rest[1..].trim_start();
+                // Quoted env values (`TOKEN="…"`) mask inside the quotes.
+                let value = rest[1..]
+                    .trim_start()
+                    .strip_prefix(['"', '\''])
+                    .unwrap_or_else(|| rest[1..].trim_start());
                 let value_start = text.len() - value.len();
                 let mut end = value_start;
                 for (i, c) in value.char_indices() {
@@ -321,4 +325,172 @@ pub fn mask_sensitive_text(text: &str) -> String {
     }
     out.push_str(&text[at..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_never_scanned() {
+        assert_eq!(mask_sensitive_text(""), "");
+        assert_eq!(mask_sensitive_text("a@b.c"), "a@b.c");
+        assert_eq!(sensitive_ranges("sk-12").len(), 0);
+    }
+
+    #[test]
+    fn key_prefix_needs_a_plausible_body() {
+        // Seven body chars: too short to call it a key.
+        assert_eq!(mask_sensitive_text("sk-abcdefg"), "sk-abcdefg");
+        // Eight: masked whole, surrounding text kept.
+        assert_eq!(
+            mask_sensitive_text("use sk-abcdefgh please"),
+            format!("use {MASK} please")
+        );
+        // A longer known prefix wins over its own `sk-` prefix and
+        // the overlap merges into one mask, not two.
+        let masked = mask_sensitive_text("sk-ant-abcdefgh12345678");
+        assert_eq!(masked, MASK);
+        // Token chars include `.`/`-`/`_`, so a dotted body is one range.
+        assert_eq!(mask_sensitive_text("ghp_abc.def-ghi_jkl"), MASK);
+    }
+
+    #[test]
+    fn email_shapes_that_do_not_count() {
+        for text in [
+            "mail a@localhost today",
+            "mail a@.example.com today",
+            "mail a@example.com. today",
+            "mail @example.com today",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        assert_eq!(
+            mask_sensitive_text("mail a+b@example.co.uk today"),
+            format!("mail {MASK} today")
+        );
+    }
+
+    #[test]
+    fn assignment_values_need_length_and_mask_only_the_value() {
+        assert_eq!(mask_sensitive_text("TOKEN=abc"), "TOKEN=abc");
+        assert_eq!(mask_sensitive_text("TOKEN=abcd"), format!("TOKEN={MASK}"));
+        // Lowercase names and spaced separators count.
+        assert_eq!(
+            mask_sensitive_text("api_key = abcdefgh"),
+            format!("api_key = {MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("my_secret: hunter2x"),
+            format!("my_secret: {MASK}")
+        );
+        // Quoted values mask inside the quotes, quotes survive.
+        assert_eq!(
+            mask_sensitive_text("TOKEN=\"abcdefgh\""),
+            format!("TOKEN=\"{MASK}\"")
+        );
+        assert_eq!(
+            mask_sensitive_text("TOKEN='abcdefgh'"),
+            format!("TOKEN='{MASK}'")
+        );
+        // A name with no separator is just a word.
+        assert_eq!(
+            mask_sensitive_text("the TOKEN abcdefgh here"),
+            "the TOKEN abcdefgh here"
+        );
+    }
+
+    #[test]
+    fn pairing_codes_need_the_label_and_six_digits() {
+        assert_eq!(
+            mask_sensitive_text("pairing code: 123456"),
+            format!("pairing code: {MASK}")
+        );
+        // Words between label and digits break the claim.
+        let text = "pairing code is 123456";
+        assert_eq!(mask_sensitive_text(text), text);
+        // Five digits is not a code.
+        let text = "access code 12345";
+        assert_eq!(mask_sensitive_text(text), text);
+        // Seven digits: the first six mask, the seventh is not part
+        // of the named code and stays.
+        assert_eq!(
+            mask_sensitive_text("guest code 1234567"),
+            format!("guest code {MASK}7")
+        );
+        // Bare digits with no label stay (also pinned in settings).
+        assert_eq!(
+            mask_sensitive_text("order 123456 shipped"),
+            "order 123456 shipped"
+        );
+    }
+
+    #[test]
+    fn link_params_mask_values_not_namesakes() {
+        assert_eq!(
+            mask_sensitive_text("https://x.test/?token=abc123&x=1"),
+            format!("https://x.test/?token={MASK}&x=1")
+        );
+        // Case-insensitive param names.
+        assert_eq!(
+            mask_sensitive_text("https://x.test/?Token=abc123"),
+            format!("https://x.test/?Token={MASK}")
+        );
+        // Empty value: nothing to hide.
+        let text = "https://x.test/?token=&x=1";
+        assert_eq!(mask_sensitive_text(text), text);
+        // `monkey=` is not the `key` link param, but the assignment
+        // detector still sees KEY before `=` and over-masks — the
+        // safe direction for a best-effort mask.
+        assert_eq!(
+            mask_sensitive_text("https://x.test/?monkey=abc123"),
+            format!("https://x.test/?monkey={MASK}")
+        );
+    }
+
+    #[test]
+    fn overlapping_detectors_merge_into_one_mask() {
+        // Assignment value and key prefix cover the same span.
+        assert_eq!(
+            mask_sensitive_text("TOKEN=sk-abcdefgh"),
+            format!("TOKEN={MASK}")
+        );
+        // Two separate secrets stay two masks, in order.
+        let ranges = sensitive_ranges("a@example.com and b@example.com");
+        assert_eq!(ranges.len(), 2);
+        assert!(ranges[0].end <= ranges[1].start);
+    }
+
+    #[test]
+    fn unicode_text_masks_without_panicking() {
+        assert_eq!(
+            mask_sensitive_text("héllo a@example.com wörld"),
+            format!("héllo {MASK} wörld")
+        );
+        // Multibyte chars inside the pairing-code window.
+        let text = "pairing code éééééééééééééééé 123456";
+        let _ = mask_sensitive_text(text);
+    }
+
+    #[test]
+    fn switch_semantics() {
+        // Unreadable prefs fail closed even over a saved off.
+        assert!(PrivacyMask::from_saved(Some(false), PrefsReadability::Unreadable).enabled());
+        assert!(PrivacyMask::from_saved(Some(true), PrefsReadability::Readable).enabled());
+        assert!(!PrivacyMask::from_saved(Some(false), PrefsReadability::Readable).enabled());
+
+        let mut mask = PrivacyMask::default();
+        assert!(!mask.set(MaskState::Unmasked), "no change, no persist");
+        assert!(mask.set(MaskState::Masked));
+        assert!(!mask.set(MaskState::Masked));
+        assert!(mask.set(MaskState::Unmasked));
+
+        // Disabled: display is verbatim even for secret shapes.
+        assert_eq!(mask.display("sk-abcdefgh"), "sk-abcdefgh");
+        mask.set(MaskState::Masked);
+        assert_eq!(mask.display("sk-abcdefgh"), MASK);
+        // A whitespace-only secret is still a secret; empty is not.
+        assert_eq!(mask.display_secret(" "), MASK);
+        assert_eq!(mask.display_secret(""), "");
+    }
 }
