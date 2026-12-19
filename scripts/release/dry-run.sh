@@ -90,7 +90,16 @@ ws=$(awk '
 heading=""
 if [ -n "$ws" ]; then
   heading=$(awk -v h="## [$ws]" 'index($0, h) == 1 { print; exit }' CHANGELOG.md)
+  # A second heading for the same version (or a second
+  # [Unreleased]) is a malformed changelog; first-wins parsing
+  # would hide the duplicate and whichever state it claims.
+  heading_count=$(awk -v h="## [$ws]" 'index($0, h) == 1 { n++ } END { print n + 0 }' CHANGELOG.md)
+  [ "$heading_count" -le 1 ] ||
+    bad "CHANGELOG.md has $heading_count [$ws] headings, want at most 1"
 fi
+unreleased_count=$(grep -c '^## \[Unreleased\]' CHANGELOG.md || true)
+[ "$unreleased_count" -le 1 ] ||
+  bad "CHANGELOG.md has $unreleased_count [Unreleased] headings, want at most 1"
 tagged=0
 if ! git rev-parse --git-dir >/dev/null 2>&1; then
   # Not a git checkout (or git is broken): tag state is unknown,
@@ -233,17 +242,112 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
       continue
       ;;
   esac
+  # The manifest's own claims must agree with the tree: the
+  # files: list names exactly the payload present, commit is a
+  # sha (or local), detail is non-empty. A hand-written manifest
+  # with the right five keys and a hello.txt payload used to
+  # count as a real windows-exact build.
+  manifest_list=$(awk '
+    /^files:[ \t]*\r?$/ { in_files = 1; next }
+    in_files {
+      line = $0; sub(/\r$/, "", line)
+      if (line !~ /^  /) { bad = 1; next }
+      if (match(line, /  [0-9]+ bytes  sha256:[0-9a-f]+$/)) {
+        hex = substr(line, RSTART)
+        sub(/.*sha256:/, "", hex)
+        if (length(hex) != 64) { bad = 1; next }
+        print substr(line, 3, RSTART - 3)
+      } else bad = 1
+    }
+    END { if (!in_files || bad) exit 1 }
+  ' "$dir/MANIFEST.txt" | LC_ALL=C sort)
+  if [ $? -ne 0 ] || [ "$manifest_list" != "$actual" ]; then
+    bad "$dir manifest files: list does not match the artifact files"
+    continue
+  fi
+  commit=$(sed -n 's/^commit: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
+  case "$commit" in
+    local) ;;
+    *[!0-9a-f]*|'')
+      bad "$dir manifest commit '${commit:-missing}' is not a sha or local"
+      continue
+      ;;
+    *)
+      if [ "${#commit}" -lt 7 ] || [ "${#commit}" -gt 40 ]; then
+        bad "$dir manifest commit '$commit' is not a sha or local"
+        continue
+      fi
+      ;;
+  esac
+  detail=$(sed -n 's/^detail: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
+  if [ -z "$detail" ]; then
+    bad "$dir manifest detail is empty"
+    continue
+  fi
   status=$(sed -n 's/^status: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
+  # Kind payload: status=real must carry the payload files the
+  # verifier requires for that kind, and status=refusal must
+  # not carry them (the verifier would not have labelled that
+  # tree a refusal). Presence only; sizes/magic were the
+  # verifier's job at staging time and checksums pin the bits.
+  payload=0
+  case "$kind" in
+    windows-exact)
+      if [ -f "$dir/app.plan" ] && [ -f "$dir/exact-windows.exe" ] &&
+         [ -f "$dir/exact-windows-form.exe" ] && [ -f "$dir/hello.plan" ]; then
+        payload=1
+      fi
+      [ -e "$dir/app.plan" ] && payload_partial=1 || payload_partial=0
+      ;;
+    macos)
+      [ -n "$(find "$dir" -maxdepth 2 -name 'Koko-macos-unsigned-*.zip' -type f -print -quit 2>/dev/null)" ] && payload=1
+      payload_partial=$payload
+      ;;
+    web)
+      if [ -d "$dir/site" ] &&
+         [ -n "$(find "$dir/site" -iname '*.html' -type f -print -quit 2>/dev/null)" ]; then
+        payload=1
+      fi
+      [ -d "$dir/site" ] && payload_partial=1 || payload_partial=0
+      ;;
+    windows-tauri)
+      [ -n "$(find "$dir" -maxdepth 2 -name 'Koko-MVP-windows-unsigned-*.exe' -type f -print -quit 2>/dev/null)" ] && payload=1
+      payload_partial=$payload
+      ;;
+    attempt)
+      if [ -d "$dir/output" ] &&
+         [ -n "$(find "$dir/output" -type f -size +1048575c -print -quit 2>/dev/null)" ]; then
+        payload=1
+      fi
+      payload_partial=$payload
+      ;;
+    release-lib)
+      [ -n "$(find "$dir" -maxdepth 1 -type f \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' -o -name '*.exe' \) -print -quit 2>/dev/null)" ] && payload=1
+      payload_partial=$payload
+      ;;
+  esac
   case "$status" in
     real)
       if [ -f "$dir/NOT-A-BUILD.txt" ]; then
         bad "$dir claims status=real but carries NOT-A-BUILD.txt"
         continue
       fi
+      if [ "$payload" -ne 1 ]; then
+        bad "$dir claims status=real ($kind) but the kind payload is absent"
+        continue
+      fi
       real=$((real + 1))
       note "$dir status=real (bits present; usability unproven)"
       ;;
     refusal)
+      if [ "$kind" = release-lib ]; then
+        bad "$dir claims status=refusal but release-lib has no refusal outcome"
+        continue
+      fi
+      if [ "$payload_partial" -eq 1 ]; then
+        bad "$dir claims status=refusal ($kind) but carries kind payload"
+        continue
+      fi
       refusals=$((refusals + 1))
       note "$dir status=refusal (NOT A BUILD; platform not covered)"
       [ -f "$dir/NOT-A-BUILD.txt" ] ||

@@ -3,7 +3,8 @@
 # version in the root Cargo.toml. Every workspace crate inherits it
 # (version.workspace = true); the Tauri MVP shell (separate workspace)
 # must match by hand. apps/koko/app.json and package.json carry no
-# version field at the Exact pin, so nothing to sync there.
+# version field at the Exact pin; if one gains a top-level
+# version it must match too (checked below).
 #
 # Usage: check-version.sh [vX.Y.Z]
 #   No argument: verify internal consistency only.
@@ -47,16 +48,35 @@ bad=0
 # nothing) would otherwise escape the inheritance check entirely
 # while carrying its own drifting version.
 members=$(awk '
+  # Strip a TOML comment (# outside any string) first: a comment
+  # inside the members array containing ] used to end the array
+  # early, silently skipping every member listed after it, and
+  # a quoted path in a comment invented a member.
+  function strip_comment(s,   out, i, c, q) {
+    out = ""; q = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (q == "\"" && c == "\\") { out = out c substr(s, i + 1, 1); i++; continue }
+      if (q != "" && c == q) q = ""
+      else if (q == "" && (c == "\"" || c == "'\''")) q = c
+      else if (q == "" && c == "#") break
+      out = out c
+    }
+    return out
+  }
   /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[workspace]") }
   f && /^[ \t]*members[ \t]*=/ { in_members = 1 }
   in_members {
-    rest = $0
+    rest = strip_comment($0)
+    line = rest
     while (match(rest, /"[^"]*"|'\''[^'\'']*'\''/)) {
       print substr(rest, RSTART + 1, RLENGTH - 2)
       rest = substr(rest, RSTART + RLENGTH)
     }
-    if ($0 ~ /\]/) in_members = 0
+    # A ] inside a quoted member path is not the array close.
+    gsub(/"[^"]*"|'\''[^'\'']*'\''/, "", line)
+    if (line ~ /\]/) in_members = 0
   }
 ' Cargo.toml)
 if [ -z "$members" ]; then
@@ -92,18 +112,18 @@ if [ "$tauri_version" != "$ws" ]; then
   echo "does not match workspace $ws" >&2
   bad=1
 fi
-# Top-level "version" value in tauri.conf.json only. Matching the
+# Top-level "version" value in a JSON file only. Matching the
 # first occurrence anywhere would pass on a nested build.version
 # (or a string mentioning the workspace version) while the app
-# version drifted; duplicate top-level keys are ambiguous, so
-# they read as missing rather than first-wins. The awk scanner
-# tracks brace depth and string/escape state, no JSON parser
-# dependency for one field.
-tauri_json=mvp/tauri/src-tauri/tauri.conf.json
-json_version=$(awk '
+# version drifted; duplicate top-level keys are ambiguous, and
+# a non-string value is not a version. Prints the value, or
+# __ABSENT__ / __BAD__. The awk scanner tracks brace depth and
+# string/escape state, no JSON parser dependency for one field.
+json_top_version() {
+  awk '
   { buf = buf $0 "\n" }
   END {
-    n = length(buf); depth = 0; i = 1; count = 0; value = ""
+    n = length(buf); depth = 0; i = 1; count = 0; value = ""; bad = 0
     while (i <= n) {
       c = substr(buf, i, 1)
       if (c == "\"") {
@@ -130,6 +150,8 @@ json_version=$(awk '
               }
               count++; value = v; i = m + 1; continue
             }
+            # Present but not a string: not a version at all.
+            bad = 1
           }
         }
         i = j + 1; continue
@@ -138,14 +160,35 @@ json_version=$(awk '
       else if (c == "}" || c == "]") depth--
       i++
     }
-    if (count == 1) print value
+    if (bad || count > 1) print "__BAD__"
+    else if (count == 1) print value
+    else print "__ABSENT__"
   }
-' "$tauri_json")
+' "$1"
+}
+tauri_json=mvp/tauri/src-tauri/tauri.conf.json
+json_version=$(json_top_version "$tauri_json")
 if [ "$json_version" != "$ws" ]; then
-  echo "error: $tauri_json version '${json_version:-missing}'" >&2
+  echo "error: $tauri_json version '$json_version'" >&2
   echo "does not match workspace $ws" >&2
   bad=1
 fi
+# apps/koko/app.json and package.json carry no version field at
+# the Exact pin, so absence is fine -- but if one gains a
+# top-level version it becomes a version carrier and must not
+# drift unchecked while every other carrier is gated.
+for json_file in apps/koko/app.json apps/koko/package.json; do
+  [ -f "$json_file" ] || continue
+  json_version=$(json_top_version "$json_file")
+  case "$json_version" in
+    __ABSENT__|"$ws") ;;
+    *)
+      echo "error: $json_file version '$json_version'" >&2
+      echo "does not match workspace $ws" >&2
+      bad=1
+      ;;
+  esac
+done
 [ "$bad" -eq 0 ] || exit 1
 
 if [ $# -ge 1 ]; then

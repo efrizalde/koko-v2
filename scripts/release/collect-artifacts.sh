@@ -96,6 +96,78 @@ if [ -z "$artifact" ] && [ ! -d "$root" ]; then
   exit 2
 fi
 
+# Runtime files Exact ships beside the executable (assets/,
+# deck/, shaders/, redistributable DLLs) are part of the
+# artifact; a lone .exe without them may not run. Collected
+# for explicit and search-found artifacts alike: the search
+# path used to checksum a lone exe as a complete artifact.
+collected_sidecar_sources=""
+collect_sidecars() { # <artifact-dir>
+  local dir=$1 sidecar name entry
+  for sidecar in "$dir"/*.dll "$dir"/assets "$dir"/deck "$dir"/shaders; do
+    # A broken symlink sidecar fails [ -e ] and used to be
+    # skipped silently: the artifact then ships without the
+    # runtime file it was staged with. Same for an empty dll
+    # or an empty assets/deck/shaders tree -- present in name,
+    # absent in substance, and invisible in the checksums.
+    if [ -L "$sidecar" ] && [ ! -e "$sidecar" ]; then
+      echo "error: sidecar is a broken symlink: $sidecar" >&2
+      exit 1
+    fi
+    [ -e "$sidecar" ] || continue
+    name=$(basename "$sidecar")
+    if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
+      # Same sidecar beside two search-found artifacts in one
+      # directory: already collected. A different directory's
+      # same-named sidecar would silently overwrite/merge.
+      case $'\n'"$collected_sidecar_sources"$'\n' in
+        *$'\n'"$sidecar"$'\n'*) continue ;;
+      esac
+      echo "error: duplicate sidecar name $name (from $sidecar)" >&2
+      echo "collecting would silently overwrite/merge sidecars;" >&2
+      echo "pass the intended artifact path explicitly" >&2
+      exit 1
+    fi
+    if [ -f "$sidecar" ] && [ ! -s "$sidecar" ]; then
+      echo "error: sidecar is empty: $sidecar" >&2
+      exit 1
+    fi
+    if [ -d "$sidecar" ] &&
+       [ -z "$(find -L "$sidecar" -type f -print -quit 2>/dev/null)" ]; then
+      echo "error: sidecar directory has no files: $sidecar" >&2
+      exit 1
+    fi
+    # Names anywhere in a sidecar tree land in SHA256SUMS;
+    # newline/CR/backslash corrupts or escapes that listing
+    # exactly as it would for the artifact itself. Symlinks and
+    # special files inside the tree were copied as-is and then
+    # omitted from SHA256SUMS (find -type f): unchecksummed
+    # payload, or a broken link shipping as a runtime file.
+    # Symlinks to real files/dirs are dereferenced by cp -RL
+    # below so the artifact is self-contained and checksummed;
+    # anything else (broken link, FIFO, socket) is an error.
+    while IFS= read -r -d '' entry; do
+      case "${entry#"$dir"/}" in
+        *$'\n'*|*$'\r'*|*\\*)
+          echo "error: sidecar name has newline/CR/backslash: $sidecar" >&2
+          exit 1 ;;
+      esac
+      if [ -L "$entry" ]; then
+        if [ ! -f "$entry" ] && [ ! -d "$entry" ]; then
+          echo "error: sidecar entry is a broken/special symlink: $entry" >&2
+          exit 1
+        fi
+      elif [ ! -f "$entry" ] && [ ! -d "$entry" ]; then
+        echo "error: sidecar entry is a special file: $entry" >&2
+        exit 1
+      fi
+    done < <(find "$sidecar" -print0 2>/dev/null)
+    cp -RL "$sidecar" "$out/"
+    echo "collected sidecar: $sidecar"
+    collected_sidecar_sources="$collected_sidecar_sources"$'\n'"$sidecar"
+  done
+}
+
 # Start from an empty staging dir: a stale artifact from an
 # earlier run must never be checksummed/uploaded as this run's.
 rm -rf "$out"
@@ -120,44 +192,7 @@ if [ -n "$artifact" ]; then
   cp "$artifact" "$out/"
   echo "collected: $artifact"
   found=$((found + 1))
-  # Runtime files Exact ships beside the executable (assets/,
-  # deck/, shaders/, redistributable DLLs) are part of the
-  # artifact; a lone .exe without them may not run.
-  dir=$(dirname "$artifact")
-  for sidecar in "$dir"/*.dll "$dir"/assets "$dir"/deck "$dir"/shaders; do
-    # A broken symlink sidecar fails [ -e ] and used to be
-    # skipped silently: the artifact then ships without the
-    # runtime file it was staged with. Same for an empty dll
-    # or an empty assets/deck/shaders tree -- present in name,
-    # absent in substance, and invisible in the checksums.
-    if [ -L "$sidecar" ] && [ ! -e "$sidecar" ]; then
-      echo "error: sidecar is a broken symlink: $sidecar" >&2
-      exit 1
-    fi
-    if [ -e "$sidecar" ]; then
-      if [ -f "$sidecar" ] && [ ! -s "$sidecar" ]; then
-        echo "error: sidecar is empty: $sidecar" >&2
-        exit 1
-      fi
-      if [ -d "$sidecar" ] &&
-         [ -z "$(find "$sidecar" -type f -print -quit 2>/dev/null)" ]; then
-        echo "error: sidecar directory has no files: $sidecar" >&2
-        exit 1
-      fi
-      # Names anywhere in a sidecar tree land in SHA256SUMS;
-      # newline/CR/backslash corrupts or escapes that listing
-      # exactly as it would for the artifact itself.
-      while IFS= read -r -d '' entry; do
-        case "${entry#"$dir"/}" in
-          *$'\n'*|*$'\r'*|*\\*)
-            echo "error: sidecar name has newline/CR/backslash: $sidecar" >&2
-            exit 1 ;;
-        esac
-      done < <(find "$sidecar" -print0 2>/dev/null)
-      cp -R "$sidecar" "$out/"
-      echo "collected sidecar: $sidecar"
-    fi
-  done
+  collect_sidecars "$(dirname "$artifact")"
 fi
 if [ -z "$artifact" ]; then
   # List first, copy second: a find failure (unreadable subtree)
@@ -206,6 +241,7 @@ if [ -z "$artifact" ]; then
     cp "$file" "$out/"
     echo "collected: $file"
     found=$((found + 1))
+    collect_sidecars "$(dirname "$file")"
   done < "$list"
 fi
 

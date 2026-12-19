@@ -45,6 +45,14 @@ need() { # <file> <fixed-string> <what>
     fail=1
   fi
 }
+# Strip full-line and trailing comments (Rust //, shell #).
+# A trailing comment carrying the guarded text while the code
+# beside it shrank (const TURNS = 50; // const TURNS = 500;)
+# is the same silent shrinkage as commenting the line out.
+strip_comments() {
+  grep -vE '^[[:space:]]*(#|//)' "$1" |
+    sed -e 's|[[:space:]]//.*$||' -e 's|[[:space:]]#.*$||'
+}
 need_code() { # <file> <fixed-string> <what>: like need, but a
   # commented-out line does not count -- commenting out the
   # measurement/budget/default is exactly the silent shrinkage
@@ -52,7 +60,7 @@ need_code() { # <file> <fixed-string> <what>: like need, but a
   if [ ! -f "$1" ]; then
     echo "perf coverage: missing file $1" >&2
     fail=1
-  elif ! grep -vE '^[[:space:]]*(#|//)' "$1" | grep -qF -- "$2"; then
+  elif ! strip_comments "$1" | grep -qF -- "$2"; then
     echo "perf coverage: $3 -- '$2' not in ${1#"$root"/} (outside comments)" >&2
     fail=1
   fi
@@ -69,7 +77,7 @@ forbid() { # <file> <fixed-string> <what>
 need_count() { # <file> <fixed-string> <count> <what>
   local got=0
   if [ -f "$1" ]; then
-    got=$(grep -vE '^[[:space:]]*(#|//)' "$1" | grep -oF -- "$2" | wc -l)
+    got=$(strip_comments "$1" | grep -oF -- "$2" | wc -l)
     got=${got//[[:space:]]/}
   fi
   if [ "$got" -ne "$3" ]; then
@@ -112,16 +120,21 @@ else
       echo "perf coverage: CI perf job does not run check-perf-medians" >&2
       fail=1 ;;
   esac
-  case "$perf_job_code" in
-    *"continue-on-error: true"*)
-      echo "perf coverage: perf job has continue-on-error; gate is advisory" >&2
-      fail=1 ;;
-  esac
+  # Quoted or expression-wrapped true neutralizes exactly like
+  # the bare spelling: continue-on-error: 'true' / ${{ true }}.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE 'continue-on-error:.*\btrue\b'; then
+    echo "perf coverage: perf job has continue-on-error; gate is advisory" >&2
+    fail=1
+  fi
   # Any false condition in the job (job- or step-level, any
   # spacing or ${{ }} wrapping) disables the gate while keeping
-  # every step text this script greps for.
+  # every step text this script greps for. GitHub's other falsy
+  # spellings (0, '', "", null) disable it just as completely.
   if printf '%s\n' "$perf_job_code" |
-       grep -qE '^[[:space:]]*if:.*\bfalse\b'; then
+       grep -qE '^[[:space:]]*if:.*\bfalse\b' ||
+     printf '%s\n' "$perf_job_code" |
+       grep -qE "^[[:space:]]*if:[[:space:]]*(\\\$\\{\\{[[:space:]]*)?(0|''|\"\"|null)([[:space:]]*\\}\\})?[[:space:]]*$"; then
     echo "perf coverage: perf job/step is disabled with a false if:" >&2
     fail=1
   fi
@@ -178,11 +191,24 @@ if [ ! -f "$medians" ]; then
   echo "perf coverage: missing file $medians" >&2
   fail=1
 else
-  while IFS='|' read -r label ceiling; do
+  extracted=0
+  while IFS='|' read -r label ceiling _budget; do
     [ -n "$label" ] || continue
+    extracted=$((extracted + 1))
     ceiling=${ceiling%\'}
+    # The ceiling must appear as a whole number token on the
+    # label's doc line: a substring match lets the doc drift
+    # 0.80 -> 10.80 (or 0.800) while this check stays green.
     if ! awk -v l="$label" -v c="$ceiling" '
-        index($0, l) && index($0, c) { found = 1 }
+        index($0, l) {
+          rest = $0
+          while ((i = index(rest, c)) > 0) {
+            before = (i > 1) ? substr(rest, i - 1, 1) : ""
+            after = substr(rest, i + length(c), 1)
+            if (before !~ /[0-9.]/ && after !~ /[0-9.]/) found = 1
+            rest = substr(rest, i + length(c))
+          }
+        }
         END { exit !found }
       ' "$doc" 2>/dev/null; then
       echo "perf coverage: ceiling $label|$ceiling not in perf-gate doc table" >&2
@@ -192,6 +218,13 @@ else
 $(awk '/^ceilings=/{in_c=1} in_c{print} in_c && /'\''$/{in_c=0}' "$medians" \
     | sed -e "s/^ceilings='//" -e "s/'$//")
 EOF
+  # Zero extracted pairs (the ceilings= assignment renamed or
+  # reformatted past the awk above) must fail, not skip the
+  # doc cross-check entirely and report OK.
+  if [ "$extracted" -ne 5 ]; then
+    echo "perf coverage: extracted $extracted ceilings from check-perf-medians.sh, want 5" >&2
+    fail=1
+  fi
 fi
 need "$doc" "check-perf-medians.sh" "medians checker missing from doc"
 need "$doc" "ceilings are wired into CI" "medians CI status missing from doc"

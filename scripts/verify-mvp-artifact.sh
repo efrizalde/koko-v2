@@ -143,6 +143,18 @@ count_matches() {
     tr -cd '\0' | wc -c | tr -d ' '
 }
 
+# safe_label <path>: basename for problems/detail, unless the
+# name itself contains newline/CR/backslash -- echoing it would
+# inject forged lines into MANIFEST.txt's detail (the scan below
+# already marks such names invalid; the label must not add
+# manifest lines of its own).
+safe_label() {
+  case "$(basename "$1")" in
+    *$'\n'*|*$'\r'*|*\\*) printf '(bad-filename)' ;;
+    *) basename "$1" ;;
+  esac
+}
+
 # Whole-tree scan: symlinks and newline/backslash filenames would
 # be omitted from (or corrupt) MANIFEST/SHA256SUMS, letting
 # unchecksummed payload ride along in the uploaded artifact.
@@ -218,8 +230,8 @@ case "$kind" in
     zip=$(first_match 'Koko-macos-unsigned-*.zip')
     require_file "$dir/macos-build.log" 1 macos-build.log
     if [ -n "$zip" ]; then
-      require_file "$zip" "$MIN_ZIP" "$(basename "$zip")"
-      require_magic "$zip" PK "$(basename "$zip")"
+      require_file "$zip" "$MIN_ZIP" "$(safe_label "$zip")"
+      require_magic "$zip" PK "$(safe_label "$zip")"
       status=real
       detail="unsigned macOS .app zip present"
     else
@@ -268,8 +280,8 @@ case "$kind" in
     fi
     exe=$(first_match 'Koko-MVP-windows-unsigned-*.exe')
     if [ -n "$exe" ]; then
-      require_file "$exe" "$MIN_EXE" "$(basename "$exe")"
-      require_magic "$exe" MZ "$(basename "$exe")"
+      require_file "$exe" "$MIN_EXE" "$(safe_label "$exe")"
+      require_magic "$exe" MZ "$(safe_label "$exe")"
       status=real
       detail="unsigned Tauri shell exe present"
     else
@@ -314,14 +326,14 @@ case "$kind" in
     while IFS= read -r -d '' payload; do
       payload_count=$((payload_count + 1))
       name=$(basename "$payload")
-      require_file "$payload" "$MIN_LIB" "$name"
+      require_file "$payload" "$MIN_LIB" "$(safe_label "$payload")"
       case "$name" in
-        *.dll|*.exe) require_magic "$payload" MZ "$name" ;;
-        *.so) require_magic_hex "$payload" "7f454c46" "$name" ;;
+        *.dll|*.exe) require_magic "$payload" MZ "$(safe_label "$payload")" ;;
+        *.so) require_magic_hex "$payload" "7f454c46" "$(safe_label "$payload")" ;;
         # Mach-O 64-bit either endian, or universal/fat binary.
         *.dylib)
           require_magic_hex "$payload" \
-            "feedfacf cffaedfe cafebabe bebafeca" "$name" ;;
+            "feedfacf cffaedfe cafebabe bebafeca" "$(safe_label "$payload")" ;;
       esac
     done < <(find "$dir" -maxdepth 1 -type f \
       \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' \
