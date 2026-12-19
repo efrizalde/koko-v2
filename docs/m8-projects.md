@@ -19,10 +19,37 @@ branches, searchable) through the typed link and renders the
 folded commit graph as lane strips with refs/HEAD/merge marks;
 stale graph searches drop in the link like palette searches,
 and a previous thread's page never shows. Lane diagonals are
-not drawn, and paging beyond the first 100 commits is only
-noted (`has_more`), not fetched. Still missing:
-a projects surface for `projectRows`, roots preview/apply UI,
-and search paging. The slice notes below are history.
+not drawn. Still missing:
+a projects surface for `projectRows` and roots preview/apply
+UI. The slice notes below are history.
+
+Paging beyond the first page now exists at core+client level
+for all three paged reads. `git.log` and `threads.find` page
+by offset, `threads.search` by cursor. Core states
+(`GitLogState`, projects `FindState`, find-bar `FindState`,
+`HistorySearchState`) record the search params, issue the
+next-page effect, append with dedupe (hash for commits,
+seq/item/offset for find hits, thread id for search hits —
+offset/cursor shift between pages repeats the tail), advance
+by the raw fetched count, drop pages folded at an unexpected
+offset, stop on an empty page even when the daemon still
+claims more, and keep the offset/cursor after a failure so
+the same page retries. The link echoes the requested offset
+on new `GitLogPage`/`ThreadFindPage` events (first pages keep
+the replace events), and `threads.find` answers now stale-drop
+in the link like palette/graph searches, so a next page from
+a restarted search never folds. History search paging was
+already wired in the shell (`loadMoreSearch`); core now also
+ignores a late page with nothing in flight instead of
+rewinding the cursor. Remainder (contract/data-owned, not in
+this slice): the shell must record params via
+`ProjectsState::begin_git_log` when issuing the graph fetch,
+fold `GitLogPage`/`ThreadFindPage`, clear loading on
+`M8CallFailed` for `git.log`/`threads.find`, and grow a
+load-more affordance (graph footer / find bar) gated on
+`has_more`/`truncated` — that needs `app.contract` + shapes,
+so until then the UI still shows the first page only and
+`has_more` remains a note there.
 
 Typed link events now also cover the remaining read answers
 that used to drop to `M8CallDone`: `schedules.get` (upserts

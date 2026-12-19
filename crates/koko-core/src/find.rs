@@ -43,6 +43,9 @@ pub struct FindState {
     pub index: Option<usize>,
     /// More matches exist than were returned.
     pub truncated: bool,
+    /// Raw hits fetched across pages (before dedupe): the
+    /// `offset` the next `threads.find` page must ask for.
+    pub fetched: u32,
     /// Seq the search read through.
     pub through_seq: i64,
     /// A search is in flight.
@@ -70,6 +73,7 @@ impl FindState {
             self.hits.clear();
             self.index = None;
             self.truncated = false;
+            self.fetched = 0;
             self.loading = false;
         }
     }
@@ -78,12 +82,63 @@ impl FindState {
     /// at or after the reading position `(seq, offset)` (wrapping
     /// to the first hit).
     pub fn apply_result(&mut self, result: ThreadsFindResult, reading: Option<(i64, u32)>) {
+        self.fetched = u32::try_from(result.hits.len()).unwrap_or(u32::MAX);
         self.hits = result.hits;
         self.truncated = result.truncated;
         self.through_seq = result.through_seq;
         self.loading = false;
         self.error = None;
         self.index = self.first_index_from(reading);
+    }
+
+    /// Offset for the next `threads.find` page, when the
+    /// daemon truncated and no page is in flight. `None`
+    /// after an empty page: offsets cannot advance past it.
+    #[must_use]
+    pub fn next_offset(&self) -> Option<u32> {
+        (self.truncated && !self.loading && self.fetched > 0).then_some(self.fetched)
+    }
+
+    /// Marks a next-page request in flight; returns its
+    /// offset, or `None` when no page can be fetched.
+    pub fn begin_next_page(&mut self) -> Option<u32> {
+        let offset = self.next_offset()?;
+        self.loading = true;
+        self.error = None;
+        Some(offset)
+    }
+
+    /// Appends a `threads.find` page fetched at `offset`,
+    /// deduping hits repeated by offset shift (a match
+    /// written between pages). Returns whether the page was
+    /// accepted: a page whose offset is not the fetched
+    /// count is stale (older query, duplicate, out of order)
+    /// and drops whole. The current index is kept.
+    pub fn append_result(&mut self, result: ThreadsFindResult, offset: u32) -> bool {
+        if offset == 0 || offset != self.fetched {
+            return false;
+        }
+        self.loading = false;
+        self.error = None;
+        let raw = u32::try_from(result.hits.len()).unwrap_or(u32::MAX);
+        for hit in result.hits {
+            if !self
+                .hits
+                .iter()
+                .any(|h| h.seq == hit.seq && h.item_id == hit.item_id && h.offset == hit.offset)
+            {
+                self.hits.push(hit);
+            }
+        }
+        self.fetched = offset.saturating_add(raw);
+        // An empty page cannot advance the offset; paging
+        // stops even if the daemon still claims truncation.
+        self.truncated = result.truncated && raw > 0;
+        self.through_seq = result.through_seq;
+        if self.index.is_none() && !self.hits.is_empty() {
+            self.index = Some(0);
+        }
+        true
     }
 
     /// Records a failed search.
@@ -98,6 +153,7 @@ impl FindState {
         self.hits.clear();
         self.index = None;
         self.truncated = false;
+        self.fetched = 0;
         self.loading = false;
         self.error = None;
     }
@@ -314,6 +370,44 @@ mod tests {
         assert_eq!(find.count_label(), "1 of 3+");
         find.next_hit();
         assert_eq!(find.count_label(), "2 of 3+");
+    }
+
+    #[test]
+    fn paging_appends_dedupes_and_drops_stale() {
+        let mut find = FindState::new();
+        find.begin_search("x");
+        assert_eq!(find.next_offset(), None, "nothing fetched yet");
+        find.apply_result(result(vec![hit(1, 0), hit(5, 0)], true), None);
+        assert_eq!(find.next_offset(), Some(2));
+        assert_eq!(find.begin_next_page(), Some(2));
+        assert_eq!(find.next_offset(), None, "page in flight");
+        // Offset shift repeats hit 5; dedupe on append, the
+        // current index stays put.
+        assert!(find.append_result(result(vec![hit(5, 0), hit(9, 0)], true), 2));
+        let seqs: Vec<i64> = find.hits.iter().map(|h| h.seq).collect();
+        assert_eq!(seqs, [1, 5, 9]);
+        assert_eq!(find.index, Some(0));
+        assert_eq!(find.fetched, 4, "raw count drives the offset");
+        // Stale/duplicate page drops whole.
+        assert!(!find.append_result(result(vec![hit(12, 0)], false), 2));
+        assert_eq!(find.hits.len(), 3);
+        // Failure keeps the offset for retry.
+        assert_eq!(find.begin_next_page(), Some(4));
+        find.fail("boom");
+        assert_eq!(find.begin_next_page(), Some(4));
+        assert!(find.append_result(result(vec![hit(12, 0)], false), 4));
+        assert_eq!(find.next_offset(), None, "not truncated");
+        assert_eq!(find.count_label(), "1 of 4");
+        // Empty page claiming truncation stops paging.
+        find.begin_search("y");
+        find.apply_result(result(vec![hit(1, 0)], true), None);
+        assert_eq!(find.begin_next_page(), Some(1));
+        assert!(find.append_result(result(Vec::new(), true), 1));
+        assert_eq!(find.next_offset(), None);
+        // Clear resets paging.
+        find.clear();
+        assert_eq!(find.fetched, 0);
+        assert_eq!(find.next_offset(), None);
     }
 
     #[test]

@@ -21,11 +21,11 @@ use koko_protocol::model::{
     ThreadActivitySummary, ThreadSearchHit, ThreadStatus, ThreadSummary, is_free_chat_project,
 };
 use koko_protocol::projects::{
-    GitLogEntry, GitLogResult, HistorySearchParams, MemberStatus, NoteScope, NoteSummary,
-    NotesChangedNotification, ProjectDetail, ProjectKind, RootAccess, RootDraft, RootProblem,
-    RootProblemKind, Schedule, ScheduleDraft, ScheduleRepoState, ScheduleTiming,
-    SchedulesChangedNotification, TaskItem, TaskItemsChangedNotification, TaskStatus, ThreadOrg,
-    ThreadsFindResult, normalize_thread_tags,
+    GitLogEntry, GitLogParams, GitLogResult, HistorySearchParams, MemberStatus, NoteScope,
+    NoteSummary, NotesChangedNotification, ProjectDetail, ProjectKind, RootAccess, RootDraft,
+    RootProblem, RootProblemKind, Schedule, ScheduleDraft, ScheduleRepoState, ScheduleTiming,
+    SchedulesChangedNotification, TaskItem, TaskItemsChangedNotification, TaskStatus,
+    ThreadFindHit, ThreadOrg, ThreadsFindParams, ThreadsFindResult, normalize_thread_tags,
 };
 use serde_json::Value;
 
@@ -705,11 +705,17 @@ impl HistorySearchState {
             serde_json::to_value(&self.params).ok()?,
         ))
     }
-    /// Folds one result page; returns newly added hit ids.
+    /// Folds one result page; returns newly added hit ids. A
+    /// page arriving with no request in flight (duplicate or
+    /// late answer the link did not already drop as stale) is
+    /// ignored, so it cannot rewind the cursor.
     pub fn fold_page(
         &mut self,
         result: &koko_protocol::projects::HistorySearchResult,
     ) -> Vec<String> {
+        if !self.loading {
+            return Vec::new();
+        }
         self.loading = false;
         self.next_cursor.clone_from(&result.next_cursor);
         let seen: HashSet<&str> = self.hit_ids.iter().map(String::as_str).collect();
@@ -734,6 +740,11 @@ impl HistorySearchState {
             serde_json::to_value(&self.params).ok()?,
         ))
     }
+    /// Records a failed page request: the cursor is kept, so
+    /// [`Self::next_page`] can retry the same page.
+    pub fn fail(&mut self) {
+        self.loading = false;
+    }
 }
 
 /// Paging state for find-in-thread.
@@ -746,26 +757,117 @@ impl HistorySearchState {
 /// drift from the `threads.find` paging rules tested here.
 #[derive(Debug, Default)]
 pub struct FindState {
-    /// Hits loaded so far.
+    /// Params of the current search (offset advances), when
+    /// started through [`Self::start`]. Without them the state
+    /// only counts pages folded through [`Self::fold`] and
+    /// cannot issue the next page itself.
+    pub params: Option<ThreadsFindParams>,
+    /// Hits accumulated across pages, deduped on append (a
+    /// match written between pages shifts offsets, so a page
+    /// can repeat the tail of the previous one).
+    pub hits: Vec<ThreadFindHit>,
+    /// Raw hits fetched so far (before dedupe): the offset
+    /// the next page must ask for.
     pub loaded: u32,
     /// Total matches, when the daemon counted.
     pub total: Option<u32>,
     /// More matches beyond the loaded page.
     pub truncated: bool,
+    /// A page request is in flight.
+    pub loading: bool,
+    /// Offset of the page answer still expected; a page
+    /// folded at any other offset is stale and drops.
+    expect_offset: Option<u32>,
+    /// The last page came back empty: offsets cannot advance
+    /// past it, so paging stops even if the daemon still
+    /// claims truncation.
+    exhausted: bool,
 }
 
 impl FindState {
-    /// Folds one find page.
-    pub fn fold(&mut self, result: &ThreadsFindResult, offset: u32) {
-        self.loaded = offset + u32::try_from(result.hits.len()).unwrap_or(u32::MAX);
+    /// Starts a fresh search; returns its effect. Previous
+    /// hits clear only when the first page folds, so the
+    /// count does not flicker while it loads.
+    pub fn start(&mut self, params: ThreadsFindParams) -> Option<Effect> {
+        let mut params = params;
+        params.offset = None;
+        self.params = Some(params);
+        self.loading = true;
+        self.expect_offset = Some(0);
+        self.exhausted = false;
+        Some(effect(
+            koko_protocol::projects::methods::THREADS_FIND,
+            serde_json::to_value(self.params.as_ref()?).ok()?,
+        ))
+    }
+    /// Folds one find page at `offset`; returns whether it
+    /// was accepted. Offset 0 replaces, later offsets append
+    /// with dedupe. A page whose offset is not the expected
+    /// one (stale query, duplicate, out of order) drops
+    /// whole — its hits never mix into this search.
+    pub fn fold_page(&mut self, result: &ThreadsFindResult, offset: u32) -> bool {
+        if self.params.is_some() && self.expect_offset != Some(offset) {
+            return false;
+        }
+        self.loading = false;
+        self.expect_offset = None;
+        if offset == 0 {
+            self.hits.clear();
+        }
+        let seen: HashSet<(i64, &str, u32)> = self
+            .hits
+            .iter()
+            .map(|h| (h.seq, h.item_id.as_str(), h.offset))
+            .collect();
+        let fresh: Vec<ThreadFindHit> = result
+            .hits
+            .iter()
+            .filter(|h| !seen.contains(&(h.seq, h.item_id.as_str(), h.offset)))
+            .cloned()
+            .collect();
+        self.hits.extend(fresh);
+        self.loaded = offset.saturating_add(u32::try_from(result.hits.len()).unwrap_or(u32::MAX));
         self.total = result.total;
         self.truncated = result.truncated;
+        self.exhausted = result.hits.is_empty();
+        true
+    }
+    /// Folds one find page; offset validation applies only
+    /// to searches started through [`Self::start`] (the
+    /// counting-only path for callers that page elsewhere).
+    pub fn fold(&mut self, result: &ThreadsFindResult, offset: u32) {
+        self.fold_page(result, offset);
     }
     /// Offset for the next page, when more exist.
     #[must_use]
     pub fn next_offset(&self) -> Option<u32> {
-        let more = self.truncated || self.total.is_some_and(|t| self.loaded < t);
+        let more =
+            !self.exhausted && (self.truncated || self.total.is_some_and(|t| self.loaded < t));
         more.then_some(self.loaded)
+    }
+    /// Next page effect, when more matches exist, the search
+    /// params are known, and no page is already in flight.
+    pub fn next_page(&mut self) -> Option<Effect> {
+        if self.loading {
+            return None;
+        }
+        let offset = self.next_offset()?;
+        let params = self.params.as_mut()?;
+        params.offset = Some(offset);
+        self.loading = true;
+        self.expect_offset = Some(offset);
+        Some(effect(
+            koko_protocol::projects::methods::THREADS_FIND,
+            serde_json::to_value(params).ok()?,
+        ))
+    }
+    /// Records a failed page request: loaded hits and the
+    /// next offset are kept, so [`Self::next_page`] retries
+    /// the same page. A failed first page keeps the previous
+    /// search's hits visible.
+    pub fn fail(&mut self) {
+        self.loading = false;
+        self.expect_offset = None;
     }
     /// "3 of 900" style label source.
     #[must_use]
@@ -774,6 +876,127 @@ impl FindState {
             Some(total) => format!("{} of {total}", self.loaded),
             None if self.truncated => format!("{}+", self.loaded),
             None => format!("{}", self.loaded),
+        }
+    }
+}
+
+/// Commits per `git.log` graph page.
+pub const GIT_LOG_PAGE_LIMIT: u32 = 100;
+
+/// Paging state for the `git.log` commit graph: commits
+/// accumulate across offset pages, deduped by hash (a commit
+/// landing between pages shifts offsets, so a page can repeat
+/// the previous page's tail).
+#[derive(Debug, Default)]
+pub struct GitLogState {
+    /// Params of the current graph (offset advances), when
+    /// started through [`Self::start`]. Without them — e.g. a
+    /// first page folded through the legacy replace path,
+    /// whose query is unknown — no next page is issued,
+    /// rather than fetching an unfiltered page into a
+    /// searched graph.
+    pub params: Option<GitLogParams>,
+    /// Commits accumulated across pages, newest first.
+    pub commits: Vec<GitLogEntry>,
+    /// Current branch from the latest accepted page.
+    pub branch: Option<String>,
+    /// More commits exist beyond the loaded pages.
+    pub has_more: bool,
+    /// A page request is in flight.
+    pub loading: bool,
+    /// Raw commits fetched so far (before dedupe): the
+    /// offset the next page must ask for.
+    fetched: u32,
+    /// Offset of the page answer still expected; a page
+    /// folded at any other offset is stale and drops.
+    expect_offset: Option<u32>,
+}
+
+impl GitLogState {
+    /// Starts a fresh graph fetch (first page); returns its
+    /// effect. Loaded commits clear only when the first page
+    /// folds, so the graph does not blank while it loads.
+    pub fn start(&mut self, params: GitLogParams) -> Option<Effect> {
+        let mut params = params;
+        params.offset = None;
+        if params.limit.is_none() {
+            params.limit = Some(GIT_LOG_PAGE_LIMIT);
+        }
+        self.params = Some(params);
+        self.loading = true;
+        self.expect_offset = Some(0);
+        Some(effect(
+            koko_protocol::projects::methods::GIT_LOG,
+            serde_json::to_value(self.params.as_ref()?).ok()?,
+        ))
+    }
+    /// Thread the current graph belongs to, when started.
+    #[must_use]
+    pub fn thread_id(&self) -> Option<&str> {
+        self.params.as_ref().map(|p| p.thread_id.as_str())
+    }
+    /// Folds one graph page at `offset`; returns whether it
+    /// was accepted. Offset 0 replaces, later offsets append
+    /// with hash dedupe. A page whose offset is not the
+    /// expected one (stale search, duplicate, out of order)
+    /// drops whole.
+    pub fn fold_page(&mut self, result: GitLogResult, offset: u32) -> bool {
+        if self.params.is_none() || self.expect_offset != Some(offset) {
+            return false;
+        }
+        self.loading = false;
+        self.expect_offset = None;
+        if offset == 0 {
+            self.commits.clear();
+        }
+        let seen: HashSet<&str> = self.commits.iter().map(|c| c.hash.as_str()).collect();
+        let fresh: Vec<GitLogEntry> = result
+            .commits
+            .iter()
+            .filter(|c| !seen.contains(c.hash.as_str()))
+            .cloned()
+            .collect();
+        self.commits.extend(fresh);
+        self.fetched =
+            offset.saturating_add(u32::try_from(result.commits.len()).unwrap_or(u32::MAX));
+        self.branch = result.branch;
+        // An empty page cannot advance the offset; paging
+        // stops even if the daemon still claims more.
+        self.has_more = result.has_more && !result.commits.is_empty();
+        true
+    }
+    /// Next page effect, when the daemon said more exist, the
+    /// graph params are known, and no page is in flight. The
+    /// offset is the raw fetched count, not the deduped row
+    /// count, so overlapped commits are not refetched.
+    pub fn next_page(&mut self) -> Option<Effect> {
+        if self.loading || !self.has_more {
+            return None;
+        }
+        let params = self.params.as_mut()?;
+        params.offset = Some(self.fetched);
+        self.loading = true;
+        self.expect_offset = Some(self.fetched);
+        Some(effect(
+            koko_protocol::projects::methods::GIT_LOG,
+            serde_json::to_value(params).ok()?,
+        ))
+    }
+    /// Records a failed page request: loaded commits and
+    /// `has_more` are kept, so [`Self::next_page`] retries
+    /// the same page.
+    pub fn fail(&mut self) {
+        self.loading = false;
+        self.expect_offset = None;
+    }
+    /// The accumulated graph as one result, for the existing
+    /// replace-shaped rendering path.
+    #[must_use]
+    pub fn result(&self) -> GitLogResult {
+        GitLogResult {
+            commits: self.commits.clone(),
+            branch: self.branch.clone(),
+            has_more: self.has_more,
         }
     }
 }
@@ -1179,8 +1402,11 @@ pub struct ProjectsState {
     pub tasks: Vec<TaskItem>,
     /// Last schedules.changed attention wording.
     pub schedule_attention: Option<String>,
-    /// Last `git.log` page and the thread it belongs to.
+    /// Accumulated `git.log` graph and the thread it belongs
+    /// to (all pages folded so far, not just the last one).
     pub git_log: Option<(String, GitLogResult)>,
+    /// `git.log` paging state behind `git_log`.
+    pub git_log_paging: GitLogState,
 }
 
 impl ProjectsState {
@@ -1188,9 +1414,56 @@ impl ProjectsState {
     pub fn fold_projects(&mut self, projects: Vec<ProjectDetail>) {
         self.projects = projects;
     }
-    /// Folds a `git.log` page for one thread (replace).
+    /// Begins a `git.log` graph fetch: records the params
+    /// (thread, query, limit) paging needs and returns the
+    /// first-page effect. The previous graph stays visible
+    /// until the first page folds.
+    pub fn begin_git_log(&mut self, params: GitLogParams) -> Option<Effect> {
+        self.git_log_paging.start(params)
+    }
+    /// Folds a `git.log` first page for one thread (replace).
+    /// When the fetch began through [`Self::begin_git_log`]
+    /// for the same thread, this also seeds paging, so
+    /// [`Self::git_log_next_page`] can continue the same
+    /// search; without recorded params the query is unknown
+    /// and no next page is offered.
     pub fn fold_git_log(&mut self, thread_id: String, result: GitLogResult) {
+        if self.git_log_paging.thread_id() == Some(thread_id.as_str())
+            && self.git_log_paging.fold_page(result.clone(), 0)
+        {
+            self.git_log = Some((thread_id, self.git_log_paging.result()));
+            return;
+        }
+        self.git_log_paging = GitLogState::default();
         self.git_log = Some((thread_id, result));
+    }
+    /// Folds a `git.log` page at `offset` (0 replaces, later
+    /// offsets append deduped). Returns whether it was
+    /// accepted; stale pages (wrong thread, unexpected
+    /// offset) drop and leave the graph untouched.
+    pub fn fold_git_log_page(
+        &mut self,
+        thread_id: String,
+        offset: u32,
+        result: GitLogResult,
+    ) -> bool {
+        if self.git_log_paging.thread_id() != Some(thread_id.as_str())
+            || !self.git_log_paging.fold_page(result, offset)
+        {
+            return false;
+        }
+        self.git_log = Some((thread_id, self.git_log_paging.result()));
+        true
+    }
+    /// Next `git.log` page effect, when more commits exist
+    /// and no page is in flight.
+    pub fn git_log_next_page(&mut self) -> Option<Effect> {
+        self.git_log_paging.next_page()
+    }
+    /// Records a failed `git.log` page request so the same
+    /// page can be retried.
+    pub fn git_log_page_failed(&mut self) {
+        self.git_log_paging.fail();
     }
     /// Folds one thread payload's organization fields.
     pub fn fold_thread_org(&mut self, org: ThreadOrg) {
@@ -1720,15 +1993,205 @@ mod tests {
     }
 
     #[test]
+    fn git_log_paging_appends_dedupes_and_drops_stale() {
+        let page = |hashes: &[&str], has_more: bool| GitLogResult {
+            commits: hashes
+                .iter()
+                .map(|h| GitLogEntry {
+                    hash: (*h).to_string(),
+                    ..GitLogEntry::default()
+                })
+                .collect(),
+            branch: Some("main".to_string()),
+            has_more,
+        };
+        let mut state = ProjectsState::default();
+        // No recorded params: a legacy first page offers no
+        // next page rather than fetching the wrong query.
+        state.fold_git_log("t1".to_string(), page(&["a", "b"], true));
+        assert!(state.git_log_next_page().is_none());
+
+        let first = state
+            .begin_git_log(GitLogParams {
+                thread_id: "t1".to_string(),
+                limit: Some(2),
+                offset: None,
+                all_branches: true,
+                query: Some("fix".to_string()),
+            })
+            .unwrap();
+        assert_eq!(first.method, "git.log");
+        assert!(first.params.get("offset").is_none());
+        assert!(state.git_log_next_page().is_none(), "page in flight");
+        // Legacy first-page fold seeds paging for the same
+        // thread; the graph keeps the query for page two.
+        state.fold_git_log("t1".to_string(), page(&["a", "b"], true));
+        let next = state.git_log_next_page().unwrap();
+        assert_eq!(next.params["offset"], 2);
+        assert_eq!(next.params["query"], "fix");
+        assert!(state.git_log_next_page().is_none(), "one page in flight");
+        // A commit landed between pages: offset shifted, the
+        // page repeats "b"; dedupe keeps one copy, and the
+        // next offset advances by the raw page size.
+        assert!(state.fold_git_log_page("t1".to_string(), 2, page(&["b", "c"], true)));
+        let hashes: Vec<&str> = state
+            .git_log
+            .as_ref()
+            .unwrap()
+            .1
+            .commits
+            .iter()
+            .map(|c| c.hash.as_str())
+            .collect();
+        assert_eq!(hashes, ["a", "b", "c"]);
+        // Stale pages drop: wrong offset, wrong thread.
+        assert!(!state.fold_git_log_page("t1".to_string(), 2, page(&["x"], true)));
+        assert!(!state.fold_git_log_page("t2".to_string(), 4, page(&["x"], true)));
+        // Failure keeps has_more so the same page retries.
+        let retry = state.git_log_next_page().unwrap();
+        assert_eq!(retry.params["offset"], 4);
+        state.git_log_page_failed();
+        assert_eq!(state.git_log_next_page().unwrap().params["offset"], 4);
+        // Last page: has_more clears, no further page.
+        assert!(state.fold_git_log_page("t1".to_string(), 4, page(&["d"], false)));
+        assert!(state.git_log_next_page().is_none());
+        assert!(!state.git_log.as_ref().unwrap().1.has_more);
+        // Empty page claiming more stops paging (no spin).
+        let mut graph = GitLogState::default();
+        graph
+            .start(GitLogParams {
+                thread_id: "t1".to_string(),
+                limit: None,
+                offset: None,
+                all_branches: false,
+                query: None,
+            })
+            .unwrap();
+        assert!(graph.fold_page(page(&[], true), 0));
+        assert!(graph.next_page().is_none());
+    }
+
+    #[test]
+    fn find_paging_appends_dedupes_and_drops_stale() {
+        let hit = |seq: i64| {
+            serde_json::json!({"seq": seq, "part": "message",
+                "item_id": format!("m{seq}"), "offset": 0, "length": 1,
+                "snippet": "x"})
+        };
+        let page = |seqs: &[i64], truncated: bool| -> ThreadsFindResult {
+            serde_json::from_value(serde_json::json!({
+                "hits": seqs.iter().map(|s| hit(*s)).collect::<Vec<_>>(),
+                "truncated": truncated, "total": 5, "through_seq": 9
+            }))
+            .unwrap()
+        };
+        let mut find = FindState::default();
+        assert!(find.next_page().is_none(), "no search started");
+        let first = find
+            .start(ThreadsFindParams {
+                thread_id: "t1".to_string(),
+                query: "x".to_string(),
+                case_sensitive: None,
+                limit: Some(2),
+                offset: None,
+                from_at: None,
+                to_at: None,
+            })
+            .unwrap();
+        assert_eq!(first.method, "threads.find");
+        assert!(first.params.get("offset").is_none());
+        assert!(find.fold_page(&page(&[1, 2], true), 0));
+        let next = find.next_page().unwrap();
+        assert_eq!(next.params["offset"], 2);
+        assert_eq!(next.params["query"], "x");
+        assert!(find.next_page().is_none(), "one page in flight");
+        // Offset shift repeats hit 2; dedupe on append.
+        assert!(find.fold_page(&page(&[2, 3], true), 2));
+        let seqs: Vec<i64> = find.hits.iter().map(|h| h.seq).collect();
+        assert_eq!(seqs, [1, 2, 3]);
+        assert_eq!(find.loaded, 4, "raw count drives the offset");
+        // Duplicate/stale page at an old offset drops whole.
+        assert!(!find.fold_page(&page(&[4, 5], false), 2));
+        assert_eq!(find.hits.len(), 3);
+        // Failure retries the same offset.
+        find.next_page().unwrap();
+        find.fail();
+        assert_eq!(find.next_page().unwrap().params["offset"], 4);
+        assert!(find.fold_page(&page(&[5], false), 4));
+        assert!(find.next_page().is_none(), "total reached");
+        // A restarted search expects offset 0 again; a late
+        // page from the old search drops.
+        find.start(ThreadsFindParams {
+            thread_id: "t1".to_string(),
+            query: "y".to_string(),
+            case_sensitive: None,
+            limit: Some(2),
+            offset: None,
+            from_at: None,
+            to_at: None,
+        })
+        .unwrap();
+        assert!(!find.fold_page(&page(&[7], false), 4));
+        assert!(find.fold_page(&page(&[7], false), 0));
+        assert_eq!(find.hits.len(), 1, "first page replaces");
+    }
+
+    #[test]
+    fn history_paging_ignores_late_page_and_retries_after_failure() {
+        let mut state = HistorySearchState::default();
+        state.start(palette_params(PaletteTab::All, "bug")).unwrap();
+        let page =
+            |ids: &[&str], cursor: Option<&str>| koko_protocol::projects::HistorySearchResult {
+                threads: ids
+                    .iter()
+                    .map(|id| koko_protocol::model::ThreadSearchHit {
+                        thread: thread(id, "p1", "2026-12-19T00:00:00Z"),
+                        snippet: None,
+                        matched_at: None,
+                    })
+                    .collect(),
+                next_cursor: cursor.map(str::to_string),
+            };
+        assert_eq!(state.fold_page(&page(&["a"], Some("c1"))), ["a"]);
+        // Duplicate answer with nothing in flight: cursor and
+        // hits do not rewind.
+        assert_eq!(
+            state.fold_page(&page(&["z"], Some("c0"))),
+            Vec::<String>::new()
+        );
+        assert_eq!(state.next_cursor.as_deref(), Some("c1"));
+        // Failed page keeps the cursor for retry.
+        state.next_page().unwrap();
+        state.fail();
+        assert_eq!(state.next_page().unwrap().params["cursor"], "c1");
+        assert_eq!(state.fold_page(&page(&["a", "b"], None)), ["b"]);
+        assert!(state.next_page().is_none());
+    }
+
+    #[test]
     fn find_paging_and_graph_clamps() {
         let mut find = FindState::default();
+        let hit = |seq: i64| {
+            serde_json::json!({"seq": seq, "part": "message",
+                "item_id": format!("m{seq}"), "offset": 0, "length": 1,
+                "snippet": "x"})
+        };
         let result: ThreadsFindResult = serde_json::from_value(serde_json::json!({
+            "hits": [hit(1), hit(2)], "truncated": true, "total": 900,
+            "through_seq": 1
+        }))
+        .unwrap();
+        find.fold(&result, 498);
+        assert_eq!(find.next_offset(), Some(500));
+        assert_eq!(find.count_label(), "500 of 900");
+        // An empty page cannot advance the offset: paging
+        // stops instead of refetching it forever.
+        let empty: ThreadsFindResult = serde_json::from_value(serde_json::json!({
             "hits": [], "truncated": true, "total": 900, "through_seq": 1
         }))
         .unwrap();
-        find.fold(&result, 500);
-        assert_eq!(find.next_offset(), Some(500));
-        assert_eq!(find.count_label(), "500 of 900");
+        find.fold(&empty, 500);
+        assert_eq!(find.next_offset(), None);
 
         let entries: Vec<GitLogEntry> = serde_json::from_value(serde_json::json!([
             {"hash": "abcdef012345", "subject": "merge", "author": "Ada",
