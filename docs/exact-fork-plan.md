@@ -100,8 +100,9 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    in the missing-constructs list.
 
 ## Order
-1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.
-1, 4, 3, 2, and 5 have landed, including live daemon-event refresh via the
+1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields
+-> 6 inline Svg + host commands.
+1, 4, 3, 2, 5, and 6 have landed, including live daemon-event refresh via the
 announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
 now build against): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
