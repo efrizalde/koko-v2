@@ -57,3 +57,43 @@ jobs:
           name: koko-unsigned-dev-${{ matrix.os }}-${{ github.sha }}
           path: dist/
           if-no-files-found: warn
+
+  macos-app:
+    name: macOS .app (unsigned dev)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/exact
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Build macOS app (unsigned)
+        working-directory: apps/koko
+        run: exact build macos --unsigned --out "$RUNNER_TEMP/koko-macos"
+      - name: Zip .app
+        run: |
+          mkdir -p dist
+          app=$(find "$RUNNER_TEMP/koko-macos" -maxdepth 3 -name '*.app' | head -1)
+          if [ -z "$app" ]; then echo "No .app produced"; ls -R "$RUNNER_TEMP/koko-macos"; exit 1; fi
+          ditto -c -k --keepParent "$app" "dist/Koko-macos-unsigned-${{ github.sha }}.zip"
+          shasum -a 256 dist/* > dist/SHA256SUMS.txt; cat dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koko-mvp-macos-unsigned-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error

@@ -1,0 +1,88 @@
+# Packaging status (MVP, unsigned dev builds)
+
+Exact pin: see `docs/framework-pin.md` (23ac7cd, 2026-12-19).
+Workflow: `.github/workflows/mvp-build.yml` (dispatch + PR to
+integration branch); macOS job also in `release.yml` (dispatch/tags).
+These are unsigned dev artifacts for device testing, not a release.
+No installer, no signing, no notarization, no signed APK.
+
+## Per platform
+
+### macOS — plan passes, build refuses on logic binding
+`exact build macos --plan` passes, but the real build on
+macos-latest refuses: `error[cli.internal] Use host.macos.store
+with store.rs to call koko-logic on the Mac, or supply app.ts.`
+The rust.module binding needs the macOS store shim; until that
+lands there is no .app. CI job stays wired so it produces
+`Koko-macos-unsigned-<sha>.zip` once the binding exists.
+
+### Web — blocked by static emitter
+`exact --static-web build . --out dist` refuses:
+`web.static-required: Row Markdown text is not a row field path`
+at computed Markdown segments (find-highlight `seg.slice(1)` and
+table-cell `cell` in `app.contract`). Removing `markup="markdown"`
+from find segments is harmless, but table cells would lose real
+Markdown formatting, so it was not removed. Needs an emitter that
+accepts computed Markdown, or rows restructured so every Markdown
+text is a direct row field. CI web job records the refusal log as
+an artifact; if the build ever passes it uploads the site too.
+Even with Markdown stripped (experiment, reverted) and
+exact-web-bake installed, the next refusal is
+`web.rust-bake-carrier: App source link: The source still needs a
+carrier for runtime arguments or refresh` — the static emitter
+cannot carry the live daemon link source at all. Web MVP needs a
+runtime carrier, not just Markdown fixes.
+
+### Windows — Exact preview exists, severe limits
+No `exact build windows` packager and no `exact dev windows`, but
+the preview path is real (exact.expo.dev/docs/platforms/windows,
+2026-12-18): install `contract/cli` + `host/windows` from the exact
+clone, `contract build app.contract --target windows -o app.plan`,
+run `exact-windows app.plan`. CI `windows-exact` job does this on
+windows-latest and uploads `exact-windows.exe` + `app.plan` (or the
+refusal log) as `koko-mvp-windows-exact-preview-<sha>`.
+
+Verified 2026-12-19 (run 50458429468): `contract build
+--target windows` succeeds — app.plan 537 KB, 94 slots, 99
+resources, 367 actions — artifact
+`koko-mvp-windows-exact-preview-<sha>` (4.5 MB) contains
+exact-windows.exe (8.9 MB) + app.plan. Whether the host opens it
+is the open question: it checks the whole plan and refuses
+unsupported features, and Koko uses text fields/images/HTTP/native
+module throughout.
+
+Honest limits: preview runs views/text/scroll/lists/buttons/routes
+with a bitmap font, state in memory. Not yet: text fields, images,
+TypeScript, HTTP requests, host commands, native modules, browser
+links. Koko needs all of those (composer text field, daemon HTTP,
+rust logic module, images), so even if the plan compiles, the
+preview host refuses plans using unsupported features — expect a
+refusal or a shell that opens without working data. A separate
+forms runner (`exact-windows-form`, host/windows README) adds native
+text fields for form-shaped plans; it does not add HTTP/native
+modules. This is not yet a usable Windows MVP; it proves the plan
+path. Tauri wrapper around the web build is the fallback test
+vehicle, also not the Exact Windows packager.
+
+### Linux — module calls vs Rust query worker
+`exact build linux --plan`:
+`Linux module calls cannot be combined with a Rust query worker`
+(triggered by `rust.module.package` + clipboard writer `copyText`).
+Behind it: pan/drop gestures vs transfers. Deleting copy/resize/drop
+to pass is not acceptable; waits on the framework. CI attempt job
+records the refusal. A real Linux build also needs GTK 4 + matching
+toolchain on the host.
+
+### Android — plan refused, mobile later
+`exact build android --plan` refuses:
+`Android does not support scrollIntoView(id) for elements`
+(3 authored uses). Host also needs Android SDK Platform 36 +
+`ANDROID_HOME`. Mobile is deferred per desktop-first; CI attempt job
+records current state only. No APK, signed or otherwise.
+
+## How to get the MVP
+
+Actions > "MVP build (unsigned dev artifacts)" > latest run >
+Artifacts > `koko-mvp-macos-unsigned-<sha>`. Unzip, right-click
+Koko.app > Open. Other platform artifacts currently contain build
+logs proving the refusal, not apps.

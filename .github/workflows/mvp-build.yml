@@ -1,0 +1,285 @@
+name: MVP build (unsigned dev artifacts)
+
+# Downloadable MVP for device testing. Honest scope: unsigned dev
+# builds only. macOS .app is unsigned (Gatekeeper: right-click > Open).
+# Windows/Linux/Android jobs attempt the Exact build and record the
+# current framework refusal instead of faking an artifact.
+# See docs/packaging-status.md. Not a release.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [feat/integration-m5-m11]
+    paths:
+      - ".github/workflows/mvp-build.yml"
+      - "apps/koko/**"
+      - "crates/**"
+      - "docs/framework-pin.md"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-app:
+    name: macOS .app (unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/exact
+            ~/.cargo/bin/exact-web-bake
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Build macOS app (unsigned)
+        working-directory: apps/koko
+        run: |
+          exact build macos --unsigned --out "$RUNNER_TEMP/koko-macos" 2>&1 | tee "$RUNNER_TEMP/macos-build.log"
+          find "$RUNNER_TEMP/koko-macos" -maxdepth 3 | head -50
+      - name: Zip .app
+        run: |
+          mkdir -p dist
+          app=$(find "$RUNNER_TEMP/koko-macos" -maxdepth 3 -name '*.app' | head -1)
+          if [ -z "$app" ]; then echo "No .app produced"; ls -R "$RUNNER_TEMP/koko-macos"; exit 1; fi
+          ditto -c -k --keepParent "$app" "dist/Koko-macos-unsigned-${{ github.sha }}.zip"
+          cp "$RUNNER_TEMP/macos-build.log" dist/ || true
+          ls -lh dist
+          shasum -a 256 dist/* > dist/SHA256SUMS.txt; cat dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koko-mvp-macos-unsigned-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+
+  web:
+    name: Web build (static, record result)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/exact
+            ~/.cargo/bin/exact-web-bake
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Install exact-web-bake beside exact
+        run: |
+          if [ ! -x ~/.cargo/bin/exact-web-bake ]; then
+            if [ ! -d "$RUNNER_TEMP/exact" ]; then
+              git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+              git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+            fi
+            cargo install --locked --path "$RUNNER_TEMP/exact/toolchain/web-bake"
+          fi
+      - name: Build web (capture result either way)
+        working-directory: apps/koko
+        run: |
+          set +e
+          exact --static-web build . --out "$RUNNER_TEMP/koko-web" > "$RUNNER_TEMP/web-build.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/web-build.log"
+          echo "web build exit: $code" >> "$RUNNER_TEMP/web-build.log"
+          mkdir -p "$GITHUB_WORKSPACE/dist-web"
+          cp "$RUNNER_TEMP/web-build.log" "$GITHUB_WORKSPACE/dist-web/"
+          if [ "$code" = "0" ]; then cp -R "$RUNNER_TEMP/koko-web" "$GITHUB_WORKSPACE/dist-web/site"; fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koko-mvp-web-${{ github.sha }}
+          path: dist-web/
+          if-no-files-found: warn
+
+  attempts:
+    name: Attempt ${{ matrix.host }} (record refusal)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows
+            os: windows-latest
+          - host: linux
+            os: ubuntu-24.04
+          - host: android
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        shell: bash
+        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/exact
+            ~/.cargo/bin/exact-web-bake
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Attempt exact build ${{ matrix.host }} --plan and build
+        shell: bash
+        working-directory: apps/koko
+        run: |
+          set +e
+          {
+            echo "=== exact build ${{ matrix.host }} --plan ==="
+            exact build ${{ matrix.host }} --plan
+            echo "plan exit: $?"
+            echo "=== exact build ${{ matrix.host }} ==="
+            exact build ${{ matrix.host }} --out "$RUNNER_TEMP/koko-${{ matrix.host }}"
+            echo "build exit: $?"
+            find "$RUNNER_TEMP/koko-${{ matrix.host }}" -maxdepth 3 2>/dev/null | head -50
+          } > "$RUNNER_TEMP/${{ matrix.host }}-build.log" 2>&1
+          cat "$RUNNER_TEMP/${{ matrix.host }}-build.log"
+          mkdir -p "$GITHUB_WORKSPACE/dist-${{ matrix.host }}"
+          cp "$RUNNER_TEMP/${{ matrix.host }}-build.log" "$GITHUB_WORKSPACE/dist-${{ matrix.host }}/"
+          if [ -d "$RUNNER_TEMP/koko-${{ matrix.host }}" ]; then
+            cp -R "$RUNNER_TEMP/koko-${{ matrix.host }}" "$GITHUB_WORKSPACE/dist-${{ matrix.host }}/output" || true
+          fi
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koko-mvp-${{ matrix.host }}-attempt-${{ github.sha }}
+          path: dist-${{ matrix.host }}/
+          if-no-files-found: warn
+
+  windows-exe:
+    name: Windows .exe (Tauri shell, unsigned dev MVP, fallback)
+    needs: web
+    continue-on-error: true
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: koko-mvp-web-${{ github.sha }}
+          path: web-artifact
+      - name: Stage web output as Tauri frontend
+        shell: bash
+        run: |
+          ls -R web-artifact | head -40
+          rm -rf mvp/tauri/dist
+          cp -R web-artifact/site mvp/tauri/dist
+          ls mvp/tauri/dist | head
+      - name: Build Tauri shell (release, unsigned)
+        working-directory: mvp/tauri/src-tauri
+        run: cargo build --release
+      - name: Package exe
+        shell: bash
+        run: |
+          mkdir -p dist-win
+          cp mvp/tauri/src-tauri/target/release/koko-mvp.exe "dist-win/Koko-MVP-windows-unsigned-${{ github.sha }}.exe"
+          cd dist-win && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -lh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koko-mvp-windows-exe-unsigned-${{ github.sha }}
+          path: dist-win/
+          if-no-files-found: error
+
+  windows-exact:
+    name: Windows Exact preview (exact-windows-form + app.plan)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - name: Read framework pin
+        id: pin
+        shell: bash
+        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Clone exact fork (koko-windows-host degradation slice)
+        shell: bash
+        run: |
+          git clone --filter=blob:none --branch koko-windows-host https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" rev-parse HEAD
+      - name: Cache contract + exact-windows-form
+        id: win-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/contract.exe
+            ~/exact-windows-form.exe
+            ~/exact-windows.exe
+          key: exact-windows-form-fork-553095a996-${{ runner.os }}-${{ runner.arch }}
+      - name: Install contract CLI + combined Windows preview
+        if: steps.win-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo install --locked --path "$RUNNER_TEMP/exact/contract/cli"
+          cd "$RUNNER_TEMP/exact"
+          cargo build --release -p exact-windows-form --features apps,exact-windows/directwrite
+          cp target/release/exact-windows-form.exe ~/exact-windows-form.exe
+          cargo build --release -p exact-windows || true
+          cp target/release/exact-windows.exe ~/exact-windows.exe || true
+      - name: Build app.plan for Windows (capture refusal verbatim)
+        shell: bash
+        working-directory: apps/koko
+        run: |
+          set +e
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build app.contract --target windows -o "$RUNNER_TEMP/app.plan" > "$RUNNER_TEMP/windows-plan.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/windows-plan.log"
+          echo "contract build exit: $code" >> "$RUNNER_TEMP/windows-plan.log"
+          mkdir -p "$GITHUB_WORKSPACE/dist-win-exact"
+          cp "$RUNNER_TEMP/windows-plan.log" "$GITHUB_WORKSPACE/dist-win-exact/"
+          cp ~/exact-windows-form.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          cp ~/exact-windows.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/exact/apps/hello/app.contract" --target windows -o "$GITHUB_WORKSPACE/dist-win-exact/hello.plan" >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
+          if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
+          printf 'Koko Windows MVP (Exact fork, degradation slice 125e1d80a7).\r\nRun from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows-form.exe .\\app.plan\r\nPlain runner alternative:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nDegrade mode opens the plan with unsupported features degraded instead of refusing. Unsigned dev MVP.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          ls -lh "$GITHUB_WORKSPACE/dist-win-exact"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koko-mvp-windows-exact-preview-${{ github.sha }}
+          path: dist-win-exact/
+          if-no-files-found: warn

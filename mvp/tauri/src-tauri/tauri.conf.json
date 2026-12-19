@@ -1,0 +1,1 @@
+{"$schema":"https://schema.tauri.app/config/2","app":{"security":{"csp":null},"windows":[{"height":820,"title":"Koko MVP (unsigned dev build)","width":1280}]},"build":{"frontendDist":"../dist"},"bundle":{"active":false,"icon":["icons/icon.png"]},"identifier":"day.efri.koko.mvp","productName":"Koko MVP","version":"0.0.1"}
