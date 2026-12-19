@@ -95,6 +95,9 @@ pub enum DeadlineState {
     /// Paused (hover/focus/typing holds it).
     Paused,
     /// Counting down.
-    #[allow(dead_code, reason = "resume arm; pause surface not yet wired")]
+    #[allow(
+        dead_code,
+        reason = "resume arm; app.contract has no hover/focus action on the request card to drive pause/resume"
+    )]
     Running,
 }

@@ -70,8 +70,8 @@ pub(crate) use shapes::{
     TranscriptRow,
 };
 pub mod settings;
-// M7 dock translation + dispatch (typed link pendings); Contract
-// rendering of the dock surface is the remaining UI slice.
+// M7 dock translation + dispatch (typed link pendings); the
+// Contract renders the dock surface from these values.
 mod dock;
 mod projects; // M8 (W4)
 

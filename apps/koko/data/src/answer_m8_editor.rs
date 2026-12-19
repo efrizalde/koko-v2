@@ -297,17 +297,13 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMembers" => {
-                self.m8_retry_confirm = false;
                 let id = arg_str(args, 0);
                 if self.m8_detail_kind == "members" && self.m8_detail_project == id {
+                    self.m8_retry_confirm = false;
                     self.m8_detail_kind.clear();
                     self.m8_detail_project.clear();
                 } else if !id.is_empty() {
-                    self.m8_detail_kind = "members".to_string();
-                    self.m8_detail_project = id.clone();
-                    self.m8_members_project = id.clone();
-                    self.m8_members = None;
-                    let req = projects::projects_members_status(&id);
+                    let req = self.begin_project_members(&id);
                     self.send_m8(store, req);
                 }
                 self.announce();

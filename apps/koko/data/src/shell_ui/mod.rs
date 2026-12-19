@@ -31,11 +31,10 @@ pub(crate) use koko_core::composer::{
 };
 pub(crate) use koko_core::coordinator::{
     BackgroundTasks, ContextRefresh, CoordinatorDraft, CoordinatorOverrides, CoordinatorRole,
-    CoordinatorSendDecision, CoordinatorTarget, DraftContent, DraftPurpose, ProposalCard,
-    ProposalKind, RoleDefault, TurnActivity, build_open_params, decide_after_open,
-    decide_before_send, edits_not_blocked_chip, effective_settings, harness_switch_block,
-    is_coordinator_thread, refresh_context_available, role_chip, thread_placeholder,
-    validate_target,
+    CoordinatorSendDecision, CoordinatorTarget, DraftContent, DraftPurpose, RoleDefault,
+    TurnActivity, build_open_params, decide_after_open, decide_before_send, edits_not_blocked_chip,
+    effective_settings, harness_switch_block, is_coordinator_thread, refresh_context_available,
+    role_chip, thread_placeholder, validate_target,
 };
 pub(crate) use koko_core::find::{FindState, loaded_seq_range, needs_older_page};
 pub(crate) use koko_core::handoff::{handoff_seed_for_thread, validate_handoff_target};
@@ -67,16 +66,13 @@ pub(crate) use koko_protocol::methods;
 pub(crate) use koko_protocol::model::{
     ProjectSummary, ProviderInstance, RawEvent, ThreadStatus, ThreadSummary, is_free_chat_project,
 };
-pub(crate) use koko_protocol::requests::ApprovalsRespondParams;
 pub(crate) use koko_protocol::surfaces::{
     Checkpoint, CheckpointsResult, CoordinatorOpenResult, CoordinatorSwitchParams, DiffSource,
-    GitLogEntry, GitLogResult, GitStatus, ProjectsAddParams, ProjectsBrowseResult,
-    ProjectsUpdateParams, SavedSession, SessionsListResult, Space, SpacesListResult, TaskSummary,
-    TerminalInfo, TerminalsCreateParams, ThreadsDiffParams, UsageBucket, UsageSummaryResult,
+    GitLogEntry, GitLogResult, GitStatus, ProjectsUpdateParams, SavedSession, SessionsListResult,
+    Space, SpacesListResult, TaskSummary, TerminalInfo, TerminalsCreateParams, ThreadsDiffParams,
+    UsageBucket, UsageSummaryResult,
 };
-pub(crate) use koko_protocol::transcript::{
-    ApprovalDecision, ContentPart, DiffFile, ThreadsDiffResult, UserMessage,
-};
+pub(crate) use koko_protocol::transcript::{ContentPart, DiffFile, ThreadsDiffResult, UserMessage};
 pub(crate) use serde_json::{Value as Json, json};
 
 pub(crate) use crate::shapes::{self, ContractValue};

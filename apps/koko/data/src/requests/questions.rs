@@ -19,6 +19,10 @@ impl Koko {
     }
 
     /// Adds an attachment to the current question (max 6).
+    /// Blocked on the Contract: question cards have no
+    /// file-picker action to supply a `UserInputAttachment`;
+    /// state, review rendering, and submit already carry
+    /// attachments once one lands.
     pub fn question_attach(&mut self, attachment: koko_protocol::requests::UserInputAttachment) {
         if let Some(state) = &mut self.requests.question {
             let step = state.step;
@@ -32,6 +36,8 @@ impl Koko {
     }
 
     /// Removes an attachment from the current question.
+    /// Same Contract blocker as `question_attach`: no
+    /// attachment row/action on the question card yet.
     pub fn question_detach(&mut self, index: usize) {
         if let Some(state) = &mut self.requests.question {
             let step = state.step;
@@ -129,6 +135,12 @@ impl Koko {
     }
 
     /// Pauses/resumes a deadline countdown (hover/focus/typing).
+    /// Blocked on the Contract: no hover/focus/blur action on
+    /// the request card exists to call this, and typing only
+    /// sets `deadline_paused` locally (`requests_note_typing`)
+    /// without a daemon `pause`/`resume`. Wire both arms when
+    /// the card gains those actions; do not fake it from the
+    /// typing guard alone (resume would never fire).
     pub fn requests_deadline_pause(&mut self, store: &Store, state: DeadlineState) -> Vec<String> {
         let paused = state == DeadlineState::Paused;
         if self.requests.deadline_paused == paused {

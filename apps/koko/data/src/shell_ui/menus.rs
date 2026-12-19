@@ -447,7 +447,16 @@ impl Koko {
                 }
             }
             MenuAction::Repositories => {
-                self.shell.repositories_project = project_id;
+                // The members panel lives on the schedules rail
+                // page (projects section); navigate there and
+                // open it for this project.
+                if let Some(id) = project_id {
+                    self.shell.rail_page = "schedules".to_string();
+                    self.shell.persist_dirty = true;
+                    let req = self.begin_project_members(&id);
+                    self.send_m8(store, req);
+                    self.announce();
+                }
             }
             MenuAction::MoveProjectUp => {
                 if let Some(id) = project_id {

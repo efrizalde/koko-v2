@@ -177,36 +177,6 @@ impl Koko {
         Vec::new()
     }
 
-    /// Browses a folder in the add-project dialog.
-    pub fn shell_add_project_browse(&mut self, path: Option<String>) -> Vec<String> {
-        self.shell.add_project.loading = true;
-        let params = match path {
-            Some(path) => json!({ "path": path }),
-            None => json!({}),
-        };
-        self.link
-            .surface_call("projects.browse", methods::projects::BROWSE, params)
-            .send
-    }
-
-    /// Adds the browsed folder as a project.
-    pub fn shell_add_project_add(&mut self) -> Vec<String> {
-        let path = self.shell.add_project.path.clone();
-        if path.is_empty() {
-            return Vec::new();
-        }
-        self.shell.add_project.loading = true;
-        let params = ProjectsAddParams {
-            path,
-            name: None,
-            space_id: self.shell.active_space.clone(),
-        };
-        let value = serde_json::to_value(&params).unwrap_or(Json::Null);
-        self.link
-            .surface_call("projects.add", methods::projects::ADD, value)
-            .send
-    }
-
     /// Opens the fork/move sheet for a thread.
     pub(crate) fn shell_open_fork(&mut self, mode: &'static str, thread_id: &str) {
         let kind = self

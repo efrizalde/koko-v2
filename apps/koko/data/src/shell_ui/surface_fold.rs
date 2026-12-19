@@ -164,27 +164,6 @@ impl Koko {
             "projects.remove" => {
                 frames.extend(self.link.refresh_projects().send);
             }
-            "projects.browse" => {
-                self.shell.add_project.loading = false;
-                if let Ok(browse) = ProjectsBrowseResult::deserialize(result) {
-                    self.shell.add_project.path = browse.path;
-                    self.shell.add_project.parent = browse.parent;
-                    self.shell.add_project.directories = browse.directories;
-                    self.shell.add_project.has_more = browse.has_more;
-                }
-            }
-            "projects.add" => {
-                self.shell.add_project.loading = false;
-                self.shell.add_project.open = false;
-                frames.extend(self.link.refresh_projects().send);
-                if let Ok(project) = ProjectSummary::deserialize(result) {
-                    let id = project.id.clone();
-                    if !self.projects.iter().any(|p| p.id == id) {
-                        self.projects.push(project);
-                    }
-                    frames.extend(self.shell_open_draft(Some(id), DraftPurpose::Thread));
-                }
-            }
             "spaces.list" => {
                 self.shell.spaces_loaded = true;
                 if let Ok(list) = SpacesListResult::deserialize(result) {

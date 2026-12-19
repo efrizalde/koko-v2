@@ -333,29 +333,6 @@ pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
     }
 }
 
-/// The add-project folder browser.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "wire shape mirrors daemon fields"
-)]
-pub struct AddProjectUi {
-    /// The browser is open.
-    pub open: bool,
-    /// Folder being listed.
-    pub path: String,
-    /// Parent folder, when one exists.
-    pub parent: Option<String>,
-    /// Subfolders.
-    pub directories: Vec<koko_protocol::surfaces::BrowseEntry>,
-    /// More folders exist than returned.
-    pub has_more: bool,
-    /// A browse/add call is in flight.
-    pub loading: bool,
-    /// Last failure line.
-    pub error: String,
-}
-
 /// The fork / move-to-machine sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(
@@ -416,8 +393,6 @@ pub struct ShellUi {
     pub new_space: Option<NewSpaceUi>,
     /// Open worktree cleanup dialog.
     pub worktree: Option<WorktreeUi>,
-    /// Group repositories dialog project (stub: no members data).
-    pub repositories_project: Option<String>,
     /// Archived dialog state.
     pub archived: ArchivedUi,
     /// The selected archived thread's snapshot (bar + read-only page).
@@ -487,7 +462,6 @@ pub struct ShellUi {
     /// Agent providers are being re-checked.
     pub agents_checking: bool,
     /// Add-project browser state.
-    pub add_project: AddProjectUi,
     /// Open fork/move sheet.
     pub fork: Option<ForkUi>,
     /// Hand-off create awaiting its thread event.
@@ -513,7 +487,6 @@ impl Default for ShellUi {
             handoff: None,
             new_space: None,
             worktree: None,
-            repositories_project: None,
             archived: ArchivedUi {
                 date_range: "all".to_string(),
                 ..ArchivedUi::default()
@@ -558,7 +531,6 @@ impl Default for ShellUi {
             zoom: 1.0,
             zoom_rev: 0,
             agents_checking: false,
-            add_project: AddProjectUi::default(),
             fork: None,
             pending_handoff_thread: None,
             pending_release: false,

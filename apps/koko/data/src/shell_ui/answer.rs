@@ -517,17 +517,6 @@ impl Koko {
                 self.shell.menu = None;
                 self.shell.persist_dirty = true;
             }
-            "addProjectOpen" => frames.extend(self.shell_add_project_open(store)),
-            "addProjectBrowse" => {
-                let path = arg_str(args, 0);
-                frames.extend(self.shell_add_project_browse(if path.is_empty() {
-                    None
-                } else {
-                    Some(path)
-                }));
-            }
-            "addProjectAdd" => frames.extend(self.shell_add_project_add()),
-            "addProjectClose" => self.shell.add_project.open = false,
             "forkMachine" => frames.extend(self.shell_fork_pick_machine(&arg_str(args, 0))),
             "forkAgent" => {
                 if let Some(fork) = &mut self.shell.fork {

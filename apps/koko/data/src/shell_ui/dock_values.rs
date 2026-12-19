@@ -380,31 +380,6 @@ impl Koko {
         .to_value()
     }
 
-    /// Resource `addProjectState`.
-    #[must_use]
-    pub fn shell_add_project_value(&self) -> Value {
-        let add = &self.shell.add_project;
-        AddProjectView {
-            open: add.open,
-            path: add.path.clone(),
-            parent: add.parent.clone().unwrap_or_default(),
-            names: add
-                .directories
-                .iter()
-                .map(|entry| entry.name.clone())
-                .collect(),
-            paths: add
-                .directories
-                .iter()
-                .map(|entry| entry.path.clone())
-                .collect(),
-            has_more: add.has_more,
-            loading: add.loading,
-            error: add.error.clone(),
-        }
-        .to_value()
-    }
-
     /// Resource `forkState`.
     #[must_use]
     pub fn shell_fork_value(&self) -> Value {

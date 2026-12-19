@@ -483,23 +483,6 @@ pub fn assemble_parts(
     convert_typed_slash_skills(parts, skills)
 }
 
-/// The literal text a structured part occupies in a message
-/// (edit-restore rebuilding).
-#[must_use]
-pub fn part_token(part: &ContentPart, project_name: Option<&str>) -> Option<String> {
-    match part {
-        ContentPart::ThreadReference { title, .. } => {
-            Some(thread_token(title, project_name, &BTreeSet::new()))
-        }
-        ContentPart::Skill { name, .. } => Some(format!("${name}")),
-        ContentPart::Mention {
-            name, display_name, ..
-        } => Some(format!("@{}", display_name.as_deref().unwrap_or(name))),
-        ContentPart::FileMention { path } => Some(format!("@{path}")),
-        _ => None,
-    }
-}
-
 /// Rebuilds a draft + refs from sent parts (Edit on a failed
 /// send, prompt recall). Attachments re-label in order; text
 /// tokens already in the text keep matching by label.

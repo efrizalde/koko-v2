@@ -37,10 +37,6 @@ impl Koko {
                     worktree.error = message.to_string();
                 }
             }
-            "projects.browse" | "projects.add" => {
-                self.shell.add_project.loading = false;
-                self.shell.add_project.error = message.to_string();
-            }
             "spaces.create" | "spaces.update" => {
                 if let Some(entry) = &mut self.shell.new_space {
                     entry.sending = false;

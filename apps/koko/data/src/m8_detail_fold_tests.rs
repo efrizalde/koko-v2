@@ -470,3 +470,21 @@ fn members_retry_copy_large_needs_confirm() {
             .is_none()
     );
 }
+
+#[test]
+fn begin_project_members_opens_panel_and_asks_status() {
+    let mut koko = Koko {
+        m8_detail_kind: "map".to_string(),
+        m8_detail_project: "old".to_string(),
+        m8_retry_confirm: true,
+        ..Koko::default()
+    };
+    let req = koko.begin_project_members("p1").unwrap();
+    assert_eq!(req.method, "projects.members.status");
+    assert_eq!(req.params["project_id"], "p1");
+    assert_eq!(koko.m8_detail_kind, "members");
+    assert_eq!(koko.m8_detail_project, "p1");
+    assert_eq!(koko.m8_members_project, "p1");
+    assert!(koko.m8_members.is_none());
+    assert!(!koko.m8_retry_confirm);
+}

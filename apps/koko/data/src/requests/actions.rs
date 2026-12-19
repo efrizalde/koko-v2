@@ -246,32 +246,10 @@ impl Koko {
         }
     }
 
-    /// Whether the composer is replaced by the active card.
-    #[must_use]
-    pub fn requests_composer_hidden(&self) -> bool {
-        self.active_item().is_some_and(|item| item.blocking())
-            && !self.requests.collapsed
-            && !self
-                .active_item()
-                .is_some_and(|item| self.requests.held(&item, self.last_now_ms))
-    }
-
     /// Whether the send gate must block for a caught secret.
     #[must_use]
     pub fn requests_secret_pending(&self) -> bool {
         self.requests.secret_pending()
-    }
-
-    /// Whether a digit typed in an empty composer routes to the card.
-    #[must_use]
-    pub fn requests_route_digit(&self) -> bool {
-        self.active_item().is_some() && !self.requests.collapsed
-    }
-
-    /// Whether Escape in an empty composer routes to the card.
-    #[must_use]
-    pub fn requests_route_escape(&self) -> bool {
-        self.active_item().is_some()
     }
 
     pub(super) fn respond(&mut self, id: &str, decision: ApprovalDecision) -> Vec<String> {

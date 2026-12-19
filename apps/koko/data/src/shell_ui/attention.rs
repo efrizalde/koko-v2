@@ -186,21 +186,6 @@ impl Koko {
         id
     }
 
-    /// Settings-save toast passthrough (the settings module's
-    /// own queue renders in-page; this mirrors saves into the
-    /// shell stack when the parent prefers one stack).
-    pub fn shell_settings_toast(&mut self, store: &Store, title: &str, detail: &str) {
-        self.shell_push_toast(
-            store,
-            ToastKind::Settings,
-            title.to_string(),
-            detail.to_string(),
-            None,
-            ToastAction::None,
-            Some(DEFAULT_TOAST_TTL_MS),
-        );
-    }
-
     /// Expires toasts by the monotonic clock; true when the
     /// stack changed (the parent announces).
     pub fn shell_tick(&mut self, store: &Store) -> bool {

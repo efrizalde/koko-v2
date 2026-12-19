@@ -502,45 +502,6 @@ impl Koko {
         self.shell_projects_update(&params)
     }
 
-    /// Builds the `approvals.respond` params for a coordinator
-    /// proposal card (the request stack owns the card; this is
-    /// the shell-side dispatch builder).
-    #[must_use]
-    pub fn shell_proposal_respond_params(
-        approval_id: &str,
-        card: &ProposalCard,
-        decision: ProposalDecision,
-    ) -> ApprovalsRespondParams {
-        let decision = if decision == ProposalDecision::Reject {
-            ApprovalDecision::Deny { reason: None }
-        } else {
-            match card.kind {
-                ProposalKind::Brief => ApprovalDecision::Submit {
-                    response: json!({ "text": card.brief_text.as_deref().unwrap_or_default() }),
-                },
-                ProposalKind::Settings | ProposalKind::Notes => ApprovalDecision::Submit {
-                    response: json!({ "accepted": card.accepted_paths() }),
-                },
-                ProposalKind::Git => ApprovalDecision::AllowOnce,
-            }
-        };
-        ApprovalsRespondParams {
-            approval_id: approval_id.to_string(),
-            decision,
-        }
-    }
-
-    /// Dispatches a coordinator proposal accept/decline.
-    pub fn shell_proposal_respond(
-        &mut self,
-        approval_id: &str,
-        card: &ProposalCard,
-        decision: ProposalDecision,
-    ) -> Vec<String> {
-        let params = Self::shell_proposal_respond_params(approval_id, card, decision);
-        self.link.approval_respond(&params).send
-    }
-
     /// Opens the resume-sessions dialog.
     pub fn shell_sessions_open(&mut self, project_id: Option<String>) -> Vec<String> {
         self.shell.sessions.open = true;

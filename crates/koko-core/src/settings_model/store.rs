@@ -1,8 +1,7 @@
 //! The optimistic settings store and the switch type its
 //! setters take, plus JSON-path reads of a settings document.
 
-use koko_protocol::composer::PermissionMode;
-use koko_protocol::settings::{BackgroundSettings, OlderAfter, Settings, SettingsUpdateParams};
+use koko_protocol::settings::{Settings, SettingsUpdateParams};
 use serde_json::{Map, Value};
 
 use super::{SAVE_FAILED_DETAIL, SAVE_FAILED_TOAST};
@@ -205,19 +204,6 @@ impl SettingsStore {
         self.revision += 1;
     }
 
-    /// Sets the default provider for new threads.
-    pub fn set_default_provider(&mut self, kind: &str) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.default_provider = kind.to_string())
-    }
-
-    /// Sets the default permission mode.
-    pub fn set_default_permission_mode(
-        &mut self,
-        mode: PermissionMode,
-    ) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.default_permission_mode = mode)
-    }
-
     /// Toggles agent notifications.
     pub fn set_notifications(&mut self, state: SwitchState) -> Option<SettingsUpdateParams> {
         self.apply(|settings| settings.notifications = state.is_on())
@@ -226,24 +212,6 @@ impl SettingsStore {
     /// Toggles worktrees for new threads.
     pub fn set_worktrees_default(&mut self, state: SwitchState) -> Option<SettingsUpdateParams> {
         self.apply(|settings| settings.worktrees_default = state.is_on())
-    }
-
-    /// Toggles automatic worktree cleanup.
-    pub fn set_automatic_worktree_cleanup(
-        &mut self,
-        state: SwitchState,
-    ) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.automatic_worktree_cleanup = state.is_on())
-    }
-
-    /// Toggles generated thread titles.
-    pub fn set_generate_titles(&mut self, state: SwitchState) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.generate_titles = state.is_on())
-    }
-
-    /// Sets the Older threshold.
-    pub fn set_older_after(&mut self, older_after: OlderAfter) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.older_after = older_after)
     }
 
     /// Enables or disables a provider for new work.
@@ -257,26 +225,6 @@ impl SettingsStore {
             if access == ProviderAccess::Disabled {
                 settings.disabled_providers.push(kind.to_string());
             }
-        })
-    }
-
-    /// Replaces the background settings.
-    pub fn set_background(
-        &mut self,
-        background: BackgroundSettings,
-    ) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.background = background)
-    }
-
-    /// Sets question-deadline enablement and cap.
-    pub fn set_ask_deadlines(
-        &mut self,
-        state: SwitchState,
-        max_seconds: u64,
-    ) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| {
-            settings.ask_deadlines.enabled = state.is_on();
-            settings.ask_deadlines.max_seconds = max_seconds;
         })
     }
 
@@ -296,21 +244,6 @@ impl SettingsStore {
             if access == McpAccess::Allowed {
                 entry.push(server.to_string());
             }
-        })
-    }
-
-    /// Sets a provider's default model.
-    pub fn set_provider_model(
-        &mut self,
-        kind: &str,
-        model: Option<String>,
-    ) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| {
-            settings
-                .providers
-                .entry(kind.to_string())
-                .or_default()
-                .model = model;
         })
     }
 }
