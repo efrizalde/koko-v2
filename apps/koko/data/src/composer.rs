@@ -952,6 +952,11 @@ impl Koko {
                         icon: item.icon.to_string(),
                         attached: item.attached,
                         index: index as f64,
+                        glyph: completion_glyph(
+                            self.settings_panel.icons.selected(),
+                            item.icon,
+                            &item.title,
+                        ),
                     }
                     .to_value()
                 })
@@ -3037,4 +3042,44 @@ fn epoch_time(epoch_ms: i64) -> String {
     let secs = epoch_ms.div_euclid(1000);
     let day = secs.rem_euclid(86_400);
     format!("{:02}:{:02}", day / 3600, (day % 3600) / 60)
+}
+
+/// Icon-pack glyph for a completion row (M6), or "" when the row
+/// has no file to classify: thread/skill/plugin/command rows keep
+/// their `symbol:` role in the contract rather than borrowing a
+/// file glyph they do not depict. File and image rows carry the
+/// path/name as their title, so classification reuses
+/// `IconKind::for_file_name`; the Files command is a folder.
+fn completion_glyph(pack: &str, icon: &str, title: &str) -> String {
+    let kind = match icon {
+        "file" | "image" => koko_core::icons::IconKind::for_file_name(title),
+        "folder" => koko_core::icons::IconKind::Folder,
+        _ => return String::new(),
+    };
+    koko_core::icons::icon_data_url(pack, kind)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::completion_glyph;
+
+    #[test]
+    fn completion_glyph_classifies_file_rows_only() {
+        let code = completion_glyph("anime", "file", "src/main.rs");
+        assert!(code.starts_with("data:image/svg+xml,"), "{code}");
+        // Extension decides: a doc and an image differ from code.
+        assert_ne!(code, completion_glyph("anime", "file", "README.md"));
+        assert_ne!(code, completion_glyph("anime", "image", "shot.png"));
+        // Folder rows draw the folder glyph, not a document.
+        assert_eq!(
+            completion_glyph("anime", "folder", "Files"),
+            koko_core::icons::icon_data_url("anime", koko_core::icons::IconKind::Folder)
+        );
+        // No file source: no glyph, symbol role stays.
+        for icon in ["thread", "skill", "plugin", "command", "settings", "attach"] {
+            assert_eq!(completion_glyph("anime", icon, "Anything"), "", "{icon}");
+        }
+        // Pack choice re-skins the same row.
+        assert_ne!(code, completion_glyph("kawaii", "file", "src/main.rs"));
+    }
 }

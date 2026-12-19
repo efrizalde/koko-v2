@@ -927,6 +927,20 @@ pub fn palette_rows_build(
     rows
 }
 
+/// Icon for a palette row at view build (M6): project rows are
+/// folders, so they carry the selected pack's folder glyph
+/// (filled here so a pack pick re-skins rows already listed).
+/// Command/thread/space rows depict no file, so they keep their
+/// `symbol:` role; search-palette hits are threads only and
+/// likewise keep the provider-tinted symbol.
+fn palette_row_icon(pack: &str, row: &PaletteRow) -> String {
+    if row.id.starts_with("project:") {
+        koko_core::icons::icon_data_url(pack, koko_core::icons::IconKind::Folder)
+    } else {
+        row.icon.to_string()
+    }
+}
+
 fn thread_title(thread: &ThreadSummary) -> String {
     let title = thread.title.trim();
     if title.is_empty() {
@@ -8410,7 +8424,7 @@ impl Koko {
                     group: row.group.to_string(),
                     title: row.title.clone(),
                     detail: row.detail.clone(),
-                    icon: row.icon.to_string(),
+                    icon: palette_row_icon(self.settings_panel.icons.selected(), row),
                     archived: row.archived,
                     selected: index == self.shell.palette.selected,
                     shortcut: row.shortcut.to_string(),
@@ -9902,6 +9916,32 @@ mod tests {
         let rows = palette_rows_build(&[], &projects, &[], &[], "alp", PaletteContext::default());
         assert!(rows.iter().any(|row| row.id == "project:p1"));
         assert!(!rows.iter().any(|row| row.id == "cmd:mark-unread"));
+    }
+
+    #[test]
+    fn palette_project_rows_carry_pack_folder_glyph() {
+        let projects = vec![ProjectSummary {
+            id: "p1".to_string(),
+            name: "Alpha".to_string(),
+            path: "/alpha".to_string(),
+            is_git: true,
+            space_id: None,
+        }];
+        let rows = palette_rows_build(&[], &projects, &[], &[], "alp", PaletteContext::default());
+        let project = rows.iter().find(|row| row.id == "project:p1").unwrap();
+        assert_eq!(
+            palette_row_icon("anime", project),
+            koko_core::icons::icon_data_url("anime", koko_core::icons::IconKind::Folder)
+        );
+        assert_ne!(
+            palette_row_icon("anime", project),
+            palette_row_icon("kawaii", project)
+        );
+        // Commands depict no file: symbol role unchanged.
+        let rows = palette_rows_build(&[], &projects, &[], &[], "", PaletteContext::default());
+        let command = rows.iter().find(|row| row.id.starts_with("cmd:")).unwrap();
+        assert_eq!(palette_row_icon("anime", command), command.icon);
+        assert!(command.icon.starts_with("symbol:"));
     }
 
     #[test]
