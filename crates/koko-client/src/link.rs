@@ -407,8 +407,6 @@ pub enum LinkEvent {
     NotesSearch(Box<koko_protocol::projects::NotesSearchResult>),
     /// `notes.tidy_offer` / `notes.tidy_snooze` answer.
     NotesTidyOffer(Box<koko_protocol::projects::TidyOffer>),
-    /// `projects.roots.preview` answer (candidates + revision).
-    RootsPreview(Box<koko_protocol::projects::ProjectsRootsPreviewResult>),
     /// `projects.browse` answer (add-project picker).
     ProjectsBrowse(Box<koko_protocol::projects::ProjectsBrowseResult>),
     /// `projects.scan_repos` answer (group candidates).
