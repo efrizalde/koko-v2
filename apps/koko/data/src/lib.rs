@@ -104,6 +104,8 @@ pub(crate) use shell_rows::RowEntry;
 #[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]
+mod fold_source_tests;
+#[cfg(test)]
 mod link_state_tests;
 #[cfg(test)]
 mod m8_detail_fold_tests;

@@ -227,6 +227,7 @@ impl Koko {
                                     "404" => "Image not found. Retry once the agent has saved it."
                                         .to_string(),
                                     "413" => "Image is over 50 MB.".to_string(),
+                                    "toobig" => "Image is too large to display.".to_string(),
                                     "415" => "Unsupported image format.".to_string(),
                                     "401" | "403" => {
                                         "This computer's access was revoked. Pair it again."

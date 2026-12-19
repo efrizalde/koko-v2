@@ -50,18 +50,15 @@ impl Koko {
                     });
                     // No endpoint yet reads as local, matching
                     // the reference client.
-                    self.daemon_remote = self.endpoint.as_ref().is_some_and(|ep| {
-                        !ep.ws_url.contains("127.0.0.1") && !ep.ws_url.contains("localhost")
-                    });
-                    if !info.hostname.is_empty() {
+                    let local = self
+                        .endpoint
+                        .as_ref()
+                        .is_none_or(|ep| endpoint_is_loopback(&ep.ws_url));
+                    self.daemon_remote = !local;
+                    if !info.hostname.is_empty() && !local {
                         // Loopback keeps the reference "This computer"
                         // label; remote machines show their hostname.
-                        let local = self.endpoint.as_ref().is_some_and(|ep| {
-                            ep.ws_url.contains("127.0.0.1") || ep.ws_url.contains("localhost")
-                        });
-                        if !local {
-                            self.machine_name = info.hostname.clone();
-                        }
+                        self.machine_name = info.hostname.clone();
                     }
                 }
                 LinkEvent::Projects(projects) => {
@@ -340,15 +337,19 @@ impl Koko {
                                     koko_core::transcript::PatchState::Loaded(text),
                                 );
                             }
-                            for file in &diff.files {
-                                if file.binary {
-                                    state.patches.insert(
-                                        format!("{turn_id}:{}", file.path),
-                                        koko_core::transcript::PatchState::Loaded(
-                                            "Binary file".to_string(),
-                                        ),
-                                    );
-                                }
+                        }
+                        // Binary files carry no textual patch, so a
+                        // binary-only diff arrives with an empty
+                        // patch; mark them loaded either way or the
+                        // row stays on "Loading changes…" forever.
+                        for file in &diff.files {
+                            if file.binary {
+                                state.patches.insert(
+                                    format!("{turn_id}:{}", file.path),
+                                    koko_core::transcript::PatchState::Loaded(
+                                        "Binary file".to_string(),
+                                    ),
+                                );
                             }
                         }
                         let entry = state.diffs.entry(turn_id).or_default();
@@ -582,4 +583,30 @@ impl Koko {
         }
         frames
     }
+}
+
+/// Whether a daemon WebSocket URL names this machine. The host
+/// is parsed out and compared exactly: a substring check reads
+/// `127.0.0.1.example.com` as local and `[::1]` as remote.
+fn endpoint_is_loopback(ws_url: &str) -> bool {
+    let rest = ws_url.split_once("://").map_or(ws_url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    if host == "localhost" || host == "::1" {
+        return true;
+    }
+    // The whole 127/8 block is loopback, not just 127.0.0.1.
+    let mut octets = host.split('.');
+    matches!(
+        (octets.next(), octets.next(), octets.next(), octets.next(), octets.next()),
+        (Some("127"), Some(b), Some(c), Some(d), None)
+            if [b, c, d].iter().all(|o| o.parse::<u8>().is_ok())
+    )
 }
