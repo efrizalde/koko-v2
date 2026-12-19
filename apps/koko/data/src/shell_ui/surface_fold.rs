@@ -57,15 +57,17 @@ impl Koko {
                         .filter(|hit| {
                             hit.thread.status == ThreadStatus::Archived && !hit.thread.is_child()
                         })
-                        .map(|hit| ArchivedRow {
-                            id: hit.thread.id.clone(),
-                            title: thread_title(&hit.thread),
-                            detail: hit
-                                .snippet
-                                .clone()
-                                .unwrap_or_else(|| "Title match".to_string()),
-                            project_name: project_name_of(&self.projects, &hit.thread.project_id),
-                            updated_at: hit.thread.updated_at.clone(),
+                        .map(|hit| {
+                            let title = thread_title(&hit.thread);
+                            let project_name =
+                                project_name_of(&self.projects, &hit.thread.project_id);
+                            ArchivedRow {
+                                id: hit.thread.id,
+                                title,
+                                detail: hit.snippet.unwrap_or_else(|| "Title match".to_string()),
+                                project_name,
+                                updated_at: hit.thread.updated_at,
+                            }
                         })
                         .collect();
                     rows = archived_date_filter(rows, &self.shell.archived.date_range, now_days);
@@ -95,9 +97,9 @@ impl Koko {
                         .as_ref()
                         .map(|pending| pending.optimistic_id.clone())
                         .unwrap_or_default();
-                    frames
-                        .extend(self.upsert_thread(opened.thread.clone(), ThreadSource::Snapshot));
-                    match decide_after_open(&optimistic, &opened) {
+                    let decision = decide_after_open(&optimistic, &opened);
+                    frames.extend(self.upsert_thread(opened.thread, ThreadSource::Snapshot));
+                    match decision {
                         CoordinatorSendDecision::Opened { thread_id, .. } => {
                             frames.extend(self.shell_select_thread(&thread_id));
                         }
@@ -217,13 +219,13 @@ impl Koko {
                     worktree.error.clear();
                     worktree.inspection = Some(WorktreeInspection::from_json(result));
                     worktree.force = false;
-                    let thread_id = worktree.thread_id.clone();
                     let exists = worktree
                         .inspection
                         .as_ref()
                         .is_some_and(|inspection| inspection.exists);
                     if !exists
-                        && let Some(thread) = self.threads.iter_mut().find(|t| t.id == thread_id)
+                        && let Some(thread) =
+                            self.threads.iter_mut().find(|t| t.id == worktree.thread_id)
                     {
                         thread.worktree = None;
                     }
@@ -239,7 +241,7 @@ impl Koko {
                     let title = if info.command.is_empty() {
                         "Terminal".to_string()
                     } else {
-                        info.command.clone()
+                        info.command
                     };
                     self.shell.terminals.push(TerminalUi {
                         id: info.id.clone(),
@@ -262,7 +264,7 @@ impl Koko {
                     self.shell.dock.choose_panel(ShellPanel::Activity);
                     let key = dock_tab_open(
                         &mut self.shell.dock.tabs,
-                        DockTab::new(TabKind::Terminal, title, info.thread_id.clone(), info.id),
+                        DockTab::new(TabKind::Terminal, title, info.thread_id, info.id),
                     );
                     self.shell.dock.active_tab = key;
                 }
@@ -274,12 +276,12 @@ impl Koko {
                             && !self.shell.terminals.iter().any(|t| t.id == info.id)
                         {
                             self.shell.terminals.push(TerminalUi {
-                                id: info.id.clone(),
-                                thread_id: info.thread_id.clone(),
+                                id: info.id,
+                                thread_id: info.thread_id,
                                 title: if info.command.is_empty() {
                                     "Terminal".to_string()
                                 } else {
-                                    info.command.clone()
+                                    info.command
                                 },
                                 lines: Vec::new(),
                                 partial: String::new(),
@@ -430,7 +432,7 @@ impl Koko {
                                     .unwrap_or_default()
                                     .to_string()
                             } else {
-                                diff.from.clone()
+                                diff.from
                             };
                             self.shell.changes.files = diff.files;
                             let expanded = self.shell.changes.expanded_path.clone();
@@ -561,9 +563,11 @@ impl Koko {
             .iter()
             .map(|project| project.path.clone())
             .collect();
-        let query = self.shell.sessions.dialog.query.clone();
-        self.shell.sessions.all =
-            sessions_finish_fetch(&self.shell.sessions.partial, &paths, &query);
+        self.shell.sessions.all = sessions_finish_fetch(
+            &self.shell.sessions.partial,
+            &paths,
+            &self.shell.sessions.dialog.query,
+        );
         if self.shell.sessions.all.is_empty() && !self.shell.sessions.errors.is_empty() {
             let problem = self.shell.sessions.errors.join("\n");
             self.shell.sessions.dialog.set_failed(problem);
