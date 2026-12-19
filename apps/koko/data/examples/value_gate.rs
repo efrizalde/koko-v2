@@ -36,7 +36,8 @@ fn rows() -> Vec<TranscriptRow> {
             can_save: false,
             clamped: false,
             depth: 0.0,
-            find_segs: String::new(),
+            find_segs: Vec::new(),
+            cells: Vec::new(),
             height: 0.0,
         })
         .collect()
