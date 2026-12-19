@@ -91,15 +91,22 @@ painted verification):
 - Compact floor (2026-12-19): Exact 3 contract has no width/
   media condition (vocab checked at pin) and no resize event,
   so a true breakpoint cannot be expressed contract-side yet.
-  Interim: content `min-width` 416 -> 0 (flex shrink), dock
-  contract `min-width` 416 -> 280 (the data-layer dock width
-  clamp is still 416..=1600, so 280 is only the rendered
-  flex-shrink floor, not a selectable width); sidebar keeps
-  208 + manual collapse.
-  Windows under ~640px no longer overflow; content shrinks
-  instead. Collapse-sidebar-vs-shrink-content parity vs v0.3.2
-  still owed at recapture; revisit if Exact gains width
-  conditions.
+  Interim: content `min-width` 416 -> 0 (flex shrink); sidebar
+  keeps 208 + manual collapse.
+- Dock width decision (2026-12-19): the dock floor is 416
+  everywhere — contract `min-width`, data-layer clamp
+  (`DOCK_MIN_WIDTH..=DOCK_MAX_WIDTH` = 416..=1600), and the
+  platform pan clamp. Evidence: 416 was the contract dock
+  `min-width` before the compact-floor interim, `docs/m2-plan.md`
+  records the content+dock floor as 416, and the data/platform
+  clamps never moved. The interim 280 rendered flex-shrink
+  floor had no v0.3.2 parity evidence, so it is removed rather
+  than kept as a second, divergent value. Tradeoff, stated
+  plainly: with the dock open, windows narrower than roughly
+  sidebar 208 + dock 416 can overflow again until a real
+  breakpoint exists; collapse-sidebar-vs-shrink-content parity
+  vs v0.3.2 is still owed at recapture, and this revisits if
+  Exact gains width conditions.
 
 ## Driver-test format-7 equivalents (2026-12-19)
 

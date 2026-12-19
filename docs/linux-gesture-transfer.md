@@ -44,10 +44,10 @@ classification so this stays testable without the framework:
   right widens) and dock (416..=1600, drag right narrows)
   pan math matching the data-layer clamps, so the pan
   handlers can delegate instead of open-coding arithmetic.
-  Note the contract dock `min-width` is now 280 (compact
-  floor, `docs/m9-transcript-composer.md`) while the
-  data/platform width clamp stays 416 — 280 is a rendered
-  flex-shrink floor only, not a selectable dock width.
+  The contract dock `min-width` is the same 416 (dock width
+  decision, `docs/m9-transcript-composer.md`): one floor for
+  rendering, data clamp, and pan math, no separate rendered
+  shrink floor.
 
 No composer feature was removed: drop, paste, picker, and
 copy all stay.
