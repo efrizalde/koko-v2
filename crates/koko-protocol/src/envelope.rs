@@ -90,7 +90,7 @@ impl RpcError {
         self.data
             .as_ref()
             .and_then(|d| d.get("problem"))
-            .and_then(|p| serde_json::from_value(p.clone()).ok())
+            .and_then(|p| crate::model::Problem::deserialize(p).ok())
     }
 
     /// `data.retry_after_ms`, present on capacity refusals (safe to retry:
@@ -125,5 +125,70 @@ mod tests {
         let notif: Inbound =
             serde_json::from_value(json!({"method": "threads.updated", "params": {}})).unwrap();
         assert!(matches!(notif, Inbound::Notification(_)));
+    }
+
+    #[test]
+    fn inbound_tolerance_edges() {
+        // A notification without params defaults to null,
+        // not a decode failure.
+        let notif: Inbound = serde_json::from_value(json!({"method": "events.ready"})).unwrap();
+        assert!(matches!(
+            notif,
+            Inbound::Notification(n) if n.method == "events.ready" && n.params.is_null()
+        ));
+        // String ids decode as text; a frame carrying both
+        // id and method is a response (id wins).
+        let resp: Inbound = serde_json::from_value(json!({"id": "abc", "result": null})).unwrap();
+        assert!(matches!(
+            resp,
+            Inbound::Response(r) if r.id == RequestId::Text("abc".to_string())
+        ));
+        let both: Inbound =
+            serde_json::from_value(json!({"id": 1, "method": "event", "result": {}})).unwrap();
+        assert!(matches!(both, Inbound::Response(_)));
+        // A fractional id is neither number nor text id:
+        // the frame does not decode at all.
+        assert!(serde_json::from_value::<Inbound>(json!({"id": 1.5, "result": {}})).is_err());
+        // An error response carries no result and vice versa.
+        let err: Inbound =
+            serde_json::from_value(json!({"id": 2, "error": {"code": -32000, "message": "no"}}))
+                .unwrap();
+        assert!(matches!(
+            err,
+            Inbound::Response(r) if r.result.is_none() && r.error.is_some()
+        ));
+    }
+
+    #[test]
+    fn rpc_error_problem_and_retry_extraction() {
+        let err: RpcError = serde_json::from_value(json!({
+            "code": -32000, "message": "busy",
+            "data": {"problem": {"kind": "capacity", "title": "Busy",
+                                 "retryable": true},
+                     "retry_after_ms": 250}
+        }))
+        .unwrap();
+        let problem = err.problem().unwrap();
+        assert_eq!(problem.kind, "capacity");
+        assert!(problem.retryable);
+        assert_eq!(err.retry_after_ms(), Some(250));
+        // Malformed or absent detail extracts as None,
+        // never a panic or a fabricated problem.
+        let bare: RpcError = serde_json::from_value(json!({"code": -1, "message": "x"})).unwrap();
+        assert!(bare.problem().is_none());
+        assert_eq!(bare.retry_after_ms(), None);
+        let malformed: RpcError = serde_json::from_value(json!({
+            "code": -1, "message": "x",
+            "data": {"problem": {"title": "no kind"},
+                     "retry_after_ms": -5}
+        }))
+        .unwrap();
+        assert!(malformed.problem().is_none());
+        assert_eq!(malformed.retry_after_ms(), None);
+        let fractional: RpcError = serde_json::from_value(json!({
+            "code": -1, "message": "x", "data": {"retry_after_ms": 1.5}
+        }))
+        .unwrap();
+        assert_eq!(fractional.retry_after_ms(), None);
     }
 }

@@ -1,0 +1,723 @@
+use super::detail_rows::markdown_rows;
+use super::*;
+use koko_protocol::transcript::decode_entry;
+use serde_json::json;
+
+fn snapshot(entries: &[Value], last_seq: i64) -> koko_protocol::transcript::ThreadsGetResult {
+    serde_json::from_value(json!({
+        "thread": {"id": "t1", "last_seq": last_seq},
+        "transcript": entries,
+        "next_before_seq": 3,
+        "as_of_seq": last_seq,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn approval_row_text_marks_full_access_origin() {
+    let approval = ApprovalRequest {
+        summary: "run the tests".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(
+        approval_row_text(
+            &approval,
+            Some(&ApprovalDecision::AllowOnce),
+            ApprovalOrigin::FullAccess,
+        ),
+        "Allowed run the tests (auto)"
+    );
+    assert_eq!(
+        approval_row_text(
+            &approval,
+            Some(&ApprovalDecision::AllowOnce),
+            ApprovalOrigin::Manual,
+        ),
+        "Allowed run the tests"
+    );
+}
+
+#[test]
+fn seed_and_group_settled_turn() {
+    let snap = snapshot(
+        &[
+            json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
+                   "message": {"parts": [{"type": "text", "text": "hi"}]},
+                   "at": "2026-12-09T06:00:00Z"}),
+            json!({"role": "assistant", "id": "a1", "turn_id": "turn1", "seq": 2,
+                   "segment": 0, "text": "working on it", "complete": true,
+                   "at": "2026-12-09T06:00:01Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 3,
+                   "call": {"id": "c1", "name": "Read", "input": {"file_path": "/a/b/c.rs"}},
+                   "output": "contents", "is_error": false, "complete": true,
+                   "at": "2026-12-09T06:00:02Z"}),
+            json!({"role": "assistant", "id": "a2", "turn_id": "turn1", "seq": 4,
+                   "segment": 0, "text": "done **now**", "thinking": "hmm",
+                   "complete": true, "at": "2026-12-09T06:00:03Z"}),
+            json!({"role": "turn_summary", "turn_id": "turn1", "seq": 5,
+                   "stop_reason": "completed", "usage": {}, "duration_ms": 4200,
+                   "terminal_message_id": "a2", "at": "2026-12-09T06:00:04Z"}),
+        ],
+        5,
+    );
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snap);
+    assert_eq!(state.blocks.len(), 5);
+    let groups = group_turns(&state.blocks);
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert!(!group.running);
+    let answer = group.answer.as_ref().unwrap();
+    assert_eq!(answer.text, "done **now**");
+    assert_eq!(answer.thinking.as_deref(), Some("hmm"));
+    // Work holds the interim prose + tool, not the answer.
+    assert_eq!(group.work.len(), 2);
+
+    let ctx = RowContext {
+        now_ms: crate::sidebar::parse_rfc3339_ms("2026-12-09T06:05:00Z").unwrap(),
+        utc_offset_min: 0,
+        provider_label: "Claude Code".to_string(),
+        machine: None,
+        pending: Vec::new(),
+        thread_is_subagent: false,
+        selected_thread_id: "t1".to_string(),
+    };
+    let rows = build_rows(&state, &ctx);
+    let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            "earlier",
+            "date",
+            "user",
+            "userfooter",
+            "work",
+            "prose",
+            "footer",
+            "spacer"
+        ]
+    );
+    assert_eq!(rows[0].text, "Scroll up for earlier messages");
+    assert_eq!(rows[4].text, "Worked for 4s");
+    assert_eq!(rows[1].text, "Today · Wednesday, Dec 9, 2026");
+    let footer = &rows[3];
+    assert_eq!(footer.text, "hi");
+    assert_eq!(footer.meta, "6:00 AM");
+    assert!(footer.hover_only && footer.can_copy && footer.can_save);
+    assert_eq!(footer.action_id, "copy");
+    assert_eq!(footer.secondary_id, "save-note");
+}
+
+#[test]
+fn work_runs_fold_into_summary_rows() {
+    let snap = snapshot(
+        &[
+            json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
+                   "message": {"parts": [{"type": "text", "text": "fix it"}]},
+                   "at": "2026-12-09T06:00:00Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 2,
+                   "call": {"id": "c1", "name": "Edit",
+                            "input": {"file_path": "/a/reserve.ts"}},
+                   "output": "ok", "is_error": false, "complete": true,
+                   "at": "2026-12-09T06:00:01Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 3,
+                   "call": {"id": "c2", "name": "Bash",
+                            "input": {"command": "bun test"}},
+                   "output": "pass", "is_error": false, "complete": true,
+                   "at": "2026-12-09T06:00:02Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 4,
+                   "call": {"id": "c3", "name": "Grep",
+                            "input": {"pattern": "markPaid", "path": "src/checkout"}},
+                   "output": "boom", "is_error": true, "complete": true,
+                   "at": "2026-12-09T06:00:03Z"}),
+            json!({"role": "assistant", "id": "a2", "turn_id": "turn1", "seq": 5,
+                   "segment": 0, "text": "done", "complete": true,
+                   "at": "2026-12-09T06:00:04Z"}),
+            json!({"role": "turn_summary", "turn_id": "turn1", "seq": 6,
+                   "stop_reason": "completed", "usage": {}, "duration_ms": 9000,
+                   "terminal_message_id": "a2", "at": "2026-12-09T06:00:05Z"}),
+        ],
+        6,
+    );
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snap);
+    let ctx = RowContext {
+        now_ms: crate::sidebar::parse_rfc3339_ms("2026-12-09T06:05:00Z").unwrap(),
+        utc_offset_min: 0,
+        provider_label: "Claude Code".to_string(),
+        machine: None,
+        pending: Vec::new(),
+        thread_is_subagent: false,
+        selected_thread_id: "t1".to_string(),
+    };
+    state.toggle_disclosure("work:turn1", DisclosureDefault::Closed);
+    let rows = build_rows(&state, &ctx);
+    let run = rows.iter().find(|r| r.kind == "run").unwrap();
+    assert_eq!(run.text, "Edited 1 file · ran 1 command");
+    assert_eq!(run.meta, "1 failed");
+    assert!(!rows.iter().any(|r| r.kind == "tool"));
+    state.toggle_disclosure(&run.key, DisclosureDefault::Closed);
+    let rows = build_rows(&state, &ctx);
+    let tools: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "tool").collect();
+    assert_eq!(tools.len(), 3);
+    assert!(tools.iter().all(|r| r.indent));
+    assert_eq!(
+        tools[2].text,
+        "Failed to search for markPaid in src/checkout"
+    );
+    assert_eq!(tools[2].icon, "alert");
+}
+
+#[test]
+fn fold_deltas_and_reconcile() {
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snapshot(&[], 0));
+    let mut ev = |seq, kind: Value| {
+        let event = koko_protocol::transcript::decode_event(&kind);
+        state.apply_event(seq, Some("turn1"), "2026-12-09T06:00:00Z", &event)
+    };
+    assert!(ev(
+        1,
+        json!({"kind": "turn_started", "message_id": "m1",
+        "message": {"parts": [{"type": "text", "text": "go"}]}})
+    ));
+    assert!(ev(
+        2,
+        json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "Hel"})
+    ));
+    assert!(ev(
+        3,
+        json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "lo"})
+    ));
+    // Duplicate seq is a no-op.
+    assert!(!ev(
+        3,
+        json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "x"})
+    ));
+    assert!(ev(
+        4,
+        json!({"kind": "tool_call_started",
+        "call": {"id": "c1", "name": "Bash", "input": {"command": "ls"}}})
+    ));
+    // Text after a tool opens a new segment.
+    assert!(ev(
+        5,
+        json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": " world"})
+    ));
+    assert!(ev(
+        6,
+        json!({"kind": "assistant_message_completed", "message_id": "a1",
+        "text": "Hello world!", "thinking": null})
+    ));
+    assert!(ev(
+        7,
+        json!({"kind": "turn_completed", "stop_reason": "completed",
+        "usage": {}, "duration_ms": 1000, "terminal_message_id": "a1"})
+    ));
+    let groups = group_turns(&state.blocks);
+    assert_eq!(groups[0].answer.as_ref().unwrap().text, "Hello world!");
+}
+
+#[test]
+fn markdown_split_and_diff() {
+    let parts = split_markdown("intro\n\n```rust\nfn main() {}\n```\n\n![cat](cat.png)\n\nend");
+    assert_eq!(parts.len(), 4);
+    assert!(matches!(&parts[1], MarkdownPart::Code { lang, .. } if lang == "rust"));
+    assert!(matches!(&parts[2], MarkdownPart::Image { src, .. } if src == "cat.png"));
+    let runs = split_diff_runs("@@ -1 +1 @@\n-old\n+new\n ctx");
+    assert_eq!(runs.len(), 4);
+    assert_eq!(runs[1].kind, "removed");
+    assert!(looks_like_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b"));
+    // Tables split into tablerow rows around prose.
+    let mut rows = Vec::new();
+    markdown_rows(
+        "before\n\n| A | B |\n| --- | --- |\n| `x` | 1 |\n\nafter",
+        "k",
+        &mut rows,
+    );
+    let kinds: Vec<&str> = rows.iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, ["prose", "tablerow", "tablerow", "prose"]);
+    assert_eq!(rows[1].extra, "header");
+    assert_eq!(rows[1].text, "A\tB");
+    assert_eq!(rows[2].text, "`x`\t1");
+    assert_eq!(clock_time("2026-12-08T03:00:00Z", 0), "3:00 AM");
+    assert_eq!(clock_time("2026-12-08T15:04:00Z", 0), "3:04 PM");
+    assert_eq!(clock_time("2026-12-09T02:13:00Z", 420), "9:13 AM");
+    assert_eq!(day_key("2026-12-08T20:30:00Z", 420), "2026-12-09");
+}
+
+#[test]
+fn tool_lines_and_failure_card() {
+    let read = ToolCall {
+        id: "1".into(),
+        name: "Read".into(),
+        input: json!({"file_path": "/home/x/src/main.rs"}),
+        parent_id: None,
+    };
+    let tl = tool_line(&read, ToolCompletion::Complete);
+    assert_eq!(tl.verb, "Read");
+    assert_eq!(tl.detail, "…/src/main.rs");
+    let grep = ToolCall {
+        id: "2".into(),
+        name: "Grep".into(),
+        input: json!({"pattern": "todo", "path": "src"}),
+        parent_id: None,
+    };
+    assert_eq!(
+        tool_line(&grep, ToolCompletion::Running).detail,
+        "for todo in src"
+    );
+
+    let problem: Problem = serde_json::from_value(json!({
+        "kind": "tool_missing", "subject": "claude", "detail": "spawn claude ENOENT"
+    }))
+    .unwrap();
+    let card = failure_card(Some(&problem), "err", "Claude Code", None);
+    assert_eq!(card.title, "Install Claude Code to send your message");
+    assert_eq!(
+        card.body,
+        "Claude Code isn't installed on this computer, or Koko can't find it."
+    );
+    assert_eq!(card.primary.unwrap().label, "Install Claude Code");
+    assert_eq!(card.tone, "info");
+    let bare = failure_card(None, "boom", "Claude Code", None);
+    assert_eq!(bare.title, "Couldn't finish this reply");
+    assert!(bare.primary.is_none());
+    assert_eq!(bare.tone, "danger");
+
+    // A daemon problem with its own title and hint (ACP session
+    // reopen failure) renders both verbatim.
+    let reopen: Problem = serde_json::from_value(json!({
+        "kind": "internal", "subject": "acp",
+        "title": "Echo couldn't reopen this conversation",
+        "hint": "Try again, or start a new thread if it keeps happening.",
+        "detail": "session/load echo-session-1: method not found: session/load"
+    }))
+    .unwrap();
+    let card = failure_card(Some(&reopen), "err", "Echo", None);
+    assert_eq!(card.title, "Echo couldn't reopen this conversation");
+    assert_eq!(
+        card.body,
+        "Try again, or start a new thread if it keeps happening."
+    );
+}
+
+fn test_ctx() -> RowContext {
+    RowContext {
+        now_ms: crate::sidebar::parse_rfc3339_ms("2026-12-09T06:05:00Z").unwrap(),
+        utc_offset_min: 0,
+        provider_label: "Claude Code".to_string(),
+        machine: None,
+        pending: Vec::new(),
+        thread_is_subagent: false,
+        selected_thread_id: "t1".to_string(),
+    }
+}
+
+#[test]
+fn earlier_row_loading_and_error_states() {
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snapshot(
+        &[
+            json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 4,
+                   "message": {"parts": [{"type": "text", "text": "hi"}]},
+                   "at": "2026-12-09T06:00:00Z"}),
+        ],
+        4,
+    ));
+    state.note_page_started(3);
+    let rows = build_rows(&state, &test_ctx());
+    assert_eq!(rows[0].kind, "earlier");
+    assert_eq!(rows[0].text, "Loading earlier messages…");
+    assert!(rows[0].live);
+    state.note_page_failed(3, "Network down");
+    let rows = build_rows(&state, &test_ctx());
+    assert_eq!(rows[0].text, "Network down");
+    assert!(rows[0].error);
+    assert_eq!(rows[0].action_id, "retry-earlier");
+    assert_eq!(rows[0].extra, "Retry");
+}
+
+#[test]
+fn subagent_prompt_clamp_toggles() {
+    let prompt = (1..=8)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let snap = snapshot(
+        &[
+            json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
+                   "message": {"parts": [{"type": "text", "text": prompt}]},
+                   "at": "2026-12-09T06:00:00Z"}),
+        ],
+        1,
+    );
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snap);
+    let mut ctx = test_ctx();
+    ctx.thread_is_subagent = true;
+    let rows = build_rows(&state, &ctx);
+    let user = rows.iter().find(|r| r.kind == "user").unwrap();
+    assert!(user.clamped);
+    assert_eq!(user.text.lines().count(), 6);
+    let toggle = rows.iter().find(|r| r.kind == "prompttoggle").unwrap();
+    assert_eq!(toggle.text, "Show full prompt");
+    assert_eq!(toggle.toggle, "prompt:2026-12-09T06:00:00Z");
+    state.toggle_disclosure(&toggle.toggle, DisclosureDefault::Closed);
+    let rows = build_rows(&state, &ctx);
+    let user = rows.iter().find(|r| r.kind == "user").unwrap();
+    assert!(!user.clamped);
+    assert_eq!(user.text.lines().count(), 8);
+    let toggle = rows.iter().find(|r| r.kind == "prompttoggle").unwrap();
+    assert_eq!(toggle.text, "Show less");
+    // Non-subagent threads never clamp.
+    let rows = build_rows(&state, &test_ctx());
+    assert!(!rows.iter().any(|r| r.kind == "prompttoggle"));
+}
+
+#[test]
+fn launch_groups_fold_consecutive_launches() {
+    let snap = snapshot(
+        &[
+            json!({"role": "user", "id": "m1", "turn_id": "turn1", "seq": 1,
+                   "message": {"parts": [{"type": "text", "text": "go"}]},
+                   "at": "2026-12-09T06:00:00Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 2,
+                   "call": {"id": "c1", "name": "Task",
+                            "input": {"description": "Search the repo", "provider": "codex"}},
+                   "output": "done", "is_error": false, "complete": true,
+                   "at": "2026-12-09T06:00:01Z"}),
+            json!({"role": "assistant", "id": "a1", "turn_id": "turn1", "seq": 3,
+                   "segment": 0, "text": "", "thinking": "planning", "complete": true,
+                   "at": "2026-12-09T06:00:02Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 4,
+                   "call": {"id": "c2", "name": "Task",
+                            "input": {"description": "Write tests"}},
+                   "output": "done", "is_error": false, "complete": true,
+                   "at": "2026-12-09T06:00:03Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 5,
+                   "call": {"id": "c3", "name": "koko_agent_delegate",
+                            "input": {"description": "Review", "provider": "claude-code"}},
+                   "output": "done", "is_error": false, "complete": true,
+                   "at": "2026-12-09T06:00:04Z"}),
+            json!({"role": "tool_call", "turn_id": "turn1", "seq": 6,
+                   "call": {"id": "c4", "name": "koko_agent_delegate",
+                            "input": {"description": "Verify"}},
+                   "output": "boom", "is_error": true, "complete": true,
+                   "at": "2026-12-09T06:00:05Z"}),
+            json!({"role": "assistant", "id": "a2", "turn_id": "turn1", "seq": 7,
+                   "segment": 0, "text": "done", "complete": true,
+                   "at": "2026-12-09T06:00:06Z"}),
+            json!({"role": "turn_summary", "turn_id": "turn1", "seq": 8,
+                   "stop_reason": "completed", "usage": {}, "duration_ms": 9000,
+                   "terminal_message_id": "a2", "at": "2026-12-09T06:00:07Z"}),
+        ],
+        8,
+    );
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snap);
+    state.toggle_disclosure("work:turn1", DisclosureDefault::Closed);
+    let rows = build_rows(&state, &test_ctx());
+    let groups: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "launchgroup").collect();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].text, "2 subagents");
+    assert_eq!(groups[0].key, "subagents:tool:c1");
+    assert_eq!(groups[0].detail, "2 done");
+    assert!(!groups[0].expanded);
+    assert_eq!(groups[1].text, "2 delegated agents");
+    assert_eq!(groups[1].key, "delegations:tool:c3");
+    assert_eq!(groups[1].detail, "1 done · 1 failed");
+    assert!(groups[1].expanded); // failed opens by default
+    // Held thinking renders above the subagent group.
+    let thinking_at = rows.iter().position(|r| r.kind == "thinking").unwrap();
+    let group_at = rows.iter().position(|r| r.kind == "launchgroup").unwrap();
+    assert!(thinking_at < group_at);
+    let members: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "launchmember").collect();
+    assert_eq!(members.len(), 2); // only the open delegation group
+    assert_eq!(members[0].text, "Review");
+    assert_eq!(members[0].meta, "claude-code");
+    assert!(members.iter().all(|r| r.indent && r.depth == 1));
+    assert_eq!(members[1].detail, "Failed");
+    // Explicit disclosure opens the subagent group too.
+    state.toggle_disclosure("subagents:tool:c1", DisclosureDefault::Closed);
+    let rows = build_rows(&state, &test_ctx());
+    let members: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "launchmember").collect();
+    assert_eq!(members.len(), 4);
+    assert_eq!(members[0].text, "Search the repo");
+    assert_eq!(members[0].meta, "codex");
+}
+
+#[test]
+fn pull_request_and_visual_presentation() {
+    let detail: koko_protocol::surfaces::PullRequestDetail = serde_json::from_value(json!({
+        "number": 42, "title": "Fix checkout", "state": "open", "draft": false,
+        "head": "fix/checkout", "base": "main", "additions": 10, "deletions": 3,
+        "merge_state_status": "dirty", "review_decision": "changes_requested",
+        "checks": {"passed": 3, "failed": 1, "pending": 0, "total": 4},
+        "url": "https://example.test/pr/42"
+    }))
+    .unwrap();
+    let p = pull_request_presentation(&detail);
+    assert_eq!(p.state_word, "Has conflicts");
+    assert_eq!(p.checks_label, "1 failing");
+    assert_eq!(p.review_label, "Changes requested");
+    assert_eq!(p.diffstat, "+10 -3");
+    assert_eq!(p.branch_label, "fix/checkout → main");
+    assert!(!p.can_merge);
+    assert_eq!(p.merge_block_reason, "Has conflicts");
+    let r = pull_request_detail_row(&detail);
+    assert_eq!(r.kind, "pr");
+    assert_eq!(r.action_params, "42");
+    assert_eq!(r.action_id, "");
+
+    let visual = HtmlVisual {
+        id: "v1".to_string(),
+        title: String::new(),
+        height: 320,
+    };
+    let vp = visual_presentation(&visual, VisualSupport::StaticOnly);
+    assert_eq!(vp.title, "Visual");
+    assert_eq!(vp.status, "Static preview");
+    assert_eq!(vp.mode, "static");
+    assert!(vp.can_open_browser);
+}
+
+#[test]
+fn unknown_entry_decodes_tolerantly() {
+    let entry = decode_entry(&json!({"role": "future_thing", "seq": 9, "turn_id": "t"}));
+    assert!(matches!(entry, TranscriptEntry::Unknown { .. }));
+    assert_eq!(entry.seq(), 9);
+}
+
+#[test]
+fn export_markdown_names_turns_and_tools() {
+    let mut state = TranscriptState::new("t1");
+    state.blocks = vec![
+        Block::User {
+            id: "u1".into(),
+            turn_id: "turn-1".into(),
+            seq: 1,
+            at: String::new(),
+            message: UserMessage {
+                parts: vec![ContentPart::Text {
+                    text: "Fix it".into(),
+                }],
+            },
+        },
+        Block::Assistant {
+            id: "a1".into(),
+            segment: 0,
+            turn_id: "turn-1".into(),
+            seq: 2,
+            at: String::new(),
+            text: "Done.".into(),
+            thinking: Some("secret reasoning".into()),
+            thinking_complete: true,
+            complete: true,
+        },
+    ];
+    let md = export_markdown(&state, "Fix the test");
+    assert_eq!(
+        md,
+        "# Fix the test\n\n## You\n\nFix it\n\n## Assistant\n\nDone.\n"
+    );
+    assert!(!md.contains("secret reasoning"));
+}
+
+fn user_block(turn: &str, seq: i64) -> Block {
+    Block::User {
+        id: format!("u{seq}"),
+        turn_id: turn.to_string(),
+        seq,
+        at: format!("2026-12-09T06:00:{seq:02}Z"),
+        message: UserMessage::default(),
+    }
+}
+
+fn assistant_block(turn: &str, seq: i64, id: &str, text: &str, thinking: Option<&str>) -> Block {
+    Block::Assistant {
+        id: id.to_string(),
+        segment: 0,
+        turn_id: turn.to_string(),
+        seq,
+        at: String::new(),
+        text: text.to_string(),
+        thinking: thinking.map(str::to_string),
+        thinking_complete: true,
+        complete: true,
+    }
+}
+
+fn end_block(turn: &str, seq: i64, reason: StopReason, terminal: Option<&str>) -> Block {
+    Block::TurnEnd {
+        turn_id: turn.to_string(),
+        seq,
+        at: String::new(),
+        stop_reason: reason,
+        usage: Usage::default(),
+        cost_usd: None,
+        duration_ms: 0,
+        terminal_message_id: terminal.map(str::to_string),
+        error: None,
+        problem: None,
+    }
+}
+
+#[test]
+fn group_turns_empty_and_running() {
+    assert_eq!(group_turns(&[]).len(), 0);
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "working", None),
+    ];
+    let groups = group_turns(&blocks);
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].running);
+    assert_eq!(groups[0].prompt, Some(0));
+    assert_eq!(groups[0].started_at, "2026-12-09T06:00:01Z");
+    assert!(groups[0].answer.is_none());
+    assert_eq!(groups[0].work, vec![1]);
+    // No prompt loaded (history page): not running, no start time.
+    let orphan = vec![assistant_block("t9", 1, "a1", "hi", None)];
+    let groups = group_turns(&orphan);
+    assert!(!groups[0].running);
+    assert_eq!(groups[0].prompt, None);
+    assert_eq!(groups[0].started_at, "");
+}
+
+#[test]
+fn group_turns_completed_fallback_picks_last_nonempty() {
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "first", None),
+        assistant_block("t1", 3, "a2", "final", Some("thinking")),
+        assistant_block("t1", 4, "a3", "   ", None),
+        end_block("t1", 5, StopReason::Completed, None),
+    ];
+    let groups = group_turns(&blocks);
+    let answer = groups[0].answer.as_ref().expect("fallback answer");
+    assert_eq!(answer.message_id, "a2", "blank tail segment skipped");
+    assert_eq!(answer.text, "final");
+    assert_eq!(answer.thinking.as_deref(), Some("thinking"));
+    assert_eq!(answer.first_index, 2);
+    // Interim + blank segments stay work; the answer leaves it.
+    assert_eq!(groups[0].work, vec![1, 3]);
+    assert!(!groups[0].running);
+}
+
+#[test]
+fn group_turns_no_fallback_when_not_completed() {
+    for reason in [
+        StopReason::Interrupted,
+        StopReason::Error,
+        StopReason::MaxTurns,
+    ] {
+        let blocks = vec![
+            user_block("t1", 1),
+            assistant_block("t1", 2, "a1", "partial", None),
+            end_block("t1", 3, reason, None),
+        ];
+        let groups = group_turns(&blocks);
+        assert!(groups[0].answer.is_none(), "{reason:?}");
+        assert_eq!(groups[0].work, vec![1], "partial stays chronological");
+    }
+    // A terminal id naming no loaded message yields no answer, and
+    // does not fall back to another message.
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "text", None),
+        end_block("t1", 3, StopReason::Completed, Some("missing")),
+    ];
+    let groups = group_turns(&blocks);
+    assert!(groups[0].answer.is_none());
+    assert_eq!(groups[0].work, vec![1]);
+}
+
+#[test]
+fn group_turns_answer_segments_join_in_order() {
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "Hello ", Some("first ")),
+        assistant_block("t1", 3, "a2", "interim", None),
+        assistant_block("t1", 4, "a1", "world", Some("second")),
+        end_block("t1", 5, StopReason::Completed, Some("a1")),
+    ];
+    let groups = group_turns(&blocks);
+    let answer = groups[0].answer.as_ref().expect("answer");
+    assert_eq!(answer.text, "Hello world");
+    assert_eq!(answer.thinking.as_deref(), Some("first second"));
+    assert_eq!(answer.first_index, 1);
+    assert_eq!(groups[0].work, vec![2]);
+    // No thinking anywhere reads as None, not an empty string.
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "done", Some("")),
+        end_block("t1", 3, StopReason::Completed, Some("a1")),
+    ];
+    assert!(
+        group_turns(&blocks)[0]
+            .answer
+            .as_ref()
+            .expect("answer")
+            .thinking
+            .is_none()
+    );
+}
+
+#[test]
+fn group_turns_images_gallery_only_once_settled() {
+    let image = Block::Image {
+        id: "img1".to_string(),
+        turn_id: "t1".to_string(),
+        seq: 2,
+        at: String::new(),
+        source: "file:///x.png".to_string(),
+        media: None,
+    };
+    // While running the image stays in sequence as work.
+    let running = vec![user_block("t1", 1), image.clone()];
+    let groups = group_turns(&running);
+    assert_eq!(groups[0].work, vec![1]);
+    assert_eq!(groups[0].images, Vec::<usize>::new());
+    // Settled with an answer: the image moves to the gallery.
+    let settled = vec![
+        user_block("t1", 1),
+        image,
+        assistant_block("t1", 3, "a1", "done", None),
+        end_block("t1", 4, StopReason::Completed, Some("a1")),
+    ];
+    let groups = group_turns(&settled);
+    assert_eq!(groups[0].images, vec![1]);
+    assert_eq!(groups[0].work, Vec::<usize>::new());
+}
+
+#[test]
+fn group_turns_interleaved_order_markers_and_second_prompt() {
+    let marker = Block::Marker {
+        turn_id: "t2".to_string(),
+        seq: 6,
+        at: String::new(),
+        kind: MarkerKind::SessionCleared,
+    };
+    let blocks = vec![
+        user_block("t1", 1),
+        user_block("t2", 2),
+        assistant_block("t1", 3, "a1", "one", None),
+        user_block("t1", 4),
+        assistant_block("t2", 5, "a2", "two", None),
+        marker,
+        end_block("t2", 7, StopReason::Completed, Some("a2")),
+    ];
+    let groups = group_turns(&blocks);
+    // First-appearance order, indices stay global.
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].turn_id, "t1");
+    assert_eq!(groups[1].turn_id, "t2");
+    assert!(groups[0].running, "t1 never settled");
+    // The second user block in a turn is work, not the prompt.
+    assert_eq!(groups[0].prompt, Some(0));
+    assert_eq!(groups[0].work, vec![2, 3]);
+    assert_eq!(groups[1].markers, vec![5]);
+    assert_eq!(groups[1].end, Some(6));
+    assert_eq!(groups[1].work, Vec::<usize>::new());
+}

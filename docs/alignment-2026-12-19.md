@@ -1,0 +1,206 @@
+# Alignment audit — 2026-12-19
+
+> Status note (re-audited 2026-12-19 against integration
+> HEAD): this is the dated audit that produced the M5–M11
+> roadmap. The "what main added" sections are history and
+> stand. The forward-looking sections below — Protocol drift
+> risk, Stale roadmap status, Proposed sequence, Next
+> implementation slice — describe the pre-integration tree
+> (baseline `5b745c6`) and are superseded: M5–M9 slices have
+> since landed on `feat/integration-m5-m11` (draft PR #11;
+> M10 mobile surfaces are deferred per `docs/desktop-first.md`,
+> protocol pieces only),
+> the protocol crate now carries the requests/settings/dock/
+> projects/schedules/notes/tasks methods this audit listed as
+> missing, and README no longer claims "Milestone 1 in
+> progress" (it states M1–M4 complete, M5–M11 landing, not
+> released). Current state lives in `docs/m8-projects.md`,
+> `docs/m9-transcript-composer.md`, `docs/packaging-status.md`,
+> and `docs/release-checklist.md`. Still genuinely open from
+> this audit: parity re-capture vs v0.3.2 (needs a running
+> host) and painted ADR 0001 perf proof; not release-ready
+> without a verified Windows exe and signed APK.
+
+Baseline: koko-v2 HEAD `5b745c6` (2026-12-10, PR #4 M4 composer merged).
+Reference: koko main HEAD `b482d8f` (2026-12-18, PR #1131, v0.3.2).
+Method: `CHANGELOG.md` releases 0.1.9–0.3.2 (2026-12-10 → 12-18),
+`crates/koko-protocol/src/methods.rs`, GPUIX `apps/gpuix/src/` surface
+tree, and v2 `docs/milestones.md`, `parity/*/LOG.md`, `docs/perf-m*.md`.
+No feature below is inferred; each row cites a release/PR.
+
+## What main added since the v2 baseline, grouped
+
+### Requests, approvals, questions, safety
+- Approval cards name concrete paths/commands, secrets masked (0.1.9, #162);
+  concurrent answers settle once, credential detail redacted (0.2.9, #959).
+- Plan turns ask once for read-only inspection (0.2.10, #974); approving a
+  plan in-turn lets the same turn implement it (0.2.7, #820).
+- Plan/Debug interaction modes orthogonal to permission mode (0.2.5, #622).
+- Cancel pending mid-turn permission changes (0.3.1, #1095); confirm
+  catastrophic recursive deletes even in Full access (#1109); computer-use
+  consent card ignores answers for its first 750 ms (#1108).
+- Single-choice question can carry an option plus a note (0.2.9, #934);
+  expired questions restore typed answers into the composer (0.1.12, #369);
+  mobile pending questions open as a half-sheet (0.2.6, #762).
+- Schedule proposals reviewed/edited in chat, run only after approval
+  (0.2.5 #698, 0.2.7 #847); approval timeout vs ended causes distinct (#704).
+
+### Composer and transcript catch-up (M3/M4 surfaces moved)
+- Compact composer layouts + legacy style, Attached/Flat outlines
+  (0.3.0 #1067, 0.3.2 #1123); pasted text/images/files as inline chips (#1019).
+- Queue: pause on stop/failure/limit (#1016), merge adjacent (#542),
+  reorder (#364); steer reports what it actually did (0.2.9, #927) and a
+  steer naming an ended turn is refused (#814).
+- Image viewer zooms across the whole window, opens every image whole
+  (0.3.2, #1128); inline visual expands to full screen (#1129); diagram
+  zoom 50–300% with separate full-screen zoom (0.3.0, #1029).
+- Math/Mermaid/SVG render without a web view; inline Markdown images,
+  wiki links, bare-path links (0.2.0 #485, 0.2.10 #984/#994/#1012).
+- Fork from a turn, pin messages, cached recap, export ZIP, selection
+  actions, share message as image (0.1.11–0.1.12, #365/#368/#372/#373/#399/#400).
+- Edit earlier prompt with keep-changes choice, regenerate last reply
+  (0.1.10, #321); UltraCode toggle independent of effort (0.2.2, #490);
+  safeguard model switches shown and selection restored (0.3.1, #1090).
+
+### Sidebar, projects, organization
+- Projects/Activity sidebar views, settle/reopen, per-thread dock and
+  Thread details card, side chats (0.2.0, #453/#466); side chats start
+  read-only with promote (0.2.5, #631).
+- Multi-folder projects end to end: add folders anywhere, enforced access,
+  files/search/terminals/new chats reach them, per-folder worktrees and
+  Git scoping (0.3.0, #1011/#1027/#1032/#1035/#1038).
+- Thread tags, snooze with Undo, archive finished children with parent,
+  hide empty projects, stable running order (0.2.4 #586, 0.2.5 #630/#662,
+  0.2.7 #806/#810); palette Active/Archived/All tabs (0.2.3, #512).
+- Full thread-history search with dates and paging (0.2.5, #703);
+  commit-history branch graph with search (0.3.0, #1018).
+
+### Dock: files, changes, terminal, preview, pulls
+- Diff line comments queued to composer, per-file stage/discard/stash,
+  word-level toggle, spreadsheet cell copy (0.2.4 #616/#617, 0.3.0 #1015/#1028).
+- Editor: autosave, file-tab save states, legacy-encoding decode/preserve,
+  Markdown outline and front-matter properties (0.1.11 #360, 0.2.10
+  #1006/#1008, 0.2.4 #603, 0.1.10 front matter).
+- Terminal: searchable command history, shell override, finish/fail
+  notifications, explain/fix selection, suggested command inserts without
+  running (0.1.10 #184/#327, 0.2.4 #613/#618, 0.2.10 #995).
+- PR card: merge method choice, approve from header, merge queue position,
+  sort linked PRs (0.2.3 #503/#515/#524, 0.2.7 #805).
+- Preview zoom/appearance/find/clear site data; browser interaction
+  recording (0.2.3 #509, 0.1.10 #350).
+
+### Settings, accounts, usage, privacy, icons
+- Settings search lands on the exact control; customized marker +
+  restore-default; message-column width with live preview; shortcut
+  recorder and find-by-chord; reset to fresh install; settings recovery
+  (0.2.8 #886/#893/#894, 0.2.9 #932, 0.2.3 #547, 0.2.5 #621).
+- Rail usage card redesigned around what is left (0.3.2, #1126); usage
+  compares cost/tokens/turns by provider, quota forecast, patterns
+  (0.2.0 #448, 0.1.12 #401/#407); limits pooled across machines (#329).
+- Privacy masking while sharing or recording (0.3.2, #1130).
+- Pickable animated icon sets (Anime/Kawaii/Kubai/Current) and
+  downloadable icon packs, six predownloaded, on desktop and mobile
+  (0.3.1, #1087/#1091/#1100/#1101; packaged-artwork fix 0.3.2 #1124).
+
+### Machines, network, schedules, notes/tasks, MCP
+- MCP gateway: set up once, scope to threads, browser servers once per
+  thread (0.2.5 #674, 0.3.1 #1106). Credential lending stopped (0.1.10, #188).
+- Schedules: create/edit/delete from phone, starter templates, late-run
+  wording, auto-pause after permission blocks, cross-machine list
+  (0.2.7 #811, 0.2.5 #665/#692, 0.2.4 #580).
+- Light background sync for other computers; machines panel last-good
+  state; relay member token on identity check (0.2.7 #824, 0.2.10 #971,
+  0.3.1 #1088).
+- Notes/tasks pinned galleries and owning-machine routing (0.2.4 #565,
+  0.1.10 #247).
+
+### Mobile, updates, crash
+- Mobile: reorderable bottom bar, two-pane split, schedules CRUD, account
+  menu identity, limit card, home overview/inbox shelves, full-screen
+  visuals (0.2.7 #807/#823, 0.2.8 #891/#895, 0.2.3 #508, 0.3.2).
+- Updates: drain daemon before install, preserve running tasks across
+  verified updates, suppress stale crash dialogs, What's new + release
+  history (0.3.0 #1025, 0.3.2 #1127, 0.1.12 #374).
+- Crash file with redacted report offer on next start (0.2.3, #545).
+
+## Protocol drift risk (historical, superseded — see status note)
+
+Main `methods.rs` now lists 174 method strings. v2 code references only
+the M1–M4 subset (daemon.info, events.*, threads.* core, queue.*,
+providers.list, skills.list, settings.get/update, approvals.respond,
+projects.list/add, machines.info, network.status, git.branches,
+files.search). Surfaces above need, at minimum: `approvals.list`,
+`requests.act`, `threads.answer`, `threads.fork`, `threads.export`,
+`threads.regenerate`, `threads.find`, `queue.merge/move/resume`,
+`usage.limits/summary`, `schedules.*`, `notes.*`, `tasks.*`,
+`terminals.*`, `git.status/stage/unstage/discard/commit/push/log`,
+`files.list/read/write/send`, `previews.*`, `ports.*`, `spaces.*`,
+`projects.update/remove/map/provision`, `outbox.*`, `accounts.offers`,
+`picker.refusals`, `diagnostics.*`, `daemon.drain/activity`.
+Treat every new method as a stop-and-ask protocol gate per milestone,
+and re-verify event payload shapes (thread.updated, requests.progress,
+notes.changed, spaces.changed, projects.changed) against main before
+coding a surface — payload drift is the silent failure mode.
+
+## Stale roadmap status (historical, superseded — see status note)
+
+- README says "Milestone 1 in progress" and "review before the next
+  begins" — both wrong: M3 done, M4 complete 2026-12-10 (parity
+  94.4–97.4%, driver 20/20), and milestones run back-to-back per the
+  owner's 2026-12-09 direction in `docs/milestones.md`.
+- M5 as written ("requests/approvals, settings, remaining surfaces")
+  now covers roughly six surfaces that each grew in main; M6 mobile
+  likewise. Both are split below.
+- Reference captures are kokod 0.1.6-era (composer LOG); parity must be
+  re-captured against v0.3.2 before claiming 1:1 on any touched surface.
+- Performance gates still unproven: ADR 0001 budgets (zero dropped
+  frames scrolling a 1,000-message transcript; effectively zero idle
+  CPU) have no M3/M4 measurement at that scale — perf-m4 covers typing
+  instances and idle-after-typing only. Main also got faster meanwhile
+  (0.2.10 #1010/#1013/#1014, 0.3.1 #1079), so the bar moved.
+
+## Proposed sequence (M5 onward, historical — largely landed)
+
+Each milestone: parity re-capture vs current main (both themes),
+driver tests, perf numbers vs ADR 0001 budgets, known-gaps list.
+Stop-and-ask gates unchanged: new dependency, protocol change,
+1:1 deviation, framework workaround that changes behavior.
+
+- **M5 — Protocol re-baseline + requests/approvals/questions.**
+  First slice: approvals.list + requests.act + threads.answer wired
+  through koko-protocol/client/core with fake-daemon tests, then the
+  approval/question cards (concrete paths/commands, masked secrets,
+  plan approval, permission-change cancel, catastrophic-delete
+  confirm, computer-consent delay). Acceptance: cards settle once
+  under concurrent answers; timeout vs decline distinct.
+- **M6 — Settings, accounts, usage, privacy, icons.** Settings search
+  to exact control, customized/restore-default, column width, shortcut
+  recorder; usage/limits card; privacy masking toggle; icon set
+  picker + downloadable packs. Acceptance: settings round-trip vs
+  daemon rejection recovery; masking covers share/record surfaces.
+- **M7 — Dock: files/editor, changes/Git, terminal, preview, pulls.**
+  Acceptance: diff stage/discard/stash per file, terminal history,
+  PR merge-method/queue; virtualized edited-files card perf check.
+- **M8 — Projects, sidebar refresh, schedules, notes/tasks, search.**
+  Multi-folder projects, Projects/Activity views, settle/snooze/tags,
+  schedules CRUD, palette + history search. Acceptance: per-folder
+  worktree/Git scoping matches main; search paging correct.
+- **M9 — Transcript/composer catch-up.** Compact layouts + chips,
+  queue pause/merge/reorder, steer reporting, image viewer, visual
+  full screen, fork/pin/recap/export/share, UltraCode toggle.
+  Acceptance: re-captured parity ≥ M4 band on touched states;
+  1,000-message scroll perf gate measured here at the latest.
+- **M10 — Mobile layouts + machines/network + updates/crash.**
+  Bottom bar, two-pane, mobile schedules/limit card, pairing,
+  update drain/preserve-tasks, crash report offer, What's new.
+- **M11 — Release parity + performance hardening.** Full-surface
+  parity sweep vs then-current main, ADR 0001 budgets proven
+  (scroll, idle CPU, startup, memory), benchmark gates in CI.
+
+## Next implementation slice (historical, done)
+
+M5 slice 1: protocol re-baseline for requests only —
+`approvals.list`, `requests.act`, `threads.answer` types + codecs in
+`koko-protocol`, transport wiring in the Exact data crate per ADR 0003,
+fake-daemon driver test for approve/decline/question-answer, no UI yet.
+Stop-and-ask before adding any dependency the codecs need.

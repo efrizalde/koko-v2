@@ -1,0 +1,640 @@
+use serde_json::{Value, json};
+
+use super::*;
+use crate::settings_model::CoordinatorAutonomy;
+
+fn status(kind: &str, modes: Vec<PermissionMode>) -> ProviderStatus {
+    ProviderStatus {
+        kind: kind.to_string(),
+        display_name: kind.to_string(),
+        available: true,
+        binary_path: None,
+        version: None,
+        unavailable_reason: None,
+        supported_permission_modes: modes,
+        supports_fork: false,
+        supports_model_switch: false,
+        supports_effort_switch: false,
+        supported_efforts: vec!["low".to_string(), "high".to_string()],
+        models: Vec::new(),
+        instances: vec!["default".to_string()],
+    }
+}
+
+#[test]
+fn draft_keys_and_validation() {
+    let mut draft =
+        CoordinatorDraft::coordinator(Some("p1".to_string()), Some("Alpha".to_string()));
+    assert_eq!(draft.draft_key(), "coordinator:p1");
+    assert_eq!(draft.eyebrow(), DRAFT_EYEBROW);
+    assert_eq!(draft.validate_send("ship it", DraftContent::Text), Ok(()));
+    assert_eq!(
+        draft.validate_send("", DraftContent::ImageOnly),
+        Err(IMAGE_ONLY_REASON)
+    );
+    draft.pick_project("p2".to_string(), "Beta".to_string());
+    assert_eq!(draft.purpose, DraftPurpose::Coordinator);
+    let no_project = CoordinatorDraft::coordinator(None, None);
+    assert_eq!(
+        no_project.validate_send("hi", DraftContent::Text),
+        Err(NO_PROJECT_REASON)
+    );
+}
+
+#[test]
+fn target_validation_defaults_supervised() {
+    let statuses = vec![status(
+        "claude-code",
+        vec![PermissionMode::Supervised, PermissionMode::Auto],
+    )];
+    let target = CoordinatorTarget {
+        provider: ProviderInstance {
+            kind: "claude-code".to_string(),
+            instance: String::new(),
+        },
+        model: None,
+        effort: Some("high".to_string()),
+        permission_mode: None,
+    };
+    let validated = validate_target(&target, &statuses).expect("valid");
+    assert_eq!(validated.permission_mode, Some(PermissionMode::Supervised));
+    assert_eq!(validated.provider.instance, "default");
+    let bad_effort = CoordinatorTarget {
+        effort: Some("max".to_string()),
+        ..target.clone()
+    };
+    assert_eq!(
+        validate_target(&bad_effort, &statuses),
+        Err(BAD_EFFORT_ERROR)
+    );
+    let bad_mode = CoordinatorTarget {
+        permission_mode: Some(PermissionMode::FullAccess),
+        ..target
+    };
+    assert_eq!(
+        validate_target(&bad_mode, &statuses),
+        Err(BAD_PERMISSION_ERROR)
+    );
+    assert_eq!(
+        validate_target(
+            &CoordinatorTarget {
+                provider: ProviderInstance {
+                    kind: "codex".to_string(),
+                    instance: "default".to_string(),
+                },
+                model: None,
+                effort: None,
+                permission_mode: None,
+            },
+            &statuses,
+        ),
+        Err(NO_HARNESS_ERROR)
+    );
+}
+
+#[test]
+fn race_decision_resends_to_winner() {
+    let params = build_open_params(
+        "p1",
+        &CoordinatorTarget {
+            provider: ProviderInstance {
+                kind: "codex".to_string(),
+                instance: "default".to_string(),
+            },
+            model: None,
+            effort: None,
+            permission_mode: Some(PermissionMode::Supervised),
+        },
+        Some("hello"),
+        Some("mine"),
+        Some("msg1"),
+    );
+    assert!(matches!(
+        decide_before_send(None, params),
+        CoordinatorSendDecision::Open { .. }
+    ));
+    let result: CoordinatorOpenResult = serde_json::from_value(json!({
+        "thread": { "id": "winner", "project_id": "p1", "title": "Alpha coordinator" },
+        "created": false
+    }))
+    .expect("result");
+    assert_eq!(
+        decide_after_open("mine", &result),
+        CoordinatorSendDecision::ResendToWinner {
+            thread_id: "winner".to_string()
+        }
+    );
+}
+
+#[test]
+fn chrome_deltas() {
+    assert_eq!(
+        edits_not_blocked_chip("codex").as_deref(),
+        Some("Edits not blocked on Codex")
+    );
+    assert!(edits_not_blocked_chip("claude-code").is_none());
+    assert_eq!(
+        harness_switch_block(
+            TurnActivity::Running,
+            ContextRefresh::Idle,
+            BackgroundTasks::Inactive
+        ),
+        Some(SwitchBlock::Running)
+    );
+    assert!(!refresh_context_available(
+        TurnActivity::Idle,
+        ContextRefresh::Rotating
+    ));
+    assert_eq!(
+        thread_placeholder("Alpha"),
+        "What should we work on in Alpha?"
+    );
+}
+
+#[test]
+fn overrides_clean_and_effective() {
+    let empty = CoordinatorOverrides::default();
+    assert_eq!(empty.to_json(), Value::Null);
+    let overrides = CoordinatorOverrides {
+        lead_autonomy: Some(CoordinatorAutonomy::Act),
+        ..CoordinatorOverrides::default()
+    };
+    assert_eq!(overrides.to_json()["lead_autonomy"], json!("act"));
+    let effective = effective_settings(&CoordinatorDefaults::default(), Some(&overrides));
+    assert_eq!(effective.lead_autonomy, CoordinatorAutonomy::Act);
+    assert_eq!(effective.lead_max_children, BUILTIN_MAX_CHILDREN);
+    assert_eq!(effective.rotation_budget_tokens, BUILTIN_ROTATION_BUDGET);
+}
+
+#[test]
+fn proposal_cards_copy_and_labels() {
+    let brief = brief_card("Ship the thing.", BriefSave::SaveNew);
+    assert_eq!(brief.title, "Save this as the project brief?");
+    assert_eq!(brief.accept_label, "Save brief");
+    assert!(brief.accept_enabled());
+    let settings = settings_card(vec![
+        ProposalChange {
+            path: "lead_autonomy".to_string(),
+            label: "Before starting work".to_string(),
+            old_label: "Propose large".to_string(),
+            new_label: "Act".to_string(),
+            selected: true,
+        },
+        ProposalChange {
+            path: "lead_workspace".to_string(),
+            label: "Agents work in".to_string(),
+            old_label: "This checkout".to_string(),
+            new_label: "Own worktree".to_string(),
+            selected: false,
+        },
+    ]);
+    assert_eq!(settings.current_accept_label(), "Apply 1 change");
+    assert_eq!(settings.accepted_paths(), vec!["lead_autonomy".to_string()]);
+    assert_eq!(
+        settings.changes[0].test_id(ProposalKind::Settings),
+        "coordinator-setting-lead_autonomy"
+    );
+    let git = git_card(&GitAction::MergePr {
+        number: 42,
+        title: "Fix login".to_string(),
+        squash: true,
+        checks: ChecksSummary {
+            total: 3,
+            passed: 3,
+            ..ChecksSummary::default()
+        },
+    });
+    assert_eq!(git.title, "Squash-merge PR #42?");
+    assert_eq!(git.warning.as_deref(), Some(MERGE_WARNING));
+    assert_eq!(git.checks.expect("checks").0, "3 checks passed");
+}
+
+use crate::settings_model::CoordinatorWorkspace;
+use koko_protocol::composer::ProviderModel;
+
+fn change(path: &str, selected: bool) -> ProposalChange {
+    ProposalChange {
+        path: path.to_string(),
+        label: path.to_string(),
+        old_label: "old".to_string(),
+        new_label: "new".to_string(),
+        selected,
+    }
+}
+
+fn role_default(model: Option<&str>, effort: Option<&str>) -> RoleDefault {
+    RoleDefault {
+        provider: Some(ProviderInstance {
+            kind: "claude-code".to_string(),
+            instance: "default".to_string(),
+        }),
+        model: model.map(str::to_string),
+        effort: effort.map(str::to_string),
+    }
+}
+
+#[test]
+fn checks_label_precedence_and_plurals() {
+    assert_eq!(checks_label(ChecksSummary::default()), None);
+    // No checks reported yet, even with stray counts, stays silent.
+    assert_eq!(
+        checks_label(ChecksSummary {
+            failed: 2,
+            ..ChecksSummary::default()
+        }),
+        None
+    );
+    // Failing beats running beats passed.
+    let mixed = ChecksSummary {
+        total: 5,
+        passed: 2,
+        failed: 1,
+        pending: 2,
+        skipped: 0,
+    };
+    assert_eq!(
+        checks_label(mixed),
+        Some(("1 check failing".to_string(), ChecksTone::Bad))
+    );
+    let running = ChecksSummary {
+        total: 3,
+        passed: 1,
+        pending: 2,
+        ..ChecksSummary::default()
+    };
+    assert_eq!(
+        checks_label(running),
+        Some(("2 checks running".to_string(), ChecksTone::Pending))
+    );
+    let passed = ChecksSummary {
+        total: 1,
+        passed: 1,
+        ..ChecksSummary::default()
+    };
+    assert_eq!(
+        checks_label(passed),
+        Some(("1 check passed".to_string(), ChecksTone::Ok))
+    );
+}
+
+#[test]
+fn git_cards_push_open_pr_and_merge_copy() {
+    let push = git_card(&GitAction::Push {
+        remote: "origin".to_string(),
+        branch: "feat/x".to_string(),
+        ahead: 1,
+    });
+    assert_eq!(push.title, "Push feat/x?");
+    assert_eq!(push.detail, "1 commit to send to origin.");
+    assert_eq!(push.current_accept_label(), "Push");
+    assert!(push.accept_enabled());
+    assert!(push.warning.is_none() && push.checks.is_none());
+
+    let open = git_card(&GitAction::OpenPr {
+        remote: "origin".to_string(),
+        branch: "feat/x".to_string(),
+        ahead: 3,
+        title: "Add x".to_string(),
+        base: "main".to_string(),
+    });
+    assert_eq!(open.title, "Push feat/x and open a pull request?");
+    assert_eq!(open.detail, "3 commits ahead of main on origin.");
+    let open_no_base = git_card(&GitAction::OpenPr {
+        remote: "upstream".to_string(),
+        branch: "feat/x".to_string(),
+        ahead: 2,
+        title: "Add x".to_string(),
+        base: String::new(),
+    });
+    assert_eq!(open_no_base.detail, "2 commits to send to upstream.");
+
+    let merge = git_card(&GitAction::MergePr {
+        number: 7,
+        title: "Fix y".to_string(),
+        squash: false,
+        checks: ChecksSummary::default(),
+    });
+    assert_eq!(merge.title, "Merge PR #7?");
+    assert_eq!(merge.detail, "Fix y");
+    assert_eq!(merge.checks, None, "no checks reported, no line");
+}
+
+#[test]
+fn brief_and_notes_card_gates() {
+    let replace = brief_card("New brief.", BriefSave::ReplaceExisting);
+    assert_eq!(replace.title, "Replace the project brief?");
+    assert!(replace.accept_enabled());
+    assert!(!brief_card("   ", BriefSave::SaveNew).accept_enabled());
+    assert!(!brief_card("", BriefSave::SaveNew).accept_enabled());
+
+    assert_eq!(notes_card(vec![]).title, "Apply 0 note changes?");
+    assert_eq!(
+        notes_card(vec![change("a", true)]).title,
+        "Apply 1 note change?"
+    );
+    let notes = notes_card(vec![
+        change("a", true),
+        change("b", false),
+        change("c", true),
+    ]);
+    assert_eq!(notes.title, "Apply 3 note changes?");
+    assert_eq!(notes.current_accept_label(), "Apply 2 changes");
+    assert_eq!(
+        notes.accepted_paths(),
+        vec!["a".to_string(), "c".to_string()]
+    );
+    assert!(notes.accept_enabled());
+    assert_eq!(
+        notes.changes[0].test_id(ProposalKind::Notes),
+        "coordinator-note-a"
+    );
+
+    let none_selected = settings_card(vec![change("lead_autonomy", false)]);
+    assert_eq!(none_selected.current_accept_label(), "Apply 0 changes");
+    assert!(!none_selected.accept_enabled());
+}
+
+#[test]
+fn setting_value_labels_cover_each_path() {
+    let label = |path: &str, value: Value| setting_value_label(path, Some(&value), &[]);
+    assert_eq!(setting_value_label("lead_autonomy", None, &[]), "Default");
+    assert_eq!(
+        label("lead_autonomy", json!("propose_first")),
+        "Propose all"
+    );
+    assert_eq!(label("lead_autonomy", json!("act")), "Act");
+    // Unknown wire values surface raw rather than guessing a label.
+    assert_eq!(label("lead_autonomy", json!("bogus")), "\"bogus\"");
+    assert_eq!(label("lead_workspace", json!("worktree")), "Own worktree");
+    assert_eq!(label("lead_workspace", json!("shared")), "This checkout");
+    assert_eq!(
+        label("lead_push_without_asking", json!(true)),
+        "Without asking"
+    );
+    assert_eq!(label("lead_push_without_asking", json!(false)), "Ask first");
+    assert_eq!(label("lead_push_without_asking", json!("yes")), "Ask first");
+    assert_eq!(label("rotation_budget_tokens", json!(0)), "Off");
+    assert_eq!(label("rotation_budget_tokens", json!(200_000)), "200k");
+    assert_eq!(label("rotation_budget_tokens", json!(1_500)), "1500");
+    assert_eq!(label("lead_max_children", json!(1)), "1 agent");
+    assert_eq!(label("lead_max_children", json!(6)), "6 agents");
+    assert_eq!(
+        label(
+            "role_defaults.review",
+            json!({"provider": {"kind": "claude-code"}, "model": "opus", "effort": "high"})
+        ),
+        "opus \u{b7} high"
+    );
+    assert_eq!(label("role_defaults.review", json!({})), "Default");
+    assert_eq!(label("role_defaults.review", json!("opus")), "Default");
+    assert_eq!(label("future_field", json!("text")), "text");
+    assert_eq!(label("future_field", json!(42)), "42");
+}
+
+#[test]
+fn proposal_kind_for_tool_names() {
+    assert_eq!(
+        proposal_kind_for_tool("koko_coordinator_brief"),
+        Some(ProposalKind::Brief)
+    );
+    assert_eq!(
+        proposal_kind_for_tool("koko_coordinator_settings"),
+        Some(ProposalKind::Settings)
+    );
+    assert_eq!(
+        proposal_kind_for_tool("koko_coordinator_notes"),
+        Some(ProposalKind::Notes)
+    );
+    assert_eq!(proposal_kind_for_tool("koko_git"), Some(ProposalKind::Git));
+    assert_eq!(proposal_kind_for_tool("koko_git_push"), None);
+    assert_eq!(proposal_kind_for_tool("KOKO_GIT"), None);
+    assert_eq!(proposal_kind_for_tool(""), None);
+}
+
+#[test]
+fn role_default_cleaned_and_label_edges() {
+    assert_eq!(RoleDefault::default().cleaned(), None);
+    let blank = RoleDefault {
+        provider: None,
+        model: Some("  ".to_string()),
+        effort: Some(String::new()),
+    };
+    assert_eq!(blank.cleaned(), None);
+    assert_eq!(blank.label(&[]), None);
+
+    let padded = RoleDefault {
+        provider: Some(ProviderInstance {
+            kind: "codex".to_string(),
+            instance: " ".to_string(),
+        }),
+        model: Some(" gpt-x ".to_string()),
+        effort: Some(" high ".to_string()),
+    };
+    let cleaned = padded.cleaned().expect("kept");
+    assert_eq!(
+        cleaned.provider.as_ref().expect("provider").instance,
+        "default"
+    );
+    assert_eq!(cleaned.model.as_deref(), Some("gpt-x"));
+    assert_eq!(cleaned.label(&[]).as_deref(), Some("gpt-x \u{b7} high"));
+
+    // Effort alone and provider alone still label the chip.
+    let effort_only = RoleDefault {
+        effort: Some("low".to_string()),
+        ..RoleDefault::default()
+    };
+    assert_eq!(effort_only.label(&[]).as_deref(), Some("low"));
+    assert_eq!(
+        role_default(None, None).label(&[]).as_deref(),
+        Some("Claude Code")
+    );
+    let model_only = RoleDefault {
+        model: Some("opus".to_string()),
+        ..RoleDefault::default()
+    };
+    assert_eq!(model_only.label(&[]).as_deref(), Some("opus"));
+}
+
+#[test]
+fn model_display_name_catalog_lookup() {
+    let mut catalog = status("claude-code", vec![]);
+    catalog.models = vec![
+        ProviderModel {
+            id: "opus".to_string(),
+            display_name: "Opus 5.5".to_string(),
+            resolved_id: Some("claude-opus-5-5".to_string()),
+            ..ProviderModel::default()
+        },
+        ProviderModel {
+            id: "haiku".to_string(),
+            display_name: String::new(),
+            ..ProviderModel::default()
+        },
+    ];
+    let statuses = vec![catalog];
+    assert_eq!(
+        model_display_name(&statuses, "claude-code", "opus"),
+        "Opus 5.5"
+    );
+    // Alias selectors resolve through the concrete id too.
+    assert_eq!(
+        model_display_name(&statuses, "claude-code", "claude-opus-5-5"),
+        "Opus 5.5"
+    );
+    // Empty display name and unknown model/kind fall back to the id.
+    assert_eq!(
+        model_display_name(&statuses, "claude-code", "haiku"),
+        "haiku"
+    );
+    assert_eq!(
+        model_display_name(&statuses, "claude-code", "sonnet"),
+        "sonnet"
+    );
+    assert_eq!(model_display_name(&statuses, "codex", "opus"), "opus");
+    assert_eq!(model_display_name(&[], "claude-code", "opus"), "opus");
+}
+
+#[test]
+fn overrides_json_full_and_with_role() {
+    let overrides = CoordinatorOverrides {
+        role_defaults: [(CoordinatorRole::Review, role_default(Some("opus"), None))]
+            .into_iter()
+            .collect(),
+        lead_autonomy: Some(CoordinatorAutonomy::ProposeAll),
+        lead_workspace: Some(CoordinatorWorkspace::Worktree),
+        lead_push_without_asking: Some(true),
+        lead_max_children: Some(3),
+        rotation_budget_tokens: Some(100_000),
+    };
+    let wire = overrides.to_json();
+    assert_eq!(wire["lead_autonomy"], json!("propose_first"));
+    assert_eq!(wire["lead_workspace"], json!("worktree"));
+    assert_eq!(wire["lead_push_without_asking"], json!(true));
+    assert_eq!(wire["lead_max_children"], json!(3));
+    assert_eq!(wire["rotation_budget_tokens"], json!(100_000));
+    assert_eq!(
+        wire["role_defaults"]["review"],
+        json!({"provider": {"kind": "claude-code", "instance": "default"}, "model": "opus"})
+    );
+    let params = overrides.to_update_params("p1");
+    assert_eq!(params.project_id, "p1");
+    assert_eq!(params.coordinator, Some(wire));
+
+    // Clearing the only role empties the override back to null.
+    let only_role = CoordinatorOverrides::default().with_role(
+        CoordinatorRole::Test,
+        Some(role_default(Some("opus"), None)),
+    );
+    assert!(only_role.to_json().is_object());
+    let cleared = only_role.with_role(CoordinatorRole::Test, None);
+    assert_eq!(cleared.to_json(), Value::Null);
+    // An all-blank role default cleans away instead of persisting.
+    let blank_role = CoordinatorOverrides::default()
+        .with_role(CoordinatorRole::Test, Some(RoleDefault::default()));
+    assert_eq!(blank_role.cleaned(), None);
+    assert_eq!(blank_role.to_json(), Value::Null);
+}
+
+#[test]
+fn effective_settings_precedence_per_field() {
+    let defaults = CoordinatorDefaults {
+        role_defaults: [(CoordinatorRole::Review, role_default(Some("opus"), None))]
+            .into_iter()
+            .collect(),
+        lead_autonomy: Some(CoordinatorAutonomy::Act),
+        lead_workspace: Some(CoordinatorWorkspace::Worktree),
+        lead_push_without_asking: Some(true),
+        lead_max_children: Some(4),
+        rotation_budget_tokens: Some(50_000),
+    };
+    // No project: globals win over built-ins.
+    let global = effective_settings(&defaults, None);
+    assert_eq!(global.lead_autonomy, CoordinatorAutonomy::Act);
+    assert_eq!(global.lead_max_children, 4);
+    assert_eq!(global.rotation_budget_tokens, 50_000);
+    // Project overrides only the fields it sets.
+    let project = CoordinatorOverrides {
+        lead_max_children: Some(2),
+        lead_push_without_asking: Some(false),
+        ..CoordinatorOverrides::default()
+    };
+    let effective = effective_settings(&defaults, Some(&project));
+    assert_eq!(effective.lead_max_children, 2);
+    assert!(!effective.lead_push_without_asking);
+    assert_eq!(effective.lead_autonomy, CoordinatorAutonomy::Act);
+    assert_eq!(effective.lead_workspace, CoordinatorWorkspace::Worktree);
+    // Neither: built-ins.
+    let builtin = effective_settings(&CoordinatorDefaults::default(), None);
+    assert_eq!(builtin.lead_autonomy, CoordinatorAutonomy::ProposeLarge);
+    assert_eq!(builtin.lead_workspace, CoordinatorWorkspace::Shared);
+    assert!(!builtin.lead_push_without_asking);
+}
+
+#[test]
+fn effective_settings_empty_role_keeps_global_default() {
+    let defaults = CoordinatorDefaults {
+        role_defaults: [(CoordinatorRole::Review, role_default(Some("opus"), None))]
+            .into_iter()
+            .collect(),
+        ..CoordinatorDefaults::default()
+    };
+    // An empty project role is unset (chip shows Inherited), so the
+    // effective settings must keep the global role too.
+    let project = CoordinatorOverrides::default()
+        .with_role(CoordinatorRole::Review, Some(RoleDefault::default()));
+    let effective = effective_settings(&defaults, Some(&project));
+    assert_eq!(
+        effective.role_defaults[&CoordinatorRole::Review]
+            .model
+            .as_deref(),
+        Some("opus")
+    );
+    // A real project role replaces the global one, cleaned.
+    let project = CoordinatorOverrides::default().with_role(
+        CoordinatorRole::Review,
+        Some(role_default(Some(" sonnet "), Some("low"))),
+    );
+    let effective = effective_settings(&defaults, Some(&project));
+    let review = &effective.role_defaults[&CoordinatorRole::Review];
+    assert_eq!(review.model.as_deref(), Some("sonnet"));
+    assert_eq!(review.effort.as_deref(), Some("low"));
+}
+
+#[test]
+fn role_chip_set_inherited_coordinator() {
+    let defaults = CoordinatorDefaults {
+        role_defaults: [(CoordinatorRole::Review, role_default(Some("opus"), None))]
+            .into_iter()
+            .collect(),
+        ..CoordinatorDefaults::default()
+    };
+    assert_eq!(
+        role_chip(CoordinatorRole::Review, &defaults, None, &[]),
+        RoleChip::Inherited {
+            label: "Default \u{b7} opus".to_string()
+        }
+    );
+    assert_eq!(
+        role_chip(CoordinatorRole::Design, &defaults, None, &[]),
+        RoleChip::Coordinator {
+            label: SAME_AS_COORDINATOR.to_string()
+        }
+    );
+    let project = CoordinatorOverrides::default().with_role(
+        CoordinatorRole::Review,
+        Some(role_default(Some("sonnet"), Some("high"))),
+    );
+    assert_eq!(
+        role_chip(CoordinatorRole::Review, &defaults, Some(&project), &[]),
+        RoleChip::Set {
+            label: "sonnet \u{b7} high".to_string()
+        }
+    );
+    // Empty own role falls through to the inherited default.
+    let project = CoordinatorOverrides::default()
+        .with_role(CoordinatorRole::Review, Some(RoleDefault::default()));
+    assert!(matches!(
+        role_chip(CoordinatorRole::Review, &defaults, Some(&project), &[]),
+        RoleChip::Inherited { .. }
+    ));
+}

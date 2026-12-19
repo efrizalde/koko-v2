@@ -1,0 +1,226 @@
+//! Schedules: display status, ordering, timing labels, draft
+//! validation, and templates. Split from `projects.rs`
+//! verbatim; public paths are re-exported by the parent module.
+
+use koko_protocol::projects::{Schedule, ScheduleDraft, ScheduleRepoState, ScheduleTiming};
+
+// ---- schedules ----
+
+/// Display status of a schedule, most-actionable first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleStatus {
+    /// Repository entry retired; history only.
+    Retired,
+    /// Repository entry invalid.
+    Invalid,
+    /// Needs approval (repo or chat proposal) before it runs.
+    NeedsApproval,
+    /// Auto-paused with a reason.
+    Paused,
+    /// Disabled by the person.
+    Off,
+    /// Waiting (busy kept thread, moved thread...).
+    Waiting,
+    /// Enabled and scheduled.
+    Active,
+}
+
+impl ScheduleStatus {
+    /// Wire/UI label (`needs-approval`, ...).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Waiting => "waiting",
+            Self::Paused => "paused",
+            Self::Off => "off",
+            Self::NeedsApproval => "needs-approval",
+            Self::Invalid => "invalid",
+            Self::Retired => "retired",
+        }
+    }
+}
+
+/// Derives display status. Approval gates beat enabled: an
+/// unapproved shared/proposed schedule never runs.
+#[must_use]
+pub fn schedule_status(schedule: &Schedule) -> ScheduleStatus {
+    if let Some(repo) = &schedule.repo {
+        match repo.state() {
+            ScheduleRepoState::Retired => return ScheduleStatus::Retired,
+            ScheduleRepoState::Invalid => return ScheduleStatus::Invalid,
+            ScheduleRepoState::Pending | ScheduleRepoState::Changed => {
+                return ScheduleStatus::NeedsApproval;
+            }
+            ScheduleRepoState::Approved => {}
+        }
+    }
+    if schedule.proposal.as_ref().is_some_and(|p| !p.approved()) {
+        return ScheduleStatus::NeedsApproval;
+    }
+    if schedule.paused_reason.is_some() {
+        return ScheduleStatus::Paused;
+    }
+    if !schedule.enabled {
+        return ScheduleStatus::Off;
+    }
+    if schedule.waiting_reason.is_some() || schedule.moved_thread.is_some() {
+        return ScheduleStatus::Waiting;
+    }
+    ScheduleStatus::Active
+}
+
+/// Schedules in list order: needs-approval and paused first
+/// (they want a decision), then active by next run, waiting,
+/// off, retired last. Name breaks ties.
+pub fn sort_schedules(schedules: &mut [&Schedule]) {
+    fn rank(s: &Schedule) -> u8 {
+        match schedule_status(s) {
+            ScheduleStatus::NeedsApproval | ScheduleStatus::Invalid => 0,
+            ScheduleStatus::Paused => 1,
+            ScheduleStatus::Active => 2,
+            ScheduleStatus::Waiting => 3,
+            ScheduleStatus::Off => 4,
+            ScheduleStatus::Retired => 5,
+        }
+    }
+    schedules.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.next_run_at.cmp(&b.next_run_at))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Human timing label ("Daily 09:00", "Mon Wed 08:30", ...).
+#[must_use]
+pub fn timing_label(timing: &ScheduleTiming) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    match timing {
+        ScheduleTiming::Once { at } => format!("Once {at}"),
+        ScheduleTiming::EveryHours { hours, .. } => {
+            if *hours == 1 {
+                "Every hour".to_string()
+            } else {
+                format!("Every {hours} hours")
+            }
+        }
+        ScheduleTiming::AfterFinish { minutes } => {
+            format!("{minutes} min after each run finishes")
+        }
+        ScheduleTiming::Daily { time } => format!("Daily {time}"),
+        ScheduleTiming::Weekly { days, time } => {
+            let names: Vec<&str> = days
+                .iter()
+                .filter_map(|d| DAYS.get(usize::from(*d)).copied())
+                .collect();
+            if names.is_empty() {
+                // Every day out of range: name the cadence
+                // rather than emit a leading-space label.
+                format!("Weekly {time}")
+            } else {
+                format!("{} {time}", names.join(" "))
+            }
+        }
+        ScheduleTiming::Cron { expr } => format!("Cron {expr}"),
+        ScheduleTiming::Unknown => "Schedule".to_string(),
+    }
+}
+
+/// Client-side draft checks the editor shows before saving.
+/// The daemon remains the authority (preview validates timing).
+#[must_use]
+pub fn schedule_draft_problems(draft: &ScheduleDraft) -> Vec<String> {
+    let mut problems = Vec::new();
+    if draft.name.trim().is_empty() {
+        problems.push("Give the schedule a name.".to_string());
+    }
+    if draft.prompt.trim().is_empty() && draft.script.as_deref().is_none_or(|s| s.trim().is_empty())
+    {
+        problems.push("Write the prompt each run sends.".to_string());
+    }
+    if draft.project_id.is_empty() {
+        problems.push("Choose a project.".to_string());
+    }
+    match &draft.timing {
+        ScheduleTiming::EveryHours { hours, .. } if *hours == 0 => {
+            problems.push("Run at most once an hour.".to_string());
+        }
+        ScheduleTiming::AfterFinish { minutes } if *minutes == 0 => {
+            problems.push("Wait at least a minute after each run.".to_string());
+        }
+        ScheduleTiming::Daily { time } if !valid_hhmm(time) => {
+            problems.push("Use a 24-hour time like 09:00.".to_string());
+        }
+        ScheduleTiming::Weekly { days, time } => {
+            if days.is_empty() || days.iter().any(|d| *d > 6) {
+                problems.push("Choose at least one weekday.".to_string());
+            }
+            if !valid_hhmm(time) {
+                problems.push("Use a 24-hour time like 09:00.".to_string());
+            }
+        }
+        ScheduleTiming::Cron { expr } if expr.split_whitespace().count() != 5 => {
+            problems.push("Cron needs five fields: minute hour day month weekday.".to_string());
+        }
+        ScheduleTiming::Unknown => {
+            problems.push("This timing needs a newer app to edit.".to_string());
+        }
+        _ => {}
+    }
+    problems
+}
+
+fn valid_hhmm(time: &str) -> bool {
+    let Some((h, m)) = time.split_once(':') else {
+        return false;
+    };
+    // Digits only: u32 parsing alone accepts a leading
+    // sign, so "+9:00" would pass as a wall-clock time.
+    h.len() == 2
+        && m.len() == 2
+        && h.bytes().all(|b| b.is_ascii_digit())
+        && m.bytes().all(|b| b.is_ascii_digit())
+        && h.parse::<u32>().is_ok_and(|h| h < 24)
+        && m.parse::<u32>().is_ok_and(|m| m < 60)
+}
+
+/// A starter template the editor offers (0.2.5 #665). Applying
+/// one only fills the draft; nothing is created until save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleTemplate {
+    /// Template name.
+    pub name: &'static str,
+    /// Prompt it fills.
+    pub prompt: &'static str,
+    /// Timing it fills.
+    pub timing: ScheduleTiming,
+}
+
+/// Built-in starter templates.
+#[must_use]
+pub fn schedule_templates() -> Vec<ScheduleTemplate> {
+    vec![
+        ScheduleTemplate {
+            name: "Morning check",
+            prompt: "Check the project: failing tests, open TODOs, and anything that changed since yesterday. Summarize briefly.",
+            timing: ScheduleTiming::Daily {
+                time: "09:00".to_string(),
+            },
+        },
+        ScheduleTemplate {
+            name: "Weekly review",
+            prompt: "Review this week's changes in the project and summarize what landed, what is risky, and what to do next.",
+            timing: ScheduleTiming::Weekly {
+                days: vec![1],
+                time: "09:00".to_string(),
+            },
+        },
+        ScheduleTemplate {
+            name: "Hourly watch",
+            prompt: "Check whether anything in the project needs attention right now. Only report real problems.",
+            timing: ScheduleTiming::AfterFinish { minutes: 60 },
+        },
+    ]
+}

@@ -11,3 +11,4 @@ parity/**/diffs/
 .DS_Store
 .idea/
 .vscode/
+.ohmyrust/

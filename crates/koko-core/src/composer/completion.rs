@@ -1,0 +1,666 @@
+//! Completion ranking and menu items for slash commands,
+//! skills, and `@` mentions.
+
+use koko_protocol::composer::{ProviderCommand, SkillInfo, SkillScope};
+
+use super::commands::{LocalCommand, native_command_specs, provider_label};
+use super::draft::{ComposerDraft, DraftRefs};
+use super::tokens::{AtFilter, find_token};
+use crate::find::CaseSensitivity;
+
+/// Subsequence fuzzy score; None when `query` does not match.
+/// Prefix and word-boundary hits score highest, gaps cost.
+#[must_use]
+pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let q: Vec<char> = query.to_lowercase().chars().collect();
+    let c: Vec<char> = candidate.chars().collect();
+    // Lowercase form paired with its source character:
+    // lowercasing can expand one character into several ('İ'
+    // -> 'i' + combining dot), so positions in the lowercase
+    // form do not index the original.
+    let cl: Vec<(char, usize)> = c
+        .iter()
+        .enumerate()
+        .flat_map(|(index, ch)| ch.to_lowercase().map(move |lower| (lower, index)))
+        .collect();
+    let mut qi = 0;
+    let mut score: i64 = 0;
+    let mut prev_match: Option<usize> = None;
+    for (ci, (ch, source)) in cl.iter().enumerate() {
+        if qi >= q.len() {
+            break;
+        }
+        if *ch == q[qi] {
+            let mut add = 10;
+            let first_of_source = ci == 0 || cl[ci - 1].1 != *source;
+            if *source == 0 && first_of_source {
+                add += 30;
+            } else if first_of_source && !c[source - 1].is_alphanumeric() {
+                add += 20;
+            }
+            if prev_match == Some(ci.wrapping_sub(1)) {
+                add += 15;
+            }
+            if c[*source] == q[qi] {
+                add += 2;
+            }
+            score += add;
+            prev_match = Some(ci);
+            qi += 1;
+        } else if prev_match.is_some() {
+            score -= 1;
+        }
+    }
+    if qi == q.len() {
+        Some(score - i64::try_from(c.len()).unwrap_or(i64::MAX) / 8)
+    } else {
+        None
+    }
+}
+
+/// What picking a completion row does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletionAction {
+    /// Insert `@path` + register the file.
+    File {
+        /// Project-relative path.
+        path: String,
+    },
+    /// Insert a thread token + register the reference.
+    Thread {
+        /// Referenced thread id.
+        thread_id: String,
+        /// Referenced title.
+        title: String,
+        /// Referenced project id.
+        project_id: Option<String>,
+        /// Referenced project name (token disambiguation).
+        project_name: String,
+    },
+    /// Insert `$name` (catalog-backed).
+    Skill {
+        /// Skill name.
+        name: String,
+        /// Skill path.
+        path: String,
+    },
+    /// Insert `@Name` (catalog-backed plugin).
+    Plugin {
+        /// Plugin name.
+        name: String,
+        /// Plugin path.
+        path: String,
+        /// Display name.
+        display_name: Option<String>,
+    },
+    /// Insert `@label` for a draft attachment.
+    Attachment {
+        /// Attachment label.
+        label: String,
+    },
+    /// Insert `/invocation ` as literal text.
+    NativeCommand {
+        /// Raw invocation name.
+        invocation: String,
+    },
+    /// Delete the trigger text and run the local handler.
+    LocalCommand(LocalCommand),
+    /// Remove an already-attached token (toggle off).
+    RemoveToken {
+        /// Token text to remove.
+        token: String,
+    },
+}
+
+/// One completion row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionItem {
+    /// Section label (`Files`, `Threads`, `Skills`, ...).
+    pub section: String,
+    /// Row title.
+    pub title: String,
+    /// Muted one-line detail.
+    pub detail: String,
+    /// Trailing column (project / scope / `/name`).
+    pub trailing: String,
+    /// Icon role for the shell.
+    pub icon: &'static str,
+    /// Pick behavior.
+    pub action: CompletionAction,
+    /// Already in the draft (check + tint; pick toggles off).
+    pub attached: bool,
+}
+
+/// One thread candidate for `@` mentions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadCandidate {
+    /// Thread id.
+    pub thread_id: String,
+    /// Title.
+    pub title: String,
+    /// Latest-reply snippet, when known.
+    pub snippet: String,
+    /// Owning project id.
+    pub project_id: Option<String>,
+    /// Owning project name (trailing column).
+    pub project_name: String,
+}
+
+const AT_KIND_CAP: usize = 3;
+const COMMAND_CAP: usize = 16;
+
+fn skill_rank(query: &str, item: &SkillInfo) -> Option<i64> {
+    let by_name = fuzzy_score(query, &item.name);
+    let by_display = item
+        .display_name
+        .as_deref()
+        .and_then(|d| fuzzy_score(query, d));
+    let best = match (by_name, by_display) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    };
+    if best.is_some() {
+        return best;
+    }
+    item.description
+        .as_deref()
+        .and_then(|d| fuzzy_score(query, d))
+        .map(|s| s - 40)
+}
+
+fn skill_scope_label(item: &SkillInfo) -> &'static str {
+    match item.scope {
+        SkillScope::Project => "Project",
+        SkillScope::Repo => "Repo",
+        SkillScope::User => "User",
+        SkillScope::System => "System",
+        SkillScope::Admin => "Admin",
+        SkillScope::App => "App",
+        SkillScope::Plugin => "Plugin",
+        SkillScope::Other => "Skill",
+    }
+}
+
+fn skill_item(item: &SkillInfo, section: &str) -> CompletionItem {
+    CompletionItem {
+        section: section.to_string(),
+        title: item
+            .display_name
+            .clone()
+            .unwrap_or_else(|| item.name.clone()),
+        detail: item.description.clone().unwrap_or_default(),
+        trailing: if item.plugin.is_some() {
+            "Plugin".to_string()
+        } else {
+            skill_scope_label(item).to_string()
+        },
+        icon: "skill",
+        action: CompletionAction::Skill {
+            name: item.name.clone(),
+            path: item.path.clone(),
+        },
+        attached: false,
+    }
+}
+
+/// `$` completion: enabled skills ranked by fuzzy match, the
+/// agent's own first, other agents' in their own group. ACP
+/// synthetic skills merge ahead of the catalog.
+#[must_use]
+pub fn skill_items(
+    query: &str,
+    skills: &[SkillInfo],
+    synthetic: &[SkillInfo],
+) -> Vec<CompletionItem> {
+    let mut own: Vec<(i64, &SkillInfo)> = Vec::new();
+    let mut other: Vec<(i64, &SkillInfo)> = Vec::new();
+    for item in synthetic.iter().chain(skills.iter()) {
+        if !item.enabled || item.scope == SkillScope::Plugin {
+            continue;
+        }
+        let Some(score) = skill_rank(query, item) else {
+            continue;
+        };
+        if item.home.is_some() {
+            other.push((score, item));
+        } else {
+            own.push((score, item));
+        }
+    }
+    own.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+    other.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+    let mut out: Vec<CompletionItem> = own.iter().map(|(_, i)| skill_item(i, "Skills")).collect();
+    out.extend(other.iter().map(|(_, i)| skill_item(i, "Other agents")));
+    out
+}
+
+/// Scored skill rows (own group then other-agents), for the `/`
+/// list's group ranking.
+fn skill_items_scored(
+    query: &str,
+    skills: &[SkillInfo],
+    synthetic: &[SkillInfo],
+) -> Vec<(i64, CompletionItem)> {
+    let mut own: Vec<(i64, &SkillInfo)> = Vec::new();
+    let mut other: Vec<(i64, &SkillInfo)> = Vec::new();
+    for item in synthetic.iter().chain(skills.iter()) {
+        if !item.enabled || item.scope == SkillScope::Plugin {
+            continue;
+        }
+        let Some(score) = skill_rank(query, item) else {
+            continue;
+        };
+        if item.home.is_some() {
+            other.push((score, item));
+        } else {
+            own.push((score, item));
+        }
+    }
+    own.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+    other.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+    let mut out: Vec<(i64, CompletionItem)> = own
+        .iter()
+        .map(|(s, i)| (*s, skill_item(i, "Skills")))
+        .collect();
+    out.extend(
+        other
+            .iter()
+            .map(|(s, i)| (*s, skill_item(i, "Other agents"))),
+    );
+    out
+}
+
+/// Context the `/` list depends on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
+pub struct CommandContext {
+    /// Draft surface (no thread yet).
+    pub draft: bool,
+    /// Free chat (no project).
+    pub free_chat: bool,
+    /// `/compact` applies.
+    pub can_compact: bool,
+    /// `/clear` applies (daemon feature + not a subagent).
+    pub can_clear: bool,
+}
+
+/// Whether completion runs in a free chat or a project thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatScope {
+    /// No project: a free chat.
+    Free,
+    /// Inside a project thread.
+    Project,
+}
+
+fn local_row(query: &str, scope: ChatScope, cmd: LocalCommand) -> Option<(i64, CompletionItem)> {
+    fuzzy_score(query, cmd.name()).map(|score| {
+        (
+            score,
+            CompletionItem {
+                section: "Commands".to_string(),
+                title: cmd.label().to_string(),
+                detail: cmd.hint(scope).to_string(),
+                trailing: format!("/{}", cmd.name()),
+                icon: local_command_icon(cmd),
+                action: CompletionAction::LocalCommand(cmd),
+                attached: false,
+            },
+        )
+    })
+}
+
+/// Which rows the `/` completion menu offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandScope {
+    /// Local/native commands plus skills.
+    All,
+    /// Skills only (the `$` trigger).
+    SkillsOnly,
+}
+
+/// `/` completion: local commands in fixed order, native
+/// commands filtered/renamed, skills merged; with a query,
+/// commands and skills rank together (cap 16), the
+/// better-matching group first.
+#[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
+pub fn command_items(
+    query: &str,
+    ctx: CommandContext,
+    native: &[ProviderCommand],
+    provider_kind: &str,
+    skills: &[SkillInfo],
+    synthetic: &[SkillInfo],
+    scope: CommandScope,
+) -> Vec<CompletionItem> {
+    let mut command_rows: Vec<(i64, CompletionItem)> = Vec::new();
+    if scope == CommandScope::All {
+        let locals: Vec<LocalCommand> = if ctx.draft {
+            vec![
+                LocalCommand::Resume,
+                LocalCommand::Sessions,
+                LocalCommand::Attach,
+                LocalCommand::Settings,
+                LocalCommand::Usage,
+            ]
+        } else {
+            let mut v = vec![LocalCommand::Resume, LocalCommand::Sessions];
+            if ctx.can_compact {
+                v.push(LocalCommand::Compact);
+            }
+            if ctx.can_clear {
+                v.push(LocalCommand::Clear);
+            }
+            v
+        };
+        for cmd in locals {
+            if let Some(row) = local_row(
+                query,
+                if ctx.free_chat {
+                    ChatScope::Free
+                } else {
+                    ChatScope::Project
+                },
+                cmd,
+            ) {
+                command_rows.push(row);
+            }
+        }
+        if !ctx.draft {
+            for spec in native_command_specs(native, provider_kind) {
+                if let Some(score) = fuzzy_score(query, &spec.name) {
+                    command_rows.push((
+                        score,
+                        CompletionItem {
+                            section: "Commands".to_string(),
+                            title: spec.label.clone(),
+                            detail: format!(
+                                "{} · {}",
+                                provider_label(provider_kind),
+                                spec.description
+                            ),
+                            trailing: format!("/{}", spec.name),
+                            icon: "command",
+                            action: CompletionAction::NativeCommand {
+                                invocation: spec.invocation.clone(),
+                            },
+                            attached: false,
+                        },
+                    ));
+                }
+            }
+            for cmd in [
+                LocalCommand::New,
+                LocalCommand::Reconnect,
+                LocalCommand::Stop,
+                LocalCommand::Activity,
+                LocalCommand::Agents,
+                LocalCommand::Attach,
+                LocalCommand::Terminal,
+            ] {
+                if let Some(row) = local_row(
+                    query,
+                    if ctx.free_chat {
+                        ChatScope::Free
+                    } else {
+                        ChatScope::Project
+                    },
+                    cmd,
+                ) {
+                    command_rows.push(row);
+                }
+            }
+            if !ctx.free_chat {
+                for cmd in [
+                    LocalCommand::Changes,
+                    LocalCommand::Files,
+                    LocalCommand::Environment,
+                    LocalCommand::PullRequest,
+                ] {
+                    if let Some(row) = local_row(
+                        query,
+                        if ctx.free_chat {
+                            ChatScope::Free
+                        } else {
+                            ChatScope::Project
+                        },
+                        cmd,
+                    ) {
+                        command_rows.push(row);
+                    }
+                }
+            }
+            for cmd in [
+                LocalCommand::Archive,
+                LocalCommand::Settings,
+                LocalCommand::Usage,
+            ] {
+                if let Some(row) = local_row(
+                    query,
+                    if ctx.free_chat {
+                        ChatScope::Free
+                    } else {
+                        ChatScope::Project
+                    },
+                    cmd,
+                ) {
+                    command_rows.push(row);
+                }
+            }
+        }
+    }
+    let skill_rows = skill_items_scored(query, skills, synthetic);
+    if query.is_empty() && scope == CommandScope::All {
+        // Fixed order: local commands (with natives interleaved),
+        // then skills. The popover scrolls; no rank cap applies.
+        let mut out: Vec<CompletionItem> = command_rows.into_iter().map(|(_, item)| item).collect();
+        out.extend(skill_rows.into_iter().map(|(_, item)| item));
+        return out;
+    }
+    let best_command = command_rows
+        .iter()
+        .map(|(s, _)| *s)
+        .max()
+        .unwrap_or(i64::MIN);
+    let best_skill = skill_rows.iter().map(|(s, _)| *s).max().unwrap_or(i64::MIN);
+    let mut commands: Vec<CompletionItem> = {
+        let mut rows = command_rows;
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+        rows.into_iter().map(|(_, item)| item).collect()
+    };
+    let mut skills_sorted: Vec<CompletionItem> =
+        skill_rows.into_iter().map(|(_, item)| item).collect();
+    let skills_first = scope == CommandScope::SkillsOnly || best_skill > best_command;
+    let mut out = if skills_first {
+        skills_sorted.append(&mut commands);
+        skills_sorted
+    } else {
+        commands.extend(skills_sorted);
+        commands
+    };
+    out.truncate(COMMAND_CAP);
+    out
+}
+
+fn local_command_icon(cmd: LocalCommand) -> &'static str {
+    match cmd {
+        LocalCommand::Resume | LocalCommand::Sessions => "history",
+        LocalCommand::Attach => "attach",
+        LocalCommand::Settings => "settings",
+        LocalCommand::Usage => "chart",
+        LocalCommand::Stop => "stop",
+        LocalCommand::New => "compose",
+        LocalCommand::Archive => "archive",
+        LocalCommand::Terminal => "terminal",
+        LocalCommand::Files => "folder",
+        LocalCommand::PullRequest => "branch",
+        _ => "command",
+    }
+}
+
+/// `@` completion: attached group first (toggle off on pick),
+/// then Threads / Files / Plugins sections. Under All each
+/// kind caps at 3 rows; a filter shows its kind in full.
+#[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
+pub fn mention_items(
+    query: &str,
+    filter: AtFilter,
+    files: &[String],
+    threads: &[ThreadCandidate],
+    skills: &[SkillInfo],
+    draft: &ComposerDraft,
+    refs: &DraftRefs,
+) -> Vec<CompletionItem> {
+    let mut out: Vec<CompletionItem> = Vec::new();
+    // Attached group: items already in the draft lead.
+    for attachment in &draft.attachments {
+        let token = format!("@{}", attachment.label);
+        let in_text = !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty();
+        if in_text {
+            out.push(CompletionItem {
+                section: "Attached".to_string(),
+                title: attachment.name.clone(),
+                detail: token.clone(),
+                trailing: attachment.label.clone(),
+                icon: if attachment.is_image() {
+                    "image"
+                } else {
+                    "file"
+                },
+                action: CompletionAction::RemoveToken { token },
+                attached: true,
+            });
+        }
+    }
+    for r in &refs.thread_refs {
+        if !find_token(&draft.text, &r.token, CaseSensitivity::Sensitive).is_empty() {
+            out.push(CompletionItem {
+                section: "Attached".to_string(),
+                title: r.title.clone(),
+                detail: String::new(),
+                trailing: String::new(),
+                icon: "thread",
+                action: CompletionAction::RemoveToken {
+                    token: r.token.clone(),
+                },
+                attached: true,
+            });
+        }
+    }
+    for path in &refs.file_paths {
+        let token = format!("@{path}");
+        if !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty() {
+            out.push(CompletionItem {
+                section: "Attached".to_string(),
+                title: path.clone(),
+                detail: String::new(),
+                trailing: String::new(),
+                icon: "file",
+                action: CompletionAction::RemoveToken { token },
+                attached: true,
+            });
+        }
+    }
+    let cap = |n: usize| {
+        if filter == AtFilter::All {
+            n.min(AT_KIND_CAP)
+        } else {
+            n
+        }
+    };
+    if matches!(filter, AtFilter::All | AtFilter::Threads) {
+        for candidate in threads.iter().take(cap(threads.len())) {
+            out.push(CompletionItem {
+                section: "Threads".to_string(),
+                title: candidate.title.clone(),
+                detail: candidate.snippet.clone(),
+                trailing: candidate.project_name.clone(),
+                icon: "thread",
+                action: CompletionAction::Thread {
+                    thread_id: candidate.thread_id.clone(),
+                    title: candidate.title.clone(),
+                    project_id: candidate.project_id.clone(),
+                    project_name: candidate.project_name.clone(),
+                },
+                attached: false,
+            });
+        }
+    }
+    if matches!(filter, AtFilter::All | AtFilter::Files) {
+        for path in files.iter().take(cap(files.len())) {
+            out.push(CompletionItem {
+                section: "Files".to_string(),
+                title: path.clone(),
+                detail: String::new(),
+                trailing: String::new(),
+                icon: "file",
+                action: CompletionAction::File { path: path.clone() },
+                attached: false,
+            });
+        }
+        // Draft attachments are @-addressable too.
+        for attachment in &draft.attachments {
+            let token = format!("@{}", attachment.label);
+            if find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty()
+                && fuzzy_score(query, &attachment.label).is_some()
+            {
+                out.push(CompletionItem {
+                    section: "Files".to_string(),
+                    title: attachment.name.clone(),
+                    detail: token,
+                    trailing: attachment.label.clone(),
+                    icon: if attachment.is_image() {
+                        "image"
+                    } else {
+                        "file"
+                    },
+                    action: CompletionAction::Attachment {
+                        label: attachment.label.clone(),
+                    },
+                    attached: false,
+                });
+            }
+        }
+    }
+    if matches!(filter, AtFilter::All | AtFilter::Plugins) {
+        let mut plugins: Vec<(i64, &SkillInfo)> = skills
+            .iter()
+            .filter(|s| s.enabled && s.scope == SkillScope::Plugin)
+            .filter_map(|s| skill_rank(query, s).map(|score| (score, s)))
+            .collect();
+        plugins.sort_by_key(|r| std::cmp::Reverse(r.0));
+        for (_, item) in plugins.iter().take(cap(plugins.len())) {
+            out.push(CompletionItem {
+                section: "Plugins".to_string(),
+                title: item
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| item.name.clone()),
+                detail: item.description.clone().unwrap_or_default(),
+                trailing: "Plugin".to_string(),
+                icon: "plugin",
+                action: CompletionAction::Plugin {
+                    name: item.name.clone(),
+                    path: item.path.clone(),
+                    display_name: item.display_name.clone(),
+                },
+                attached: false,
+            });
+        }
+    }
+    out
+}

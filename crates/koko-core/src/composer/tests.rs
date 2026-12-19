@@ -1,0 +1,1312 @@
+use koko_protocol::composer::{
+    ContextUsage, PermissionMode, PromptCache, ProviderCommand, ProviderUsage, SkillInfo,
+    SkillScope, UsageLimit,
+};
+use koko_protocol::transcript::ContentPart;
+
+use super::*;
+
+fn skill(name: &str, path: &str) -> SkillInfo {
+    SkillInfo {
+        name: name.to_string(),
+        display_name: None,
+        description: Some(format!("{name} description")),
+        path: path.to_string(),
+        scope: SkillScope::User,
+        enabled: true,
+        home: None,
+        plugin: None,
+    }
+}
+
+fn attachment(label: &str, asset: &str) -> DraftAttachment {
+    DraftAttachment {
+        label: label.to_string(),
+        asset_id: Some(asset.to_string()),
+        name: format!("{label}.png"),
+        media_type: "image/png".to_string(),
+        size: 10,
+        state: AttachmentState::Ready,
+        local_path: None,
+        content_hash: String::new(),
+    }
+}
+
+#[test]
+fn uuid_shapes() {
+    let v7 = uuid_v7(0x018f_0000_0000, [0xab; 10]);
+    assert_eq!(v7.len(), 36);
+    assert_eq!(&v7[14..15], "7");
+    assert!(v7.starts_with("018f0000-0000-7"));
+    let v4 = uuid_v4([0xcd; 16]);
+    assert_eq!(&v4[14..15], "4");
+    assert!(is_nil_uuid("00000000-0000-0000-0000-000000000000"));
+    assert!(!is_nil_uuid(&v4));
+}
+
+#[test]
+fn attachment_chip_kinds() {
+    let mut pasted_text = attachment("file1", "asset-1");
+    pasted_text.name = "pasted-text.txt".to_string();
+    pasted_text.media_type = "text/plain".to_string();
+    assert_eq!(pasted_text.kind(), AttachmentKind::PastedText);
+    assert_eq!(pasted_text.chip_title(), "Pasted text");
+
+    let mut pasted_image = attachment("image1", "asset-2");
+    pasted_image.name = "pasted-image.png".to_string();
+    assert_eq!(pasted_image.kind(), AttachmentKind::PastedImage);
+    assert_eq!(pasted_image.chip_title(), "Pasted image");
+
+    let image = attachment("image2", "asset-3");
+    assert_eq!(image.kind(), AttachmentKind::Image);
+    assert_eq!(image.chip_title(), "image2.png");
+
+    // A real file that happens to share the synthetic name but
+    // not the media type stays a file chip under its own name.
+    let mut impostor = attachment("file2", "asset-4");
+    impostor.name = "pasted-text.txt".to_string();
+    impostor.media_type = "application/octet-stream".to_string();
+    assert_eq!(impostor.kind(), AttachmentKind::File);
+    assert_eq!(impostor.chip_title(), "pasted-text.txt");
+}
+
+#[test]
+fn assembly_places_parts() {
+    let mut draft = ComposerDraft {
+        text: "Fix @src/checkout.rs with $review and @image1 please".to_string(),
+        attachments: vec![attachment("image1", "asset-1")],
+        quotes: vec![],
+    };
+    let mut refs = DraftRefs::default();
+    refs.file_paths.insert("src/checkout.rs".to_string());
+    let skills = vec![skill("review", "/skills/review/SKILL.md")];
+    let parts = assemble_parts(&draft, &refs, &skills);
+    assert_eq!(parts.len(), 7);
+    assert!(matches!(&parts[0], ContentPart::Text { text } if text == "Fix "));
+    assert!(matches!(&parts[1], ContentPart::FileMention { path } if path == "src/checkout.rs"));
+    assert!(matches!(&parts[2], ContentPart::Text { text } if text == " with "));
+    assert!(matches!(&parts[3], ContentPart::Skill { name, .. } if name == "review"));
+    assert!(matches!(&parts[4], ContentPart::Text { text } if text == " and @image1"));
+    assert!(matches!(&parts[5], ContentPart::Attachment { asset_id, .. } if asset_id == "asset-1"));
+    assert!(matches!(&parts[6], ContentPart::Text { text } if text == " please"));
+    // Unpicked @path stays text; unmentioned attachment appends.
+    draft.text = "see @other.rs".to_string();
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &[]);
+    assert!(matches!(&parts[0], ContentPart::Text { text } if text == "see @other.rs"));
+    assert!(matches!(&parts[1], ContentPart::Attachment { .. }));
+}
+
+#[test]
+fn ambiguous_tokens_stay_text() {
+    let draft = ComposerDraft {
+        text: "see @\"Same\" now".to_string(),
+        ..Default::default()
+    };
+    let mut refs = DraftRefs::default();
+    refs.thread_refs.push(ThreadRef {
+        token: "@\"Same\"".to_string(),
+        thread_id: "t1".to_string(),
+        title: "Same".to_string(),
+        project_id: None,
+    });
+    refs.thread_refs.push(ThreadRef {
+        token: "@\"Same\"".to_string(),
+        thread_id: "t2".to_string(),
+        title: "Same".to_string(),
+        project_id: None,
+    });
+    let parts = assemble_parts(&draft, &refs, &[]);
+    assert_eq!(parts.len(), 1);
+    assert!(matches!(&parts[0], ContentPart::Text { .. }));
+}
+
+#[test]
+fn slash_skills_convert_but_paths_do_not() {
+    let skills = vec![skill("review", "/skills/review/SKILL.md")];
+    let parts = convert_typed_slash_skills(
+        vec![ContentPart::Text {
+            text: "run /review on /src/app.ts".to_string(),
+        }],
+        &skills,
+    );
+    assert_eq!(parts.len(), 3);
+    assert!(matches!(&parts[1], ContentPart::Skill { name, .. } if name == "review"));
+    assert!(matches!(&parts[2], ContentPart::Text { text } if text == " on /src/app.ts"));
+    assert!(has_typed_slash_candidate("run /review"));
+    assert!(!has_typed_slash_candidate("open /src/app.ts"));
+}
+
+#[test]
+fn triggers_detect() {
+    let t = detect_trigger("look at @src/che", 16).unwrap();
+    assert_eq!(t.kind, TriggerKind::Mention);
+    assert_eq!(t.query, "src/che");
+    assert_eq!(t.start_utf16, 8);
+    assert!(detect_trigger("mail a@b.com", 12).is_none());
+    let t = detect_trigger("/skill:rev", 10).unwrap();
+    assert!(t.skills_only);
+    assert_eq!(t.query, "rev");
+    let t = detect_trigger("use $re", 7).unwrap();
+    assert_eq!(t.kind, TriggerKind::Skill);
+    assert!(detect_trigger("price $5", 8).is_none());
+    let t = detect_trigger("@file:src", 9).unwrap();
+    assert_eq!(t.at_filter, Some(AtFilter::Files));
+    assert_eq!(t.query, "src");
+}
+
+#[test]
+fn insert_and_remove_tokens() {
+    let trigger = detect_trigger("fix @che", 8).unwrap();
+    let (text, caret) = insert_token("fix @che", &trigger, 8, "@src/checkout.rs");
+    assert_eq!(text, "fix @src/checkout.rs ");
+    assert_eq!(caret, 21);
+    assert_eq!(remove_token(&text, "@src/checkout.rs"), "fix ");
+}
+
+#[test]
+fn delivery_routes() {
+    assert_eq!(
+        delivery_for(TurnState::Idle, SteerRequest::NotRequested, "codex"),
+        Delivery::Send
+    );
+    assert_eq!(
+        delivery_for(TurnState::Running, SteerRequest::NotRequested, "codex"),
+        Delivery::Queue
+    );
+    assert_eq!(
+        delivery_for(TurnState::Running, SteerRequest::Requested, "codex"),
+        Delivery::Steer
+    );
+    assert_eq!(
+        delivery_for(TurnState::Running, SteerRequest::Requested, "acp"),
+        Delivery::Queue
+    );
+}
+
+#[test]
+fn usage_merges_per_window() {
+    let mut projection = UsageProjection::default();
+    projection.seed(&ProviderUsage {
+        context: Some(ContextUsage {
+            used_tokens: 50,
+            window_tokens: 100,
+        }),
+        limits: Some(vec![UsageLimit {
+            name: "5h".to_string(),
+            used_percent: 10.0,
+            window_minutes: Some(300),
+            resets_at: None,
+        }]),
+        prompt_cache: None,
+    });
+    projection.merge(&ProviderUsage {
+        context: None,
+        limits: Some(vec![
+            UsageLimit {
+                name: "5h".to_string(),
+                used_percent: 96.0,
+                window_minutes: Some(300),
+                resets_at: None,
+            },
+            UsageLimit {
+                name: "weekly".to_string(),
+                used_percent: 5.0,
+                window_minutes: Some(10_080),
+                resets_at: None,
+            },
+        ]),
+        prompt_cache: Some(PromptCache {
+            ttl_seconds: Some(300),
+            expires_at: None,
+            estimated: false,
+        }),
+    });
+    assert_eq!(projection.context_percent(), Some(50.0));
+    assert_eq!(projection.limits.len(), 2);
+    assert_eq!(projection.tone(), RingTone::Critical);
+    projection.clear_context();
+    assert!(projection.context.is_none());
+    assert_eq!(projection.limits.len(), 2);
+}
+
+#[test]
+fn send_gate_reasons() {
+    let base = SendGateInputs {
+        connected: true,
+        ..Default::default()
+    };
+    assert!(send_gate(base).enabled);
+    let empty = SendGateInputs {
+        empty: true,
+        ..base
+    };
+    assert_eq!(
+        send_gate(empty).reason.as_deref(),
+        Some("Write a message or attach a file.")
+    );
+    let offline = SendGateInputs {
+        connected: false,
+        ..base
+    };
+    assert_eq!(
+        send_gate(offline).reason.as_deref(),
+        Some("Reconnect to send a message.")
+    );
+}
+
+#[test]
+fn draft_roundtrip_restores_refs() {
+    let parts = vec![
+        ContentPart::Text {
+            text: "fix ".to_string(),
+        },
+        ContentPart::FileMention {
+            path: "src/a.rs".to_string(),
+        },
+        ContentPart::Text {
+            text: " with ".to_string(),
+        },
+        ContentPart::Skill {
+            name: "review".to_string(),
+            path: "/s/review".to_string(),
+        },
+        ContentPart::Attachment {
+            asset_id: "a1".to_string(),
+            name: "shot.png".to_string(),
+            media_type: "image/png".to_string(),
+            size: 5,
+        },
+    ];
+    let (draft, refs) = draft_from_parts(&parts);
+    assert_eq!(draft.text, "fix @src/a.rs with $review");
+    assert!(refs.file_paths.contains("src/a.rs"));
+    assert_eq!(draft.attachments[0].label, "image1");
+    let skills = vec![skill("review", "/s/review")];
+    let reassembled = assemble_parts(&draft, &refs, &skills);
+    assert!(matches!(&reassembled[1], ContentPart::FileMention { .. }));
+    assert!(matches!(&reassembled[3], ContentPart::Skill { .. }));
+}
+
+#[test]
+fn fuzzy_ranks_prefix_first() {
+    let prefix = fuzzy_score("che", "checkout.rs").unwrap();
+    let scattered = fuzzy_score("che", "src/cache.rs").unwrap();
+    assert!(prefix > scattered);
+    assert!(fuzzy_score("xyz", "checkout.rs").is_none());
+}
+
+#[test]
+fn command_list_filters_natives() {
+    let native = vec![
+        ProviderCommand {
+            name: "model".to_string(),
+            description: "switch".to_string(),
+            ..Default::default()
+        },
+        ProviderCommand {
+            name: "archive".to_string(),
+            description: "archive it".to_string(),
+            ..Default::default()
+        },
+        ProviderCommand {
+            name: "review".to_string(),
+            description: "review code".to_string(),
+            ..Default::default()
+        },
+    ];
+    let items = command_items(
+        "",
+        CommandContext {
+            draft: false,
+            free_chat: false,
+            can_compact: true,
+            can_clear: false,
+        },
+        &native,
+        "claude-code",
+        &[],
+        &[],
+        CommandScope::All,
+    );
+    let names: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    assert!(!names.contains(&"Model"));
+    assert!(names.contains(&"Claude:archive"));
+    assert!(names.contains(&"Review"));
+    assert!(names.contains(&"Compact"));
+}
+
+fn fake_key(length: usize, seed: u32) -> String {
+    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut x = seed;
+    let mut out = String::new();
+    for _ in 0..length {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+        out.push(alphabet[(x >> 8) as usize % alphabet.len()] as char);
+    }
+    out
+}
+
+#[test]
+fn secret_prefix_rules_and_assignments() {
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let text = format!("here it is: {anthropic} thanks");
+    let found = find_secret(&text).expect("anthropic");
+    assert_eq!(found.provider, "Anthropic");
+    assert_eq!(found.name, "ANTHROPIC_API_KEY");
+    assert_eq!(found.value, anthropic);
+    assert_eq!(
+        &text[utf16_to_byte(&text, found.start)..utf16_to_byte(&text, found.end)],
+        anthropic
+    );
+
+    let assigned = format!("MY_SERVICE_KEY={anthropic}");
+    let found = find_secret(&assigned).expect("assigned");
+    assert_eq!(found.name, "MY_SERVICE_KEY");
+    assert_eq!(found.start, 0);
+    assert_eq!(found.end, utf16_len(&assigned));
+
+    let github = format!("ghp_{}", fake_key(36, 5));
+    let found = find_secret(&format!("key: {github}")).expect("github");
+    assert_eq!(found.name, "GITHUB_TOKEN");
+
+    let entropy_value = fake_key(40, 21);
+    let found = find_secret(&format!("ACME_API_TOKEN={entropy_value}")).expect("entropy");
+    assert_eq!(found.provider, "a key");
+    assert_eq!(found.name, "ACME_API_TOKEN");
+    assert!(find_secret(&format!("some random text {entropy_value}")).is_none());
+}
+
+#[test]
+fn secret_non_secrets_and_insert_scanning() {
+    for text in [
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        "REQUEST_KEY=123e4567-e89b-12d3-a456-426614174000",
+        "https://github.com/efrizalde/ade/pull/123/files?diff=split&w=1",
+        "postgres://user:password@localhost:5432/main",
+        "sk-learn is a library",
+    ] {
+        assert!(find_secret(text).is_none(), "{text}");
+    }
+    let stripe_test = format!("sk_test_{}", fake_key(30, 8));
+    assert!(find_secret(&stripe_test).is_none());
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    assert!(scan_insert("", "sk-").is_none());
+    assert!(
+        scan_insert(
+            "please use this: ",
+            &format!("please use this: {anthropic}")
+        )
+        .is_some()
+    );
+    assert!(scan_insert(&format!("{anthropic} extra"), &anthropic).is_none());
+    assert_eq!(inserted_range("ab cd", "ab XYZ cd"), Some((3, 7)));
+    assert_eq!(to_env_name("apiKey").as_deref(), Some("API_KEY"));
+    assert_eq!(to_env_name("9lives").as_deref(), Some("_9LIVES"));
+    assert!(valid_env_name("ANTHROPIC_API_KEY"));
+    assert!(!valid_env_name("anthropic"));
+    // Debug never leaks the value.
+    let found = find_secret(&anthropic).expect("match");
+    assert!(!format!("{found:?}").contains(&anthropic));
+    let in_text = find_secret(&format!("use {anthropic} now")).expect("in text");
+    let replaced =
+        in_text.replace_with_stored(&format!("use {anthropic} now"), "ANTHROPIC_API_KEY");
+    assert_eq!(replaced, "use $ANTHROPIC_API_KEY now");
+}
+
+#[test]
+fn secret_gate_wins() {
+    let gate = send_gate(SendGateInputs {
+        secret_pending: true,
+        connected: false,
+        empty: true,
+        ..SendGateInputs::default()
+    });
+    assert!(!gate.enabled);
+    assert_eq!(gate.reason.as_deref(), Some(SECRET_GATE_REASON));
+}
+
+#[test]
+fn stash_round_trip_and_cap() {
+    let mut stash = PromptStash::default();
+    let draft = ComposerDraft {
+        text: "  fix   the\nlogin  ".to_string(),
+        ..ComposerDraft::default()
+    };
+    let (cleared, _) = stash
+        .stash_draft(
+            "a".to_string(),
+            "2026-01-01T00:00:00Z".to_string(),
+            &draft,
+            &DraftRefs::default(),
+            None,
+            String::new(),
+        )
+        .expect("stash");
+    assert!(cleared.is_empty());
+    assert_eq!(stash.list()[0].preview(), "fix the login");
+    let current = ComposerDraft {
+        text: "other work".to_string(),
+        ..ComposerDraft::default()
+    };
+    let (restored, _, auto) = stash
+        .restore(
+            "a",
+            &current,
+            &DraftRefs::default(),
+            StashRestoreContext {
+                thread_id: None,
+                machine: String::new(),
+                auto_id: "auto".to_string(),
+                at: "2026-01-01T00:01:00Z".to_string(),
+            },
+        )
+        .expect("restore");
+    assert_eq!(restored.text, draft.text);
+    assert_eq!(auto.as_deref(), Some("auto"));
+    assert_eq!(stash.list()[0].id, "auto");
+    assert_eq!(stash_list_label(1), "Stashed prompts (1)");
+    for index in 0..STASH_LIMIT {
+        assert!(
+            stash.add(StashEntry {
+                id: format!("e{index}"),
+                at: String::new(),
+                text: String::new(),
+                attachments: Vec::new(),
+                quotes: Vec::new(),
+                refs: DraftRefs::default(),
+                thread_id: None,
+                machine: String::new(),
+            }) || index >= STASH_LIMIT - 1
+        );
+    }
+    assert_eq!(stash.len(), STASH_LIMIT);
+    assert!(!stash.add(StashEntry {
+        id: "overflow".to_string(),
+        at: String::new(),
+        text: String::new(),
+        attachments: Vec::new(),
+        quotes: Vec::new(),
+        refs: DraftRefs::default(),
+        thread_id: None,
+        machine: String::new(),
+    }));
+}
+
+#[test]
+fn stash_restore_takes_first_and_drops_duplicate_ids() {
+    let entry = |text: &str| StashEntry {
+        id: "dup".to_string(),
+        at: String::new(),
+        text: text.to_string(),
+        attachments: Vec::new(),
+        quotes: Vec::new(),
+        refs: DraftRefs::default(),
+        thread_id: None,
+        machine: String::new(),
+    };
+    let mut stash = PromptStash::new(vec![entry("first"), entry("second")]);
+    let (restored, _, auto) = stash
+        .restore(
+            "dup",
+            &ComposerDraft::default(),
+            &DraftRefs::default(),
+            StashRestoreContext {
+                thread_id: None,
+                machine: String::new(),
+                auto_id: "auto".to_string(),
+                at: String::new(),
+            },
+        )
+        .expect("restore");
+    assert_eq!(restored.text, "first");
+    assert!(auto.is_none());
+    assert!(stash.is_empty());
+}
+
+#[test]
+fn local_command_surface_routing() {
+    assert_eq!(
+        LocalCommand::Resume.surface_action(),
+        LocalCommandAction::OpenSessionsDialog
+    );
+    assert_eq!(
+        LocalCommand::Environment.surface_action(),
+        LocalCommandAction::OpenDock(DockPanel::Changes)
+    );
+    assert_eq!(
+        LocalCommand::Terminal.surface_action(),
+        LocalCommandAction::CreateTerminal
+    );
+    assert_eq!(
+        LocalCommand::Reconnect
+            .completion_toast()
+            .map(|toast| toast.0),
+        Some("Agent released")
+    );
+    assert_eq!(
+        LocalCommand::Settings.surface_action(),
+        LocalCommandAction::OpenSettings
+    );
+}
+
+#[test]
+fn permission_pick_cancels_pending_by_restoring_current_mode() {
+    use PermissionMode::{Auto, FullAccess, Supervised};
+    // Mid-turn change: effective stays, picked mode is pending.
+    let pick = permission_pick(FullAccess, None, Auto);
+    assert_eq!(pick.effective, FullAccess);
+    assert_eq!(pick.pending, Some(Auto));
+    assert_eq!(pick.send, Some(Auto));
+    assert!(!pick.cancels_pending);
+    // Restoring the current mode cancels the pending change and
+    // must reach the daemon, or it would apply at turn end.
+    let cancel = permission_pick(FullAccess, Some(Auto), FullAccess);
+    assert_eq!(cancel.effective, FullAccess);
+    assert_eq!(cancel.pending, None);
+    assert_eq!(cancel.send, Some(FullAccess));
+    assert!(cancel.cancels_pending);
+    // No-ops send nothing.
+    assert_eq!(permission_pick(Supervised, None, Supervised).send, None);
+    assert_eq!(
+        permission_pick(FullAccess, Some(Auto), Auto).send,
+        None,
+        "re-picking the pending mode changes nothing"
+    );
+    // Picking a third mode replaces the pending change.
+    let replace = permission_pick(FullAccess, Some(Auto), Supervised);
+    assert_eq!(replace.pending, Some(Supervised));
+    assert_eq!(replace.send, Some(Supervised));
+}
+
+// Host-construct equivalents (paste / drop / file picker):
+// the host delivers bytes and names; these cover the pure
+// intake decisions core makes from them.
+
+fn picked(label: &str, name: &str, media_type: &str, size: u64) -> DraftAttachment {
+    DraftAttachment {
+        label: label.to_string(),
+        asset_id: None,
+        name: name.to_string(),
+        media_type: media_type.to_string(),
+        size,
+        state: AttachmentState::Uploading,
+        local_path: Some(format!("app:/data/attachments/{name}")),
+        content_hash: String::new(),
+    }
+}
+
+#[test]
+fn attachment_budget_refusal_boundaries() {
+    let empty = ComposerDraft::default();
+    // Exactly at the single-upload cap passes; one byte over refuses.
+    assert!(empty.budget_refusal(MAX_UPLOAD_BYTES).is_none());
+    assert_eq!(
+        empty.budget_refusal(MAX_UPLOAD_BYTES + 1).as_deref(),
+        Some("That file is over the 50 MB upload limit.")
+    );
+    // Count cap: the 21st attachment refuses whatever its size.
+    let mut full = ComposerDraft::default();
+    for i in 0..MAX_ATTACHMENTS {
+        full.attachments
+            .push(picked(&format!("file{}", i + 1), "a.txt", "text/plain", 1));
+    }
+    assert_eq!(
+        full.budget_refusal(1).as_deref(),
+        Some("At most 20 attachments per message.")
+    );
+    // Oversize outranks the count cap (checked first).
+    assert_eq!(
+        full.budget_refusal(MAX_UPLOAD_BYTES + 1).as_deref(),
+        Some("That file is over the 50 MB upload limit.")
+    );
+    // Cumulative byte cap: landing exactly on it passes.
+    let mut heavy = ComposerDraft::default();
+    heavy.attachments.push(picked(
+        "file1",
+        "big.bin",
+        "application/octet-stream",
+        MAX_ATTACHMENT_BYTES - 10,
+    ));
+    assert!(heavy.budget_refusal(10).is_none());
+    assert_eq!(
+        heavy.budget_refusal(11).as_deref(),
+        Some("Attachments would pass the 100 MB limit for one message.")
+    );
+}
+
+#[test]
+fn attachment_labels_reuse_gaps_per_kind() {
+    let mut draft = ComposerDraft::default();
+    // Mixed picked/dropped set: image and file counters are
+    // independent, allocated in arrival order.
+    for (name, media) in [
+        ("shot.png", "image/png"),
+        ("notes.pdf", "application/pdf"),
+        ("photo.jpg", "image/jpeg"),
+    ] {
+        let label = next_attachment_label(media, &draft.taken_labels());
+        draft.attachments.push(picked(&label, name, media, 10));
+    }
+    let labels: Vec<&str> = draft.attachments.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["image1", "file1", "image2"]);
+    // Removing image1 frees its label for the next image;
+    // surviving labels never renumber.
+    draft.attachments.retain(|a| a.label != "image1");
+    assert_eq!(
+        next_attachment_label("image/png", &draft.taken_labels()),
+        "image1"
+    );
+    assert_eq!(
+        next_attachment_label("text/plain", &draft.taken_labels()),
+        "file2"
+    );
+}
+
+#[test]
+fn picked_and_pasted_files_become_chip_rows() {
+    let mut draft = ComposerDraft::default();
+    for (name, media, size) in [
+        ("diagram.png", "image/png", 2048),
+        ("pasted-image.png", "image/png", 4096),
+        ("pasted-text.txt", "text/plain", LARGE_PASTE_BYTES as u64),
+        ("report.pdf", "application/pdf", 8192),
+    ] {
+        assert!(draft.budget_refusal(size).is_none());
+        let label = next_attachment_label(media, &draft.taken_labels());
+        draft.attachments.push(picked(&label, name, media, size));
+    }
+    let rows: Vec<(AttachmentKind, &str)> = draft
+        .attachments
+        .iter()
+        .map(|a| (a.kind(), a.chip_title()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (AttachmentKind::Image, "diagram.png"),
+            (AttachmentKind::PastedImage, "Pasted image"),
+            (AttachmentKind::PastedText, "Pasted text"),
+            (AttachmentKind::File, "report.pdf"),
+        ]
+    );
+    assert!(!draft.is_empty());
+    assert_eq!(
+        draft.attachment_bytes(),
+        2048 + 4096 + LARGE_PASTE_BYTES as u64 + 8192
+    );
+    // A picked file merely named like a paste, wrong media
+    // type, stays a plain file chip under its own name.
+    let impostor = picked("file9", "pasted-image.png", "application/pdf", 1);
+    assert_eq!(impostor.kind(), AttachmentKind::File);
+    assert_eq!(impostor.chip_title(), "pasted-image.png");
+}
+
+#[test]
+fn assemble_orders_mentioned_then_unmentioned_attachments() {
+    let mut mentioned = attachment("image1", "asset-1");
+    mentioned.name = "shot.png".to_string();
+    let mut unmentioned = attachment("file1", "asset-2");
+    unmentioned.name = "notes.pdf".to_string();
+    unmentioned.media_type = "application/pdf".to_string();
+    // Still uploading (no asset yet): never reaches the wire.
+    let uploading = picked("file2", "later.txt", "text/plain", 3);
+    let draft = ComposerDraft {
+        // @image1 mentioned twice: its part rides once, at
+        // the first mention; label text stays both times.
+        text: "see @image1 and again @image1 please".to_string(),
+        attachments: vec![unmentioned, mentioned, uploading],
+        quotes: Vec::new(),
+    };
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &[]);
+    let asset_ids: Vec<&str> = parts
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Attachment { asset_id, .. } => Some(asset_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asset_ids, ["asset-1", "asset-2"]);
+    // Mentioned part sits directly after its first label.
+    assert!(matches!(&parts[0], ContentPart::Text { text } if text == "see @image1"));
+    assert!(matches!(&parts[1], ContentPart::Attachment { asset_id, .. } if asset_id == "asset-1"));
+    assert!(matches!(&parts[2], ContentPart::Text { text } if text == " and again @image1 please"));
+}
+
+#[test]
+fn draft_from_parts_restores_pasted_and_picked_attachments() {
+    let parts = vec![
+        ContentPart::Text {
+            text: "look".to_string(),
+        },
+        // Inline pasted image: no asset, needs re-attach,
+        // but still presents as a pasted-image chip.
+        ContentPart::Image {
+            media_type: "image/png".to_string(),
+            data: "aGVsbG8=".to_string(),
+        },
+        ContentPart::Attachment {
+            asset_id: "a1".to_string(),
+            name: "pasted-text.txt".to_string(),
+            media_type: "text/plain".to_string(),
+            size: 40_000,
+        },
+        ContentPart::Attachment {
+            asset_id: "a2".to_string(),
+            name: "photo.jpg".to_string(),
+            media_type: "image/jpeg".to_string(),
+            size: 5000,
+        },
+    ];
+    let (draft, _refs) = draft_from_parts(&parts);
+    let rows: Vec<(&str, AttachmentKind)> = draft
+        .attachments
+        .iter()
+        .map(|a| (a.label.as_str(), a.kind()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("image1", AttachmentKind::PastedImage),
+            ("file1", AttachmentKind::PastedText),
+            ("image2", AttachmentKind::Image),
+        ]
+    );
+    assert!(matches!(
+        draft.attachments[0].state,
+        AttachmentState::Failed(_)
+    ));
+    assert_eq!(draft.attachments[1].state, AttachmentState::Ready);
+    // Re-assembling drops the un-uploaded pasted image and
+    // keeps the ready attachments in draft order.
+    let reassembled = assemble_parts(&draft, &DraftRefs::default(), &[]);
+    let asset_ids: Vec<&str> = reassembled
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Attachment { asset_id, .. } => Some(asset_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asset_ids, ["a1", "a2"]);
+}
+
+#[test]
+fn send_gate_waits_for_uploads_then_stale() {
+    let base = SendGateInputs {
+        connected: true,
+        ..Default::default()
+    };
+    let uploading = SendGateInputs {
+        uploading: 2,
+        ..base
+    };
+    assert_eq!(
+        send_gate(uploading).reason.as_deref(),
+        Some("Wait for attachments to finish uploading.")
+    );
+    // Uploading outranks stale; stale alone asks for re-attach.
+    let both = SendGateInputs {
+        stale: true,
+        ..uploading
+    };
+    assert_eq!(
+        send_gate(both).reason.as_deref(),
+        Some("Wait for attachments to finish uploading.")
+    );
+    let stale = SendGateInputs {
+        stale: true,
+        ..base
+    };
+    assert_eq!(
+        send_gate(stale).reason.as_deref(),
+        Some("Re-attach or remove the highlighted file first.")
+    );
+}
+
+#[test]
+fn inserted_range_deletions_replacements_and_utf16() {
+    assert_eq!(inserted_range("abc", "abc"), None);
+    assert_eq!(inserted_range("abc", "ac"), None);
+    assert_eq!(inserted_range("abc", ""), None);
+    assert_eq!(inserted_range("abc", "axc"), Some((1, 2)));
+    // Repeated-char appends attribute the insert to the end.
+    assert_eq!(inserted_range("aa", "aaa"), Some((2, 3)));
+    // Ranges are UTF-16 units: the emoji counts as two.
+    assert_eq!(inserted_range("a", "a\u{1f600}b"), Some((1, 4)));
+    assert_eq!(inserted_range("", "hi"), Some((0, 2)));
+}
+
+#[test]
+fn secret_catch_scan_respects_kept_values_and_relocates() {
+    use std::collections::BTreeSet;
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let next = format!("use {anthropic} please");
+    let caught = SecretCatch::scan("use  please", &next, &BTreeSet::new()).expect("caught");
+    assert_eq!(caught.phase, SecretCatchPhase::Detected);
+    assert!(caught.blocks_send());
+    // A value the user already kept as text is not caught again.
+    let kept = BTreeSet::from([anthropic.clone()]);
+    assert!(SecretCatch::scan("use  please", &next, &kept).is_none());
+    // Relocation follows the value when text shifts around it...
+    let shifted = format!("note: {next}");
+    let moved = caught.relocate(&shifted).expect("still there");
+    assert_eq!(moved.secret.value, anthropic);
+    assert!(moved.secret.start > caught.secret.start);
+    // ...and clears when the secret leaves or is swapped out.
+    assert!(caught.relocate("use nothing please").is_none());
+    let other = format!("sk-ant-api03-{}", fake_key(88, 99));
+    assert!(caught.relocate(&format!("use {other} please")).is_none());
+}
+
+#[test]
+fn secret_catch_phases_and_keep_as_text() {
+    use std::collections::BTreeSet;
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let mut caught =
+        SecretCatch::scan("", &anthropic, &BTreeSet::from(["older".to_string()])).expect("caught");
+    caught.open_name_form();
+    assert_eq!(caught.phase, SecretCatchPhase::Name);
+    caught.cancel_name_form();
+    assert_eq!(caught.phase, SecretCatchPhase::Detected);
+    let kept = caught.keep_as_text();
+    assert!(kept.contains(&anthropic));
+    assert!(kept.contains("older"));
+}
+
+#[test]
+fn secret_target_check_precedence_and_feedback() {
+    let tracked = SecretTargetCheck {
+        exists: true,
+        ignored: false,
+        tracked: true,
+        replaces: true,
+    };
+    assert!(tracked.blocked());
+    assert_eq!(tracked.confirm_label(), "Replace");
+    assert!(tracked.message(".env", "API_KEY").contains("Git tracks"));
+    let replaces = SecretTargetCheck {
+        exists: true,
+        ignored: true,
+        tracked: false,
+        replaces: true,
+    };
+    assert!(!replaces.blocked());
+    assert!(replaces.message(".env", "API_KEY").contains("already has"));
+    let unignored = SecretTargetCheck::default();
+    assert_eq!(unignored.confirm_label(), "Store");
+    assert!(unignored.message(".env", "API_KEY").contains(".gitignore"));
+    let clean = SecretTargetCheck {
+        exists: true,
+        ignored: true,
+        ..SecretTargetCheck::default()
+    };
+    assert!(clean.message(".env", "API_KEY").contains("Git ignores"));
+    assert_eq!(
+        secret_stored_feedback("API_KEY", ".env", GitignoreUpdate::Updated),
+        "Stored API_KEY in .env and added it to .gitignore"
+    );
+    assert_eq!(
+        secret_stored_feedback("API_KEY", ".env", GitignoreUpdate::Unchanged),
+        "Stored API_KEY in .env"
+    );
+}
+
+#[test]
+fn quote_chip_caps_previews_and_serializes() {
+    assert!(QuoteChip::new("q".into(), "  \n ", "t".into(), 1).is_none());
+    let chip = QuoteChip::new("q".into(), "\n  first line  \nsecond", "t".into(), 3).expect("chip");
+    assert_eq!(chip.preview(), "first line");
+    assert!(!chip.truncated);
+    let mut commented = chip.clone();
+    commented.comment = "  why? ".to_string();
+    assert_eq!(
+        commented.serialize(),
+        "Quoting the assistant's earlier reply:\n> first line  \n> second\n\nwhy?"
+    );
+    let long_line = "x".repeat(80);
+    let wide = QuoteChip::new("q".into(), &long_line, "t".into(), 1).expect("chip");
+    assert_eq!(wide.preview(), format!("{}\u{2026}", "x".repeat(63)));
+    let at_cap =
+        QuoteChip::new("q".into(), &"y".repeat(MAX_QUOTE_CHARS), "t".into(), 1).expect("chip");
+    assert!(!at_cap.truncated);
+    let over =
+        QuoteChip::new("q".into(), &"y".repeat(MAX_QUOTE_CHARS + 1), "t".into(), 1).expect("chip");
+    assert!(over.truncated);
+    assert_eq!(over.text.chars().count(), MAX_QUOTE_CHARS);
+    assert!(over.serialize().contains("selection truncated"));
+}
+
+#[test]
+fn thread_and_mention_tokens_disambiguate() {
+    use std::collections::BTreeSet;
+    let none = BTreeSet::new();
+    assert_eq!(
+        thread_token("  Fix   login ", None, &none),
+        "@\"Fix login\""
+    );
+    assert_eq!(thread_token("   ", None, &none), "@\"Untitled\"");
+    assert_eq!(
+        thread_token("Say \"hi\"", None, &none),
+        "@\"Say \\\"hi\\\"\""
+    );
+    let taken = BTreeSet::from(["@\"Fix login\"".to_string()]);
+    assert_eq!(
+        thread_token("Fix login", Some("Web"), &taken),
+        "@\"Fix login \u{b7} Web\""
+    );
+    assert_eq!(
+        thread_token("Fix login", None, &taken),
+        "@\"Fix login (2)\""
+    );
+    let both = BTreeSet::from([
+        "@\"Fix login\"".to_string(),
+        "@\"Fix login \u{b7} Web\"".to_string(),
+    ]);
+    assert_eq!(
+        thread_token("Fix login", Some("Web"), &both),
+        "@\"Fix login (2) \u{b7} Web\""
+    );
+    // A whitespace-only project name does not disambiguate.
+    assert_eq!(
+        thread_token("Fix login", Some("  "), &taken),
+        "@\"Fix login (2)\""
+    );
+    let mention_taken = BTreeSet::from(["@\"Notes\"".to_string(), "@\"Notes (2)\"".to_string()]);
+    assert_eq!(mention_token("Notes", &mention_taken), "@\"Notes (3)\"");
+    assert_eq!(mention_token("", &none), "@\"Untitled\"");
+}
+
+#[test]
+fn agent_command_skills_are_acp_only_and_deduped() {
+    let command = |name: &str, description: &str| ProviderCommand {
+        name: name.to_string(),
+        description: description.to_string(),
+        ..ProviderCommand::default()
+    };
+    let commands = vec![
+        command("$deploy now", "ship it"),
+        command("$Deploy Now", "duplicate, other case"),
+        command("$", "blank"),
+        command("plain", "not a skill"),
+        command("$a/b", ""),
+    ];
+    assert!(agent_command_skills(&commands, "codex").is_empty());
+    let skills = agent_command_skills(&commands, "acp");
+    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["deploy now", "a/b"]);
+    assert_eq!(skills[0].path, "acp://skill/deploy%20now");
+    assert_eq!(skills[0].description.as_deref(), Some("ship it"));
+    assert_eq!(skills[1].path, "acp://skill/a%2Fb");
+    assert!(skills[1].description.is_none());
+    assert!(skills.iter().all(|s| s.enabled));
+}
+
+#[test]
+fn native_command_specs_apply_provider_filters() {
+    let command = |name: &str| ProviderCommand {
+        name: name.to_string(),
+        description: format!("{name} desc"),
+        ..ProviderCommand::default()
+    };
+    let names = |specs: Vec<NativeCommandSpec>| -> Vec<String> {
+        specs.into_iter().map(|s| s.name).collect()
+    };
+    // Control commands and skill-sourced rows never list.
+    let mut skill_row = command("review");
+    skill_row.source = Some("skill".to_string());
+    assert_eq!(
+        names(native_command_specs(
+            &[command("model"), skill_row, command("review-code")],
+            "codex"
+        )),
+        vec!["review-code".to_string()]
+    );
+    let labelled = native_command_specs(&[command("review-code")], "codex");
+    assert_eq!(labelled[0].label, "Review code");
+    assert_eq!(labelled[0].invocation, "review-code");
+    // omp terminal commands hide; omp compact lists only with
+    // subcommands, prefixed so the local /compact stays reachable.
+    let mut compact = command("compact");
+    assert_eq!(native_command_specs(&[compact.clone()], "omp").len(), 0);
+    compact.subcommands = vec![command("now")];
+    assert_eq!(
+        names(native_command_specs(
+            &[command("stats"), command("browser"), compact],
+            "omp"
+        )),
+        vec!["omp:compact".to_string()]
+    );
+    // Antigravity hides its own browser/schedule; collisions with
+    // local commands take the provider short name.
+    assert_eq!(
+        names(native_command_specs(
+            &[command("browser"), command("schedule"), command("archive")],
+            "antigravity"
+        )),
+        vec!["agy:archive".to_string()]
+    );
+    // ACP $ commands surface as skills, not native rows.
+    assert_eq!(native_command_specs(&[command("$deploy")], "acp").len(), 0);
+}
+
+#[test]
+fn provider_label_steer_and_compact_tables() {
+    assert_eq!(provider_label("claude-code"), "Claude Code");
+    assert_eq!(provider_label("omp"), "Oh My Pi");
+    assert_eq!(provider_label("some-new-harness"), "some-new-harness");
+    for kind in ["claude-code", "codex", "cursor", "pi", "omp"] {
+        assert!(can_steer(kind), "{kind}");
+    }
+    for kind in ["opencode", "antigravity", "grok-build", "acp", ""] {
+        assert!(!can_steer(kind), "{kind}");
+    }
+    // Compact needs a live session and a supporting harness.
+    assert!(can_compact("opencode", ProviderSession::Present));
+    assert!(!can_compact("opencode", ProviderSession::Absent));
+    assert!(!can_compact("acp", ProviderSession::Present));
+    assert!(!can_compact("grok-build", ProviderSession::Present));
+}
+
+#[test]
+fn draft_emptiness_labels_and_bytes() {
+    let mut draft = ComposerDraft {
+        text: "  \n".to_string(),
+        ..ComposerDraft::default()
+    };
+    assert!(draft.is_empty());
+    draft
+        .quotes
+        .push(QuoteChip::new("q".into(), "quoted", "t".into(), 1).expect("chip"));
+    assert!(!draft.is_empty());
+    draft.quotes.clear();
+    draft.attachments = vec![attachment("image1", "a1"), attachment("file1", "a2")];
+    assert!(!draft.is_empty());
+    assert_eq!(draft.attachment_bytes(), 20);
+    assert!(draft.taken_labels().contains("image1"));
+    assert!(draft.taken_labels().contains("file1"));
+}
+
+#[test]
+fn fuzzy_score_survives_lowercase_expansion() {
+    // 'İ' lowercases to two chars ('i' + combining dot); the
+    // expanded lowercase form is longer than the candidate, so
+    // indexing the original by lowercase position must not panic
+    // or misread neighbouring characters.
+    assert!(fuzzy_score("i\u{307}", "İ").is_some());
+    assert!(fuzzy_score("i\u{307}st", "İstanbul").is_some());
+    assert!(fuzzy_score("i", "İstanbul").is_some());
+    assert!(fuzzy_score("xyz", "İstanbul").is_none());
+    // Scoring for plain ASCII is unchanged: exact case beats
+    // folded case, word-boundary hits beat mid-word hits.
+    let exact = fuzzy_score("che", "checkout.rs").unwrap();
+    let folded = fuzzy_score("che", "Checkout.rs").unwrap();
+    assert!(exact > folded);
+    let boundary = fuzzy_score("che", "x/checkout").unwrap();
+    let mid_word = fuzzy_score("che", "xcheckout").unwrap();
+    assert!(boundary > mid_word);
+    assert_eq!(fuzzy_score("", "anything"), Some(0));
+    assert!(fuzzy_score("longerquery", "short").is_none());
+}
+
+#[test]
+fn skill_token_with_lowercase_expansion_stays_in_bounds() {
+    // A skill whose name lowercases to more bytes than it
+    // occupies ('İ' -> 'i' + combining dot) must still tokenize
+    // at its real byte range; a range past the end of the text
+    // would panic assembly when slicing the remainder.
+    let skills = vec![skill("İstanbul", "/skills/istanbul/SKILL.md")];
+    let draft = ComposerDraft {
+        text: "$İstanbul".to_string(),
+        ..Default::default()
+    };
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &skills);
+    assert_eq!(parts.len(), 1);
+    assert!(matches!(&parts[0], ContentPart::Skill { name, .. } if name == "İstanbul"));
+
+    let draft = ComposerDraft {
+        text: "run $İstanbul now".to_string(),
+        ..Default::default()
+    };
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &skills);
+    assert_eq!(parts.len(), 3);
+    assert!(matches!(&parts[0], ContentPart::Text { text } if text == "run "));
+    assert!(matches!(&parts[1], ContentPart::Skill { .. }));
+    assert!(matches!(&parts[2], ContentPart::Text { text } if text == " now"));
+
+    // Case-insensitive matching still applies to plain names,
+    // and a disabled skill never tokenizes.
+    let mut disabled = skill("review", "/skills/review/SKILL.md");
+    disabled.enabled = false;
+    let draft = ComposerDraft {
+        text: "run $REVIEW and $review".to_string(),
+        ..Default::default()
+    };
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &[disabled]);
+    assert_eq!(parts.len(), 1);
+    assert!(matches!(&parts[0], ContentPart::Text { .. }));
+    let parts = assemble_parts(
+        &draft,
+        &DraftRefs::default(),
+        &[skill("review", "/skills/review/SKILL.md")],
+    );
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|p| matches!(p, ContentPart::Skill { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn plugin_aliases_trim_and_dedupe() {
+    let mut plugin = skill("acme", "/plugins/acme");
+    plugin.scope = SkillScope::Plugin;
+    plugin.display_name = Some("  Acme Tools  ".to_string());
+    assert_eq!(plugin_aliases(&plugin), ["Acme Tools", "acme"]);
+    plugin.display_name = Some("acme".to_string());
+    assert_eq!(plugin_aliases(&plugin), ["acme"]);
+    plugin.display_name = Some("   ".to_string());
+    assert_eq!(plugin_aliases(&plugin), ["acme"]);
+    plugin.display_name = None;
+    plugin.name = "  ".to_string();
+    assert_eq!(plugin_aliases(&plugin), Vec::<String>::new());
+}
+
+#[test]
+fn trigger_and_token_edits_handle_utf16_and_boundaries() {
+    // Emoji before the trigger: offsets are UTF-16 units.
+    let text = "\u{1f600} @src/che";
+    let trigger = detect_trigger(text, 11).unwrap();
+    assert_eq!(trigger.kind, TriggerKind::Mention);
+    assert_eq!(trigger.start_utf16, 3);
+    assert_eq!(trigger.query, "src/che");
+    let (edited, caret) = insert_token(text, &trigger, 11, "@src/checkout.rs");
+    assert_eq!(edited, "\u{1f600} @src/checkout.rs ");
+    assert_eq!(caret, 3 + 16 + 1);
+
+    // Filter prefixes for every mention kind.
+    let t = detect_trigger("@thread:plan", 12).unwrap();
+    assert_eq!(t.at_filter, Some(AtFilter::Threads));
+    assert_eq!(t.query, "plan");
+    let t = detect_trigger("@plugins:acme", 13).unwrap();
+    assert_eq!(t.at_filter, Some(AtFilter::Plugins));
+    assert_eq!(t.query, "acme");
+    // An unknown prefix stays part of the query.
+    let t = detect_trigger("@note:plan", 10).unwrap();
+    assert_eq!(t.at_filter, None);
+    assert_eq!(t.query, "note:plan");
+
+    // Skill triggers reject queries that cannot be skill names.
+    assert!(detect_trigger("$9lives", 7).is_none());
+    assert!(detect_trigger("$a/b", 4).is_none());
+    let t = detect_trigger("$my-skill:v2", 12).unwrap();
+    assert_eq!(t.query, "my-skill:v2");
+    // Caret before the trigger character sees no trigger.
+    assert!(detect_trigger("fix @che", 4).is_none());
+    assert!(detect_trigger("", 0).is_none());
+
+    // remove_token only removes a boundary-valid first hit.
+    assert_eq!(
+        remove_token("fix @src/x.rs, then", "@src/x.rs"),
+        "fix , then"
+    );
+    assert_eq!(
+        remove_token("fix @src/x.rs @src/x.rs", "@src/x.rs"),
+        "fix @src/x.rs"
+    );
+    assert_eq!(
+        remove_token("mail a@src/x.rs", "@src/x.rs"),
+        "mail a@src/x.rs"
+    );
+    assert_eq!(remove_token("nothing here", "@src/x.rs"), "nothing here");
+}
+
+#[test]
+fn secret_name_and_entropy_helpers() {
+    assert_eq!(to_env_name("apiKey").as_deref(), Some("API_KEY"));
+    assert_eq!(to_env_name("my api-key").as_deref(), Some("MY_API_KEY"));
+    assert_eq!(to_env_name("123abc").as_deref(), Some("_123ABC"));
+    assert_eq!(
+        to_env_name("  spaced  name ").as_deref(),
+        Some("SPACED_NAME")
+    );
+    assert_eq!(to_env_name(""), None);
+    assert_eq!(to_env_name("!!!"), None);
+    assert_eq!(to_env_name(&"a".repeat(129)), None);
+    assert!(valid_env_name("API_KEY"));
+    assert!(valid_env_name("_PRIVATE1"));
+    assert!(!valid_env_name("api_key"));
+    assert!(!valid_env_name("1KEY"));
+    assert!(!valid_env_name(""));
+    assert!(!valid_env_name(&"A".repeat(129)));
+
+    assert_eq!(secret_entropy(""), 0.0);
+    assert_eq!(secret_entropy("aaaa"), 0.0);
+    assert!((secret_entropy("ab") - 1.0).abs() < f64::EPSILON);
+    assert!((secret_entropy("abcd") - 2.0).abs() < f64::EPSILON);
+
+    // Random-looking values pass; structured lookalikes do not.
+    assert!(secret_looks_random("aB3xY9qW7zK2mN5pR8tV4wX6"));
+    assert!(secret_looks_random("0123456789abcdef0123456789abcdef"));
+    assert!(!secret_looks_random(
+        "0123456789abcdef0123456789abcdef01234567"
+    )); // 40-hex SHA
+    assert!(!secret_looks_random("550e8400-e29b-41d4-a716-446655440000")); // UUID
+    assert!(!secret_looks_random("https://example.com/some/path"));
+    assert!(!secret_looks_random("/home/user/some/long/path/here"));
+    assert!(!secret_looks_random("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    // Built by concatenation so push protection does not flag
+    // the test fixture as a real Stripe test key.
+    let stripe_test = ["sk", "test", "abcdefghijklmnopqrstuvwx"].join("_");
+    assert!(!secret_looks_random(&stripe_test));
+}
+
+#[test]
+fn secret_match_replacement_and_redaction() {
+    let secret = SecretMatch {
+        start: 4,
+        end: 15,
+        value_start: 4,
+        value_end: 15,
+        value: "supersecret".to_string(),
+        provider: "a key",
+        name: "API_KEY".to_string(),
+    };
+    // Debug never carries the value.
+    let debug = format!("{secret:?}");
+    assert!(!debug.contains("supersecret"));
+    assert!(debug.contains("<redacted>"));
+    assert_eq!(
+        secret.detected_line(WorkspacePresence::Present),
+        "A key, pasted just now"
+    );
+    assert_eq!(
+        secret.detected_line(WorkspacePresence::Absent),
+        SECRET_NO_WORKSPACE_LINE
+    );
+    // Neighbours that are not whitespace get padding; the
+    // stored token replaces exactly the caught range.
+    assert_eq!(
+        secret.replace_with_stored("use supersecretnow", "API_KEY"),
+        "use $API_KEY now"
+    );
+    let at_start = SecretMatch {
+        start: 0,
+        end: 11,
+        ..secret.clone()
+    };
+    assert_eq!(
+        at_start.replace_with_stored("supersecret rest", "API_KEY"),
+        "$API_KEY rest"
+    );
+    // UTF-16 ranges after an emoji (2 units) + space.
+    let after_emoji = SecretMatch {
+        start: 3,
+        end: 14,
+        ..secret
+    };
+    assert_eq!(
+        after_emoji.replace_with_stored("\u{1f600} supersecret!", "API_KEY"),
+        "\u{1f600} $API_KEY !"
+    );
+}

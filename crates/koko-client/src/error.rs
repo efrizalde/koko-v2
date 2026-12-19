@@ -43,3 +43,63 @@ pub enum ClientError {
     #[error(transparent)]
     Protocol(#[from] koko_protocol::error::ProtocolError),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_names_the_failure() {
+        let cases: Vec<(ClientError, &str)> = vec![
+            (
+                ClientError::Unreachable {
+                    endpoint: "ws://127.0.0.1:4173/ws".into(),
+                    source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+                },
+                "daemon unreachable at ws://127.0.0.1:4173/ws:",
+            ),
+            (
+                ClientError::AuthFailed("bad token".into()),
+                "authentication failed: bad token",
+            ),
+            (
+                ClientError::Rpc {
+                    code: -32000,
+                    message: "nope".into(),
+                },
+                "rpc error -32000: nope",
+            ),
+            (ClientError::ConnectionLost, "connection lost"),
+            (
+                ClientError::Discovery("no daemon.token".into()),
+                "discovery failed: no daemon.token",
+            ),
+            (
+                ClientError::Timeout("threads.list".into()),
+                "call timed out: threads.list",
+            ),
+            (
+                ClientError::ProtocolVersion {
+                    expected: 1,
+                    got: 2,
+                },
+                "protocol version mismatch: expected 1, daemon reports 2",
+            ),
+        ];
+        for (err, prefix) in cases {
+            assert!(err.to_string().starts_with(prefix), "{err}");
+        }
+    }
+
+    #[test]
+    fn protocol_error_passes_through_transparently() {
+        let err = ClientError::from(koko_protocol::error::ProtocolError::FrameTooLarge {
+            size: 20,
+            max: 16,
+        });
+        assert_eq!(err.to_string(), "frame too large: 20 bytes (max 16)");
+        // Transparent: source forwards to the inner error's
+        // source (none for a frame-size failure).
+        assert!(std::error::Error::source(&err).is_none());
+    }
+}

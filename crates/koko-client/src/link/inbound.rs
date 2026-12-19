@@ -1,0 +1,401 @@
+use super::m8::{decode_org_list, on_m8_response};
+use super::{FailureSeverity, Link, LinkEvent, LinkOutput, Pending, Stage};
+use koko_protocol::envelope::{Inbound, Request, RequestId};
+use koko_protocol::model::{EventsSubscribeResult, ProjectsListResult, ThreadsListResult};
+use serde::Deserialize;
+use serde_json::Value;
+
+impl Link {
+    /// One inbound text frame.
+    pub fn on_frame(&mut self, text: &str) -> LinkOutput {
+        let mut out = LinkOutput::default();
+        if self.stage == Stage::Dead {
+            return out;
+        }
+        let Ok(inbound) = serde_json::from_str::<Inbound>(text) else {
+            return out; // Unparseable frame: ignore, never fatal.
+        };
+        match inbound {
+            Inbound::Response(resp) => self.on_response(resp, &mut out),
+            Inbound::Notification(n) => self.on_notification(&n.method, n.params, &mut out),
+        }
+        out
+    }
+
+    /// Whether the session sequence completed.
+    pub fn is_live(&self) -> bool {
+        self.stage == Stage::Live
+    }
+
+    /// Last applied event seq (the resubscribe cursor).
+    pub fn last_seq(&self) -> i64 {
+        self.last_seq
+    }
+
+    pub(super) fn call(
+        &mut self,
+        out: &mut LinkOutput,
+        kind: Pending,
+        method: &str,
+        params: Value,
+    ) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending.insert(id, kind);
+        let req = Request::new(RequestId::Number(id), method, params);
+        if let Ok(frame) = serde_json::to_string(&req) {
+            out.send.push(frame);
+        }
+    }
+
+    pub(super) fn fail(
+        &mut self,
+        out: &mut LinkOutput,
+        message: String,
+        severity: FailureSeverity,
+    ) {
+        let fatal = severity == FailureSeverity::Fatal;
+        if fatal {
+            self.stage = Stage::Dead;
+        }
+        out.events.push(LinkEvent::Failed { message, fatal });
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )] // one arm per pending kind, by design
+    pub(super) fn on_response(
+        &mut self,
+        resp: koko_protocol::envelope::Response,
+        out: &mut LinkOutput,
+    ) {
+        let RequestId::Number(id) = resp.id else {
+            return;
+        };
+        let Some(kind) = self.pending.remove(&id) else {
+            return;
+        };
+        if let Some(err) = resp.error {
+            self.on_call_error(kind, err, out);
+            return;
+        }
+        let Some(result) = resp.result else { return };
+        match kind {
+            Pending::Info => self.on_info(result, out),
+            Pending::Projects => {
+                if let Ok(details) =
+                    koko_protocol::projects::ProjectsListDetailResult::deserialize(&result)
+                {
+                    out.events.push(LinkEvent::ProjectDetails(details.projects));
+                }
+                if let Ok(list) = serde_json::from_value::<ProjectsListResult>(result) {
+                    out.events.push(LinkEvent::Projects(list.projects));
+                    self.list_done(out);
+                }
+            }
+            Pending::ProjectsRefresh => {
+                if let Ok(details) =
+                    koko_protocol::projects::ProjectsListDetailResult::deserialize(&result)
+                {
+                    out.events.push(LinkEvent::ProjectDetails(details.projects));
+                }
+                if let Ok(list) = serde_json::from_value::<ProjectsListResult>(result) {
+                    out.events.push(LinkEvent::Projects(list.projects));
+                }
+            }
+            Pending::Threads => {
+                let org = decode_org_list(&result);
+                if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
+                    self.head_seq = list.head_seq.unwrap_or(0);
+                    self.last_seq = self.head_seq;
+                    out.events.push(LinkEvent::Threads {
+                        list: Box::new(list),
+                        org,
+                    });
+                    self.list_done(out);
+                }
+            }
+            Pending::ThreadsRefresh => {
+                let org = decode_org_list(&result);
+                if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
+                    if let Some(head) = list.head_seq {
+                        self.head_seq = head;
+                        self.last_seq = self.last_seq.max(head);
+                    }
+                    out.events.push(LinkEvent::ThreadsRefreshed {
+                        list: Box::new(list),
+                        org,
+                    });
+                }
+            }
+            Pending::Search => {
+                if let Ok(result) =
+                    serde_json::from_value::<koko_protocol::model::ThreadsSearchResult>(result)
+                {
+                    out.events.push(LinkEvent::SearchResults(result.threads));
+                }
+            }
+            Pending::Subscribe => {
+                if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result) {
+                    self.subscription_id = Some(sub.subscription_id.clone());
+                    self.head_seq = sub.head_seq;
+                    if !sub.replay_ready {
+                        self.stage = Stage::Live;
+                        out.events.push(LinkEvent::Live {
+                            subscription_id: sub.subscription_id,
+                            head_seq: sub.head_seq,
+                        });
+                    }
+                }
+            }
+            Pending::GetThread { .. }
+            | Pending::ToolOutput { .. }
+            | Pending::TurnDiff { .. }
+            | Pending::FilePatch { .. }
+            | Pending::ThreadSubscribe { .. } => {
+                self.on_transcript_response(kind, result, out);
+            }
+            Pending::Surface { .. } => {
+                Self::on_surface_response(kind, result, out);
+            }
+            Pending::ApprovalRespond { .. }
+            | Pending::ApprovalsList
+            | Pending::ThreadAnswer { .. }
+            | Pending::RequestsProgress
+            | Pending::RequestsAct { .. }
+            | Pending::Revert { .. } => {
+                Self::on_request_response(kind, result, out);
+            }
+            Pending::CreateThread { .. }
+            | Pending::SendMessage { .. }
+            | Pending::SteerMessage { .. }
+            | Pending::QueueAdd { .. }
+            | Pending::QueueUpdate { .. }
+            | Pending::QueueList { .. }
+            | Pending::QueueRemove { .. }
+            | Pending::Interrupt { .. }
+            | Pending::UpdateThread { .. }
+            | Pending::TargetGet { .. }
+            | Pending::TargetSet { .. }
+            | Pending::PermissionsApply { .. }
+            | Pending::ProvidersList
+            | Pending::AccountsCatalog { .. }
+            | Pending::AccountsList
+            | Pending::FilesSearch { .. }
+            | Pending::SkillsList { .. }
+            | Pending::MentionSearch { .. }
+            | Pending::GitBranches { .. }
+            | Pending::WorkspaceSkip { .. }
+            | Pending::Compact { .. }
+            | Pending::SessionClear { .. } => {
+                self.on_composer_response(kind, result, out);
+            }
+            Pending::Call { method } => {
+                out.events.push(LinkEvent::CallSucceeded { method, result });
+            }
+            Pending::Dock(pending) => Self::on_dock_response(pending, result, out),
+            Pending::M8 {
+                method,
+                thread_id,
+                seq,
+                offset,
+            } => {
+                if !self.m8_stale(&method, seq) {
+                    on_m8_response(&method, thread_id, offset, result, out);
+                }
+            }
+            Pending::Heartbeat | Pending::FireAndForget => {}
+        }
+    }
+
+    /// Delivers a dock success typed, or as an inline
+    /// `DockFailed` when the payload does not decode.
+    pub(super) fn on_dock_response(
+        pending: crate::dock::DockPending,
+        result: Value,
+        out: &mut LinkOutput,
+    ) {
+        match crate::dock::decode_dock_result(pending.method, result) {
+            Ok(result) => out.events.push(LinkEvent::Dock {
+                method: pending.method,
+                context: pending.context,
+                result: Box::new(result),
+            }),
+            Err(err) => out.events.push(LinkEvent::DockFailed {
+                method: pending.method,
+                context: pending.context,
+                message: err.to_string(),
+            }),
+        }
+    }
+
+    /// Routes a call's error. Transcript support fetches fail
+    /// silently, like the reference: a failed diff is no card, a
+    /// failed hydration keeps the omitted row, a failed older page
+    /// becomes the retry row. None of them is a connection failure.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
+    pub(super) fn on_call_error(
+        &mut self,
+        kind: Pending,
+        err: koko_protocol::envelope::RpcError,
+        out: &mut LinkOutput,
+    ) {
+        let problem = err.problem();
+        let fatal = matches!(err.code, -32001 | -32002)
+            || problem
+                .as_ref()
+                .is_some_and(|p| p.kind == "permission" && !p.retryable);
+        let message = problem
+            .and_then(|p| p.title.or(p.hint))
+            .unwrap_or(err.message);
+        match kind {
+            Pending::TurnDiff { thread_id, turn_id } => {
+                out.events
+                    .push(LinkEvent::TurnDiffFailed { thread_id, turn_id });
+            }
+            Pending::FilePatch {
+                thread_id,
+                turn_id,
+                path,
+            } => {
+                out.events.push(LinkEvent::FilePatchFailed {
+                    thread_id,
+                    turn_id,
+                    path,
+                });
+            }
+            Pending::ApprovalRespond { approval_id } | Pending::RequestsAct { approval_id } => {
+                out.events.push(LinkEvent::RequestFailed {
+                    approval_id,
+                    message,
+                });
+            }
+            Pending::ThreadAnswer { request_id } => {
+                out.events.push(LinkEvent::RequestFailed {
+                    approval_id: request_id,
+                    message,
+                });
+            }
+            Pending::Revert { thread_id, turn_id } => {
+                out.events.push(LinkEvent::RevertFailed {
+                    thread_id,
+                    turn_id,
+                    message,
+                });
+            }
+            // Heartbeat probes fail silently too: the socket
+            // dropping is the transport's signal, a probe error
+            // must not banner every 20s.
+            Pending::ApprovalsList
+            | Pending::RequestsProgress
+            | Pending::Heartbeat
+            | Pending::FireAndForget => {}
+            Pending::Surface { tag } => {
+                out.events.push(LinkEvent::SurfaceFailed { tag, message });
+            }
+            Pending::ToolOutput {
+                thread_id,
+                tool_call_id,
+            } => {
+                out.events.push(LinkEvent::ToolOutputFailed {
+                    thread_id,
+                    tool_call_id,
+                });
+            }
+            Pending::GetThread { thread_id, page } => {
+                out.events.push(LinkEvent::ThreadLoadFailed {
+                    thread_id,
+                    page,
+                    message,
+                });
+            }
+            Pending::CreateThread {
+                thread_id,
+                message_id,
+            }
+            | Pending::SendMessage {
+                thread_id,
+                message_id,
+            }
+            | Pending::SteerMessage {
+                thread_id,
+                message_id,
+            } => {
+                out.events.push(LinkEvent::SendFailed {
+                    thread_id,
+                    message_id,
+                    message,
+                });
+            }
+            Pending::QueueAdd {
+                thread_id,
+                message_id,
+            }
+            | Pending::QueueUpdate {
+                thread_id,
+                message_id,
+            }
+            | Pending::QueueRemove {
+                thread_id,
+                message_id,
+            } => {
+                out.events.push(LinkEvent::QueueCallFailed {
+                    thread_id,
+                    message_id,
+                    message,
+                });
+            }
+            Pending::QueueList { thread_id }
+            | Pending::Interrupt { thread_id }
+            | Pending::UpdateThread { thread_id }
+            | Pending::TargetGet { thread_id }
+            | Pending::TargetSet { thread_id }
+            | Pending::PermissionsApply { thread_id }
+            | Pending::WorkspaceSkip { thread_id }
+            | Pending::Compact { thread_id }
+            | Pending::SessionClear { thread_id } => {
+                out.events.push(LinkEvent::ComposerCallFailed {
+                    thread_id: Some(thread_id),
+                    message,
+                });
+            }
+            Pending::M8 { method, seq, .. } => {
+                if !self.m8_stale(&method, seq) {
+                    out.events.push(LinkEvent::M8CallFailed { method, message });
+                }
+            }
+            Pending::GitBranches { .. }
+            | Pending::ProvidersList
+            | Pending::AccountsCatalog { .. }
+            | Pending::AccountsList
+            | Pending::FilesSearch { .. }
+            | Pending::SkillsList { .. }
+            | Pending::MentionSearch { .. } => {
+                out.events.push(LinkEvent::ComposerCallFailed {
+                    thread_id: None,
+                    message,
+                });
+            }
+            Pending::Dock(pending) => {
+                out.events.push(LinkEvent::DockFailed {
+                    method: pending.method,
+                    context: pending.context,
+                    message,
+                });
+            }
+            _ => self.fail(
+                out,
+                message,
+                if fatal {
+                    FailureSeverity::Fatal
+                } else {
+                    FailureSeverity::Recoverable
+                },
+            ),
+        }
+    }
+}

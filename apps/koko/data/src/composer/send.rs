@@ -1,0 +1,500 @@
+//! Completion picks, send/queue/steer delivery, recall.
+
+use super::*;
+
+impl Koko {
+    /// Applies a completion pick.
+    pub fn composer_pick(&mut self, store: &mut Store, index: usize) -> Vec<String> {
+        let mut frames = Vec::new();
+        let items = self.completion_items();
+        let Some(item) = items.get(index).cloned() else {
+            return frames;
+        };
+        let Some(trigger) = self.composer.trigger.clone() else {
+            return frames;
+        };
+        let key = self.composer_key();
+        let text = self.draft().map_or_else(String::new, |d| d.text.clone());
+        let caret = self.composer.caret;
+        match &item.action {
+            CompletionAction::File { path } => {
+                self.composer
+                    .refs
+                    .entry(key.clone())
+                    .or_default()
+                    .file_paths
+                    .insert(path.clone());
+                let (new_text, new_caret) =
+                    insert_token(&text, &trigger, caret, &format!("@{path}"));
+                self.set_draft_text(&key, new_text, new_caret);
+            }
+            CompletionAction::Thread {
+                thread_id,
+                title,
+                project_id,
+                project_name,
+            } => {
+                let refs = self.composer.refs.entry(key.clone()).or_default();
+                let taken: BTreeSet<String> = refs
+                    .thread_refs
+                    .iter()
+                    .filter(|r| r.thread_id != *thread_id)
+                    .map(|r| r.token.clone())
+                    .collect();
+                let token = thread_token(title, Some(project_name), &taken);
+                refs.thread_refs.retain(|r| r.thread_id != *thread_id);
+                refs.thread_refs.push(ThreadRef {
+                    token: token.clone(),
+                    thread_id: thread_id.clone(),
+                    title: title.clone(),
+                    project_id: project_id.clone(),
+                });
+                let (new_text, new_caret) = insert_token(&text, &trigger, caret, &token);
+                self.set_draft_text(&key, new_text, new_caret);
+            }
+            CompletionAction::Skill { name, .. } => {
+                let (new_text, new_caret) =
+                    insert_token(&text, &trigger, caret, &format!("${name}"));
+                self.set_draft_text(&key, new_text, new_caret);
+            }
+            CompletionAction::Plugin {
+                name,
+                path,
+                display_name,
+            } => {
+                let refs = self.composer.refs.entry(key.clone()).or_default();
+                let taken: BTreeSet<String> = refs
+                    .mention_refs
+                    .iter()
+                    .filter(|r| r.path != *path)
+                    .map(|r| r.token.clone())
+                    .collect();
+                let label = display_name.as_deref().unwrap_or(name);
+                let token = mention_token(label, &taken);
+                refs.mention_refs.retain(|r| r.path != *path);
+                refs.mention_refs.push(MentionRef {
+                    token: token.clone(),
+                    name: name.clone(),
+                    path: path.clone(),
+                    display_name: display_name.clone(),
+                });
+                let (new_text, new_caret) = insert_token(&text, &trigger, caret, &token);
+                self.set_draft_text(&key, new_text, new_caret);
+            }
+            CompletionAction::Attachment { label } => {
+                let (new_text, new_caret) =
+                    insert_token(&text, &trigger, caret, &format!("@{label}"));
+                self.set_draft_text(&key, new_text, new_caret);
+            }
+            CompletionAction::NativeCommand { invocation } => {
+                let (new_text, new_caret) =
+                    insert_token(&text, &trigger, caret, &format!("/{invocation}"));
+                self.set_draft_text(&key, new_text, new_caret);
+            }
+            CompletionAction::RemoveToken { token } => {
+                let new_text = remove_token(&text, token);
+                let new_caret = utf16_len(&new_text);
+                self.set_draft_text(&key, new_text, new_caret);
+            }
+            CompletionAction::LocalCommand(cmd) => {
+                // Delete the trigger text, then run the handler.
+                let byte_start = koko_core::composer::utf16_to_byte(&text, trigger.start_utf16);
+                let byte_caret = koko_core::composer::utf16_to_byte(&text, caret);
+                let mut new_text = text[..byte_start].to_string();
+                new_text.push_str(&text[byte_caret..]);
+                self.set_draft_text(&key, new_text, trigger.start_utf16);
+                frames.extend(self.run_local_command(store, *cmd));
+            }
+        }
+        self.composer.trigger = None;
+        self.composer.at_filter = None;
+        self.composer.persist_dirty = true;
+        frames.extend(self.refresh_completion());
+        frames
+    }
+
+    pub(crate) fn set_draft_text(&mut self, key: &str, text: String, caret_utf16: usize) {
+        self.composer
+            .drafts
+            .entry(key.to_string())
+            .or_default()
+            .text = text.clone();
+        self.restore_editor(text, caret_utf16);
+    }
+
+    /// Runs a local `/` command handler.
+    fn run_local_command(&mut self, store: &mut Store, cmd: LocalCommand) -> Vec<String> {
+        self.shell_run_local_command(store, cmd)
+    }
+
+    /// Surface switch bookkeeping: restore draft, load target,
+    /// queue, branches, providers.
+    pub fn on_surface_changed(&mut self) -> Vec<String> {
+        let mut frames = Vec::new();
+        self.composer.feedback.clear();
+        self.composer.workspace_line.clear();
+        self.restore_from_draft();
+        if let Some(id) = self.selected_id.clone() {
+            frames.extend(self.link.target_get(&id).send);
+            frames.extend(self.link.queue_list(&id).send);
+            // Target falls back to the thread's own settings until
+            // target.get answers.
+            if let Some(thread) = self.selected_thread().cloned() {
+                self.composer.target = ComposerTarget {
+                    provider: thread.provider.clone(),
+                    model: thread.model.clone(),
+                    effort: thread.effort.clone(),
+                    mode: thread.permission_mode,
+                    ..ComposerTarget::default()
+                };
+            }
+            self.composer.usage = UsageProjection::default();
+            self.composer.provider_commands.clear();
+            self.composer.queue = QueueState::default();
+        } else {
+            if let Some(project_id) = self.composer_project() {
+                frames.extend(self.link.git_branches(&project_id).send);
+            } else {
+                self.composer.branches.clear();
+                self.composer.branch_current.clear();
+            }
+        }
+        frames.extend(
+            self.link
+                .providers_list(
+                    self.composer_project().as_deref(),
+                    koko_client::link::ProviderRefresh::Cached,
+                )
+                .send,
+        );
+        frames.extend(self.refresh_completion());
+        frames
+    }
+
+    /// The send path (draft create / send / steer / queue).
+    pub fn composer_send(&mut self, store: &Store, mode: SendMode) -> Vec<String> {
+        let mut frames = Vec::new();
+        let gate = self.gate();
+        if !gate.enabled {
+            self.composer.feedback = gate.reason.unwrap_or_default();
+            return frames;
+        }
+        self.composer.feedback.clear();
+        let key = self.composer_key();
+        let draft = self.draft().cloned().unwrap_or_default();
+        if self.shell_coordinator_draft_key().is_some() {
+            let content = if draft.text.trim().is_empty() && !draft.attachments.is_empty() {
+                DraftContent::ImageOnly
+            } else {
+                DraftContent::Text
+            };
+            match self.shell_coordinator_send(store, &draft.text, content) {
+                Ok(frames) => return frames,
+                Err(reason) => {
+                    self.composer.feedback = reason;
+                    return frames;
+                }
+            }
+        }
+        let refs = self.refs();
+        let parts = assemble_parts(&draft, &refs, &self.all_skills());
+        let message = UserMessage {
+            parts: parts.clone(),
+        };
+        let now_ms = crate::host::unix_ms(store) as i64;
+        // Editing a queued message: replace it in place.
+        if let Some(editing_id) = self.composer.queue.editing.clone() {
+            if let Some(thread_id) = self.selected_id.clone() {
+                let queued = QueuedMessage {
+                    id: editing_id,
+                    thread_id,
+                    message,
+                };
+                self.composer.queue.upsert(queued.clone());
+                frames.extend(self.link.queue_update(&queued).send);
+            }
+            self.composer.queue.editing = None;
+            self.clear_draft(&key);
+            return frames;
+        }
+        if self.selected_id.is_none() {
+            // Draft create.
+            let target = self.composer.draft_target.clone();
+            let thread_id = self.next_id(store);
+            let message_id = self.next_id(store);
+            let params = ThreadsCreateParams {
+                pin_account: target.account_override,
+                project_id: self.composer_project(),
+                provider: target.provider.clone(),
+                model: target.model.clone(),
+                effort: target.effort.clone(),
+                permission_mode: Some(target.mode),
+                use_worktree: if self.composer_project().is_some() {
+                    Some(self.composer.use_worktree)
+                } else {
+                    None
+                },
+                base_branch: self.composer.base_branch.clone(),
+                title: None,
+                message: Some(message),
+                thread_id: Some(thread_id.clone()),
+                message_id: Some(message_id.clone()),
+                members: None,
+                base_branches: None,
+            };
+            self.composer.create_pending = Some(CreatePending {
+                thread_id: thread_id.clone(),
+                message_id: message_id.clone(),
+                parts: parts.clone(),
+            });
+            self.pending_sends.add(PendingSend {
+                message_id,
+                thread_id,
+                parts,
+                state: PendingState::Sending,
+                delivery: Delivery::Send,
+                created_ms: now_ms,
+            });
+            frames.extend(self.link.create_thread(&params).send);
+            self.clear_draft(&key);
+            return frames;
+        }
+        let Some(thread_id) = self.selected_id.clone() else {
+            return frames;
+        };
+        let target = self.composer.target.clone();
+        let delivery = delivery_for(
+            if self.composer_running() {
+                TurnState::Running
+            } else {
+                TurnState::Idle
+            },
+            if mode == SendMode::Steer {
+                SteerRequest::Requested
+            } else {
+                SteerRequest::NotRequested
+            },
+            &target.provider.kind,
+        );
+        let message_id = self.next_id(store);
+        match delivery {
+            Delivery::Send => {
+                self.pending_sends.add(PendingSend {
+                    message_id: message_id.clone(),
+                    thread_id: thread_id.clone(),
+                    parts,
+                    state: PendingState::Sending,
+                    delivery,
+                    created_ms: now_ms,
+                });
+                frames.extend(
+                    self.link
+                        .send_message(&thread_id, &message, &message_id)
+                        .send,
+                );
+            }
+            Delivery::Steer => {
+                self.pending_sends.add(PendingSend {
+                    message_id: message_id.clone(),
+                    thread_id: thread_id.clone(),
+                    parts,
+                    state: PendingState::Sending,
+                    delivery,
+                    created_ms: now_ms,
+                });
+                let queued = QueuedMessage {
+                    id: message_id,
+                    thread_id,
+                    message,
+                };
+                frames.extend(self.link.steer_message(&queued).send);
+            }
+            Delivery::Queue => {
+                let queued = QueuedMessage {
+                    id: message_id,
+                    thread_id,
+                    message,
+                };
+                self.composer.queue.upsert(queued.clone());
+                frames.extend(self.link.queue_add(&queued).send);
+            }
+        }
+        self.clear_draft(&key);
+        frames
+    }
+
+    pub(super) fn clear_draft(&mut self, key: &str) {
+        self.composer.drafts.remove(key);
+        self.composer.refs.remove(key);
+        self.composer.trigger = None;
+        self.composer.recall_index = None;
+        self.restore_editor(String::new(), 0);
+        self.composer.persist_dirty = true;
+    }
+
+    /// Retries a failed pending send (same message id).
+    pub fn retry_send(&mut self, store: &Store, message_id: &str) -> Vec<String> {
+        let mut frames = Vec::new();
+        let Some(send) = self.pending_sends.get(message_id).cloned() else {
+            return frames;
+        };
+        let message = UserMessage {
+            parts: send.parts.clone(),
+        };
+        let now_ms = crate::host::unix_ms(store) as i64;
+        self.pending_sends.add(PendingSend {
+            state: PendingState::Sending,
+            delivery: Delivery::Send,
+            created_ms: now_ms,
+            ..send.clone()
+        });
+        frames.extend(
+            self.link
+                .send_message(&send.thread_id, &message, message_id)
+                .send,
+        );
+        frames
+    }
+
+    /// Restores a failed send into the composer for editing.
+    pub fn edit_send(&mut self, message_id: &str) {
+        let Some(send) = self.pending_sends.get(message_id).cloned() else {
+            return;
+        };
+        self.pending_sends.remove(message_id);
+        let (draft, refs) = draft_from_parts(&send.parts);
+        let key = self.composer_key();
+        let text = draft.text.clone();
+        let caret = utf16_len(&text);
+        self.composer.drafts.insert(key.clone(), draft);
+        self.composer.refs.insert(key, refs);
+        self.restore_editor(text, caret);
+        self.composer.persist_dirty = true;
+    }
+
+    /// Prompt recall (↑ older / ↓ newer).
+    pub fn recall(&mut self, direction: RecallDirection) {
+        let older = direction == RecallDirection::Older;
+        let sent: Vec<UserMessage> = self
+            .transcript
+            .as_ref()
+            .map(|s| {
+                s.blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        crate::Block::User { message, .. } => Some(message.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pending: Vec<&PendingSend> = self
+            .selected_id
+            .as_deref()
+            .map(|id| self.pending_sends.for_thread(id))
+            .unwrap_or_default();
+        let history = recall_history(&sent, &pending);
+        if history.is_empty() {
+            return;
+        }
+        let key = self.composer_key();
+        match self.composer.recall_index {
+            None => {
+                if !older {
+                    return;
+                }
+                self.composer.recall_saved =
+                    Some((self.draft().cloned().unwrap_or_default(), self.refs()));
+                self.composer.recall_index = Some(0);
+            }
+            Some(index) => {
+                // History can shrink under an open recall (a
+                // pending send fails or lands); clamp instead of
+                // indexing past the end below.
+                let index = index.min(history.len() - 1);
+                if older {
+                    self.composer.recall_index = Some((index + 1).min(history.len() - 1));
+                } else if index == 0 {
+                    self.composer.recall_index = None;
+                    let (saved, refs) = self.composer.recall_saved.take().unwrap_or_default();
+                    let text = saved.text.clone();
+                    let caret = utf16_len(&text);
+                    self.composer.drafts.insert(key.clone(), saved);
+                    self.composer.refs.insert(key, refs);
+                    self.restore_editor(text, caret);
+                    return;
+                } else {
+                    self.composer.recall_index = Some(index - 1);
+                }
+            }
+        }
+        let index = self.composer.recall_index.unwrap_or(0);
+        let message = &history[history.len() - 1 - index];
+        let (draft, refs) = draft_from_parts(&message.parts);
+        let text = draft.text.clone();
+        let caret = if older { 0 } else { utf16_len(&text) };
+        self.composer.drafts.insert(key.clone(), draft);
+        self.composer.refs.insert(key, refs);
+        self.restore_editor(text, caret);
+    }
+
+    /// Queue tray actions.
+    pub fn queue_edit(&mut self, id: &str) {
+        let Some(item) = self
+            .composer
+            .queue
+            .items
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let (draft, refs) = draft_from_parts(&item.message.parts);
+        let key = self.composer_key();
+        let text = draft.text.clone();
+        let caret = utf16_len(&text);
+        self.composer.drafts.insert(key.clone(), draft);
+        self.composer.refs.insert(key, refs);
+        self.composer.queue.editing = Some(id.to_string());
+        self.restore_editor(text, caret);
+    }
+
+    /// Steers a queued message now.
+    pub fn queue_steer(&mut self, store: &Store, id: &str) -> Vec<String> {
+        let mut frames = Vec::new();
+        let Some(item) = self
+            .composer
+            .queue
+            .items
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+        else {
+            return frames;
+        };
+        self.composer.queue.remove(id);
+        self.pending_sends.add(PendingSend {
+            message_id: item.id.clone(),
+            thread_id: item.thread_id.clone(),
+            parts: item.message.parts.clone(),
+            state: PendingState::Sending,
+            delivery: Delivery::Steer,
+            created_ms: crate::host::unix_ms(store) as i64,
+        });
+        frames.extend(self.link.steer_message(&item).send);
+        frames
+    }
+
+    /// Removes a queued message.
+    pub fn queue_remove(&mut self, id: &str) -> Vec<String> {
+        let mut frames = Vec::new();
+        // The tray row goes away locally even with no thread
+        // selected; only the daemon frame needs the thread id.
+        self.composer.queue.remove(id);
+        if let Some(thread_id) = self.selected_id.clone() {
+            frames.extend(self.link.queue_remove(&thread_id, id).send);
+        }
+        frames
+    }
+}

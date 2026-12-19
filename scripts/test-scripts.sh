@@ -1,0 +1,756 @@
+#!/usr/bin/env bash
+# Self-tests for the release/packaging shell scripts in scripts/.
+#
+# Usage: scripts/test-scripts.sh
+#
+# Exercises verify-mvp-artifact.sh (real/refusal/invalid outcomes,
+# MANIFEST/SHA256SUMS, NOT-A-BUILD labelling), check-version.sh
+# (tag match/mismatch), check-exact-warnings.sh (ceiling parsing),
+# release/dry-run.sh (artifact dirs, --strict, changelog/tag
+# states), collect-artifacts.sh and measure-idle.sh against temp
+# fixtures. No network, seconds. check-version/dry-run read the
+# real repo (version, changelog) -- that is their job; the
+# changelog/tag states dry-run must distinguish (development,
+# pre-tag finalized, undated heading, tagged) run on a fixture
+# repo the script is copied into, so the real tree is untouched.
+#
+# CI runs this in .github/workflows/ci.yml (bash scripts/test-scripts.sh).
+set -u
+cd "$(dirname "$0")/.." || exit 1
+ROOT=$PWD
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/koko-script-tests.XXXXXX") || exit 1
+trap 'rm -rf "$TMP"' EXIT
+
+pass=0
+fail=0
+OUT=""
+STATUS=0
+
+# run <cmd...>: capture combined output in $OUT, exit code in $STATUS
+run() {
+  OUT=$("$@" 2>&1)
+  STATUS=$?
+}
+
+ok() { pass=$((pass + 1)); }
+bad() {
+  fail=$((fail + 1))
+  echo "FAIL: $1" >&2
+  [ -n "$OUT" ] && printf '%s\n' "$OUT" | sed 's/^/    /' >&2
+  OUT=""
+}
+
+expect_status() { # <name> <wanted-status>
+  if [ "$STATUS" -eq "$2" ]; then ok; else
+    bad "$1: exit $STATUS, want $2"
+  fi
+}
+expect_nonzero() { # <name>
+  if [ "$STATUS" -ne 0 ]; then ok; else bad "$1: exit 0, want nonzero"; fi
+}
+expect_contains() { # <name> <needle> [haystack]
+  case "${3:-$OUT}" in
+    *"$2"*) ok ;;
+    *) bad "$1: missing '$2'" ;;
+  esac
+}
+expect_file() { # <name> <path>
+  if [ -f "$2" ]; then ok; else bad "$1: no file $2"; fi
+}
+expect_no_file() { # <name> <path>
+  if [ ! -e "$2" ]; then ok; else bad "$1: unexpected file $2"; fi
+}
+
+# make_file <path> <bytes> [magic-prefix]
+make_file() {
+  mkdir -p "$(dirname "$1")"
+  head -c "$2" /dev/zero > "$1"
+  if [ $# -ge 3 ]; then
+    printf '%s' "$3" | dd of="$1" bs=1 conv=notrunc 2>/dev/null
+  fi
+}
+make_text() { # <path> <text>
+  mkdir -p "$(dirname "$1")"
+  printf '%s\n' "$2" > "$1"
+}
+
+VERIFY="bash $ROOT/scripts/verify-mvp-artifact.sh"
+# shellcheck disable=SC2086
+verify() { run $VERIFY "$@"; }
+
+sums_verify() { # <name> <dir>
+  run bash -c 'cd "$1" && sha256sum -c SHA256SUMS.txt' _ "$2"
+  expect_status "$1: SHA256SUMS verifies" 0
+}
+
+echo "== verify-mvp-artifact: windows-exact =="
+d=$TMP/win-real
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+GITHUB_OUTPUT=$TMP/gh-out GITHUB_STEP_SUMMARY=$TMP/gh-summary \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" windows-exact "$d" koko-mvp-windows-exact-preview
+expect_status "windows-exact real" 0
+expect_contains "windows-exact real status" "status=real"
+expect_file "windows-exact real manifest" "$d/MANIFEST.txt"
+expect_contains "manifest status real" "status: real" "$(cat "$d/MANIFEST.txt")"
+expect_no_file "real has no NOT-A-BUILD" "$d/NOT-A-BUILD.txt"
+expect_contains "artifact name has no REFUSAL" \
+  "artifact_name=koko-mvp-windows-exact-preview-" "$(cat "$TMP/gh-out")"
+case "$(cat "$TMP/gh-out")" in
+  *REFUSAL*) bad "real artifact name labelled REFUSAL" ;;
+  *) ok ;;
+esac
+expect_contains "step summary written" "windows-exact — real" "$(cat "$TMP/gh-summary")"
+sums_verify "windows-exact real" "$d"
+# Re-running is idempotent: identical checksums, still real.
+cp "$d/SHA256SUMS.txt" "$TMP/sums-first"
+verify windows-exact "$d"
+expect_status "windows-exact real re-run" 0
+run cmp "$TMP/sums-first" "$d/SHA256SUMS.txt"
+expect_status "re-run checksums identical" 0
+
+d=$TMP/win-refusal
+make_text "$d/windows-plan.log" "refused: form regions"
+GITHUB_OUTPUT=$TMP/gh-out2 run bash "$ROOT/scripts/verify-mvp-artifact.sh" \
+  windows-exact "$d" koko-mvp-windows-exact-preview
+expect_status "windows-exact refusal" 0
+expect_contains "refusal status" "status=refusal"
+expect_file "refusal NOT-A-BUILD" "$d/NOT-A-BUILD.txt"
+expect_contains "refusal name labelled" \
+  "artifact_name=koko-mvp-windows-exact-preview-REFUSAL-NOT-A-BUILD-" \
+  "$(cat "$TMP/gh-out2")"
+expect_contains "manifest status refusal" "status: refusal" "$(cat "$d/MANIFEST.txt")"
+sums_verify "windows-exact refusal" "$d"
+# Same dir later staged real: stale NOT-A-BUILD must be removed.
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/hello.plan" 257
+make_text "$d/README.txt" "preview"
+verify windows-exact "$d"
+expect_status "refusal dir restaged real" 0
+expect_no_file "stale NOT-A-BUILD removed" "$d/NOT-A-BUILD.txt"
+
+d=$TMP/win-invalid-missing
+make_file "$d/app.plan" 200000
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+verify windows-exact "$d"
+expect_status "windows-exact missing exes invalid" 1
+expect_contains "invalid names missing exe" "missing:exact-windows.exe"
+expect_contains "manifest status invalid" "status: invalid" "$(cat "$d/MANIFEST.txt")"
+
+d=$TMP/win-invalid-stub
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 837 MZ
+make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+verify windows-exact "$d"
+expect_status "windows-exact stub exe invalid" 1
+expect_contains "invalid names trivial exe" "trivial:exact-windows-form.exe"
+
+d=$TMP/win-invalid-magic
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+make_file "$d/exact-windows.exe" 1100000 ZZ
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+verify windows-exact "$d"
+expect_status "windows-exact bad magic invalid" 1
+expect_contains "invalid names bad magic" "bad-magic:exact-windows.exe"
+
+d=$TMP/win-invalid-nolog
+mkdir -p "$d"
+verify windows-exact "$d"
+expect_status "windows-exact empty dir invalid (no refusal log)" 1
+
+echo "== verify-mvp-artifact: macos / web / windows-tauri / attempt =="
+d=$TMP/mac-real
+make_text "$d/macos-build.log" "built"
+make_file "$d/Koko-macos-unsigned-abc.zip" 1100000 PK
+verify macos "$d"
+expect_status "macos real" 0
+expect_contains "macos real status" "status=real"
+sums_verify "macos real" "$d"
+
+d=$TMP/mac-refusal
+make_text "$d/macos-build.log" "refused: host.macos.store"
+verify macos "$d"
+expect_status "macos refusal" 0
+expect_file "macos refusal NOT-A-BUILD" "$d/NOT-A-BUILD.txt"
+
+d=$TMP/mac-invalid
+make_text "$d/macos-build.log" "built"
+make_file "$d/Koko-macos-unsigned-abc.zip" 900 PK
+verify macos "$d"
+expect_status "macos trivial zip invalid" 1
+
+d=$TMP/web-real
+make_text "$d/web-build.log" "built"
+make_file "$d/site/index.html" 20000 "<html>"
+verify web "$d"
+expect_status "web real" 0
+sums_verify "web real" "$d"
+
+d=$TMP/web-refusal
+make_text "$d/web-build.log" "refused: no carrier"
+verify web "$d"
+expect_status "web refusal" 0
+expect_contains "web refusal status" "status=refusal"
+
+d=$TMP/web-invalid
+make_text "$d/web-build.log" "built"
+make_file "$d/site/index.html" 100 "<html>"
+verify web "$d"
+expect_status "web trivial site invalid" 1
+
+d=$TMP/tauri-real
+make_file "$d/Koko-MVP-windows-unsigned-abc.exe" 1100000 MZ
+verify windows-tauri "$d"
+expect_status "windows-tauri real" 0
+
+d=$TMP/tauri-refusal
+make_text "$d/README.txt" "no site to embed"
+verify windows-tauri "$d"
+expect_status "windows-tauri refusal" 0
+expect_file "tauri refusal NOT-A-BUILD" "$d/NOT-A-BUILD.txt"
+
+d=$TMP/tauri-invalid
+make_file "$d/Koko-MVP-windows-unsigned-abc.exe" 1100000 ZZ
+verify windows-tauri "$d"
+expect_status "windows-tauri bad magic invalid" 1
+
+d=$TMP/attempt-real
+make_text "$d/linux-build.log" "built"
+make_file "$d/output/koko" 1100000
+verify attempt "$d"
+expect_status "attempt real" 0
+
+d=$TMP/attempt-refusal
+make_text "$d/linux-build.log" "refused"
+verify attempt "$d"
+expect_status "attempt refusal" 0
+expect_contains "attempt refusal status" "status=refusal"
+
+d=$TMP/attempt-invalid
+mkdir -p "$d"
+verify attempt "$d"
+expect_status "attempt without log invalid" 1
+
+echo "== verify-mvp-artifact: release-lib / usage =="
+d=$TMP/lib-real
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF')"
+verify release-lib "$d"
+expect_status "release-lib .so real" 0
+sums_verify "release-lib real" "$d"
+
+d=$TMP/lib-space
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/my lib.dll" 200000 MZ
+verify release-lib "$d"
+expect_status "release-lib payload with space in name" 0
+
+d=$TMP/lib-none
+make_text "$d/README.txt" "dev libraries"
+verify release-lib "$d"
+expect_status "release-lib no payload invalid (no refusal outcome)" 1
+expect_no_file "release-lib invalid has no NOT-A-BUILD" "$d/NOT-A-BUILD.txt"
+
+d=$TMP/lib-badmagic
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/koko_logic.dll" 200000 ZZ
+verify release-lib "$d"
+expect_status "release-lib bad magic invalid" 1
+
+verify bogus-kind "$TMP/lib-real"
+expect_status "unknown kind" 2
+verify macos "$TMP/does-not-exist"
+expect_status "missing dir" 2
+verify macos
+expect_status "missing dir argument" 2
+verify macos "$TMP/mac-real" base extra
+expect_status "extra argument rejected" 2
+# A newline in the artifact base would inject extra GITHUB_OUTPUT
+# lines (a forged status=real on a refusal); reject it outright.
+verify macos "$TMP/mac-refusal" "$(printf 'base\nstatus=real')"
+expect_status "newline in artifact base rejected" 2
+verify macos "$TMP/mac-refusal" ""
+expect_status "empty artifact base rejected" 2
+GITHUB_SHA="$(printf 'abc\nstatus=real')" \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$TMP/mac-refusal"
+expect_status "newline in GITHUB_SHA rejected" 2
+# Symlinked payload is omitted from MANIFEST/SHA256SUMS by find
+# -type f, so it must make the artifact invalid, never ride along
+# unchecksummed under a refusal (or real) label.
+d=$TMP/mac-symlink
+make_text "$d/macos-build.log" "built"
+make_file "$TMP/big.zip" 1100000 PK
+ln -s "$TMP/big.zip" "$d/Koko-macos-unsigned-x.zip"
+verify macos "$d"
+expect_status "symlink payload invalid" 1
+expect_contains "invalid names symlink" "symlink:Koko-macos-unsigned-x.zip"
+# Newline/backslash filenames corrupt sha256sum format.
+d=$TMP/mac-badname
+make_text "$d/macos-build.log" "refused"
+make_text "$d/$(printf 'evil\nname')" "x"
+verify macos "$d"
+expect_status "newline filename invalid" 1
+expect_contains "invalid names bad filename" "bad-filename"
+d=$TMP/mac-backslash
+make_text "$d/macos-build.log" "refused"
+make_text "$d/evil\\name" "x"
+verify macos "$d"
+expect_status "backslash filename invalid" 1
+# Two payload zips: first_match order must not decide real vs stub.
+d=$TMP/mac-two-zips
+make_text "$d/macos-build.log" "built"
+make_file "$d/Koko-macos-unsigned-a.zip" 1100000 PK
+make_file "$d/Koko-macos-unsigned-b.zip" 1100000 PK
+verify macos "$d"
+expect_status "two macos zips invalid" 1
+expect_contains "invalid names multiple zips" "multiple:macos-zip"
+d=$TMP/tauri-two-exes
+make_file "$d/Koko-MVP-windows-unsigned-a.exe" 1100000 MZ
+make_file "$d/Koko-MVP-windows-unsigned-b.exe" 1100000 MZ
+verify windows-tauri "$d"
+expect_status "two tauri exes invalid" 1
+expect_contains "invalid names multiple exes" "multiple:tauri-exe"
+# Unwritable manifest/marker/output must fail, not upload blind.
+# (Root ignores chmod, so only run where permissions bite.)
+if [ "$(id -u)" -ne 0 ]; then
+  d=$TMP/mac-readonly
+  make_text "$d/macos-build.log" "refused"
+  chmod 555 "$d"
+  verify macos "$d"
+  expect_status "unwritable artifact dir" 2
+  chmod 755 "$d"
+  d=$TMP/win-unreadable-plan
+  make_file "$d/app.plan" 200000
+  chmod 000 "$d/app.plan"
+  make_file "$d/exact-windows-form.exe" 1100000 MZ
+  make_file "$d/exact-windows.exe" 1100000 MZ
+  make_file "$d/hello.plan" 257
+  make_text "$d/windows-plan.log" "built"
+  make_text "$d/README.txt" "preview"
+  verify windows-exact "$d"
+  expect_status "unreadable app.plan invalid" 1
+  expect_contains "invalid names unreadable plan" "unreadable:app.plan"
+  chmod 644 "$d/app.plan"
+fi
+GITHUB_OUTPUT="$TMP/no-such-dir/out" \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$TMP/mac-refusal"
+expect_status "unwritable GITHUB_OUTPUT" 2
+GITHUB_STEP_SUMMARY="$TMP/no-such-dir/summary" \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$TMP/mac-refusal"
+expect_status "unwritable GITHUB_STEP_SUMMARY" 2
+
+echo "== check-version =="
+ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
+run bash "$ROOT/scripts/release/check-version.sh"
+expect_status "check-version internal consistency" 0
+run bash "$ROOT/scripts/release/check-version.sh" "v$ws"
+expect_status "check-version matching tag" 0
+run bash "$ROOT/scripts/release/check-version.sh" "v$ws-mismatch"
+expect_status "check-version mismatched tag" 1
+run bash "$ROOT/scripts/release/check-version.sh" "$ws"
+expect_status "check-version tag without v prefix" 1
+run bash "$ROOT/scripts/release/check-version.sh" "v$ws" extra
+expect_status "check-version extra argument rejected" 2
+# Fixture repo: version parsing must read the right table/field,
+# not any matching string in the file.
+VFIX="$TMP/version-fixture"
+mkdir -p "$VFIX/scripts/release" "$VFIX/crates/x" "$VFIX/apps/koko/data" \
+  "$VFIX/apps/koko/logic" "$VFIX/mvp/tauri/src-tauri"
+cp "$ROOT/scripts/release/check-version.sh" "$VFIX/scripts/release/"
+printf '[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+for f in crates/x/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.toml; do
+  printf 'version.workspace = true\n' > "$VFIX/$f"
+done
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+printf '{"version": "0.1.0"}\n' > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture consistent" 0
+# Tauri package version drifted, but a dependency still carries
+# the workspace string: any-occurrence matching would pass this.
+printf '[package]\nname = "koko-mvp"\nversion = "9.9.9"\n\n[dependencies]\nfoo = "0.1.0"\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version tauri package drift" 1
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+# JSON version drifted, workspace string present in another field.
+printf '{"version": "9.9.9", "other": "0.1.0"}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version tauri json drift" 1
+printf '{"version": "0.1.0"}\n' > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+# No version in [workspace.package]; a later table's version key
+# must not be picked up as the workspace version.
+printf '[workspace.package]\nedition = "2024"\n\n[dependencies]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version missing workspace version" 1
+expect_contains "check-version missing version named" \
+  "no workspace.package version"
+
+echo "== check-exact-warnings =="
+make_text "$TMP/log0" "check ok"
+printf 'warning[lower-row-lookup]: bounded\n' > "$TMP/log1"
+printf 'warning[a]: one\nwarning[b]: two\n' > "$TMP/log2"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log0"
+expect_status "0 warnings under ceiling" 0
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log1"
+expect_status "1 warning at ceiling" 0
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log2"
+expect_status "2 warnings over ceiling" 1
+EXACT_WARNING_CEILING=2 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log2"
+expect_status "2 warnings at raised ceiling" 0
+EXACT_WARNING_CEILING=0 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log1"
+expect_status "1 warning over zero ceiling" 1
+EXACT_WARNING_CEILING=abc run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log2"
+expect_nonzero "non-numeric ceiling must not silently pass"
+# Beyond shell integer range, [ -gt ] errors and the gate would
+# silently pass any warning count.
+EXACT_WARNING_CEILING=99999999999999999999999 \
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log2"
+expect_nonzero "overflowing ceiling must not silently pass"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log1" extra
+expect_status "check-exact-warnings extra argument rejected" 2
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/no-such-log"
+expect_nonzero "missing logfile"
+# Relative logfile resolves against the caller's cwd, not repo root.
+cp "$TMP/log1" "$TMP/rel.log"
+run bash -c 'cd "$1" && bash "$2/scripts/check-exact-warnings.sh" rel.log' _ "$TMP" "$ROOT"
+expect_status "relative logfile from caller cwd" 0
+# EXACT_BIN path: failing exact propagates; warning output is gated.
+printf '#!/bin/sh\necho boom >&2\nexit 7\n' > "$TMP/exact-fail"
+printf '#!/bin/sh\necho "warning[a]: one"\necho "warning[b]: two"\n' > "$TMP/exact-warn"
+chmod +x "$TMP/exact-fail" "$TMP/exact-warn"
+EXACT_BIN="$TMP/exact-fail" run bash "$ROOT/scripts/check-exact-warnings.sh"
+expect_status "exact failure propagates" 7
+EXACT_BIN="$TMP/exact-warn" run bash "$ROOT/scripts/check-exact-warnings.sh"
+expect_status "exact warnings over ceiling" 1
+
+echo "== collect-artifacts =="
+mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
+make_file "$TMP/collect/src/sub/koko.exe" 5000 MZ
+make_file "$TMP/collect/src/.exact/checkout/framework.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect" "$ROOT"
+expect_status "collect windows search" 0
+expect_file "collect copied exe" "$TMP/collect/dist/windows/koko.exe"
+expect_no_file "collect excludes framework checkout" "$TMP/collect/dist/windows/framework.exe"
+run bash -c 'cd "$1/dist/windows" && sha256sum -c SHA256SUMS.txt' _ "$TMP/collect"
+expect_status "collect checksums verify" 0
+# Stale file from an earlier run must not ride along.
+make_file "$TMP/collect/dist/windows/stale.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect" "$ROOT"
+expect_status "collect re-run" 0
+expect_no_file "collect drops stale artifact" "$TMP/collect/dist/windows/stale.exe"
+
+mkdir -p "$TMP/collect2/build/assets"
+make_file "$TMP/collect2/build/koko.exe" 5000 MZ
+make_file "$TMP/collect2/build/runtime.dll" 5000 MZ
+make_text "$TMP/collect2/build/assets/app.txt" "asset"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect2" "$ROOT"
+expect_status "collect explicit artifact" 0
+expect_file "collect sidecar dll" "$TMP/collect2/dist/windows/runtime.dll"
+expect_file "collect sidecar assets" "$TMP/collect2/dist/windows/assets/app.txt"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/missing.exe' _ "$TMP/collect2" "$ROOT"
+expect_status "collect missing explicit artifact" 1
+mkdir -p "$TMP/collect3/empty"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android empty' _ "$TMP/collect3" "$ROOT"
+expect_status "collect nothing found" 1
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" plan9 empty' _ "$TMP/collect3" "$ROOT"
+expect_status "collect unknown platform" 2
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows no-such-root' _ "$TMP/collect3" "$ROOT"
+expect_status "collect missing search root" 2
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows empty extra1 extra2' _ "$TMP/collect3" "$ROOT"
+expect_status "collect extra argument rejected" 2
+# Same artifact name in two directories: copying both would
+# silently overwrite one and checksum only the survivor.
+mkdir -p "$TMP/collect4/a" "$TMP/collect4/b"
+make_file "$TMP/collect4/a/koko.exe" 5000 MZ
+make_file "$TMP/collect4/b/koko.exe" 6000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect4" "$ROOT"
+expect_status "collect duplicate basename" 1
+expect_contains "collect duplicate named" "duplicate artifact name"
+# Explicit artifact must match the platform and be non-empty:
+# the extension search it bypasses would never have picked these.
+make_file "$TMP/collect4/koko.apk" 5000 PK
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused koko.apk' _ "$TMP/collect4" "$ROOT"
+expect_status "collect apk as windows artifact" 1
+expect_contains "collect wrong extension named" "does not match windows"
+: > "$TMP/collect4/empty.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused empty.exe' _ "$TMP/collect4" "$ROOT"
+expect_status "collect empty explicit artifact" 1
+# Artifact inside the staging dir would be wiped before copying.
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused dist/windows/koko.exe' _ "$TMP/collect4" "$ROOT"
+expect_status "collect artifact inside staging dir" 2
+
+echo "== measure-idle =="
+sleep 5 &
+sleeper=$!
+run bash "$ROOT/scripts/release/measure-idle.sh" "$sleeper" 1 50
+expect_status "idle sleeper under budget" 0
+expect_contains "idle report" "idle CPU"
+bash -c 'while :; do :; done' &
+busy=$!
+run bash "$ROOT/scripts/release/measure-idle.sh" "$busy" 1 1
+expect_nonzero "busy loop over budget"
+kill "$sleeper" "$busy" 2>/dev/null
+wait "$sleeper" "$busy" 2>/dev/null
+run bash "$ROOT/scripts/release/measure-idle.sh" 999999 1 1
+expect_nonzero "nonexistent pid"
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 0 1
+expect_nonzero "zero-second window rejected"
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ abc 1
+expect_nonzero "non-numeric seconds rejected"
+# Malformed numbers must not be silently truncated by awk/sleep
+# into a different window/budget than the one asked for.
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1.2.3 1
+expect_status "seconds with two dots rejected" 2
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 0.00 1
+expect_status "zero window 0.00 rejected" 2
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1 1.2.3
+expect_status "budget with two dots rejected" 2
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1 .
+expect_status "bare-dot budget rejected" 2
+run bash "$ROOT/scripts/release/measure-idle.sh" 0 1 1
+expect_status "pid 0 rejected" 2
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1 1 extra
+expect_status "measure-idle extra argument rejected" 2
+# Process dying mid-window is a clear failure, not a pass/crash.
+sleep 0.2 &
+shortlived=$!
+run bash "$ROOT/scripts/release/measure-idle.sh" "$shortlived" 1 50
+expect_status "process exits mid-window" 1
+expect_contains "mid-window exit named" "exited during"
+
+echo "== dry-run =="
+run bash "$ROOT/scripts/release/dry-run.sh"
+expect_status "dry-run repo checks" 0
+expect_contains "dry-run states not release-ready" "NOT RELEASE-READY"
+run bash "$ROOT/scripts/release/dry-run.sh" --strict
+expect_status "dry-run --strict fails while blockers open" 1
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/win-real"
+expect_status "dry-run real artifact dir" 0
+expect_contains "dry-run counts real" "1 real, 0 refusal"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/mac-refusal"
+expect_status "dry-run refusal artifact dir" 0
+expect_contains "dry-run counts refusal as not a build" "0 real, 1 refusal"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/does-not-exist"
+expect_status "dry-run missing dir" 1
+mkdir -p "$TMP/unlabelled"
+make_text "$TMP/unlabelled/build.log" "log only"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/unlabelled"
+expect_status "dry-run unlabelled dir" 1
+cp -R "$TMP/win-real" "$TMP/corrupt"
+printf 'tampered\n' >> "$TMP/corrupt/README.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/corrupt"
+expect_status "dry-run corrupted checksum" 1
+cp -R "$TMP/mac-refusal" "$TMP/refusal-nomarker"
+rm "$TMP/refusal-nomarker/NOT-A-BUILD.txt"
+# Removing the marker also breaks its checksum; regenerate sums so
+# only the missing-marker check can fail.
+(cd "$TMP/refusal-nomarker" && sha256sum macos-build.log > SHA256SUMS.txt)
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/refusal-nomarker"
+expect_status "dry-run refusal without marker" 1
+# Relative artifact dir resolves against the caller's cwd.
+run bash -c 'cd "$1" && bash "$2/scripts/release/dry-run.sh" win-real' _ "$TMP" "$ROOT"
+expect_status "dry-run relative dir from caller cwd" 0
+run bash "$ROOT/scripts/release/dry-run.sh" --bogus
+expect_status "dry-run unknown flag" 2
+expect_contains "dry-run unknown flag named" "unknown option"
+run bash "$ROOT/scripts/release/dry-run.sh" -- "$TMP/win-real"
+expect_status "dry-run -- terminator" 0
+# Forged manifest: refusal relabelled real by editing only
+# MANIFEST.txt (not itself checksummed). The NOT-A-BUILD marker
+# still in the tree contradicts the claim.
+cp -R "$TMP/mac-refusal" "$TMP/forged-real"
+sed 's/^status: refusal/status: real/' "$TMP/forged-real/MANIFEST.txt" \
+  > "$TMP/forged-real/MANIFEST.txt.new"
+mv "$TMP/forged-real/MANIFEST.txt.new" "$TMP/forged-real/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/forged-real"
+expect_status "dry-run forged real status" 1
+expect_contains "dry-run forged status named" "carries NOT-A-BUILD.txt"
+# Unlisted extra payload: checksums verify for the listed files,
+# but the extra file is covered by nothing.
+cp -R "$TMP/win-real" "$TMP/unlisted"
+make_text "$TMP/unlisted/extra.bin" "unverified payload"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/unlisted"
+expect_status "dry-run unlisted extra file" 1
+expect_contains "dry-run unlisted named" "does not list exactly"
+# Symlink payload invisible to checksum list and file list alike.
+cp -R "$TMP/win-real" "$TMP/linked"
+ln -s README.txt "$TMP/linked/link.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/linked"
+expect_status "dry-run symlink in artifact" 1
+expect_contains "dry-run symlink named" "contains a symlink"
+# Duplicate status lines: first-wins parsing must not hide one.
+cp -R "$TMP/win-real" "$TMP/two-status"
+printf 'status: refusal\n' >> "$TMP/two-status/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/two-status"
+expect_status "dry-run duplicate status lines" 1
+expect_contains "dry-run duplicate status named" "status lines"
+
+# Changelog/tag states, on a fixture repo: dry-run + check-version
+# copied in (they cd relative to themselves), minimal files for
+# every check they run, git repo so tag state is controllable.
+FIX="$TMP/dry-fixture"
+mkdir -p "$FIX/scripts/release" "$FIX/crates/x" "$FIX/apps/koko/data" \
+  "$FIX/apps/koko/logic" "$FIX/mvp/tauri/src-tauri" "$FIX/docs"
+cp "$ROOT/scripts/release/dry-run.sh" "$ROOT/scripts/release/check-version.sh" \
+  "$FIX/scripts/release/"
+printf '[workspace.package]\nversion = "0.1.0"\n' > "$FIX/Cargo.toml"
+for f in crates/x/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.toml; do
+  printf 'version.workspace = true\n' > "$FIX/$f"
+done
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
+  > "$FIX/mvp/tauri/src-tauri/Cargo.toml"
+printf '{"version": "0.1.0"}\n' > "$FIX/mvp/tauri/src-tauri/tauri.conf.json"
+make_text "$FIX/README.md" "not released"
+make_text "$FIX/docs/release-checklist.md" "not release-ready"
+fixture_changelog() { printf '%s\n' "$1" > "$FIX/CHANGELOG.md"; }
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+- work'
+(cd "$FIX" && git init -q && git add -A &&
+  git -c user.email=test@example.invalid -c user.name=test commit -qm fixture)
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run fixture development state" 0
+expect_contains "dry-run fixture no tag" "no v0.1.0 tag"
+# Pre-tag: dated heading, Unreleased kept -- finalized, not a
+# false release claim (release-checklist step 2 state).
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-20
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run pre-tag dated heading" 0
+expect_contains "dry-run names pre-tag state" "pre-tag state"
+# Pre-tag with Unreleased already removed.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [0.1.0] - 2026-12-20
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run pre-tag without Unreleased" 0
+expect_contains "dry-run finalized without Unreleased" "finalized changelog"
+# A heading for another version is history, not a claim on 0.1.0.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+- work
+
+## [0.0.9] - 2026-12-01
+
+- old'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run other-version heading is history" 0
+# Undated heading: unfinished finalization, fails with the fix.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0]
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run undated heading" 1
+expect_contains "dry-run undated heading named" "has no valid date"
+# Dated shape but impossible month/day is still unfinished.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-13-45
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run impossible heading date" 1
+expect_contains "dry-run impossible date named" "has no valid date"
+# Neither Unreleased nor a version heading.
+fixture_changelog '# Changelog
+Not released yet.
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run changelog with no sections" 1
+expect_contains "dry-run missing sections named" "neither an [Unreleased] section"
+# Tagged: pre-tag gate cannot prove a release, dated heading or not.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [0.1.0] - 2026-12-20
+
+- work'
+(cd "$FIX" && git tag v0.1.0)
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run tagged with dated heading" 1
+expect_contains "dry-run tagged named" "tag v0.1.0 exists"
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run tagged without heading" 1
+expect_contains "dry-run tagged without heading named" "no [0.1.0] heading"
+# No git checkout: tag state is unknown and must not be reported
+# as "no tag" on no evidence.
+cp -R "$FIX" "$TMP/dry-nogit"
+rm -rf "$TMP/dry-nogit/.git"
+printf '# Changelog\nNot released yet.\n\n## [Unreleased]\n\n- work\n' \
+  > "$TMP/dry-nogit/CHANGELOG.md"
+run bash "$TMP/dry-nogit/scripts/release/dry-run.sh"
+expect_status "dry-run without git checkout" 1
+expect_contains "dry-run unknown tag state named" \
+  "cannot determine tag state"
+
+echo "== parity compare =="
+run python3 "$ROOT/scripts/parity/test_parity.py"
+expect_status "parity compare self-tests" 0
+expect_contains "parity self-tests all pass" "0 failed"
+run bash "$ROOT/scripts/parity/run.sh" --help
+expect_status "parity run.sh --help passthrough" 0
+run bash "$ROOT/scripts/parity/run.sh" --bogus-flag
+expect_status "parity run.sh bogus flag" 2
+
+echo "== script hygiene =="
+# Discover scripts instead of listing them, so a new script cannot
+# escape the syntax/executable checks by not being added here.
+while IFS= read -r s; do
+  run bash -n "$ROOT/$s"
+  expect_status "bash -n $s" 0
+  if [ -x "$ROOT/$s" ]; then ok; else bad "$s not executable"; fi
+done <<EOF
+$(cd "$ROOT" && find scripts -name '*.sh' -type f | LC_ALL=C sort)
+EOF
+
+echo
+echo "test-scripts: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

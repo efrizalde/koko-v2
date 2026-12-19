@@ -1,0 +1,176 @@
+# Packaging status (MVP, unsigned dev builds)
+
+Exact pin: see `docs/framework-pin.md` (23ac7cd, 2026-12-19).
+Workflow: `.github/workflows/mvp-build.yml` (dispatch + PR to
+integration branch); macOS job also in `release.yml` (dispatch/tags).
+These are unsigned dev artifacts for device testing, not a release.
+No installer, no signing, no notarization, no signed APK.
+Release gate, version discipline, and signing decisions:
+`docs/release-checklist.md`; history: `CHANGELOG.md`.
+
+## Artifact verification (smoke gate)
+
+Every artifact staged by `mvp-build.yml` and `release.yml`
+passes `scripts/verify-mvp-artifact.sh` before upload,
+including the `release.yml` macOS job (same `macos` kind and
+refusal labelling as the MVP one) and its per-OS workspace
+builds (`release-lib` kind: a non-trivial logic cdylib or other
+library/executable with the right format magic, or the job
+fails and nothing uploads — cargo has no refusal to record).
+Three outcomes only:
+
+- **Real**: expected payload present and non-trivial. Windows
+  Exact preview requires `app.plan` (>=100 KiB; verified build is
+  537 KB), `exact-windows-form.exe` and `exact-windows.exe`
+  (each >=1 MiB with MZ magic; verified host is 8.9 MB),
+  `hello.plan`, `windows-plan.log`, `README.txt`. Likewise a
+  macOS `.app` zip (>=1 MiB, PK magic), a Tauri `.exe`
+  (>=1 MiB, MZ), a web `site/` (>=10 KiB with real HTML), or a
+  release workspace library (>=100 KiB, MZ/ELF/Mach-O magic).
+  "Real" means the bits exist, not that the app is usable.
+- **Refusal**: the framework refused; only the log (+ README)
+  is staged. The artifact is renamed
+  `<base>-REFUSAL-NOT-A-BUILD-<sha>` and contains
+  `NOT-A-BUILD.txt` saying so, so a refusal log can never be
+  mistaken for a usable build.
+- **Invalid**: a payload is present but a sibling is missing or
+  trivially small (stub exe, truncated plan). The job fails and
+  nothing uploads.
+
+Each artifact carries `MANIFEST.txt` (kind, status, per-file
+size + SHA-256, commit) and `SHA256SUMS.txt` (verify a download
+with `sha256sum -c SHA256SUMS.txt`); the same table is appended
+to the job summary. This is a smoke gate on artifact shape, not
+a run test: whether the Windows preview opens Koko's UI still
+needs a device run.
+
+## Per platform
+
+### macOS — plan passes, build refuses on logic binding
+`exact build macos --plan` passes, but the real build on
+macos-latest refuses (exit 4, confirmed run 50465730274):
+`error[cli.internal] Use host.macos.store with store.rs to call
+koko-logic on the Mac, or supply app.ts.` The rust.module binding
+needs the macOS store shim; until that lands there is no .app.
+The CI job records the refusal log (+ README) as the
+`koko-mvp-macos-unsigned-REFUSAL-NOT-A-BUILD-<sha>` artifact and
+succeeds, like the web/attempt jobs; once the binding exists the
+same job produces `koko-mvp-macos-unsigned-<sha>` containing
+`Koko-macos-unsigned-<sha>.zip` instead.
+
+### Web — blocked by static emitter
+The computed-Markdown refusal this section used to describe
+(`seg.slice(1)` / table-cell `cell`) is fixed: every
+`markup="markdown"` text now reads a direct row field
+(`seg.text`, `cell.text`, `r.text`; `SegRow`/`CellRow` rows).
+The current refusal, per `docs/web-mvp.md`, is one step
+later: `web.static-required: Row Markdown list is windowed`
+— nested segment/cell lists inside the virtualized
+transcript list count as windowed, and dropping
+virtualization breaks keyed reveal and the scroll perf gate.
+Behind that, even with Markdown stripped (experiment,
+reverted), `web.rust-bake-carrier: App source link: The
+source still needs a carrier for runtime arguments or
+refresh` — the static emitter cannot carry the live daemon
+link source at all. Web MVP needs a runtime carrier (and
+Markdown admission inside virtualized lists), not contract
+edits. CI web job records the refusal log as an artifact; if
+the build ever passes it uploads the site too.
+
+### Windows — Exact preview with carrier slice, still not usable
+No `exact build windows` packager and no `exact dev windows`, but
+the preview path is real (exact.expo.dev/docs/platforms/windows,
+2026-12-18): install `contract/cli` + `host/windows` from the exact
+clone, `contract build app.contract --target windows -o app.plan`,
+run `exact-windows app.plan`. CI `windows-exact` job builds the
+preview from the `efrizalde/exact` fork (`koko-windows-host`
+branch: degrade + native-module + HTTP/source carrier slices,
+`docs/exact-fork-plan.md`) on windows-latest and uploads
+`exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
+`koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
+as `koko-mvp-windows-exact-preview-<sha>`. Run from PowerShell in
+the artifact folder (full steps in its `README.txt`):
+
+```powershell
+.\exact-windows.exe --check-module .\koko_logic.dll .\app.plan
+$env:EXACT_WINDOWS_DEGRADE=1
+$env:EXACT_WINDOWS_MODULE="$PWD\koko_logic.dll"
+.\exact-windows.exe .\app.plan
+```
+
+What the carrier slice changed: the native module answers
+app-source calls and staged host work now executes instead of
+being refused by name — daemon HTTP ticket fetch, one two-way
+WebSocket stream, and storage payload files under
+`%LOCALAPPDATA%\exact-windows\<app-id>` (`EXACT_WINDOWS_DATA_DIR`
+overrides). Request/socket deadlines are host-owned; koko-data no
+longer sets them (they cannot cross the module seam). It needs a
+daemon: `kokod` running (daemon token/port discovery) or
+`KOKO_URL` + `KOKO_TOKEN` set. Still refused by name on the fork:
+non-socket streams, surface/native/auth calls, continuations,
+listeners, declared plan fetches; attachment upload bodies cannot
+cross the seam yet.
+
+Verified 2026-12-19 (run 50458429468): `contract build
+--target windows` succeeds — app.plan 537 KB, 94 slots, 99
+resources, 367 actions. Later runs stage both host exes +
+`hello.plan` + `koko_logic.dll` and the verifier above (plus a
+workflow step requiring the dll beside a real plan)
+hard-requires them, so a green job means the bits exist. Whether
+the host opens Koko's UI is still the open question: the Windows
+preview is untested by Grope on a real Windows machine (a
+degrade-mode zip was handed over earlier; result pending), and
+the carrier slice has only CI/headless evidence behind it.
+
+Honest limits: preview runs views/text/scroll/lists/buttons/routes
+with a bitmap font. Text inputs and images are still inert in
+degrade mode (composer cannot be typed into; icon/avatar images
+do not render), and daemon-event UI refresh is not wired — rows
+update on interaction turns, not live when the daemon announces
+changes. So this is not yet a usable Windows app even with a
+daemon attached; it is the first build where data can flow at
+all. Remaining fork slices: images, then text fields in routed
+apps (`docs/exact-fork-plan.md` gaps 2 and 5). A separate forms
+runner (`exact-windows-form`, host/windows README) adds native
+text fields for form-shaped plans only. Tauri wrapper around the
+web build is the fallback test vehicle, also not the Exact
+Windows packager. While the static
+web build refuses (above) there is no site to embed, so the Tauri
+job records the web refusal log (+ README) as its artifact and
+succeeds rather than shipping the placeholder page as a fake exe;
+it builds the real shell only when `web-artifact/site` exists.
+
+### Linux — module calls vs Rust query worker
+`exact build linux --plan`:
+`Linux module calls cannot be combined with a Rust query worker`
+(triggered by `rust.module.package` + clipboard writer `copyText`).
+Verified 2026-12-19: no in-repo seam at the pin can move copy
+behind the data layer, and the `@exact/clipboard` spelling refuses
+identically — upstream framework unblock only
+(`docs/linux-gesture-transfer.md`; pan/drop gestures no longer
+block at this pin). Deleting copy/resize/drop to pass is not
+acceptable. CI attempt job records the refusal. A real Linux build
+also needs GTK 4 + matching toolchain on the host.
+
+### Android — plan refused, mobile later
+`exact build android --plan` refuses:
+`Android does not support scrollIntoView(id) for elements`
+(8 authored uses in `app.contract` at HEAD). Host also
+needs Android SDK Platform 36 +
+`ANDROID_HOME`. Mobile is deferred per desktop-first; CI attempt job
+records current state only. No APK, signed or otherwise.
+
+## How to get the MVP
+
+Actions > "MVP build (unsigned dev artifacts)" > latest run >
+Artifacts (job summary lists each artifact's status, sizes, and
+SHA-256). Currently every artifact except
+`koko-mvp-windows-exact-preview-<sha>` is a
+`*-REFUSAL-NOT-A-BUILD-<sha>` artifact containing a build log
+proving the framework refusal, not an app — including macOS
+(no .app until the store binding lands) and the Tauri Windows
+job (no .exe until the static web build passes). If the Windows
+preview itself ever refuses, it is renamed
+`koko-mvp-windows-exact-preview-REFUSAL-NOT-A-BUILD-<sha>` too.
+When a macOS .app does appear in
+`koko-mvp-macos-unsigned-<sha>`: unzip, right-click Koko.app > Open.

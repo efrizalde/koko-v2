@@ -1,0 +1,601 @@
+//! Shell surface unit tests, split from `shell_ui.rs` verbatim.
+
+use super::attention::approval_toast_body;
+use super::dock_values::format_tokens;
+use super::*;
+
+fn toast(kind: ToastKind, created_ms: f64, ttl_ms: Option<f64>) -> Toast {
+    Toast {
+        id: 1,
+        kind,
+        title: "Thread".to_string(),
+        body: "Finished working".to_string(),
+        thread_id: Some("t1".to_string()),
+        action: ToastAction::OpenThread,
+        created_ms,
+        ttl_ms,
+        os_post: false,
+    }
+}
+
+#[test]
+fn toast_expiry_keeps_sticky() {
+    let mut toasts = vec![
+        toast(ToastKind::Done, 0.0, Some(TOAST_TTL_MS)),
+        toast(ToastKind::Approval, 0.0, None),
+    ];
+    toasts.retain(|toast| {
+        toast
+            .ttl_ms
+            .is_none_or(|ttl| 6_001.0 - toast.created_ms < ttl)
+    });
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].kind, ToastKind::Approval);
+}
+
+#[test]
+fn toast_kinds_gate_and_label() {
+    assert!(ToastKind::Done.is_agent());
+    assert!(!ToastKind::Archived.is_agent());
+    assert!(ToastKind::Question.is_sticky());
+    assert_eq!(
+        toast(ToastKind::Done, 0.0, None).action_label(),
+        "Open thread"
+    );
+    let undo = Toast {
+        action: ToastAction::UndoArchive {
+            thread_id: "t1".to_string(),
+        },
+        ..toast(ToastKind::Archived, 0.0, Some(ARCHIVE_TOAST_TTL_MS))
+    };
+    assert_eq!(undo.action_label(), "Undo");
+}
+
+#[test]
+fn approval_bodies_are_verbatim() {
+    let (kind, body) = approval_toast_body(
+        &json!({ "approval": { "tool_name": "Bash", "summary": "Run rm -rf build" } }),
+        "Claude Code",
+        "Fix login",
+    );
+    assert_eq!(kind, ToastKind::Approval);
+    assert_eq!(body, "Needs approval: Run rm -rf build");
+    let (kind, body) = approval_toast_body(
+        &json!({ "approval": { "tool_name": "AskUserQuestion", "questions": [{ "question": "Which file?" }] } }),
+        "Claude Code",
+        "Fix login",
+    );
+    assert_eq!(kind, ToastKind::Question);
+    assert_eq!(body, "Claude Code is waiting for your answer: Which file?");
+    let (_, body) = approval_toast_body(
+        &json!({ "approval": { "tool_name": "koko_request_pick", "input": { "title": "the banner" } } }),
+        "Codex",
+        "Fix login",
+    );
+    assert_eq!(
+        body,
+        "Codex is waiting for your choice in \u{201c}the banner\u{201d}"
+    );
+}
+
+#[test]
+fn menu_flatten_and_find() {
+    let model = bell_menu(&BellMenuInput {
+        attention_filter: false,
+        attention_count: 2,
+    });
+    let rows = menu_rows_flatten(&model);
+    assert!(rows.iter().any(|row| row.test_id == "bell-toggle"));
+    let item = menu_item_find(&model, "toggle").expect("toggle item");
+    assert_eq!(item.action, MenuAction::ToggleAttentionFilter);
+    let dismiss = menu_item_find(&model, "dismiss").expect("dismiss item");
+    assert!(!dismiss.disabled);
+}
+
+#[test]
+fn palette_rows_groups_and_archived_chip() {
+    let projects = vec![ProjectSummary {
+        id: "p1".to_string(),
+        name: "Alpha".to_string(),
+        path: "/alpha".to_string(),
+        is_git: true,
+        space_id: None,
+    }];
+    let full = PaletteContext {
+        has_selected_thread: true,
+        has_prev_thread: true,
+        has_space: true,
+    };
+    let rows = palette_rows_build(&[], &projects, &[], &[], "", full);
+    assert!(rows.iter().any(|row| row.id == "cmd:resume-session"));
+    assert!(rows.iter().any(|row| row.id == "cmd:mark-unread"));
+    assert!(rows.iter().any(|row| row.id == "cmd:go-back"));
+    let rows = palette_rows_build(&[], &projects, &[], &[], "alp", PaletteContext::default());
+    assert!(rows.iter().any(|row| row.id == "project:p1"));
+    assert!(!rows.iter().any(|row| row.id == "cmd:mark-unread"));
+}
+
+#[test]
+fn palette_project_rows_carry_pack_folder_glyph() {
+    let projects = vec![ProjectSummary {
+        id: "p1".to_string(),
+        name: "Alpha".to_string(),
+        path: "/alpha".to_string(),
+        is_git: true,
+        space_id: None,
+    }];
+    let rows = palette_rows_build(&[], &projects, &[], &[], "alp", PaletteContext::default());
+    let project = rows.iter().find(|row| row.id == "project:p1").unwrap();
+    assert_eq!(
+        palette_row_icon("anime", project),
+        koko_core::icons::icon_data_url("anime", koko_core::icons::IconKind::Folder)
+    );
+    assert_ne!(
+        palette_row_icon("anime", project),
+        palette_row_icon("kawaii", project)
+    );
+    // Commands depict no file: symbol role unchanged.
+    let rows = palette_rows_build(&[], &projects, &[], &[], "", PaletteContext::default());
+    let command = rows.iter().find(|row| row.id.starts_with("cmd:")).unwrap();
+    assert_eq!(palette_row_icon("anime", command), command.icon);
+    assert!(command.icon.starts_with("symbol:"));
+}
+
+#[test]
+fn archived_date_filter_windows() {
+    let rows = vec![
+        ArchivedRow {
+            id: "a".to_string(),
+            title: "Old".to_string(),
+            detail: String::new(),
+            project_name: String::new(),
+            updated_at: "2026-11-01T00:00:00Z".to_string(),
+        },
+        ArchivedRow {
+            id: "b".to_string(),
+            title: "New".to_string(),
+            detail: String::new(),
+            project_name: String::new(),
+            updated_at: "2026-12-09T00:00:00Z".to_string(),
+        },
+    ];
+    let now = days_from_civil(2026, 12, 10);
+    let kept = archived_date_filter(rows.clone(), "7", now);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].id, "b");
+    assert_eq!(archived_date_filter(rows, "all", now).len(), 2);
+}
+
+#[test]
+fn dock_tabs_focus_and_preview_replaces() {
+    let mut tabs: Vec<DockTab> = Vec::new();
+    let key = dock_tab_open(
+        &mut tabs,
+        DockTab::new(
+            TabKind::File,
+            "a.rs".to_string(),
+            "t".to_string(),
+            "a.rs".to_string(),
+        ),
+    );
+    assert_eq!(key, "file:a.rs");
+    dock_tab_open(
+        &mut tabs,
+        DockTab::new(
+            TabKind::File,
+            "a.rs".to_string(),
+            "t".to_string(),
+            "a.rs".to_string(),
+        ),
+    );
+    assert_eq!(tabs.len(), 1);
+    dock_tab_open(
+        &mut tabs,
+        DockTab::new(
+            TabKind::Preview,
+            "one".to_string(),
+            "t".to_string(),
+            "1".to_string(),
+        ),
+    );
+    dock_tab_open(
+        &mut tabs,
+        DockTab::new(
+            TabKind::Preview,
+            "two".to_string(),
+            "t".to_string(),
+            "2".to_string(),
+        ),
+    );
+    assert_eq!(
+        tabs.iter()
+            .filter(|tab| tab.kind == TabKind::Preview)
+            .count(),
+        1
+    );
+    assert!(
+        !DockTab::new(
+            TabKind::Chat,
+            "Chat".to_string(),
+            "t".to_string(),
+            "t".to_string()
+        )
+        .closable()
+    );
+}
+
+#[test]
+fn terminal_append_splits_lines() {
+    let mut lines: Vec<String> = Vec::new();
+    let mut partial = String::new();
+    terminal_append(&mut lines, &mut partial, "one\ntwo\r\nthr");
+    assert_eq!(lines, vec!["one".to_string(), "two".to_string()]);
+    assert_eq!(partial, "thr");
+    terminal_append(&mut lines, &mut partial, "ee\n");
+    assert_eq!(lines[2], "three");
+    assert!(partial.is_empty());
+}
+
+#[test]
+fn find_jump_key_prefers_block_id() {
+    let hit = koko_protocol::surfaces::ThreadFindHit {
+        seq: 42,
+        part: "output".to_string(),
+        item_id: "call-9".to_string(),
+        offset: 3,
+    };
+    assert_eq!(find_jump_key(&hit, &[]), "tool:call-9");
+    let hit = koko_protocol::surfaces::ThreadFindHit {
+        part: "message".to_string(),
+        item_id: "m-1".to_string(),
+        ..hit
+    };
+    assert_eq!(find_jump_key(&hit, &[]), "user:m-1");
+}
+
+#[test]
+fn find_jump_row_key_picks_the_row_holding_the_offset() {
+    let mk = |key: &str, kind: &'static str, text: &str| koko_core::transcript::TranscriptRow {
+        kind,
+        key: key.to_string(),
+        text: text.to_string(),
+        detail: String::new(),
+        meta: String::new(),
+        toggle: String::new(),
+        expanded: false,
+        live: false,
+        error: false,
+        icon: "",
+        extra: String::new(),
+        tone: "",
+        indent: false,
+        action_id: String::new(),
+        action_params: String::new(),
+        secondary_id: String::new(),
+        detail_text: String::new(),
+        hover_only: false,
+        can_copy: false,
+        can_save: false,
+        clamped: false,
+        depth: 0,
+    };
+    let rows = vec![
+        mk("answer:b1:p0s0", "prose", "hello "),
+        mk("answer:b1:p0s1", "prose", "world"),
+        mk("user:b2", "user", "other"),
+    ];
+    let blocks = vec![
+        Block::Assistant {
+            id: "b1".to_string(),
+            segment: 0,
+            turn_id: "t1".to_string(),
+            seq: 10,
+            at: String::new(),
+            text: "hello world".to_string(),
+            thinking: None,
+            thinking_complete: true,
+            complete: true,
+        },
+        Block::User {
+            id: "b2".to_string(),
+            turn_id: "t2".to_string(),
+            seq: 20,
+            at: String::new(),
+            message: koko_protocol::transcript::UserMessage::default(),
+        },
+    ];
+    let hit = |seq: i64, offset: u32| koko_protocol::surfaces::ThreadFindHit {
+        seq,
+        part: "message".to_string(),
+        item_id: "b1".to_string(),
+        offset,
+    };
+    assert_eq!(
+        find_jump_row_key(&rows, &hit(10, 2), &blocks),
+        "answer:b1:p0s0"
+    );
+    assert_eq!(
+        find_jump_row_key(&rows, &hit(10, 8), &blocks),
+        "answer:b1:p0s1"
+    );
+    assert_eq!(
+        find_jump_row_key(&rows, &hit(10, 99), &blocks),
+        "answer:b1:p0s0"
+    );
+    assert_eq!(find_jump_row_key(&rows, &hit(20, 0), &blocks), "user:b2");
+    assert_eq!(find_jump_row_key(&rows, &hit(99, 0), &blocks), "user:b1");
+}
+
+#[test]
+fn sessions_finish_merges_and_filters() {
+    let mut partial: HashMap<String, Vec<SavedSession>> = HashMap::new();
+    partial.insert(
+        "codex".to_string(),
+        vec![SavedSession {
+            provider: "codex".to_string(),
+            id: "s1".to_string(),
+            title: "Fix login".to_string(),
+            cwd: "/alpha".to_string(),
+            updated_at: "2026-12-09T00:00:00Z".to_string(),
+            model: None,
+            thread_id: None,
+        }],
+    );
+    partial.insert(
+        "claude-code".to_string(),
+        vec![
+            SavedSession {
+                provider: "claude-code".to_string(),
+                id: "s1".to_string(),
+                title: "Fix login".to_string(),
+                cwd: "/alpha".to_string(),
+                updated_at: "2026-12-09T00:00:00Z".to_string(),
+                model: None,
+                thread_id: None,
+            },
+            SavedSession {
+                provider: "claude-code".to_string(),
+                id: "s2".to_string(),
+                title: "Elsewhere".to_string(),
+                cwd: "/other".to_string(),
+                updated_at: "2026-12-10T00:00:00Z".to_string(),
+                model: None,
+                thread_id: None,
+            },
+        ],
+    );
+    let merged = sessions_finish_fetch(&partial, &["/alpha".to_string()], "login");
+    assert_eq!(merged.len(), 2);
+    let mut ui = SessionsUi {
+        all: merged,
+        ..SessionsUi::default()
+    };
+    ui.page_to(0);
+    assert_eq!(ui.dialog.rows.len(), 2);
+    assert!(ui.dialog.next_cursor.is_none());
+}
+
+#[test]
+fn worktree_remove_gating() {
+    let inspection = WorktreeInspection {
+        exists: true,
+        clean: false,
+        merged: true,
+        ..WorktreeInspection::default()
+    };
+    assert!(inspection.unsafe_to_remove());
+    assert!(!worktree_remove_enabled(
+        Some(&inspection),
+        RemovalForce::Guarded,
+        WorktreeBusy::Idle
+    ));
+    assert!(worktree_remove_enabled(
+        Some(&inspection),
+        RemovalForce::Force,
+        WorktreeBusy::Idle
+    ));
+    let blocked = WorktreeInspection {
+        blockers: vec!["in use".to_string()],
+        ..inspection
+    };
+    assert!(!worktree_remove_enabled(
+        Some(&blocked),
+        RemovalForce::Force,
+        WorktreeBusy::Idle
+    ));
+    assert!(!worktree_remove_enabled(
+        None,
+        RemovalForce::Force,
+        WorktreeBusy::Idle
+    ));
+}
+
+#[test]
+fn usage_totals_and_limits_rows() {
+    let buckets = vec![
+        UsageBucket {
+            key: "claude-code".to_string(),
+            turns: 2,
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_tokens: 10,
+            cost_usd: 1.5,
+        },
+        UsageBucket {
+            key: "codex".to_string(),
+            turns: 1,
+            input_tokens: 20,
+            output_tokens: 5,
+            cache_tokens: 0,
+            cost_usd: 0.25,
+        },
+    ];
+    assert_eq!(usage_totals(&buckets), (3, 120, 55, 10, 1.75));
+    let rows = limits_rows(&json!({ "claude": { "weekly": "42%" }, "plan": "Pro" }));
+    assert!(rows.iter().any(|(label, _)| label == "plan"));
+    assert_eq!(format_tokens(1500), "1.5k");
+}
+
+#[test]
+fn machines_decode_tolerantly() {
+    let machines = machines_from_json(
+        &json!({ "machines": [
+            { "id": "m1", "name": "Mac", "local": true, "status": "online" },
+            { "id": "m2", "name": "Box", "status": "offline" },
+        ] }),
+        "This computer",
+    );
+    assert_eq!(machines.len(), 2);
+    assert_eq!(machines[1].status_detail, "Offline");
+    assert!(machines_from_json(&json!({}), "x").is_empty());
+}
+
+#[test]
+fn changes_captions_and_empty_texts() {
+    let checkpoints = vec![
+        Checkpoint {
+            turn_id: "t1".to_string(),
+            ..Checkpoint::default()
+        },
+        Checkpoint {
+            turn_id: "t2".to_string(),
+            ..Checkpoint::default()
+        },
+    ];
+    let commits = vec![GitLogEntry {
+        hash: "0123456789abcdef".to_string(),
+        subject: "Fix the thing".to_string(),
+        ..GitLogEntry::default()
+    }];
+    assert_eq!(
+        changes_caption(ChangesScope::Thread, &[], "", "", &[], ""),
+        "Thread changes \u{2014} everything since this thread started"
+    );
+    assert_eq!(
+        changes_caption(ChangesScope::Turn, &checkpoints, "t2", "", &[], ""),
+        "Turn 2 \u{2014} only what that turn changed"
+    );
+    assert_eq!(
+        changes_caption(ChangesScope::Turn, &checkpoints, "missing", "", &[], ""),
+        "One turn \u{2014} only what that turn changed"
+    );
+    assert_eq!(
+        changes_caption(ChangesScope::Uncommitted, &[], "", "", &[], ""),
+        "Uncommitted \u{2014} working tree against HEAD, untracked files included"
+    );
+    assert_eq!(
+        changes_caption(ChangesScope::Branch, &[], "", "main", &[], ""),
+        "Branch against main \u{2014} merge-base to working tree"
+    );
+    assert_eq!(
+        changes_caption(ChangesScope::Branch, &[], "", "", &[], ""),
+        "Branch against the base branch \u{2014} merge-base to working tree"
+    );
+    assert_eq!(
+        changes_caption(
+            ChangesScope::Commit,
+            &[],
+            "",
+            "",
+            &commits,
+            "0123456789abcdef"
+        ),
+        "0123456 Fix the thing \u{2014} that commit against its parent"
+    );
+    assert_eq!(
+        changes_caption(ChangesScope::Commit, &[], "", "", &[], ""),
+        "One commit against its parent"
+    );
+    assert_eq!(
+        changes_empty_text(ChangesScope::Thread, "ignored"),
+        "No changes yet. Files the agent edits in this thread show up here with their diff."
+    );
+    assert_eq!(
+        changes_empty_text(ChangesScope::Uncommitted, "Uncommitted \u{2014} x"),
+        "No changes in this source. Uncommitted \u{2014} x."
+    );
+}
+
+#[test]
+fn changes_sources_and_params() {
+    assert_eq!(
+        ChangesScope::Thread.source("", ""),
+        Some(DiffSource::Thread)
+    );
+    assert_eq!(ChangesScope::Turn.source("", ""), None);
+    assert_eq!(
+        ChangesScope::Turn.source("t9", ""),
+        Some(DiffSource::Turn {
+            turn_id: "t9".to_string()
+        })
+    );
+    assert_eq!(ChangesScope::Commit.source("", ""), None);
+    let params = changes_diff_params(
+        "thread-1",
+        DiffSource::Commit {
+            commit: "abc123".to_string(),
+        },
+        PatchInclusion::Include,
+        Some("src/lib.rs"),
+    );
+    assert_eq!(
+        params,
+        json!({
+            "thread_id": "thread-1",
+            "source": {"kind": "commit", "commit": "abc123"},
+            "include_patch": true,
+            "path": "src/lib.rs",
+        })
+    );
+    let list_params = changes_diff_params(
+        "thread-1",
+        DiffSource::Uncommitted,
+        PatchInclusion::Omit,
+        None,
+    );
+    assert_eq!(list_params["source"], json!({"kind": "uncommitted"}));
+    assert!(list_params.get("path").is_none());
+    assert!(list_params.get("turn_id").is_none());
+}
+
+#[test]
+fn commit_message_and_branch_detail_parse_tolerantly() {
+    assert_eq!(
+        commit_message_from_json(&json!({"message": "Ship it"})),
+        "Ship it"
+    );
+    assert_eq!(
+        commit_message_from_json(&json!({"commit": {"message": "Nested"}})),
+        "Nested"
+    );
+    assert_eq!(
+        commit_message_from_json(&json!({"notice": "Committed \u{b7} From notice"})),
+        "From notice"
+    );
+    assert_eq!(commit_message_from_json(&json!({})), "");
+    let status = GitStatus {
+        ahead: 2,
+        behind: 1,
+        ..GitStatus::default()
+    };
+    assert_eq!(changes_branch_detail(&status), "\u{2191}2 \u{2193}1");
+    assert_eq!(changes_branch_detail(&GitStatus::default()), "");
+    assert_eq!(
+        pr_number_from_json(&json!({"pull_request": {"number": 42}})),
+        Some(42)
+    );
+}
+
+#[test]
+fn relative_labels() {
+    let now = days_from_civil(2026, 12, 10) * 86_400_000;
+    assert_eq!(relative_time_label("2026-12-10T01:00:00Z", now, 0), "Today");
+    assert_eq!(
+        relative_time_label("2026-12-09T01:00:00Z", now, 0),
+        "Yesterday"
+    );
+    assert_eq!(
+        relative_time_label("2026-12-01T01:00:00Z", now, 0),
+        "1 week ago"
+    );
+}

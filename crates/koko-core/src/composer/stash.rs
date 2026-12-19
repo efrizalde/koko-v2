@@ -1,0 +1,240 @@
+//! The prompt stash: stashing, listing, and restoring drafts.
+
+use super::draft::{ComposerDraft, DraftAttachment, DraftRefs, QuoteChip};
+
+/// Stash capacity.
+pub const STASH_LIMIT: usize = 100;
+/// Full-stash error line.
+pub const STASH_FULL_ERROR: &str =
+    "The stash is full (100 prompts). Restore or delete one, then stash again.";
+/// Feedback after stashing.
+pub const STASHED_FEEDBACK: &str = "Prompt stashed";
+/// Feedback after restoring.
+pub const STASH_RESTORED_FEEDBACK: &str = "Stashed prompt restored";
+
+/// One stashed prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashEntry {
+    /// Entry id.
+    pub id: String,
+    /// When it was stashed (ISO 8601).
+    pub at: String,
+    /// Draft text.
+    pub text: String,
+    /// Draft attachments.
+    pub attachments: Vec<DraftAttachment>,
+    /// Draft quote chips.
+    pub quotes: Vec<QuoteChip>,
+    /// Picker references.
+    pub refs: DraftRefs,
+    /// Thread the draft was written in.
+    pub thread_id: Option<String>,
+    /// Machine its attachments upload to ("" = this machine).
+    pub machine: String,
+}
+
+impl StashEntry {
+    /// One line for the stash list.
+    #[must_use]
+    pub fn preview(&self) -> String {
+        let collapsed = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            let chars: Vec<char> = collapsed.chars().collect();
+            if chars.len() > 80 {
+                let head: String = chars[..79].iter().collect();
+                return format!("{head}\u{2026}");
+            }
+            return collapsed;
+        }
+        if !self.attachments.is_empty() {
+            return self
+                .attachments
+                .iter()
+                .map(|attachment| attachment.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        if let Some(quote) = self.quotes.first() {
+            let collapsed = quote.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                return collapsed;
+            }
+        }
+        "Empty prompt".to_string()
+    }
+
+    /// The draft this entry restores.
+    #[must_use]
+    pub fn draft(&self) -> ComposerDraft {
+        ComposerDraft {
+            text: self.text.clone(),
+            attachments: self.attachments.clone(),
+            quotes: self.quotes.clone(),
+        }
+    }
+}
+
+/// Stash list label for a count.
+#[must_use]
+pub fn stash_list_label(count: usize) -> String {
+    if count == 0 {
+        "Stashed prompts".to_string()
+    } else {
+        format!("Stashed prompts ({count})")
+    }
+}
+
+/// Feedback when the stash toggle is pressed with an empty stash.
+#[must_use]
+pub fn stash_empty_feedback(shortcut: &str) -> String {
+    format!("No stashed prompts yet \u{2014} {shortcut} stashes the current draft")
+}
+
+/// The prompt stash: drafts set aside on purpose, bounded at
+/// 100 and never silently pruned — a full stash refuses the
+/// next draft until one is restored or deleted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptStash {
+    entries: Vec<StashEntry>,
+}
+
+impl PromptStash {
+    /// A stash over persisted entries (oldest first).
+    #[must_use]
+    pub fn new(entries: Vec<StashEntry>) -> Self {
+        Self { entries }
+    }
+
+    /// Entries oldest first (persisted order).
+    #[must_use]
+    pub fn entries(&self) -> &[StashEntry] {
+        &self.entries
+    }
+
+    /// Entries newest first, for the list.
+    #[must_use]
+    pub fn list(&self) -> Vec<&StashEntry> {
+        self.entries.iter().rev().collect()
+    }
+
+    /// One entry by id.
+    #[must_use]
+    pub fn get(&self, id: &str) -> Option<&StashEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    /// Entry count.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the stash is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Adds an entry. False when full: nothing is dropped.
+    pub fn add(&mut self, entry: StashEntry) -> bool {
+        if self.entries.len() >= STASH_LIMIT {
+            return false;
+        }
+        self.entries.push(entry);
+        true
+    }
+
+    /// Removes an entry. True when one was removed.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|entry| entry.id != id);
+        self.entries.len() != before
+    }
+
+    /// Stashes the current draft. On success the composer
+    /// clears: returns the cleared draft/refs to install.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`STASH_FULL_ERROR`] when the stash is full.
+    pub fn stash_draft(
+        &mut self,
+        id: String,
+        at: String,
+        draft: &ComposerDraft,
+        refs: &DraftRefs,
+        thread_id: Option<String>,
+        machine: String,
+    ) -> Result<(ComposerDraft, DraftRefs), &'static str> {
+        let entry = StashEntry {
+            id,
+            at,
+            text: draft.text.clone(),
+            attachments: draft.attachments.clone(),
+            quotes: draft.quotes.clone(),
+            refs: refs.clone(),
+            thread_id,
+            machine,
+        };
+        if self.add(entry) {
+            Ok((ComposerDraft::default(), DraftRefs::default()))
+        } else {
+            Err(STASH_FULL_ERROR)
+        }
+    }
+
+    /// Restores an entry: it leaves the stash, and a draft in
+    /// the way is stashed first so nothing is lost. Returns
+    /// the restored draft/refs plus the auto-stashed entry
+    /// id, when one was made.
+    pub fn restore(
+        &mut self,
+        id: &str,
+        current: &ComposerDraft,
+        current_refs: &DraftRefs,
+        context: StashRestoreContext,
+    ) -> Option<(ComposerDraft, DraftRefs, Option<String>)> {
+        // Take the entry out instead of cloning it (and then
+        // cloning its fields again into the draft); any
+        // duplicate-id entries still leave with it, as before.
+        let position = self.entries.iter().position(|entry| entry.id == id)?;
+        let entry = self.entries.remove(position);
+        self.remove(id);
+        let auto_stashed = if current.is_empty() {
+            None
+        } else if self
+            .stash_draft(
+                context.auto_id.clone(),
+                context.at,
+                current,
+                current_refs,
+                context.thread_id,
+                context.machine,
+            )
+            .is_ok()
+        {
+            Some(context.auto_id)
+        } else {
+            None
+        };
+        let draft = ComposerDraft {
+            text: entry.text,
+            attachments: entry.attachments,
+            quotes: entry.quotes,
+        };
+        Some((draft, entry.refs, auto_stashed))
+    }
+}
+
+/// Where a restore happens (for the auto-stashed draft).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashRestoreContext {
+    /// Thread the current draft belongs to.
+    pub thread_id: Option<String>,
+    /// Machine the current draft's attachments upload to.
+    pub machine: String,
+    /// Id for the auto-stashed entry.
+    pub auto_id: String,
+    /// Timestamp for the auto-stashed entry (ISO 8601).
+    pub at: String,
+}

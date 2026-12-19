@@ -17,4 +17,6 @@ gate; each is replaceable without architectural change.
 
 Licenses: all MIT/Apache-2.0 family; `webpki-roots` data is
 CDLA-Permissive-2.0 (Mozilla root store), explicitly allowed in
-`deny.toml`. `cargo-deny` gates licenses/advisories in CI.
+`deny.toml`. `cargo-deny` was meant to gate licenses/advisories
+in CI; as of 2026-12-19 (`a12fd75`) `deny.toml` exists but no
+workflow runs it, so that gate is still open.

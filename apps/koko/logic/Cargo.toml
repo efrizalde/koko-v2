@@ -1,0 +1,20 @@
+# The independently linked Koko logic module (Exact 3 rust.module).
+[package]
+name = "koko-logic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+bench = false
+
+[dependencies]
+koko-data = { path = "../data" }
+# Fork rev: announced topics cross the logic ABI (live refresh);
+# upstream pin has no announce transport. See docs/exact-fork-plan.md.
+exact-logic-abi = { git = "https://github.com/efrizalde/exact.git", rev = "59458e6a9849437e1563312e4061e55247044bf0" }
+
+[lints]

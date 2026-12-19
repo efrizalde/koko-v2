@@ -1,0 +1,705 @@
+//! Settings/usage data mapping (M6): request builders and row shapes
+//! for the settings surface, kept pure so they test without a daemon
+//! or the Exact host.
+//!
+//! Mounted: privacy masking and icon set render in the settings
+//! page Appearance tab, masked accounts and usage-left in Accounts.
+//! Privacy masking also covers the M5 account rows/detail, the
+//! Antigravity sign-in line, pairing/device sign-in codes, and
+//! login-card identity via `SettingsCtx::privacy` /
+//! `PrivacyMask::display_secret`. Editable inputs (paste-code,
+//! pairing address) and link hrefs stay verbatim: masking is
+//! display-only and must not corrupt what submits. Icon-pack
+//! glyphs are hand-authored SVG in `koko_core::icons`, delivered
+//! as data URLs on file/change/tab/project rows, roots/browse/
+//! scan/member folder rows, add-project entries, non-image
+//! attachment chips, file/image/folder completion rows, and
+//! command-palette project rows; picking a set re-skins those
+//! rows and the picker previews each pack. Downloadable packs are
+//! not offered: no catalogue, artwork, or install protocol exists
+//! in this repo or `koko-protocol` yet (see `koko_core::icons`).
+//! The settings document has one owner, the M5 page store
+//! (`settings_ui::SettingsUi::store`); this module never issues
+//! `settings.get`/`settings.update` and keeps no document copy.
+//! Parity captures are still owed before any parity claim.
+
+use std::collections::BTreeSet;
+
+use koko_core::settings::{
+    IconSelection, MaskState, PREDOWNLOADED_PACKS, PrefsReadability, PrivacyMask, account_rows,
+    rail_usage, search_settings, usage_row_caption,
+};
+use koko_protocol::settings::{
+    AccountsListResult, UsageLimitsParams, UsageLimitsResult, UsageSummaryParams,
+    UsageSummaryResult, methods,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Whether a settings read bypasses the daemon cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshMode {
+    /// Re-read live, bypassing cached values.
+    Forced,
+    /// Cached-first read.
+    Cached,
+}
+
+/// One RPC the data layer should send: method + params.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RpcCall {
+    /// Wire method name.
+    pub method: &'static str,
+    /// JSON params.
+    pub params: Value,
+}
+
+/// `usage.limits` for the rail card / Settings: cached-first (stale
+/// providers arrive via `usage.limits.changed`), all accounts, pooled
+/// across machines, untracked providers excluded — main's rail read.
+#[must_use]
+pub fn rail_limits_call(untracked: &BTreeSet<String>, mode: RefreshMode) -> RpcCall {
+    let params = UsageLimitsParams {
+        untracked_providers: untracked.clone(),
+        cached: mode == RefreshMode::Cached,
+        refresh: mode == RefreshMode::Forced,
+        all_accounts: true,
+        pooled: true,
+        ..Default::default()
+    };
+    RpcCall {
+        method: methods::USAGE_LIMITS,
+        params: serde_json::to_value(params).unwrap_or(Value::Null),
+    }
+}
+
+/// `usage.summary` grouped by provider, pooled, API-equivalent priced.
+#[must_use]
+pub fn usage_summary_call(utc_offset_minutes: i32) -> RpcCall {
+    let params = UsageSummaryParams {
+        pooled: true,
+        api_equivalent: true,
+        utc_offset_minutes: Some(utc_offset_minutes),
+        ..Default::default()
+    };
+    RpcCall {
+        method: methods::USAGE_SUMMARY,
+        params: serde_json::to_value(params).unwrap_or(Value::Null),
+    }
+}
+
+/// `providers.accounts.list` (identity cache bypassed on refresh).
+#[must_use]
+pub fn accounts_list_call(mode: RefreshMode) -> RpcCall {
+    RpcCall {
+        method: methods::ACCOUNTS_LIST,
+        params: json!({ "refresh": mode == RefreshMode::Forced }),
+    }
+}
+
+/// Rail usage rows as contract-ready JSON: what is left, tightest
+/// first, stale captions named. No fake values: a provider with no
+/// windows carries `tightestRemaining: null`, not zero.
+#[must_use]
+pub fn rail_usage_rows(result: &UsageLimitsResult, untracked: &BTreeSet<String>) -> Vec<Value> {
+    rail_usage(result, untracked)
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "provider": entry.provider,
+                "label": entry.label,
+                "instance": entry.instance,
+                "tightestRemaining": entry.tightest_remaining,
+                "caption": entry.caption.unwrap_or_default(),
+                "refreshing": entry.refreshing,
+                "resetCredits": entry.reset_credits,
+                "resetRedeemable": entry.reset_redeemable,
+                "windows": entry.windows.iter().map(|w| json!({
+                    "name": w.name,
+                    "remainingPercent": w.remaining_percent,
+                    "windowMinutes": w.window_minutes,
+                    "resetsAt": w.resets_at,
+                    "exhausted": w.exhausted,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+/// Usage summary rows with honest captions (unmeasured/unpriced named).
+#[must_use]
+pub fn usage_summary_rows(result: &UsageSummaryResult) -> Vec<Value> {
+    result
+        .rows
+        .iter()
+        .map(|row| {
+            json!({
+                "key": row.key,
+                "provider": row.provider,
+                "turns": row.turns,
+                "unmeasuredTurns": row.unmeasured_turns,
+                "costUsd": row.cost_usd,
+                "costEstimated": row.cost_estimated,
+                "unpriced": row.unpriced,
+                "caption": usage_row_caption(row),
+            })
+        })
+        .collect()
+}
+
+/// Account rows with privacy masking applied to identity detail.
+#[must_use]
+pub fn account_list_rows(result: &AccountsListResult, mask: PrivacyMask) -> Vec<Value> {
+    account_rows(&result.accounts, mask)
+        .into_iter()
+        .map(|row| {
+            json!({
+                "kind": row.kind,
+                "instance": row.instance,
+                "name": row.name,
+                "detail": row.detail,
+                "status": format!("{:?}", row.status),
+                "isDefault": row.is_default,
+                "canSignOut": row.can_sign_out,
+            })
+        })
+        .collect()
+}
+
+/// Settings search hits: exact control landing targets (#893).
+#[must_use]
+pub fn settings_search_rows(query: &str) -> Vec<Value> {
+    search_settings(query)
+        .into_iter()
+        .map(|hit| {
+            json!({
+                "controlId": hit.id,
+                "tab": hit.tab,
+                "section": hit.section,
+                "title": hit.title,
+            })
+        })
+        .collect()
+}
+
+/// Icon picker rows: the six predownloaded sets, selection marked.
+/// Downloadable catalogue packs join this list once pack download /
+/// install (fetch + sanitize + SHA-256 verify) lands; until then they
+/// are not offered, rather than offered and broken.
+#[must_use]
+pub fn icon_pack_rows(selection: &IconSelection) -> Vec<Value> {
+    PREDOWNLOADED_PACKS
+        .iter()
+        .map(|pack| {
+            json!({
+                "id": pack.id,
+                "name": pack.name,
+                "subtitle": pack.subtitle,
+                "predownloaded": pack.predownloaded,
+                "tintable": pack.tintable,
+                "selected": selection.selected() == pack.id,
+                "installed": true,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rail_call_matches_main_read_shape() {
+        let call = rail_limits_call(&BTreeSet::from(["pi".to_string()]), RefreshMode::Cached);
+        assert_eq!(call.method, "usage.limits");
+        assert_eq!(call.params["cached"], true);
+        assert_eq!(call.params["all_accounts"], true);
+        assert_eq!(call.params["pooled"], true);
+        assert_eq!(call.params["untracked_providers"][0], "pi");
+    }
+
+    #[test]
+    fn search_and_icon_rows() {
+        let hits = settings_search_rows("privacy mask");
+        assert_eq!(hits[0]["controlId"], "appearance.privacy-mask");
+        let rows = icon_pack_rows(&IconSelection::default());
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0]["id"], "anime");
+        assert_eq!(rows[0]["selected"], true);
+    }
+
+    #[test]
+    fn forced_reads_bypass_caches() {
+        let rail = rail_limits_call(&BTreeSet::new(), RefreshMode::Forced);
+        // cached=false serializes as absent, never true.
+        assert_ne!(rail.params["cached"], true);
+        assert_eq!(rail.params["refresh"], true);
+        let accounts = accounts_list_call(RefreshMode::Forced);
+        assert_eq!(accounts.method, "providers.accounts.list");
+        assert_eq!(accounts.params["refresh"], true);
+        let cached = accounts_list_call(RefreshMode::Cached);
+        assert_eq!(cached.params["refresh"], false);
+    }
+
+    #[test]
+    fn usage_summary_call_carries_offset_and_pooling() {
+        let call = usage_summary_call(540);
+        assert_eq!(call.method, "usage.summary");
+        assert_eq!(call.params["pooled"], true);
+        assert_eq!(call.params["api_equivalent"], true);
+        assert_eq!(call.params["utc_offset_minutes"], 540);
+        // A negative offset (west of UTC) passes through signed.
+        assert_eq!(usage_summary_call(-300).params["utc_offset_minutes"], -300);
+    }
+
+    #[test]
+    fn prefs_absent_file_keeps_defaults() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(None);
+        assert!(ui.prefs_loaded);
+        assert!(!ui.privacy.enabled());
+        assert_eq!(ui.icons.selected(), "anime");
+    }
+
+    #[test]
+    fn prefs_readable_file_restores_mask_and_icon_set() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some(r#"{"privacyMask":true,"iconSet":"kawaii"}"#));
+        assert!(ui.prefs_loaded);
+        assert!(ui.privacy.enabled());
+        assert_eq!(ui.icons.selected(), "kawaii");
+        // What was loaded is what persists back out.
+        let saved: Value = serde_json::from_str(&ui.prefs_json()).expect("prefs json");
+        assert_eq!(saved["privacyMask"], true);
+        assert_eq!(saved["iconSet"], "kawaii");
+    }
+
+    #[test]
+    fn prefs_unreadable_file_fails_closed_with_masking_on() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some("{not json"));
+        assert!(ui.prefs_loaded);
+        assert!(ui.privacy.enabled());
+    }
+
+    #[test]
+    fn prefs_missing_fields_and_unknown_icon_set_fall_back() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some(r#"{"iconSet":"no-such-pack"}"#));
+        assert!(!ui.privacy.enabled());
+        // An unknown saved set resolves to a predownloaded one,
+        // never a selection the picker cannot render.
+        let rows = icon_pack_rows(&ui.icons);
+        assert_eq!(rows.iter().filter(|r| r["selected"] == true).count(), 1);
+    }
+}
+
+// ---- mounted surface ----
+//
+// Privacy masking and the icon selection are per-device client
+// state, persisted to app storage like the sidebar UI state.
+// Usage/accounts are daemon state read on open; the settings
+// document itself is owned by the M5 page store.
+
+use crate::shapes::{self, ContractValue};
+use crate::{Koko, arg_str};
+use exact_data_seam::{Answer, DataError, Outcome, Store, Value as ExactValue};
+use koko_client::link::LinkEvent;
+
+/// App-storage file holding per-device settings UI state.
+pub const SETTINGS_UI_STATE_PATH: &str = "app:/data/settings-ui.json";
+
+/// All settings-panel state.
+#[derive(Debug, Default)]
+pub struct SettingsUi {
+    /// Per-device privacy-mask switch.
+    pub privacy: PrivacyMask,
+    /// Per-device icon-set selection.
+    pub icons: IconSelection,
+    /// Settings search query (mirrored from the Contract input).
+    pub search: String,
+    /// Last `usage.limits` result.
+    pub limits: Option<UsageLimitsResult>,
+    /// Last `usage.summary` result.
+    pub summary: Option<UsageSummaryResult>,
+    /// Last `providers.accounts.list` result.
+    pub accounts: Option<AccountsListResult>,
+    /// Last surface failure, in the daemon's words.
+    pub error: String,
+    /// A panel read is in flight.
+    pub loading: bool,
+    /// Per-device prefs have been read from app storage.
+    pub prefs_loaded: bool,
+}
+
+impl SettingsUi {
+    fn prefs_json(&self) -> String {
+        json!({
+            "privacyMask": self.privacy.enabled(),
+            "iconSet": self.icons.selected(),
+        })
+        .to_string()
+    }
+
+    fn load_prefs(&mut self, text: Option<&str>) {
+        // Absent file = defaults (mask off, Anime). A file that is
+        // present but unreadable fails closed: masking on (#1130).
+        match text {
+            None => {}
+            Some(text) => match serde_json::from_str::<Value>(text) {
+                Ok(v) => {
+                    self.privacy = PrivacyMask::from_saved(
+                        v.get("privacyMask").and_then(Value::as_bool),
+                        PrefsReadability::Readable,
+                    );
+                    let saved = v.get("iconSet").and_then(Value::as_str);
+                    self.icons = IconSelection::resolve(saved, BTreeSet::new());
+                }
+                Err(_) => {
+                    self.privacy = PrivacyMask::from_saved(None, PrefsReadability::Unreadable);
+                }
+            },
+        }
+        self.prefs_loaded = true;
+    }
+
+    fn persist_prefs(&self) -> Answer {
+        Answer::Later(crate::host::storage_request(
+            "fs.atomicWriteFile",
+            json!({ "path": SETTINGS_UI_STATE_PATH, "text": self.prefs_json() }),
+        ))
+    }
+}
+
+impl Koko {
+    /// Providers excluded from usage tracking, from the one
+    /// settings document (M5 store).
+    fn untracked_providers(&self) -> BTreeSet<String> {
+        self.settings_page
+            .store
+            .as_ref()
+            .map(|store| store.current().to_document().untracked_providers())
+            .unwrap_or_default()
+    }
+
+    /// Panel reads: rail limits, usage summary,
+    /// accounts. Cached-first limits; `refresh` re-reads live.
+    fn settings_panel_open(&mut self, mode: RefreshMode) -> Vec<String> {
+        if !self.link.is_live() {
+            self.settings_panel.error = "Not connected to the daemon yet.".to_string();
+            return Vec::new();
+        }
+        self.settings_panel.loading = true;
+        self.settings_panel.error.clear();
+        let untracked = self.untracked_providers();
+        let offset = i32::try_from(self.utc_offset_min).unwrap_or(0);
+        let calls = [
+            rail_limits_call(&untracked, mode),
+            usage_summary_call(offset),
+            accounts_list_call(mode),
+        ];
+        let mut frames = Vec::new();
+        for call in calls {
+            let out = self
+                .link
+                .surface_call(call.method, call.method, call.params);
+            frames.extend(out.send);
+        }
+        frames
+    }
+
+    /// Folds settings surface events; called from `fold` like the
+    /// composer's. Returns nothing: reads are user-driven.
+    pub(crate) fn fold_settings(&mut self, event: &LinkEvent) {
+        match event {
+            LinkEvent::Surface { tag, result } => {
+                let ui = &mut self.settings_panel;
+                match tag.as_str() {
+                    methods::USAGE_LIMITS | methods::USAGE_LIMITS_CHANGED => {
+                        if let Ok(limits) = UsageLimitsResult::deserialize(result) {
+                            ui.limits = Some(limits);
+                        }
+                    }
+                    methods::USAGE_SUMMARY => {
+                        if let Ok(summary) = UsageSummaryResult::deserialize(result) {
+                            ui.summary = Some(summary);
+                        }
+                    }
+                    methods::ACCOUNTS_LIST => {
+                        if let Ok(accounts) = AccountsListResult::deserialize(result) {
+                            ui.accounts = Some(accounts);
+                        }
+                    }
+                    _ => return,
+                }
+                ui.loading = false;
+                self.announce();
+            }
+            LinkEvent::SurfaceFailed { tag, message } => {
+                // Only failures from calls this surface issued; other
+                // surfaces report on their own pages.
+                if !matches!(
+                    tag.as_str(),
+                    methods::USAGE_SUMMARY | methods::USAGE_LIMITS | methods::ACCOUNTS_LIST
+                ) {
+                    return;
+                }
+                let ui = &mut self.settings_panel;
+                ui.error = message.clone();
+                ui.loading = false;
+                self.announce();
+            }
+            _ => {}
+        }
+    }
+
+    /// Settings panel header state value.
+    pub(crate) fn settings_panel_value(&self) -> ExactValue {
+        let ui = &self.settings_panel;
+        let store = self.settings_page.store.as_ref();
+        shapes::SettingsPanelState {
+            loaded: store.is_some(),
+            loading: ui.loading,
+            error: ui.error.clone(),
+            privacy_mask: ui.privacy.enabled(),
+            notifications: store.is_none_or(|store| store.current().notifications),
+            dirty: false,
+            saving: store.is_some_and(|store| store.write_in_flight()),
+            icon_set: ui.icons.selected().to_string(),
+        }
+        .to_value()
+    }
+
+    /// Rail usage rows value (what is left, tightest first).
+    pub(crate) fn rail_usage_value(&self) -> ExactValue {
+        let ui = &self.settings_panel;
+        let rows = match &ui.limits {
+            None => Vec::new(),
+            Some(limits) => rail_usage_rows(limits, &self.untracked_providers())
+                .into_iter()
+                .map(|row| {
+                    let windows = row["windows"]
+                        .as_array()
+                        .map(|ws| {
+                            ws.iter()
+                                .map(|w| {
+                                    format!(
+                                        "{} {:.0}% left",
+                                        w["name"].as_str().unwrap_or_default(),
+                                        w["remainingPercent"].as_f64().unwrap_or_default()
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        })
+                        .unwrap_or_default();
+                    shapes::RailUsageRow {
+                        key: format!(
+                            "{}:{}",
+                            row["provider"].as_str().unwrap_or_default(),
+                            row["instance"].as_str().unwrap_or_default()
+                        ),
+                        label: row["label"].as_str().unwrap_or_default().to_string(),
+                        caption: row["caption"].as_str().unwrap_or_default().to_string(),
+                        remaining: row["tightestRemaining"].as_f64().unwrap_or(-1.0),
+                        has_remaining: row["tightestRemaining"].is_number(),
+                        refreshing: row["refreshing"].as_bool().unwrap_or(false),
+                        windows,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        };
+        ExactValue::list(rows)
+    }
+
+    /// Usage summary rows value (honest captions).
+    pub(crate) fn usage_summary_value(&self) -> ExactValue {
+        let rows = match &self.settings_panel.summary {
+            None => Vec::new(),
+            Some(summary) => usage_summary_rows(summary)
+                .into_iter()
+                .map(|row| {
+                    shapes::UsageSummaryRow {
+                        key: row["key"].as_str().unwrap_or_default().to_string(),
+                        label: row["provider"].as_str().unwrap_or_default().to_string(),
+                        caption: row["caption"].as_str().unwrap_or_default().to_string(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        };
+        ExactValue::list(rows)
+    }
+
+    /// Account rows value (privacy masking applied).
+    pub(crate) fn account_list_value(&self) -> ExactValue {
+        let ui = &self.settings_panel;
+        let rows = match &ui.accounts {
+            None => Vec::new(),
+            Some(accounts) => account_list_rows(accounts, ui.privacy)
+                .into_iter()
+                .map(|row| {
+                    shapes::AccountListRow {
+                        key: format!(
+                            "{}:{}",
+                            row["kind"].as_str().unwrap_or_default(),
+                            row["instance"].as_str().unwrap_or_default()
+                        ),
+                        name: row["name"].as_str().unwrap_or_default().to_string(),
+                        detail: row["detail"].as_str().unwrap_or_default().to_string(),
+                        status: row["status"].as_str().unwrap_or_default().to_string(),
+                        is_default: row["isDefault"].as_bool().unwrap_or(false),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        };
+        ExactValue::list(rows)
+    }
+
+    /// Settings search rows value (exact-control hits).
+    pub(crate) fn settings_search_value(&self) -> ExactValue {
+        ExactValue::list(
+            settings_search_rows(&self.settings_panel.search)
+                .into_iter()
+                .map(|row| {
+                    shapes::SettingsSearchRow {
+                        control_id: row["controlId"].as_str().unwrap_or_default().to_string(),
+                        tab: row["tab"].as_str().unwrap_or_default().to_string(),
+                        section: row["section"].as_str().unwrap_or_default().to_string(),
+                        title: row["title"].as_str().unwrap_or_default().to_string(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    /// Icon pack rows value (predownloaded sets only, for now).
+    pub(crate) fn icon_pack_value(&self) -> ExactValue {
+        ExactValue::list(
+            icon_pack_rows(&self.settings_panel.icons)
+                .into_iter()
+                .map(|row| {
+                    shapes::IconPackRow {
+                        preview_folder: koko_core::icons::icon_data_url(
+                            row["id"].as_str().unwrap_or_default(),
+                            koko_core::icons::IconKind::Folder,
+                        ),
+                        preview_file: koko_core::icons::icon_data_url(
+                            row["id"].as_str().unwrap_or_default(),
+                            koko_core::icons::IconKind::Code,
+                        ),
+                        id: row["id"].as_str().unwrap_or_default().to_string(),
+                        name: row["name"].as_str().unwrap_or_default().to_string(),
+                        subtitle: row["subtitle"].as_str().unwrap_or_default().to_string(),
+                        selected: row["selected"].as_bool().unwrap_or(false),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    /// Settings resources + mutations, delegated from `answer`.
+    pub(crate) fn m6_settings_answer(
+        &mut self,
+        store: &mut Store,
+        source: &str,
+        args: &[ExactValue],
+    ) -> Result<Answer, DataError> {
+        let reply = || Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+        match source {
+            "settingsPanel" => {
+                store.observe_topic(crate::TOPIC);
+                if !self.settings_panel.prefs_loaded {
+                    return Ok(Answer::Later(crate::host::storage_request(
+                        "fs.readFile",
+                        json!({ "path": SETTINGS_UI_STATE_PATH }),
+                    )));
+                }
+                Ok(Answer::Now(self.settings_panel_value()))
+            }
+            "railUsageRows" => {
+                store.observe_topic(crate::TOPIC);
+                Ok(Answer::Now(self.rail_usage_value()))
+            }
+            "usageSummaryRows" => {
+                store.observe_topic(crate::TOPIC);
+                Ok(Answer::Now(self.usage_summary_value()))
+            }
+            "accountListRows" => {
+                store.observe_topic(crate::TOPIC);
+                Ok(Answer::Now(self.account_list_value()))
+            }
+            "settingsSearchRows" => {
+                store.observe_topic(crate::TOPIC);
+                Ok(Answer::Now(self.settings_search_value()))
+            }
+            "iconPackRows" => {
+                store.observe_topic(crate::TOPIC);
+                Ok(Answer::Now(self.icon_pack_value()))
+            }
+            "settingsPanelOpen" => {
+                let frames = self.settings_panel_open(RefreshMode::Cached);
+                self.send_frames(store, &frames);
+                reply()
+            }
+            "settingsRefresh" => {
+                let frames = self.settings_panel_open(RefreshMode::Forced);
+                self.send_frames(store, &frames);
+                reply()
+            }
+            "settingsPanelSearch" => {
+                self.settings_panel.search = arg_str(args, 0);
+                reply()
+            }
+            "setPrivacyMask" => {
+                let next = matches!(args.first(), Some(ExactValue::Bool(true)));
+                if self.settings_panel.privacy.set(if next {
+                    MaskState::Masked
+                } else {
+                    MaskState::Unmasked
+                }) {
+                    return Ok(self.settings_panel.persist_prefs());
+                }
+                reply()
+            }
+            "pickIconPack" => {
+                self.settings_panel.icons.select(&arg_str(args, 0));
+                Ok(self.settings_panel.persist_prefs())
+            }
+            _ => Err(DataError::UnknownSource(source.into())),
+        }
+    }
+
+    /// Settings storage replies, delegated from `parse`.
+    pub(crate) fn m6_settings_parse(
+        &mut self,
+        source: &str,
+        outcome: Outcome,
+    ) -> Result<Answer, DataError> {
+        match source {
+            "settingsPanel" => {
+                let text = crate::host::storage_response(outcome)
+                    .ok()
+                    .and_then(|result| {
+                        result
+                            .get("base64")
+                            .and_then(|b| b.as_str())
+                            .and_then(|b64| crate::base64_decode(b64).ok())
+                            .and_then(|bytes| String::from_utf8(bytes).ok())
+                    });
+                self.settings_panel.load_prefs(text.as_deref());
+                Ok(Answer::Now(self.settings_panel_value()))
+            }
+            // Persist write landed (or storage absent; in-memory stands).
+            "setPrivacyMask" | "pickIconPack" => {
+                let _ = crate::host::storage_response(outcome);
+                Ok(Answer::Now(shapes::Reply { ok: true }.to_value()))
+            }
+            _ => Err(DataError::UnknownSource(source.into())),
+        }
+    }
+}

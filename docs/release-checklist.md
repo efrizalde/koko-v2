@@ -1,0 +1,176 @@
+# Release checklist (M11)
+
+State at 2026-12-19, integration HEAD `a12fd75`, Exact pin
+`23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
+**Not release-ready.** No tag has been cut, no installer exists, and
+nothing is signed. This file replaces the earlier checklist written
+against pin `b80c346` and the old `exact.mjs` native verbs; those
+verbs, the PR #10 / workflow-permission blocker, and the
+`app.json`-platforms blocker no longer apply (workflow files now
+push fine; `app.json` declares linux/macos/web/windows hosts,
+each with `deploy.store` `"0"`). Re-audited 2026-12-19 against
+HEAD: version, workflows, and CI gates below still match the
+tree; every blocker listed is still genuinely open.
+
+Per-platform build reality lives in `docs/packaging-status.md`;
+this file is the release gate on top of it.
+
+## What exists today
+
+- Version: single source `[workspace.package] version` in the root
+  `Cargo.toml` (currently `0.1.0`); every workspace crate inherits
+  it, the Tauri MVP shell matches by hand, `app.json`/`package.json`
+  carry no version field at the pin.
+  `scripts/release/check-version.sh [vX.Y.Z]` enforces consistency
+  and tag equality; `release.yml` runs it, so a tag cannot name
+  different bits than the crates.
+- `CHANGELOG.md`: Keep-a-Changelog scaffold, everything under
+  Unreleased, known gaps listed. Move entries under a version
+  heading when a tag is cut.
+- `.github/workflows/release.yml` (dispatch + `vX.Y.Z` tags only;
+  prerelease-style tags deliberately do not trigger it): builds the
+  Rust workspace in release mode on Windows/macOS/Linux, uploads
+  the logic cdylib (or any produced library/executable) +
+  `CHANGELOG.md` + unsigned-dev README, and fails if the build
+  produced nothing. Its macOS job attempts
+  `exact build macos --unsigned` and records the framework refusal
+  verbatim until the store binding lands. `contents: read`; it
+  publishes nothing. Every artifact it stages passes
+  `scripts/verify-mvp-artifact.sh` before upload, same gate as
+  `mvp-build.yml`: the workspace-library artifacts (`release-lib`
+  kind) must hold a non-trivial library/executable with the right
+  format magic or the job fails and nothing uploads, and the
+  macOS refusal is renamed `*-REFUSAL-NOT-A-BUILD-<sha>` with
+  `NOT-A-BUILD.txt`, `MANIFEST.txt`, and `SHA256SUMS.txt`. A tag
+  run additionally requires a `## [X.Y.Z]` CHANGELOG heading for
+  the workspace version and fails (after uploading the labelled
+  refusal) if the macOS job is a refusal, so a tag cannot go green
+  on a not-a-build. The workspace-library artifacts are still
+  library bits, not an app, even on a tag run.
+- `.github/workflows/mvp-build.yml`: unsigned dev MVP artifacts for
+  device testing. Every staged artifact passes
+  `scripts/verify-mvp-artifact.sh` before upload: real payloads
+  must be present and non-trivial (stub/partial fails the job,
+  nothing uploads); refusals are renamed
+  `*-REFUSAL-NOT-A-BUILD-<sha>` and carry `NOT-A-BUILD.txt`,
+  `MANIFEST.txt`, and `SHA256SUMS.txt`. Currently every artifact
+  except the Windows Exact preview is a refusal.
+- `scripts/release/dry-run.sh [--strict] [artifact-dir ...]`:
+  standalone release dry-run — version consistency, changelog/tag
+  state, honesty markers in the public docs, and (given extracted
+  artifact dirs) manifest presence + checksum verification with
+  refusals counted as not-builds. It prints the open blockers
+  every run; `--strict` exits 1 while any remain. A green dry-run
+  is not a release claim. Changelog/tag states it accepts: the
+  development state (everything under `[Unreleased]`) and the
+  pre-tag state (entries finalized under a dated
+  `## [X.Y.Z] - YYYY-MM-DD` heading, tag not cut yet, with or
+  without an `[Unreleased]` section left above it). An undated
+  version heading fails as an unfinished finalization, and an
+  existing `vX.Y.Z` tag fails: the dry-run is the pre-tag gate
+  and cannot prove verified release artifacts.
+- CI gates (9 jobs): fmt/clippy/test, no-JS, commit messages,
+  Exact contract check with a warning ceiling of 1
+  (`scripts/check-exact-warnings.sh`; the one remaining warning is
+  the documented bounded row-lookup), desktop cargo-check matrix
+  (Windows/macOS/Linux), perf gate (`docs/release-perf-gate.md`),
+  and release-script self-tests (`scripts/test-scripts.sh`).
+  `cargo-deny` is not among them: `deny.toml` exists but no
+  workflow runs it yet.
+
+## Blockers before a first real release
+
+Framework (upstream or Exact fork, cannot fake in-repo):
+
+1. **Windows**: no `exact build windows` packager in the toolchain.
+   The `efrizalde/exact` fork slices for degradation
+   (`EXACT_WINDOWS_DEGRADE=1`, inputs/images inert), the native
+   module (`koko_logic.dll` ships in the preview artifact and
+   answers app-source calls), the HTTP/WebSocket/storage carrier
+   (staged daemon work executes; non-socket streams, surface/
+   native/auth, continuations, listeners, and declared plan
+   fetches still refused by name), and live daemon-event refresh
+   (topic announce across the logic ABI) have all landed — but no
+   run on a real Windows machine has confirmed the preview opens
+   Koko's UI yet, so even the degrade claim is unverified on
+   device. A usable Windows app needs the remaining fork slices
+   (images → text fields, `docs/exact-fork-plan.md`) or an
+   upstream packager. The preview host is built from the fork's
+   floating `koko-windows-host` branch: CI records its HEAD in
+   the artifact (`FORK.txt`) and keys the host cache on it, but
+   the branch itself is not pinned to a SHA; the data/logic
+   crates are pinned to fork rev `59458e6a98` in their
+   `Cargo.toml`s.
+2. **macOS**: `exact build macos` refuses — `Use
+   host.macos.store with store.rs to call koko-logic on the Mac,
+   or supply app.ts.` No `.app` until the store shim/binding lands.
+3. **Linux**: `exact build linux --plan` refuses — module calls
+   cannot combine with the Rust query worker, forced by clipboard
+   `copyText`; verified no in-repo seam at the pin
+   (`docs/linux-gesture-transfer.md`). Deleting copy/drop/resize
+   to go green is not acceptable.
+4. **Web / Tauri**: static emitter cannot carry the live daemon
+   link source (`web.rust-bake-carrier`), so no site to embed and
+   no Tauri `.exe`. Needs a runtime carrier.
+5. **Android**: plan refused (`scrollIntoView`), no signed APK.
+   Mobile is deferred (desktop first); keystore work waits with it.
+
+Release engineering (human decisions, in order):
+
+6. **Version line**: decide the first v2 version against koko main
+   (0.3.2 at the 2026-12-19 audit) — never reuse a main version
+   number for different bits — then bump `[workspace.package]`
+   version, date the changelog section, tag `vX.Y.Z`.
+7. **Windows packaging + signing**: Exact ships no installer.
+   Choose portable zip vs NSIS/MSIX wrapper; choose unsigned +
+   checksums + Unknown Publisher/SmartScreen note (koko main's
+   current posture) vs OV/EV Authenticode vs Azure Trusted
+   Signing. Never self-sign and call it publisher identity.
+   Signing, once a certificate exists, is a `release.yml` step
+   after the build and before checksums; it needs repo secrets,
+   so it cannot land before the decision.
+8. **macOS signing/notarization**: once a `.app` exists, Developer
+   ID signing + notarization need an Apple account and secrets;
+   until then artifacts stay unsigned (right-click > Open) and
+   must say so.
+9. **Android upload key** (when mobile starts): create the
+   keystore once on a trusted machine, back it up outside the
+   repo, configure `ANDROID_KEYSTORE_BASE64`,
+   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+   `ANDROID_KEY_PASSWORD` as Actions secrets, enroll in Play App
+   Signing. Losing it before enrollment means a new package id.
+10. **Supply-chain pinning**: workflow actions are pinned by major
+    tag (`actions/*@v4`, `Swatinem/rust-cache@v2`) and
+    `dtolnay/rust-toolchain@master` floats; the Tauri MVP shell has
+    no `Cargo.lock`, so its dependencies float (the workspace build
+    itself now builds `--locked`). Decide whether to pin actions to
+    full SHAs (and the fork host branch to a SHA; data/logic
+    already pin a fork rev) before a first release;
+    until then a compromised/moved tag could change release bits.
+    Checkouts no longer persist credentials, and both workflows run
+    `contents: read` only.
+11. **Parity + perf proof**: re-capture parity against then-current
+    koko main (current captures predate it; "still ugly, not pure
+    1:1"), and measure painted scroll / windowed idle on a real
+    host — the CI perf gate covers CPU-side budgets only. No 1:1
+    or release claim before both.
+
+## Cutting a release (once blockers clear)
+
+1. Land milestones; record parity + perf evidence.
+2. Bump workspace version, finalize `CHANGELOG.md` under a
+   `## [X.Y.Z]` heading (the tag run fails without it), run
+   `scripts/release/check-version.sh vX.Y.Z`.
+3. Dispatch **Release artifacts (unsigned, dev)**; download
+   artifacts; run `scripts/release/dry-run.sh --strict` over the
+   extracted artifact dirs (manifests + checksums, refusals must
+   be zero); smoke-test on real Windows/macOS/Linux machines.
+   The dry-run accepts step 2's finalized changelog as the
+   pre-tag state (dated heading, no tag yet); do not work around
+   it by leaving the changelog unfinalized.
+4. Tag `vX.Y.Z` (guard re-checks version equality + changelog
+   heading; the run fails if macOS is still a refusal); promote the
+   tag run's artifacts to a GitHub Release by hand with parity/
+   perf summary, known gaps, and signing posture stated plainly.
+5. Archive artifact checksums with the release notes; never reuse
+   a version or Android `versionCode`.

@@ -1,0 +1,184 @@
+//! Secret-catch card handlers.
+
+use super::*;
+
+impl Koko {
+    /// Updates the secret-card value draft.
+    pub fn secret_value(&mut self, text: String) {
+        self.requests.secret_value = text;
+        self.announce();
+    }
+
+    /// Toggles secret-card value reveal.
+    pub fn secret_toggle_reveal(&mut self) {
+        self.requests.secret_revealed = !self.requests.secret_revealed;
+        self.announce();
+    }
+
+    /// Submits the secret/askpass card.
+    pub fn secret_submit(&mut self, store: &Store) -> Vec<String> {
+        let _ = store;
+        let Some(StackItem::Approval(request)) = self.active_item() else {
+            return Vec::new();
+        };
+        let value = self.requests.secret_value.clone();
+        if value.is_empty() {
+            return Vec::new();
+        }
+        let response = if request
+            .input
+            .get("confirm")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+        {
+            serde_json::json!({ "confirmed": true })
+        } else if request
+            .input
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            == Some("value")
+        {
+            serde_json::json!({ "value": value })
+        } else {
+            serde_json::json!({ "secret": value })
+        };
+        self.requests.secret_value.clear();
+        self.respond(&request.id, ApprovalDecision::Submit { response })
+    }
+
+    /// Composer text changed: scan for a caught secret.
+    pub fn secret_scan_text(&mut self, previous: &str, next: &str) {
+        if let Some(catch) = &self.requests.secret_catch {
+            self.requests.secret_catch = catch.relocate(next);
+            if self.requests.secret_catch.is_some() {
+                return;
+            }
+        }
+        let kept = self.requests.secret_kept.clone();
+        self.requests.secret_catch = SecretCatch::scan(previous, next, &kept);
+        if let Some(catch) = &self.requests.secret_catch {
+            self.requests.secret_name = catch.secret.name.clone();
+        }
+    }
+
+    /// `Keep as text` on the secret-catch strip.
+    pub fn secret_keep(&mut self) {
+        if let Some(catch) = self.requests.secret_catch.take() {
+            self.requests.secret_kept = catch.keep_as_text();
+        }
+        self.announce();
+    }
+
+    /// Opens the manual add-secret strip (palette entry).
+    pub fn secret_manual_open(&mut self) {
+        self.requests.manual_secret = true;
+        self.requests.manual_value.clear();
+        if self.requests.secret_file.is_empty() {
+            self.requests.secret_file = ".env.local".to_string();
+        }
+        self.announce();
+    }
+
+    /// Manual secret value draft.
+    pub fn secret_manual_value_set(&mut self, text: String) {
+        self.requests.manual_value = text;
+        self.announce();
+    }
+
+    /// Closes the manual add-secret strip.
+    pub fn secret_manual_cancel(&mut self) {
+        self.requests.manual_secret = false;
+        self.requests.manual_value.clear();
+        self.requests.secret_check = None;
+        self.announce();
+    }
+
+    /// `Store privately` on the secret-catch strip.
+    pub fn secret_store_open(&mut self) {
+        if let Some(catch) = &mut self.requests.secret_catch {
+            catch.open_name_form();
+        }
+        if self.requests.secret_file.is_empty() {
+            self.requests.secret_file = ".env.local".to_string();
+        }
+        self.announce();
+    }
+
+    /// Back from the secret name form.
+    pub fn secret_store_cancel(&mut self) {
+        if let Some(catch) = &mut self.requests.secret_catch {
+            catch.cancel_name_form();
+        }
+        self.announce();
+    }
+
+    /// Secret-catch name draft.
+    pub fn secret_name(&mut self, text: String) {
+        self.requests.secret_name = text;
+        self.announce();
+    }
+
+    /// Secret-catch target file draft; re-checks the target.
+    pub fn secret_file(&mut self, store: &Store, text: String) -> Vec<String> {
+        let _ = store;
+        self.requests.secret_file = text;
+        self.secret_check_target()
+    }
+
+    /// Asks the daemon whether the secret target file is safe.
+    pub fn secret_check_target(&mut self) -> Vec<String> {
+        let Some(project) = self.composer_project() else {
+            return Vec::new();
+        };
+        self.link
+            .surface_call(
+                "secrets.target",
+                "secrets.target",
+                serde_json::json!({
+                    "project_id": project,
+                    "file": self.requests.secret_file,
+                    "name": self.requests.secret_name,
+                }),
+            )
+            .send
+    }
+
+    /// Confirms storing the caught secret; replaces it in the
+    /// draft with its `$NAME` token on success (the Surface event
+    /// carries the outcome; see `requests_on_surface`).
+    pub fn secret_confirm(&mut self, store: &Store) -> Vec<String> {
+        let _ = store;
+        if self.requests.secret_check.is_some_and(|c| c.blocked()) {
+            return Vec::new();
+        }
+        let Some(project) = self.composer_project() else {
+            return Vec::new();
+        };
+        let value = if self.requests.manual_secret {
+            if self.requests.manual_value.trim().is_empty() {
+                return Vec::new();
+            }
+            self.requests.manual_value.clone()
+        } else {
+            let Some(catch) = &self.requests.secret_catch else {
+                return Vec::new();
+            };
+            if catch.phase != SecretCatchPhase::Name {
+                return Vec::new();
+            }
+            catch.secret.value.clone()
+        };
+        self.link
+            .surface_call(
+                "secrets.store",
+                "secrets.store",
+                serde_json::json!({
+                    "project_id": project,
+                    "file": self.requests.secret_file,
+                    "name": self.requests.secret_name,
+                    "value": value,
+                }),
+            )
+            .send
+    }
+}

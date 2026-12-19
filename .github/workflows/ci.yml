@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,8 +19,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Format
@@ -28,6 +30,65 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+
+  desktop-check:
+    name: Desktop check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.os }}
+      - name: Cargo check (workspace, desktop-first)
+        run: cargo check --workspace
+
+  contract:
+    name: Contract (Exact 3 check)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/exact
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Exact check (warning ceiling)
+        run: bash scripts/check-exact-warnings.sh
+
+  perf:
+    name: Perf gate (transcript)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: perf
+      - name: Perf gate
+        run: cargo run --release -p koko-core --example perf_gate
 
   no-js:
     name: No JavaScript/TypeScript
@@ -46,35 +107,13 @@ jobs:
             exit 1
           fi
 
-  contract:
-    name: Contract + data crate
+  scripts:
+    name: Release scripts (self-test)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
-      - uses: oven-sh/setup-bun@v2
-      - name: Fetch framework at the pin
-        run: |
-          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
-          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
-          git -C "$RUNNER_TEMP/exact" checkout "$pin"
-          echo "EXACT=$RUNNER_TEMP/exact" >> "$GITHUB_ENV"
-      - name: Contract build (errors only)
-        working-directory: apps/koko
-        run: bun exact.mjs contract build app.contract --json --errors-only
-      - name: Forma check
-        working-directory: apps/koko
-        run: bun exact.mjs forma check .
-      - name: Data crate clippy + test
-        working-directory: apps/koko
-        run: |
-          bun exact.mjs lock
-          cargo clippy --manifest-path data/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path data/Cargo.toml
+      - name: Script self-tests
+        run: bash scripts/test-scripts.sh
 
   commits:
     name: Commit messages

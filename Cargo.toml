@@ -6,12 +6,15 @@ members = [
     "crates/koko-core",
     "crates/koko-ui",
     "crates/koko-platform",
+    "apps/koko/data",
+    "apps/koko/logic",
 ]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.99"
+rust-version = "1.100"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

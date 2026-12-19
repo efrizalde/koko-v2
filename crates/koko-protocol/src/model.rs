@@ -123,7 +123,7 @@ impl RawEvent {
     /// events, when this event has one.
     pub fn thread_payload(&self) -> Option<ThreadSummary> {
         let thread = self.body.get("thread")?;
-        serde_json::from_value(thread.clone()).ok()
+        ThreadSummary::deserialize(thread).ok()
     }
 }
 
@@ -436,4 +436,136 @@ pub struct EventsSubscribeResult {
     /// was too large to replay.
     #[serde(default)]
     pub snapshot: Option<Box<crate::transcript::ThreadsGetResult>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn daemon_info_defaults_and_unknown_fields() {
+        let info: DaemonInfo = serde_json::from_value(json!({
+            "version": "0.3.2", "protocol_version": 1,
+            "environment_id": "env1", "hostname": "box", "os": "linux",
+            "arch": "x86_64", "data_dir": "/data", "scopes": ["read"],
+            "started_at": "2026-12-19T00:00:00Z",
+            "future_field": {"nested": true}
+        }))
+        .expect("older client tolerates additive daemon fields");
+        assert_eq!(info.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(info.machine_id, "");
+        assert_eq!(info.network_protocol, 0);
+        assert_eq!(info.features.len(), 0);
+        // A missing required field is still an error, not a default.
+        assert!(serde_json::from_value::<DaemonInfo>(json!({"version": "x"})).is_err());
+    }
+
+    #[test]
+    fn problem_minimal_and_retryable_default() {
+        let problem: Problem =
+            serde_json::from_value(json!({"kind": "offline"})).expect("kind only");
+        assert_eq!(problem.kind, "offline");
+        assert!(problem.subject.is_none());
+        assert!(problem.action.is_none());
+        assert!(!problem.retryable);
+        let problem: Problem = serde_json::from_value(json!({
+            "kind": "permission", "retryable": true,
+            "action": {"id": "retry", "label": "Retry"}
+        }))
+        .expect("full problem");
+        assert!(problem.retryable);
+        assert_eq!(problem.action.expect("action").id, "retry");
+    }
+
+    #[test]
+    fn thread_status_unknown_future_value() {
+        let status: ThreadStatus =
+            serde_json::from_value(json!("awaiting-approval")).expect("known");
+        assert_eq!(status, ThreadStatus::AwaitingApproval);
+        let status: ThreadStatus =
+            serde_json::from_value(json!("hibernating")).expect("future status decodes");
+        assert_eq!(status, ThreadStatus::Unknown);
+        assert_eq!(ThreadStatus::default(), ThreadStatus::Idle);
+    }
+
+    #[test]
+    fn thread_summary_minimal_child_and_coordinator() {
+        let thread: ThreadSummary =
+            serde_json::from_value(json!({"id": "t1", "title": "Hi"})).expect("minimal");
+        assert_eq!(thread.project_id, "");
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(!thread.pinned);
+        assert!(!thread.is_child());
+        assert!(!thread.is_coordinator_of("p1"));
+
+        let child: ThreadSummary = serde_json::from_value(json!({
+            "id": "t2", "title": "Sub", "subagent": {"kind": "explore"},
+            "coordinator_project_id": "p1"
+        }))
+        .expect("child");
+        assert!(child.is_child());
+        assert!(child.is_coordinator_of("p1"));
+        assert!(!child.is_coordinator_of("p2"));
+
+        let delegated: ThreadSummary = serde_json::from_value(json!({
+            "id": "t3", "title": "Del", "delegation": {"parent": "t1"}
+        }))
+        .expect("delegated");
+        assert!(delegated.is_child());
+    }
+
+    #[test]
+    fn raw_event_thread_payload_tolerant() {
+        let event: RawEvent = serde_json::from_value(json!({
+            "seq": 7, "thread_id": "t1", "kind": "thread_updated",
+            "thread": {"id": "t1", "title": "Renamed", "future": 1}
+        }))
+        .expect("event");
+        assert_eq!(event.seq, 7);
+        let thread = event.thread_payload().expect("payload");
+        assert_eq!(thread.title, "Renamed");
+
+        // No thread key, and a malformed thread value, both read as
+        // "no payload" rather than failing the event.
+        let event: RawEvent =
+            serde_json::from_value(json!({"seq": 8, "kind": "turn_started"})).expect("event");
+        assert!(event.thread_payload().is_none());
+        let event: RawEvent = serde_json::from_value(json!({
+            "seq": 9, "kind": "thread_updated", "thread": {"nope": true}
+        }))
+        .expect("event");
+        assert!(event.thread_payload().is_none());
+        // Routing fields are optional; seq is not.
+        assert!(serde_json::from_value::<RawEvent>(json!({"kind": "x"})).is_err());
+    }
+
+    #[test]
+    fn subscribe_params_omit_unset_fields() {
+        let value = serde_json::to_value(EventsSubscribeParams::default()).expect("serialize");
+        assert_eq!(value, json!({}));
+        let value = serde_json::to_value(EventsSubscribeParams {
+            thread_id: Some("t1".to_string()),
+            after_seq: Some(42),
+            include_tool_output: Some(false),
+            gap_snapshot: None,
+        })
+        .expect("serialize");
+        assert_eq!(
+            value,
+            json!({"thread_id": "t1", "after_seq": 42, "include_tool_output": false})
+        );
+    }
+
+    #[test]
+    fn free_chat_project_id_exact_match_only() {
+        assert!(is_free_chat_project(FREE_CHAT_PROJECT_ID));
+        assert!(!is_free_chat_project(""));
+        assert!(!is_free_chat_project(
+            "00000000-0000-0000-0000-000000000002"
+        ));
+        assert!(!is_free_chat_project(
+            "00000000-0000-0000-0000-000000000001 "
+        ));
+    }
 }

@@ -1,0 +1,552 @@
+use super::{
+    ApprovalDecision, ApprovalRequest, EventOrigin, HtmlVisual, MediaRef, NoticeLevel,
+    PullRequestLink, RuntimeTask, StopReason, ToolCall, Usage, UserMessage,
+};
+use crate::model::{Problem, ProviderInstance};
+use serde::Deserialize;
+use serde_json::Value;
+
+/// One projected transcript row. See the module docs for the
+/// tolerant-decode contract.
+#[derive(Debug, Clone)]
+pub enum TranscriptEntry {
+    /// A user prompt.
+    User {
+        /// Message id.
+        id: String,
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// The prompt.
+        message: UserMessage,
+        /// Timestamp.
+        at: String,
+    },
+    /// One segment of an assistant message.
+    Assistant {
+        /// Message id; `(id, segment)` is the stable key.
+        id: String,
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Producer.
+        origin: EventOrigin,
+        /// Segment index within the message.
+        segment: u32,
+        /// Raw Markdown text.
+        text: String,
+        /// Reasoning text, when present.
+        thinking: Option<String>,
+        /// Reasoning closed before completion.
+        thinking_complete: bool,
+        /// Message finished.
+        complete: bool,
+        /// Timestamp.
+        at: String,
+    },
+    /// A tool invocation and its result.
+    ToolCall {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Producer.
+        origin: EventOrigin,
+        /// The call.
+        call: ToolCall,
+        /// Settled output (absent while running or omitted).
+        output: Option<Value>,
+        /// Settled output exists but was not inlined.
+        output_omitted: bool,
+        /// Settled stream exists but was not inlined.
+        stream_omitted: bool,
+        /// The call failed.
+        is_error: bool,
+        /// The call finished.
+        complete: bool,
+        /// Timestamp.
+        at: String,
+        /// Attached MCP app (raw).
+        mcp_app: Option<Value>,
+    },
+    /// An agent-produced image.
+    Image {
+        /// Image id.
+        id: String,
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Producer.
+        origin: EventOrigin,
+        /// URL/path/data source (empty when `media` is set).
+        source: String,
+        /// Stored media reference.
+        media: Option<MediaRef>,
+        /// Timestamp.
+        at: String,
+    },
+    /// A permission/question card and its outcome.
+    Approval {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// The request.
+        approval: ApprovalRequest,
+        /// The decision, once answered.
+        decision: Option<ApprovalDecision>,
+        /// Answered by permission mode without a human.
+        auto: bool,
+    },
+    /// Turn settlement record.
+    TurnSummary {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Why the turn stopped.
+        stop_reason: StopReason,
+        /// Token usage.
+        usage: Usage,
+        /// Cost in USD, when known.
+        cost_usd: Option<f64>,
+        /// Turn duration.
+        duration_ms: u64,
+        /// The message that is the final answer.
+        terminal_message_id: Option<String>,
+        /// Failure text, when failed.
+        error: Option<String>,
+        /// Classified failure cause.
+        problem: Option<Problem>,
+        /// Timestamp.
+        at: String,
+    },
+    /// A background task row, updated in place.
+    RuntimeTask {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// The task snapshot.
+        task: RuntimeTask,
+        /// Timestamp.
+        at: String,
+    },
+    /// A provider/daemon notice.
+    Notice {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Severity.
+        level: NoticeLevel,
+        /// Notice text.
+        text: String,
+        /// Structured payload.
+        data: Option<Value>,
+        /// Classified cause for error notices.
+        problem: Option<Problem>,
+        /// Timestamp.
+        at: String,
+    },
+    /// An HTML visual.
+    Visual {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// The visual.
+        visual: HtmlVisual,
+        /// Answer record (raw).
+        answer: Option<Value>,
+        /// Timestamp.
+        at: String,
+    },
+    /// A browser-open request.
+    BrowserOpen {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Request (raw).
+        request: Value,
+        /// Resolution (raw).
+        resolution: Option<Value>,
+        /// Timestamp.
+        at: String,
+    },
+    /// Workspace reverted to before a turn.
+    Reverted {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Commit reverted to.
+        commit: String,
+        /// Timestamp.
+        at: String,
+    },
+    /// A checkout outside the thread's repo changed.
+    OutsideRepoChanged {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Changed repos (raw).
+        repos: Vec<Value>,
+        /// Timestamp.
+        at: String,
+    },
+    /// A pull request was linked.
+    PullRequestLinked {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// The link.
+        link: PullRequestLink,
+        /// Timestamp.
+        at: String,
+    },
+    /// Context rotation marker.
+    Rotation {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Rotation id.
+        rotation_id: String,
+        /// Reason (`budget`/`idle`/`manual`/`harness_switch`).
+        reason: String,
+        /// Handoff still being written.
+        pending: bool,
+        /// Tokens used at rotation.
+        used_tokens: u64,
+        /// Window size, when known.
+        window_tokens: Option<u64>,
+        /// Timestamp.
+        at: String,
+    },
+    /// A fresh provider session began here.
+    SessionCleared {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Timestamp.
+        at: String,
+    },
+    /// Provider/model changed before the next turn.
+    SettingsChanged {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// New provider.
+        provider: ProviderInstance,
+        /// New model.
+        model: Option<String>,
+        /// New effort.
+        effort: Option<String>,
+        /// Previous model.
+        previous_model: Option<String>,
+        /// Previous effort.
+        previous_effort: Option<String>,
+        /// Timestamp.
+        at: String,
+    },
+    /// Conversation carried over from a moved thread.
+    History {
+        /// Owning turn.
+        turn_id: String,
+        /// First-visible seq.
+        seq: i64,
+        /// Source machine name.
+        from_machine_name: String,
+        /// Source thread title.
+        from_title: String,
+        /// Carried items (raw).
+        items: Vec<Value>,
+        /// Items omitted.
+        omitted: u32,
+        /// Timestamp.
+        at: String,
+    },
+    /// Entry role this client does not know.
+    Unknown {
+        /// The raw entry JSON.
+        raw: Value,
+    },
+}
+
+impl TranscriptEntry {
+    /// First-visible seq (0 for unknown entries without one).
+    #[must_use]
+    pub fn seq(&self) -> i64 {
+        match self {
+            Self::User { seq, .. }
+            | Self::Assistant { seq, .. }
+            | Self::ToolCall { seq, .. }
+            | Self::Image { seq, .. }
+            | Self::Approval { seq, .. }
+            | Self::TurnSummary { seq, .. }
+            | Self::RuntimeTask { seq, .. }
+            | Self::Notice { seq, .. }
+            | Self::Visual { seq, .. }
+            | Self::BrowserOpen { seq, .. }
+            | Self::Reverted { seq, .. }
+            | Self::OutsideRepoChanged { seq, .. }
+            | Self::PullRequestLinked { seq, .. }
+            | Self::Rotation { seq, .. }
+            | Self::SessionCleared { seq, .. }
+            | Self::SettingsChanged { seq, .. }
+            | Self::History { seq, .. } => *seq,
+            Self::Unknown { raw } => raw.get("seq").and_then(Value::as_i64).unwrap_or(0),
+        }
+    }
+
+    /// Owning turn id (empty for unknown entries without one).
+    #[must_use]
+    pub fn turn_id(&self) -> &str {
+        match self {
+            Self::User { turn_id, .. }
+            | Self::Assistant { turn_id, .. }
+            | Self::ToolCall { turn_id, .. }
+            | Self::Image { turn_id, .. }
+            | Self::Approval { turn_id, .. }
+            | Self::TurnSummary { turn_id, .. }
+            | Self::RuntimeTask { turn_id, .. }
+            | Self::Notice { turn_id, .. }
+            | Self::Visual { turn_id, .. }
+            | Self::BrowserOpen { turn_id, .. }
+            | Self::Reverted { turn_id, .. }
+            | Self::OutsideRepoChanged { turn_id, .. }
+            | Self::PullRequestLinked { turn_id, .. }
+            | Self::Rotation { turn_id, .. }
+            | Self::SessionCleared { turn_id, .. }
+            | Self::SettingsChanged { turn_id, .. }
+            | Self::History { turn_id, .. } => turn_id,
+            Self::Unknown { raw } => raw
+                .get("turn_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        }
+    }
+}
+
+pub(super) fn get_str(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+pub(super) fn get_i64(v: &Value, key: &str) -> i64 {
+    v.get(key).and_then(Value::as_i64).unwrap_or(0)
+}
+
+pub(super) fn get_bool(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+pub(super) fn get_opt_str(v: &Value, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+pub(super) fn decode<T: serde::de::DeserializeOwned + Default>(v: &Value, key: &str) -> T {
+    v.get(key)
+        .and_then(|x| T::deserialize(x).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn decode_opt<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Option<T> {
+    v.get(key).and_then(|x| T::deserialize(x).ok())
+}
+
+impl<'de> Deserialize<'de> for TranscriptEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let v = Value::deserialize(deserializer)?;
+        Ok(decode_entry(&v))
+    }
+}
+
+/// Decode one entry from its JSON object, tolerantly.
+#[must_use]
+pub fn decode_entry(v: &Value) -> TranscriptEntry {
+    let turn_id = get_str(v, "turn_id");
+    let seq = get_i64(v, "seq");
+    let at = get_str(v, "at");
+    match v.get("role").and_then(Value::as_str).unwrap_or_default() {
+        "visual"
+        | "browser_open"
+        | "reverted"
+        | "outside_repo_changed"
+        | "pull_request_linked"
+        | "rotation"
+        | "session_cleared"
+        | "settings_changed"
+        | "history" => decode_marker_entry(v, turn_id, seq, at),
+        "user" => TranscriptEntry::User {
+            id: get_str(v, "id"),
+            turn_id,
+            seq,
+            message: decode(v, "message"),
+            at,
+        },
+        "assistant" => TranscriptEntry::Assistant {
+            id: get_str(v, "id"),
+            turn_id,
+            seq,
+            origin: decode(v, "origin"),
+            segment: u32::try_from(get_i64(v, "segment")).unwrap_or(0),
+            text: get_str(v, "text"),
+            thinking: get_opt_str(v, "thinking"),
+            thinking_complete: get_bool(v, "thinking_complete"),
+            complete: get_bool(v, "complete"),
+            at,
+        },
+        "tool_call" => TranscriptEntry::ToolCall {
+            turn_id,
+            seq,
+            origin: decode(v, "origin"),
+            call: decode(v, "call"),
+            output: v.get("output").cloned(),
+            output_omitted: get_bool(v, "output_omitted"),
+            stream_omitted: get_bool(v, "stream_omitted"),
+            is_error: get_bool(v, "is_error"),
+            complete: get_bool(v, "complete"),
+            at,
+            mcp_app: v.get("mcp_app").cloned(),
+        },
+        "image" => TranscriptEntry::Image {
+            id: get_str(v, "id"),
+            turn_id,
+            seq,
+            origin: decode(v, "origin"),
+            source: get_str(v, "source"),
+            media: decode_opt(v, "media"),
+            at,
+        },
+        "approval" => TranscriptEntry::Approval {
+            turn_id,
+            seq,
+            approval: decode(v, "approval"),
+            decision: decode_opt(v, "decision"),
+            auto: get_bool(v, "auto"),
+        },
+        "turn_summary" => TranscriptEntry::TurnSummary {
+            turn_id,
+            seq,
+            stop_reason: decode(v, "stop_reason"),
+            usage: decode(v, "usage"),
+            cost_usd: v.get("cost_usd").and_then(Value::as_f64),
+            duration_ms: u64::try_from(get_i64(v, "duration_ms")).unwrap_or(0),
+            terminal_message_id: get_opt_str(v, "terminal_message_id"),
+            error: get_opt_str(v, "error"),
+            problem: decode_opt(v, "problem"),
+            at,
+        },
+        "runtime_task" => TranscriptEntry::RuntimeTask {
+            turn_id,
+            seq,
+            task: decode(v, "task"),
+            at,
+        },
+        "notice" => TranscriptEntry::Notice {
+            turn_id,
+            seq,
+            level: decode(v, "level"),
+            text: get_str(v, "text"),
+            data: v.get("data").cloned(),
+            problem: decode_opt(v, "problem"),
+            at,
+        },
+        _ => TranscriptEntry::Unknown { raw: v.clone() },
+    }
+}
+
+/// Decodes the marker-family entries (visuals, dividers, links).
+fn decode_marker_entry(v: &Value, turn_id: String, seq: i64, at: String) -> TranscriptEntry {
+    match v.get("role").and_then(Value::as_str).unwrap_or_default() {
+        "visual" => TranscriptEntry::Visual {
+            turn_id,
+            seq,
+            visual: decode(v, "visual"),
+            answer: v.get("answer").cloned(),
+            at,
+        },
+        "browser_open" => TranscriptEntry::BrowserOpen {
+            turn_id,
+            seq,
+            request: v.get("request").cloned().unwrap_or(Value::Null),
+            resolution: v.get("resolution").cloned(),
+            at,
+        },
+        "reverted" => TranscriptEntry::Reverted {
+            turn_id,
+            seq,
+            commit: get_str(v, "commit"),
+            at,
+        },
+        "outside_repo_changed" => TranscriptEntry::OutsideRepoChanged {
+            turn_id,
+            seq,
+            repos: v
+                .get("repos")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            at,
+        },
+        "pull_request_linked" => TranscriptEntry::PullRequestLinked {
+            turn_id,
+            seq,
+            link: decode(v, "link"),
+            at,
+        },
+        "rotation" => TranscriptEntry::Rotation {
+            turn_id,
+            seq,
+            rotation_id: get_str(v, "rotation_id"),
+            reason: get_str(v, "reason"),
+            pending: get_bool(v, "pending"),
+            used_tokens: u64::try_from(get_i64(v, "used_tokens")).unwrap_or(0),
+            window_tokens: v
+                .get("window_tokens")
+                .and_then(Value::as_i64)
+                .and_then(|n| u64::try_from(n).ok()),
+            at,
+        },
+        "session_cleared" => TranscriptEntry::SessionCleared { turn_id, seq, at },
+        "settings_changed" => TranscriptEntry::SettingsChanged {
+            turn_id,
+            seq,
+            provider: decode(v, "provider"),
+            model: get_opt_str(v, "model"),
+            effort: get_opt_str(v, "effort"),
+            previous_model: get_opt_str(v, "previous_model"),
+            previous_effort: get_opt_str(v, "previous_effort"),
+            at,
+        },
+        "history" => TranscriptEntry::History {
+            turn_id,
+            seq,
+            from_machine_name: get_str(v, "from_machine_name"),
+            from_title: get_str(v, "from_title"),
+            items: v
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+            omitted: u32::try_from(get_i64(v, "omitted")).unwrap_or(0),
+            at,
+        },
+        _ => TranscriptEntry::Unknown { raw: v.clone() },
+    }
+}

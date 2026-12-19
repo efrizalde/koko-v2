@@ -1,0 +1,1205 @@
+use std::collections::{HashMap, HashSet};
+
+use super::*;
+use crate::sidebar::parse_rfc3339_ms;
+use koko_protocol::model::{
+    ProviderInstance, ThreadActivitySummary, ThreadSearchHit, ThreadStatus, ThreadSummary,
+};
+use koko_protocol::projects::{
+    ForkLineageSummary, GitLogEntry, GitLogParams, GitLogResult, MemberStatus, MovedThreadTarget,
+    NoteSummary, NotesChangedNotification, ProjectDetail, ProjectKind, ProjectMember, ProjectRoot,
+    ProjectsScanReposResult, RootAccess, RootDraft, RootProblemKind, Schedule, ScheduleDraft,
+    ScheduleMachine, ScheduleMissed, ScheduleProposal, ScheduleRepoSource, ScheduleThreadPolicy,
+    ScheduleTiming, SchedulesChangedNotification, TaskItem, TaskItemsChangedNotification,
+    TaskStatus, ThreadOrg, ThreadsFindParams, ThreadsFindResult,
+};
+use serde_json::Value;
+
+fn thread(id: &str, project: &str, updated: &str) -> ThreadSummary {
+    ThreadSummary {
+        id: id.to_string(),
+        project_id: project.to_string(),
+        title: format!("Thread {id}"),
+        provider: ProviderInstance {
+            kind: "codex".to_string(),
+            instance: "default".to_string(),
+        },
+        model: None,
+        effort: None,
+        permission_mode: koko_protocol::composer::PermissionMode::Supervised,
+        cwd: String::new(),
+        worktree: None,
+        provider_session_id: None,
+        status: ThreadStatus::Idle,
+        pinned: false,
+        created_at: updated.to_string(),
+        updated_at: updated.to_string(),
+        last_seq: 0,
+        parent_thread_id: None,
+        coordinator_project_id: None,
+        subagent: None,
+        delegation: None,
+        older_at: None,
+        keep_out_of_older: false,
+        latest_reply_preview: None,
+    }
+}
+
+fn project(id: &str, name: &str) -> ProjectDetail {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "name": name, "path": format!("/{id}"), "is_git": true
+    }))
+    .unwrap()
+}
+
+#[test]
+fn activity_groups_snooze_settle_and_stable_working() {
+    let now = parse_rfc3339_ms("2026-12-19T12:00:00Z").unwrap();
+    let projects = vec![project("p1", "Alpha")];
+    let mut waiting = thread("t-wait", "p1", "2026-12-19T11:00:00Z");
+    waiting.status = ThreadStatus::AwaitingApproval;
+    let mut run_a = thread("t-run-a", "p1", "2026-12-19T10:00:00Z");
+    run_a.status = ThreadStatus::Running;
+    let mut run_b = thread("t-run-b", "p1", "2026-12-19T11:30:00Z");
+    run_b.status = ThreadStatus::Running;
+    let mut snoozed = thread("t-snooze", "p1", "2026-12-19T11:45:00Z");
+    snoozed.status = ThreadStatus::Running;
+    let mut settled = thread("t-old", "p1", "2026-12-01T00:00:00Z");
+    settled.older_at = Some("2026-12-10T00:00:00Z".to_string());
+    let recent = thread("t-recent", "p1", "2026-12-19T09:00:00Z");
+    // Daemon order: run_a before run_b despite run_b newer.
+    let threads = vec![waiting, run_a, run_b, snoozed, settled, recent];
+    let mut org = HashMap::new();
+    org.insert(
+        "t-snooze".to_string(),
+        ThreadOrg {
+            id: "t-snooze".to_string(),
+            snoozed_until: Some("2026-12-20T09:00:00Z".to_string()),
+            ..Default::default()
+        },
+    );
+    let (activity, unread) = (HashMap::new(), HashSet::new());
+    let rows = build_activity_rows(&ActivityInput {
+        projects: &projects,
+        threads: &threads,
+        org: &org,
+        activity: &activity,
+        selected_id: None,
+        unread: &unread,
+        tag: None,
+        now_ms: now,
+    });
+    let labels: Vec<String> = rows
+        .iter()
+        .map(|r| match r {
+            ActivityRow::Group { group, .. } => group.label().to_string(),
+            ActivityRow::Thread { id, .. } => id.clone(),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Needs attention",
+            "t-wait",
+            "Working",
+            "t-run-a",
+            "t-run-b",
+            "Recent",
+            "t-recent",
+            "Snoozed",
+            "t-snooze",
+            "Settled",
+            "t-old",
+        ]
+    );
+    // Past-deadline snooze has woken.
+    let mut woke = org["t-snooze"].clone();
+    woke.snoozed_until = Some("2026-12-19T11:00:00Z".to_string());
+    assert!(!is_snoozed(Some(&woke), now));
+}
+
+#[test]
+fn settle_refusals_and_org_effects() {
+    let mut t = thread("t1", "p1", "2026-12-19T00:00:00Z");
+    assert!(settle_refusal(&t, None).is_ok());
+    t.status = ThreadStatus::Running;
+    assert_eq!(settle_refusal(&t, None), Err(SettleRefusal::Running));
+    t.status = ThreadStatus::Idle;
+    t.coordinator_project_id = Some("p1".to_string());
+    assert_eq!(settle_refusal(&t, None), Err(SettleRefusal::Coordinator));
+
+    let settle = org_effect("t1", OrgAction::Settle, None).unwrap();
+    assert_eq!(settle.method, "threads.update");
+    assert_eq!(settle.params["settle"], true);
+    let wake = org_effect("t1", OrgAction::Wake, None).unwrap();
+    assert_eq!(wake.params["snoozed_until"], Value::Null);
+    assert_eq!(wake.params["snooze_indefinitely"], false);
+    let tags = org_effect(
+        "t1",
+        OrgAction::SetTags(vec![" Urgent ".to_string(), "urgent".to_string()]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(tags.params["tags"], serde_json::json!(["Urgent"]));
+    assert!(org_effect("t1", OrgAction::SnoozeUntil, None).is_none());
+}
+
+#[test]
+fn multi_folder_listing_and_draft_problems() {
+    let mut p = project("p1", "Group");
+    p.kind = ProjectKind::Group;
+    p.members = vec![
+        ProjectMember {
+            path: ".".to_string(),
+            name: "Group".to_string(),
+            status: MemberStatus::Ok,
+        },
+        ProjectMember {
+            path: "api".to_string(),
+            name: "api".to_string(),
+            status: MemberStatus::Ok,
+        },
+    ];
+    p.roots = vec![ProjectRoot {
+        id: "r1".to_string(),
+        alias: "docs".to_string(),
+        path: "/docs".to_string(),
+        is_git: false,
+        git_top_level: None,
+        access: RootAccess::ReadOnly,
+        status: MemberStatus::Ok,
+    }];
+    let folders = project_folders(&p);
+    assert_eq!(folders.len(), 3);
+    assert_eq!(folders[1].path, "/p1/api");
+    assert_eq!(folders[2].kind, FolderKind::Root);
+    // Narrowing: project grant caps thread access; removed
+    // root falls to read-only.
+    assert_eq!(
+        effective_root_access(RootAccess::ReadWrite, &p, "r1"),
+        RootAccess::ReadOnly
+    );
+    assert_eq!(
+        effective_root_access(RootAccess::ReadWrite, &p, "gone"),
+        RootAccess::ReadOnly
+    );
+
+    let drafts = vec![
+        RootDraft {
+            id: None,
+            path: "/a".to_string(),
+            alias: Some("Docs".to_string()),
+            access: RootAccess::ReadOnly,
+        },
+        RootDraft {
+            id: None,
+            path: "relative".to_string(),
+            alias: Some("docs".to_string()),
+            access: RootAccess::ReadOnly,
+        },
+    ];
+    let kinds: Vec<RootProblemKind> = root_draft_problems(&drafts)
+        .into_iter()
+        .map(|(_, p)| p.kind)
+        .collect();
+    assert!(kinds.contains(&RootProblemKind::AliasTaken));
+    assert!(kinds.contains(&RootProblemKind::NotAbsolute));
+}
+
+#[test]
+fn group_from_scan_needs_new_folder_and_two_members() {
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": "/home/u/group", "name": "group", "is_git": false,
+        "candidates": [
+            {"path": "web", "name": "web"},
+            {"path": "api", "name": "api"},
+            {"path": "api/vendor", "name": "vendor", "submodule_of": "api"}
+        ]
+    }))
+    .unwrap();
+    assert!(scan_can_create_group(&scan));
+    // Scan order wins (primary first); submodules and stale
+    // selections never become members.
+    let selected = vec![
+        "api".to_string(),
+        "api/vendor".to_string(),
+        "gone".to_string(),
+        "web".to_string(),
+    ];
+    let params = group_add_params(&scan, &selected).unwrap();
+    assert_eq!(params.path, "/home/u/group");
+    assert_eq!(params.kind, Some(ProjectKind::Group));
+    assert_eq!(params.members, Some(vec!["web".into(), "api".into()]));
+    // Fewer than two members cannot create a group.
+    assert!(group_add_params(&scan, &["web".to_string()]).is_none());
+    // An existing project folder cannot be converted: the
+    // wire has no kind change for it.
+    let mut existing = scan;
+    existing.existing_project_id = Some("p1".to_string());
+    assert!(!scan_can_create_group(&existing));
+    assert!(group_add_params(&existing, &selected).is_none());
+}
+
+#[test]
+fn palette_tabs_and_history_paging_dedupe() {
+    assert!(palette_params(PaletteTab::Archived, " x ").archived_only);
+    assert!(palette_params(PaletteTab::All, "").include_archived);
+    assert!(!palette_params(PaletteTab::Active, "").include_archived);
+
+    let mut state = HistorySearchState::default();
+    let first = state.start(palette_params(PaletteTab::All, "bug")).unwrap();
+    assert_eq!(first.method, "threads.search");
+    let page = |ids: &[&str], cursor: Option<&str>| koko_protocol::projects::HistorySearchResult {
+        threads: ids
+            .iter()
+            .map(|id| koko_protocol::model::ThreadSearchHit {
+                thread: thread(id, "p1", "2026-12-19T00:00:00Z"),
+                snippet: None,
+                matched_at: None,
+            })
+            .collect(),
+        next_cursor: cursor.map(str::to_string),
+    };
+    assert_eq!(state.fold_page(&page(&["a", "b"], Some("c1"))), ["a", "b"]);
+    let next = state.next_page().unwrap();
+    assert_eq!(next.params["cursor"], "c1");
+    assert!(state.next_page().is_none(), "one page in flight");
+    assert_eq!(state.fold_page(&page(&["b", "c"], None)), ["c"]);
+    assert!(state.next_page().is_none(), "no cursor, no page");
+}
+
+#[test]
+fn git_log_paging_appends_dedupes_and_drops_stale() {
+    let page = |hashes: &[&str], has_more: bool| GitLogResult {
+        commits: hashes
+            .iter()
+            .map(|h| GitLogEntry {
+                hash: (*h).to_string(),
+                ..GitLogEntry::default()
+            })
+            .collect(),
+        branch: Some("main".to_string()),
+        has_more,
+    };
+    let mut state = ProjectsState::default();
+    // No recorded params: a legacy first page offers no
+    // next page rather than fetching the wrong query.
+    state.fold_git_log("t1".to_string(), page(&["a", "b"], true));
+    assert!(state.git_log_next_page().is_none());
+
+    let first = state
+        .begin_git_log(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: Some(2),
+            offset: None,
+            all_branches: true,
+            query: Some("fix".to_string()),
+        })
+        .unwrap();
+    assert_eq!(first.method, "git.log");
+    assert!(first.params.get("offset").is_none());
+    assert!(state.git_log_next_page().is_none(), "page in flight");
+    // Legacy first-page fold seeds paging for the same
+    // thread; the graph keeps the query for page two.
+    state.fold_git_log("t1".to_string(), page(&["a", "b"], true));
+    let next = state.git_log_next_page().unwrap();
+    assert_eq!(next.params["offset"], 2);
+    assert_eq!(next.params["query"], "fix");
+    assert!(state.git_log_next_page().is_none(), "one page in flight");
+    // A commit landed between pages: offset shifted, the
+    // page repeats "b"; dedupe keeps one copy, and the
+    // next offset advances by the raw page size.
+    assert!(state.fold_git_log_page("t1".to_string(), 2, page(&["b", "c"], true)));
+    let hashes: Vec<&str> = state
+        .git_log
+        .as_ref()
+        .unwrap()
+        .1
+        .commits
+        .iter()
+        .map(|c| c.hash.as_str())
+        .collect();
+    assert_eq!(hashes, ["a", "b", "c"]);
+    // Stale pages drop: wrong offset, wrong thread.
+    assert!(!state.fold_git_log_page("t1".to_string(), 2, page(&["x"], true)));
+    assert!(!state.fold_git_log_page("t2".to_string(), 4, page(&["x"], true)));
+    // Failure keeps has_more so the same page retries.
+    let retry = state.git_log_next_page().unwrap();
+    assert_eq!(retry.params["offset"], 4);
+    state.git_log_page_failed();
+    assert_eq!(state.git_log_next_page().unwrap().params["offset"], 4);
+    // Last page: has_more clears, no further page.
+    assert!(state.fold_git_log_page("t1".to_string(), 4, page(&["d"], false)));
+    assert!(state.git_log_next_page().is_none());
+    assert!(!state.git_log.as_ref().unwrap().1.has_more);
+    // Empty page claiming more stops paging (no spin).
+    let mut graph = GitLogState::default();
+    graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: None,
+        })
+        .unwrap();
+    assert!(graph.fold_page(page(&[], true), 0));
+    assert!(graph.next_page().is_none());
+    // A restarted search clears has_more until its first
+    // page folds: failing that page offers no next page at
+    // the previous graph's offset under the new query.
+    assert!(!graph.fold_page(page(&["a"], true), 0));
+    graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: Some("new".to_string()),
+        })
+        .unwrap();
+    assert!(graph.fold_page(page(&["a", "b"], true), 0));
+    assert!(graph.has_more);
+    graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: Some("other".to_string()),
+        })
+        .unwrap();
+    assert!(!graph.has_more);
+    graph.fail();
+    assert!(graph.next_page().is_none());
+}
+
+#[test]
+fn find_paging_appends_dedupes_and_drops_stale() {
+    let hit = |seq: i64| {
+        serde_json::json!({"seq": seq, "part": "message",
+            "item_id": format!("m{seq}"), "offset": 0, "length": 1,
+            "snippet": "x"})
+    };
+    let page = |seqs: &[i64], truncated: bool| -> ThreadsFindResult {
+        serde_json::from_value(serde_json::json!({
+            "hits": seqs.iter().map(|s| hit(*s)).collect::<Vec<_>>(),
+            "truncated": truncated, "total": 5, "through_seq": 9
+        }))
+        .unwrap()
+    };
+    let mut find = FindState::default();
+    assert!(find.next_page().is_none(), "no search started");
+    let first = find
+        .start(ThreadsFindParams {
+            thread_id: "t1".to_string(),
+            query: "x".to_string(),
+            case_sensitive: None,
+            limit: Some(2),
+            offset: None,
+            from_at: None,
+            to_at: None,
+        })
+        .unwrap();
+    assert_eq!(first.method, "threads.find");
+    assert!(first.params.get("offset").is_none());
+    assert!(find.fold_page(&page(&[1, 2], true), 0));
+    let next = find.next_page().unwrap();
+    assert_eq!(next.params["offset"], 2);
+    assert_eq!(next.params["query"], "x");
+    assert!(find.next_page().is_none(), "one page in flight");
+    // Offset shift repeats hit 2; dedupe on append.
+    assert!(find.fold_page(&page(&[2, 3], true), 2));
+    let seqs: Vec<i64> = find.hits.iter().map(|h| h.seq).collect();
+    assert_eq!(seqs, [1, 2, 3]);
+    assert_eq!(find.loaded, 4, "raw count drives the offset");
+    // Duplicate/stale page at an old offset drops whole.
+    assert!(!find.fold_page(&page(&[4, 5], false), 2));
+    assert_eq!(find.hits.len(), 3);
+    // Failure retries the same offset.
+    find.next_page().unwrap();
+    find.fail();
+    assert_eq!(find.next_page().unwrap().params["offset"], 4);
+    assert!(find.fold_page(&page(&[5], false), 4));
+    assert!(find.next_page().is_none(), "total reached");
+    // A restarted search expects offset 0 again; a late
+    // page from the old search drops.
+    find.start(ThreadsFindParams {
+        thread_id: "t1".to_string(),
+        query: "y".to_string(),
+        case_sensitive: None,
+        limit: Some(2),
+        offset: None,
+        from_at: None,
+        to_at: None,
+    })
+    .unwrap();
+    assert!(!find.fold_page(&page(&[7], false), 4));
+    assert!(find.fold_page(&page(&[7], false), 0));
+    assert_eq!(find.hits.len(), 1, "first page replaces");
+}
+
+#[test]
+fn history_paging_ignores_late_page_and_retries_after_failure() {
+    let mut state = HistorySearchState::default();
+    state.start(palette_params(PaletteTab::All, "bug")).unwrap();
+    let page = |ids: &[&str], cursor: Option<&str>| koko_protocol::projects::HistorySearchResult {
+        threads: ids
+            .iter()
+            .map(|id| koko_protocol::model::ThreadSearchHit {
+                thread: thread(id, "p1", "2026-12-19T00:00:00Z"),
+                snippet: None,
+                matched_at: None,
+            })
+            .collect(),
+        next_cursor: cursor.map(str::to_string),
+    };
+    assert_eq!(state.fold_page(&page(&["a"], Some("c1"))), ["a"]);
+    // Duplicate answer with nothing in flight: cursor and
+    // hits do not rewind.
+    assert_eq!(
+        state.fold_page(&page(&["z"], Some("c0"))),
+        Vec::<String>::new()
+    );
+    assert_eq!(state.next_cursor.as_deref(), Some("c1"));
+    // Failed page keeps the cursor for retry.
+    state.next_page().unwrap();
+    state.fail();
+    assert_eq!(state.next_page().unwrap().params["cursor"], "c1");
+    assert_eq!(state.fold_page(&page(&["a", "b"], None)), ["b"]);
+    assert!(state.next_page().is_none());
+}
+
+#[test]
+fn find_paging_and_graph_clamps() {
+    let mut find = FindState::default();
+    let hit = |seq: i64| {
+        serde_json::json!({"seq": seq, "part": "message",
+            "item_id": format!("m{seq}"), "offset": 0, "length": 1,
+            "snippet": "x"})
+    };
+    let result: ThreadsFindResult = serde_json::from_value(serde_json::json!({
+        "hits": [hit(1), hit(2)], "truncated": true, "total": 900,
+        "through_seq": 1
+    }))
+    .unwrap();
+    find.fold(&result, 498);
+    assert_eq!(find.next_offset(), Some(500));
+    assert_eq!(find.count_label(), "500 of 900");
+    // An empty page cannot advance the offset: paging
+    // stops instead of refetching it forever.
+    let empty: ThreadsFindResult = serde_json::from_value(serde_json::json!({
+        "hits": [], "truncated": true, "total": 900, "through_seq": 1
+    }))
+    .unwrap();
+    find.fold(&empty, 500);
+    assert_eq!(find.next_offset(), None);
+
+    let entries: Vec<GitLogEntry> = serde_json::from_value(serde_json::json!([
+        {"hash": "abcdef012345", "subject": "merge", "author": "Ada",
+         "date": "2026-12-19", "parents": ["a", "b"],
+         "lane": 99, "incoming": [0, 99], "lane_count": 2, "is_head": true},
+        {"hash": "1234567890ab", "subject": "side", "lane": 1,
+         "through": [0], "lane_count": 3}
+    ]))
+    .unwrap();
+    let rows = graph_rows(&entries);
+    assert_eq!(rows[0].hash, "abcdef012345");
+    assert_eq!(rows[0].short_hash, "abcdef01");
+    assert_eq!(rows[0].date, "2026-12-19");
+    assert!(rows[0].is_merge && rows[0].is_head);
+    assert_eq!(rows[0].lane_count, 2, "malformed lane must not widen");
+    assert!(rows[0].lane < rows[0].lane_count);
+    assert_eq!(rows[0].incoming, [0]);
+    // Lane strip: own lane dotted, crossing lanes ruled,
+    // untouched lanes blank (trailing blanks trimmed).
+    assert_eq!(graph_lane_glyphs(&rows[0]), "│ ●");
+    assert_eq!(graph_lane_glyphs(&rows[1]), "│ ●");
+    let solo = graph_rows(&[GitLogEntry {
+        hash: "abc".to_string(),
+        ..GitLogEntry::default()
+    }]);
+    assert_eq!(graph_lane_glyphs(&solo[0]), "●");
+}
+
+fn schedule(id: &str, name: &str) -> Schedule {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "name": name, "prompt": "p", "project_id": "p1",
+        "provider": {"kind": "codex", "instance": "default"},
+        "machine": {"kind": "home"},
+        "timing": {"kind": "daily", "time": "09:00"},
+        "enabled": true, "next_run_at": "2026-12-20T09:00:00Z"
+    }))
+    .unwrap()
+}
+
+#[test]
+fn schedule_status_order_labels_and_draft_checks() {
+    let active = schedule("s1", "Active");
+    let mut paused = schedule("s2", "Paused");
+    paused.paused_reason = Some("permission blocks".to_string());
+    let mut repo = schedule("s3", "Shared");
+    repo.repo = Some(koko_protocol::projects::ScheduleRepoSource {
+        key: "k".to_string(),
+        content_hash: "h".to_string(),
+        approved_hash: None,
+        retired_at: None,
+        problem: None,
+    });
+    let mut off = schedule("s4", "Off");
+    off.enabled = false;
+    assert_eq!(schedule_status(&repo), ScheduleStatus::NeedsApproval);
+    let all = [active, paused, repo, off];
+    let mut refs: Vec<&Schedule> = all.iter().collect();
+    sort_schedules(&mut refs);
+    let ids: Vec<&str> = refs.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["s3", "s2", "s1", "s4"]);
+
+    assert_eq!(
+        timing_label(&ScheduleTiming::Weekly {
+            days: vec![1, 3],
+            time: "08:30".to_string()
+        }),
+        "Mon Wed 08:30"
+    );
+    let draft = ScheduleDraft {
+        name: String::new(),
+        prompt: String::new(),
+        pre_run_check: None,
+        script: None,
+        project_id: String::new(),
+        provider: ProviderInstance::default(),
+        model: None,
+        effort: None,
+        permission_mode: None,
+        machine: ScheduleMachine::Home,
+        timing: ScheduleTiming::Weekly {
+            days: vec![],
+            time: "25:00".to_string(),
+        },
+        time_zone: String::new(),
+        thread_policy: ScheduleThreadPolicy::NewEach,
+        delivery: koko_protocol::projects::ScheduleDelivery::Queue,
+        missed: ScheduleMissed::RunOnce,
+        enabled: true,
+    };
+    assert_eq!(schedule_draft_problems(&draft).len(), 5);
+    assert_eq!(schedule_templates().len(), 3);
+}
+
+#[test]
+fn notes_tasks_sorting_and_state_folds() {
+    let note = |id: &str, pinned: bool, updated: &str| -> NoteSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "scope": "global", "title": id, "preview": "",
+            "pinned": pinned, "updated_at": updated
+        }))
+        .unwrap()
+    };
+    let notes = [
+        note("n1", false, "2026-12-19T00:00:00Z"),
+        note("n2", true, "2026-12-01T00:00:00Z"),
+    ];
+    let mut refs: Vec<&NoteSummary> = notes.iter().collect();
+    sort_notes(&mut refs, DeletedNotes::Exclude);
+    assert_eq!(refs[0].id, "n2", "pinned gallery first");
+
+    let mut state = ProjectsState::default();
+    state.fold_schedules(vec![schedule("s1", "One")]);
+    state.fold_schedule_changed(SchedulesChangedNotification {
+        schedule: Some(schedule("s1", "Renamed")),
+        deleted_id: None,
+        attention: Some("paused".to_string()),
+    });
+    assert_eq!(state.schedules.len(), 1);
+    assert_eq!(state.schedules[0].name, "Renamed");
+    state.fold_schedule_changed(SchedulesChangedNotification {
+        schedule: None,
+        deleted_id: Some("s1".to_string()),
+        attention: None,
+    });
+    assert_eq!(state.schedules.len(), 0);
+
+    let task: TaskItem = serde_json::from_value(serde_json::json!({
+        "id": "k1", "key": "ADE-1", "scope": "global", "title": "Do",
+        "status": "todo", "rank": 2.0
+    }))
+    .unwrap();
+    state.fold_tasks(vec![task]);
+    assert_eq!(tasks_in_column(&state.tasks, TaskStatus::Todo).len(), 1);
+    assert!(!task_is_live(&state.tasks[0]));
+}
+
+#[test]
+fn empty_projects_and_tag_counts() {
+    let projects = vec![project("p1", "Alpha"), project("p2", "Beta")];
+    let threads = vec![thread("t1", "p1", "2026-12-19T00:00:00Z")];
+    assert_eq!(
+        empty_project_ids(&projects, &threads),
+        HashSet::from(["p2".to_string()])
+    );
+
+    let mut org = HashMap::new();
+    org.insert(
+        "t1".to_string(),
+        ThreadOrg {
+            tags: vec!["Urgent".to_string(), "bug".to_string()],
+            ..Default::default()
+        },
+    );
+    org.insert(
+        "t2".to_string(),
+        ThreadOrg {
+            tags: vec!["urgent".to_string()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(tag_counts(&org)[0], ("Urgent".to_string(), 2));
+}
+
+#[test]
+fn mountable_project_schedule_search_rows() {
+    let now = parse_rfc3339_ms("2026-12-19T12:00:00Z").unwrap();
+    let projects = vec![project("p1", "Alpha"), project("p2", "Beta")];
+    let mut waiting = thread("t1", "p1", "2026-12-19T11:00:00Z");
+    waiting.status = ThreadStatus::AwaitingApproval;
+    let mut archived = thread("t2", "p1", "2026-12-01T00:00:00Z");
+    archived.status = ThreadStatus::Archived;
+    let threads = vec![waiting.clone(), archived.clone()];
+    let mut org = HashMap::new();
+    org.insert(
+        "t1".to_string(),
+        ThreadOrg {
+            id: "t1".to_string(),
+            tags: vec!["urgent".to_string()],
+            ..Default::default()
+        },
+    );
+    let rows = project_rows(
+        &projects,
+        &threads,
+        &org,
+        &HashMap::new(),
+        &HashSet::new(),
+        now,
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].thread_count, rows[0].attention_count), (1, 1));
+    assert!(rows[1].empty);
+
+    let mut state = ProjectsState::default();
+    state.fold_projects(projects.clone());
+    let mut paused = schedule("s2", "Paused");
+    paused.paused_reason = Some("permission blocks".to_string());
+    state.fold_schedules(vec![schedule("s1", "Active"), paused]);
+    let srows = schedule_rows(&state);
+    assert_eq!(srows[0].id, "s2", "paused wants a decision first");
+    assert_eq!(srows[0].project_name, "Alpha");
+    assert_eq!(srows[0].reason.as_deref(), Some("permission blocks"));
+    assert!(srows.iter().all(|r| r.actionable));
+
+    let hits = vec![
+        ThreadSearchHit {
+            thread: waiting,
+            snippet: Some("..hit..".to_string()),
+            matched_at: Some("2026-12-19T11:00:00Z".to_string()),
+        },
+        ThreadSearchHit {
+            thread: archived,
+            snippet: None,
+            matched_at: None,
+        },
+    ];
+    let qrows = search_rows(&hits, &projects, &org, 0);
+    assert_eq!(qrows[0].project_name, "Alpha");
+    assert_eq!(qrows[0].tags, vec!["urgent"]);
+    assert!(qrows[0].selected && !qrows[0].archived);
+    assert!(qrows[1].archived && !qrows[1].selected);
+    assert!(
+        search_rows(&hits, &projects, &org, 99)
+            .iter()
+            .all(|r| !r.selected)
+    );
+}
+
+#[test]
+fn graph_clamps_extreme_lane_geometry() {
+    let entry = |lane: u32, lane_count: u32| GitLogEntry {
+        hash: "0123456789abcdef".to_string(),
+        lane,
+        lane_count,
+        ..GitLogEntry::default()
+    };
+    // Declared width beyond the display cap clamps to the
+    // cap; the own lane and crossing lanes clamp inside it,
+    // deduped and sorted.
+    let mut wide = entry(50, 100);
+    wide.incoming = vec![31, 3, 3, 32, 0];
+    wide.parents = vec!["a".into(), "b".into(), "c".into()];
+    let rows = graph_rows(&[wide]);
+    assert_eq!(rows[0].lane_count, MAX_GRAPH_LANES);
+    assert_eq!(rows[0].lane, MAX_GRAPH_LANES - 1);
+    assert_eq!(rows[0].incoming, [0, 3, 31]);
+    assert!(rows[0].is_merge, "three parents is a merge");
+    // No declared width: just the own lane, however far out
+    // the daemon claims it sits — even at the u32 edge,
+    // where lane+1 must not overflow.
+    assert_eq!(graph_rows(&[entry(5, 0)])[0].lane_count, 6);
+    let edge = graph_rows(&[entry(u32::MAX, 0)]);
+    assert_eq!(edge[0].lane_count, MAX_GRAPH_LANES);
+    assert_eq!(edge[0].lane, MAX_GRAPH_LANES - 1);
+    // One parent is not a merge; short hashes stay whole
+    // and the short form counts chars, not bytes.
+    let mut single = entry(0, 1);
+    single.parents = vec!["a".into()];
+    single.hash = "éééééééééé".to_string();
+    let rows = graph_rows(&[single]);
+    assert!(!rows[0].is_merge);
+    assert_eq!(rows[0].short_hash, "éééééééé");
+    // Glyph strip: blank lanes keep their slot (leading
+    // blanks included), outgoing-only lanes rule, and the
+    // own lane dots even when also listed as through.
+    let mut gapped = entry(2, 4);
+    gapped.outgoing = vec![0];
+    gapped.through = vec![2];
+    assert_eq!(graph_lane_glyphs(&graph_rows(&[gapped])[0]), "│   ●");
+    let mut left = entry(0, 3);
+    left.incoming = vec![2];
+    assert_eq!(graph_lane_glyphs(&graph_rows(&[left])[0]), "●   │");
+}
+
+fn repo_source(content_hash: &str, approved_hash: Option<&str>) -> ScheduleRepoSource {
+    ScheduleRepoSource {
+        key: "k".to_string(),
+        content_hash: content_hash.to_string(),
+        approved_hash: approved_hash.map(str::to_string),
+        retired_at: None,
+        problem: None,
+    }
+}
+
+#[test]
+fn schedule_status_precedence() {
+    let mut s = schedule("s1", "S");
+    assert_eq!(schedule_status(&s), ScheduleStatus::Active);
+    // Waiting loses to off, off loses to paused.
+    s.waiting_reason = Some("busy".to_string());
+    assert_eq!(schedule_status(&s), ScheduleStatus::Waiting);
+    s.enabled = false;
+    assert_eq!(schedule_status(&s), ScheduleStatus::Off);
+    s.paused_reason = Some("permission".to_string());
+    assert_eq!(schedule_status(&s), ScheduleStatus::Paused);
+    // An unapproved proposal beats paused; approving the
+    // exact hash falls through to paused again.
+    s.proposal = Some(ScheduleProposal {
+        thread_id: "t1".to_string(),
+        proposed_at: "2026-12-19T00:00:00Z".to_string(),
+        revision: 1,
+        content_hash: "h2".to_string(),
+        approved_hash: Some("h1".to_string()),
+    });
+    assert_eq!(schedule_status(&s), ScheduleStatus::NeedsApproval);
+    s.proposal.as_mut().unwrap().approved_hash = Some("h2".to_string());
+    assert_eq!(schedule_status(&s), ScheduleStatus::Paused);
+    // Repo gates beat everything below them: changed and
+    // pending need approval, empty hash is invalid, retired
+    // wins even over an approved hash.
+    s.repo = Some(repo_source("h2", Some("h1")));
+    assert_eq!(schedule_status(&s), ScheduleStatus::NeedsApproval);
+    s.repo = Some(repo_source("h2", None));
+    assert_eq!(schedule_status(&s), ScheduleStatus::NeedsApproval);
+    s.repo = Some(repo_source("", None));
+    assert_eq!(schedule_status(&s), ScheduleStatus::Invalid);
+    let mut retired = repo_source("h2", Some("h2"));
+    retired.retired_at = Some("2026-12-01T00:00:00Z".to_string());
+    s.repo = Some(retired);
+    assert_eq!(schedule_status(&s), ScheduleStatus::Retired);
+    // Approved repo source falls through to the local state.
+    s.repo = Some(repo_source("h2", Some("h2")));
+    assert_eq!(schedule_status(&s), ScheduleStatus::Paused);
+    // A moved kept thread waits even with no waiting reason.
+    let mut moved = schedule("s2", "Moved");
+    moved.moved_thread = Some(MovedThreadTarget {
+        thread_id: "t9".to_string(),
+        machine_id: "m2".to_string(),
+        machine_name: "laptop".to_string(),
+    });
+    assert_eq!(schedule_status(&moved), ScheduleStatus::Waiting);
+    // Wire labels are stable for every status.
+    for (status, label) in [
+        (ScheduleStatus::Active, "active"),
+        (ScheduleStatus::Waiting, "waiting"),
+        (ScheduleStatus::Paused, "paused"),
+        (ScheduleStatus::Off, "off"),
+        (ScheduleStatus::NeedsApproval, "needs-approval"),
+        (ScheduleStatus::Invalid, "invalid"),
+        (ScheduleStatus::Retired, "retired"),
+    ] {
+        assert_eq!(status.as_str(), label);
+    }
+}
+
+#[test]
+fn timing_labels_cover_every_kind() {
+    assert_eq!(
+        timing_label(&ScheduleTiming::Once {
+            at: "2026-12-25T09:00:00Z".to_string()
+        }),
+        "Once 2026-12-25T09:00:00Z"
+    );
+    let every = |hours| ScheduleTiming::EveryHours {
+        hours,
+        from: "2026-12-19T00:00:00Z".to_string(),
+    };
+    assert_eq!(timing_label(&every(1)), "Every hour");
+    assert_eq!(timing_label(&every(6)), "Every 6 hours");
+    assert_eq!(
+        timing_label(&ScheduleTiming::AfterFinish { minutes: 45 }),
+        "45 min after each run finishes"
+    );
+    assert_eq!(
+        timing_label(&ScheduleTiming::Daily {
+            time: "23:59".to_string()
+        }),
+        "Daily 23:59"
+    );
+    // Sunday is day 0; out-of-range days drop instead of
+    // panicking or inventing a name.
+    assert_eq!(
+        timing_label(&ScheduleTiming::Weekly {
+            days: vec![0, 6, 7, 255],
+            time: "08:30".to_string()
+        }),
+        "Sun Sat 08:30"
+    );
+    // No valid day at all: no leading-space label.
+    assert_eq!(
+        timing_label(&ScheduleTiming::Weekly {
+            days: vec![9],
+            time: "08:30".to_string()
+        }),
+        "Weekly 08:30"
+    );
+    assert_eq!(
+        timing_label(&ScheduleTiming::Cron {
+            expr: "0 9 * * 1".to_string()
+        }),
+        "Cron 0 9 * * 1"
+    );
+    assert_eq!(timing_label(&ScheduleTiming::Unknown), "Schedule");
+}
+
+fn valid_draft() -> ScheduleDraft {
+    ScheduleDraft {
+        name: "Check".to_string(),
+        prompt: "look".to_string(),
+        pre_run_check: None,
+        script: None,
+        project_id: "p1".to_string(),
+        provider: ProviderInstance::default(),
+        model: None,
+        effort: None,
+        permission_mode: None,
+        machine: ScheduleMachine::Home,
+        timing: ScheduleTiming::Daily {
+            time: "09:00".to_string(),
+        },
+        time_zone: String::new(),
+        thread_policy: ScheduleThreadPolicy::NewEach,
+        delivery: koko_protocol::projects::ScheduleDelivery::Queue,
+        missed: ScheduleMissed::RunOnce,
+        enabled: true,
+    }
+}
+
+#[test]
+fn schedule_draft_problem_edges() {
+    assert_eq!(schedule_draft_problems(&valid_draft()).len(), 0);
+    // A script satisfies the prompt requirement; a
+    // whitespace-only script does not.
+    let mut draft = valid_draft();
+    draft.prompt = "  ".to_string();
+    draft.script = Some("make check".to_string());
+    assert_eq!(schedule_draft_problems(&draft).len(), 0);
+    draft.script = Some("   ".to_string());
+    assert_eq!(schedule_draft_problems(&draft).len(), 1);
+    // Wall-clock times need exactly HH:MM digits in range;
+    // a sign or short field is not a time.
+    for bad in ["9:00", "24:00", "09:60", "09:0", "+9:00", "09:+5", "0900"] {
+        let mut draft = valid_draft();
+        draft.timing = ScheduleTiming::Daily {
+            time: bad.to_string(),
+        };
+        assert_eq!(schedule_draft_problems(&draft).len(), 1, "{bad}");
+    }
+    for good in ["00:00", "23:59"] {
+        let mut draft = valid_draft();
+        draft.timing = ScheduleTiming::Daily {
+            time: good.to_string(),
+        };
+        assert!(schedule_draft_problems(&draft).is_empty(), "{good}");
+    }
+    // Interval floors and cron field count (extra spacing
+    // between fields is fine).
+    let mut draft = valid_draft();
+    draft.timing = ScheduleTiming::EveryHours {
+        hours: 0,
+        from: String::new(),
+    };
+    assert_eq!(schedule_draft_problems(&draft).len(), 1);
+    draft.timing = ScheduleTiming::AfterFinish { minutes: 0 };
+    assert_eq!(schedule_draft_problems(&draft).len(), 1);
+    draft.timing = ScheduleTiming::Cron {
+        expr: "0  9 * * 1".to_string(),
+    };
+    assert_eq!(schedule_draft_problems(&draft).len(), 0);
+    draft.timing = ScheduleTiming::Cron {
+        expr: "0 9 * *".to_string(),
+    };
+    assert_eq!(schedule_draft_problems(&draft).len(), 1);
+    draft.timing = ScheduleTiming::Cron {
+        expr: "0 9 * * 1 extra".to_string(),
+    };
+    assert_eq!(schedule_draft_problems(&draft).len(), 1);
+    // Weekly: an out-of-range day is a problem even beside
+    // a valid one; unknown timing cannot be edited here.
+    draft.timing = ScheduleTiming::Weekly {
+        days: vec![1, 7],
+        time: "09:00".to_string(),
+    };
+    assert_eq!(schedule_draft_problems(&draft).len(), 1);
+    draft.timing = ScheduleTiming::Unknown;
+    assert_eq!(schedule_draft_problems(&draft).len(), 1);
+}
+
+#[test]
+fn sort_schedules_tie_breaks() {
+    let mut late = schedule("s-late", "beta");
+    late.next_run_at = Some("2026-12-21T09:00:00Z".to_string());
+    let mut early = schedule("s-early", "Alpha");
+    early.next_run_at = Some("2026-12-20T09:00:00Z".to_string());
+    let mut unscheduled = schedule("s-none", "zzz");
+    unscheduled.next_run_at = None;
+    let mut same_a = schedule("s-b", "same");
+    same_a.next_run_at = early.next_run_at.clone();
+    let mut same_b = schedule("s-a", "Same");
+    same_b.next_run_at = early.next_run_at.clone();
+    let mut waiting = schedule("s-wait", "aaa");
+    waiting.waiting_reason = Some("busy".to_string());
+    let mut invalid = schedule("s-inv", "aaa");
+    invalid.repo = Some(repo_source("", None));
+    let mut retired = schedule("s-ret", "aaa");
+    let mut source = repo_source("h", Some("h"));
+    source.retired_at = Some("2026-12-01T00:00:00Z".to_string());
+    retired.repo = Some(source);
+    let all = [
+        late,
+        waiting,
+        retired,
+        same_a,
+        unscheduled,
+        invalid,
+        same_b,
+        early,
+    ];
+    let mut refs: Vec<&Schedule> = all.iter().collect();
+    sort_schedules(&mut refs);
+    let ids: Vec<&str> = refs.iter().map(|s| s.id.as_str()).collect();
+    // Invalid ranks with needs-approval; actives order by
+    // next run (none first), then case-insensitive name,
+    // then id; waiting after active, retired last.
+    assert_eq!(
+        ids,
+        [
+            "s-inv", "s-none", "s-early", "s-a", "s-b", "s-late", "s-wait", "s-ret"
+        ]
+    );
+}
+
+#[test]
+fn settle_refusal_precedence_and_activity() {
+    let activity = |state: Option<&str>, pending: Option<&str>| ThreadActivitySummary {
+        thread_id: "t1".to_string(),
+        state: state.map(str::to_string),
+        active_agents: 0,
+        active_processes: 0,
+        active_monitors: 0,
+        active_children: 0,
+        pending_request: pending.map(str::to_string),
+        pending_child_request: None,
+    };
+    let mut t = thread("t1", "p1", "2026-12-19T00:00:00Z");
+    // Activity alone refuses: working runs, a pending
+    // request waits, monitoring alone settles fine.
+    assert_eq!(
+        settle_refusal(&t, Some(&activity(Some("working"), None))),
+        Err(SettleRefusal::Running)
+    );
+    assert_eq!(
+        settle_refusal(&t, Some(&activity(None, Some("approval")))),
+        Err(SettleRefusal::Waiting)
+    );
+    assert!(settle_refusal(&t, Some(&activity(Some("monitoring"), None))).is_ok());
+    // Status refusals outrank activity; archived outranks
+    // coordinator, coordinator outranks running, and
+    // already-settled is the last word.
+    t.status = ThreadStatus::AwaitingApproval;
+    assert_eq!(
+        settle_refusal(&t, Some(&activity(Some("working"), None))),
+        Err(SettleRefusal::Running)
+    );
+    t.coordinator_project_id = Some("p1".to_string());
+    assert_eq!(
+        settle_refusal(&t, Some(&activity(Some("working"), None))),
+        Err(SettleRefusal::Coordinator)
+    );
+    t.status = ThreadStatus::Archived;
+    assert_eq!(settle_refusal(&t, None), Err(SettleRefusal::Archived));
+    let mut settled = thread("t2", "p1", "2026-12-19T00:00:00Z");
+    settled.older_at = Some("2026-12-10T00:00:00Z".to_string());
+    assert_eq!(
+        settle_refusal(&settled, None),
+        Err(SettleRefusal::AlreadySettled)
+    );
+    settled.status = ThreadStatus::Running;
+    assert_eq!(
+        settle_refusal(&settled, None),
+        Err(SettleRefusal::Running),
+        "a settled thread that runs again reports running"
+    );
+}
+
+#[test]
+fn org_effects_and_side_chat_folds() {
+    let reopen = org_effect("t1", OrgAction::Reopen, None).unwrap();
+    assert_eq!(reopen.params["move_out_of_older"], true);
+    let never = org_effect("t1", OrgAction::NeverAutoSettle(false), None).unwrap();
+    assert_eq!(never.params["keep_out_of_older"], false);
+    let snooze = org_effect("t1", OrgAction::SnoozeUntil, Some("2026-12-20T09:00:00Z")).unwrap();
+    assert_eq!(snooze.params["snoozed_until"], "2026-12-20T09:00:00Z");
+    let indefinite = org_effect("t1", OrgAction::SnoozeIndefinitely, None).unwrap();
+    assert_eq!(indefinite.params["snooze_indefinitely"], true);
+    assert!(indefinite.params.get("snoozed_until").is_none());
+    let promote = org_effect("t1", OrgAction::PromoteSideChat, None).unwrap();
+    assert_eq!(promote.params["permission_mode"], "accept-edits");
+
+    // Side chats: only forks marked side_chat from this
+    // source, oldest first, id breaking created ties.
+    let fork = |source: &str, side: Option<bool>| ThreadOrg {
+        forked_from: Some(ForkLineageSummary {
+            thread_id: source.to_string(),
+            side_chat: side,
+            ..ForkLineageSummary::default()
+        }),
+        ..ThreadOrg::default()
+    };
+    let threads = vec![
+        thread("c2", "p1", "2026-12-19T02:00:00Z"),
+        thread("c1", "p1", "2026-12-19T01:00:00Z"),
+        thread("plain-fork", "p1", "2026-12-19T00:00:00Z"),
+        thread("other-source", "p1", "2026-12-19T00:00:00Z"),
+        thread("no-org", "p1", "2026-12-19T00:00:00Z"),
+    ];
+    let mut org = HashMap::new();
+    org.insert("c2".to_string(), fork("t1", Some(true)));
+    org.insert("c1".to_string(), fork("t1", Some(true)));
+    org.insert("plain-fork".to_string(), fork("t1", None));
+    org.insert("other-source".to_string(), fork("t9", Some(true)));
+    let ids: Vec<&str> = side_chats_of("t1", &threads, &org)
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(ids, ["c1", "c2"]);
+    assert!(side_chats_of("nobody", &threads, &org).is_empty());
+
+    // Archived-with children come back sorted, exact
+    // parent only.
+    let mut org = HashMap::new();
+    for (id, parent) in [("b", "p"), ("a", "p"), ("c", "q")] {
+        org.insert(
+            id.to_string(),
+            ThreadOrg {
+                archived_with: Some(parent.to_string()),
+                ..ThreadOrg::default()
+            },
+        );
+    }
+    assert_eq!(archived_with_children("p", &org), ["a", "b"]);
+    assert_eq!(archived_with_children("zzz", &org).len(), 0);
+}
+
+#[test]
+fn state_folds_upsert_purge_and_attention() {
+    let mut state = ProjectsState::default();
+    // Org with no id never lands in the overlay.
+    state.fold_thread_org(ThreadOrg::default());
+    assert!(state.org.is_empty());
+    state.fold_thread_org(ThreadOrg {
+        id: "t1".to_string(),
+        tags: vec!["x".to_string()],
+        ..ThreadOrg::default()
+    });
+    assert_eq!(state.org["t1"].tags, ["x"]);
+
+    // Schedule change: delete and upsert in one note both
+    // apply; attention sticks until a note replaces it.
+    state.fold_schedules(vec![schedule("s1", "One"), schedule("s2", "Two")]);
+    state.fold_schedule_changed(SchedulesChangedNotification {
+        schedule: Some(schedule("s3", "Three")),
+        deleted_id: Some("s1".to_string()),
+        attention: Some("paused".to_string()),
+    });
+    let ids: Vec<&str> = state.schedules.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["s2", "s3"]);
+    state.fold_schedule_changed(SchedulesChangedNotification {
+        schedule: None,
+        deleted_id: Some("gone".to_string()),
+        attention: None,
+    });
+    assert_eq!(state.schedules.len(), 2, "unknown delete is a no-op");
+    assert_eq!(state.schedule_attention.as_deref(), Some("paused"));
+
+    // Notes and tasks upsert by id and purge/delete by id;
+    // a purge of an unknown id changes nothing.
+    let note = |id: &str, title: &str| -> NoteSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "scope": "global", "title": title, "preview": "",
+            "pinned": false, "updated_at": "2026-12-19T00:00:00Z"
+        }))
+        .unwrap()
+    };
+    state.fold_notes(vec![note("n1", "One")]);
+    state.fold_note_changed(NotesChangedNotification {
+        note: Some(note("n1", "Renamed")),
+        purged_id: None,
+    });
+    state.fold_note_changed(NotesChangedNotification {
+        note: Some(note("n2", "Two")),
+        purged_id: Some("gone".to_string()),
+    });
+    assert_eq!(state.notes.len(), 2);
+    assert_eq!(state.notes[0].title, "Renamed");
+    state.fold_note_changed(NotesChangedNotification {
+        note: None,
+        purged_id: Some("n1".to_string()),
+    });
+    assert_eq!(state.notes.len(), 1);
+
+    let task = |id: &str, title: &str| -> TaskItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "key": id, "scope": "global", "title": title,
+            "status": "todo", "rank": 1.0
+        }))
+        .unwrap()
+    };
+    state.fold_tasks(vec![task("k1", "One")]);
+    state.fold_task_changed(TaskItemsChangedNotification {
+        task: Some(task("k1", "Renamed")),
+        deleted_id: None,
+    });
+    state.fold_task_changed(TaskItemsChangedNotification {
+        task: None,
+        deleted_id: Some("k1".to_string()),
+    });
+    assert_eq!(state.tasks.len(), 0);
+}

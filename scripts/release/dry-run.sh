@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Release dry-run: check everything that can be checked without
+# cutting a release, and state plainly why this is not one yet.
+#
+# Usage: dry-run.sh [--strict] [artifact-dir ...]
+#
+#   No artifact dirs: version consistency (check-version.sh),
+#   changelog state, and tag state only. Changelog/tag states:
+#   [Unreleased] with no version heading (development), or a
+#   dated "## [X.Y.Z] - YYYY-MM-DD" heading with no tag yet
+#   (pre-tag: changelog finalized, tag not cut -- the state
+#   docs/release-checklist.md step 2 produces) both pass; an
+#   undated version heading, or a tag (this script is the
+#   pre-tag gate and cannot prove verified release artifacts),
+#   fails.
+#   Artifact dirs: each downloaded/extracted artifact directory
+#   must carry MANIFEST.txt + SHA256SUMS.txt (written by
+#   scripts/verify-mvp-artifact.sh), checksums must verify, and
+#   the manifest status is reported. A refusal artifact
+#   (status: refusal, *-REFUSAL-NOT-A-BUILD-*) is counted as
+#   NOT A BUILD, never as a platform covered. A directory
+#   without a manifest fails: an unlabelled log or stub must
+#   never pass as a build. Both mvp-build.yml and release.yml
+#   run the verifier before upload, so every artifact they
+#   produce carries the manifest this check requires.
+#
+# Exit status: 0 when every check that ran passed. The known
+# blockers below are reported, not hidden; --strict additionally
+# exits 1 while any blocker is open, for use as a release gate.
+# Passing this script never means release-ready: see
+# docs/release-checklist.md.
+set -uo pipefail
+
+strict=0
+dirs=()
+end_of_options=0
+for arg in "$@"; do
+  if [ "$end_of_options" -eq 1 ]; then
+    case "$arg" in
+      /*) dirs+=("$arg") ;;
+      *) dirs+=("$PWD/$arg") ;;
+    esac
+    continue
+  fi
+  case "$arg" in
+    --) end_of_options=1 ;;
+    --strict) strict=1 ;;
+    --*)
+      echo "dry-run: unknown option: $arg" >&2
+      echo "usage: dry-run.sh [--strict] [--] [artifact-dir ...]" >&2
+      exit 2 ;;
+    # Absolutize before cd so relative dirs resolve against the
+    # caller's cwd, not the repo root.
+    /*) dirs+=("$arg") ;;
+    *) dirs+=("$PWD/$arg") ;;
+  esac
+done
+cd "$(dirname "$0")/../.."
+
+fail=0
+note() { echo "dry-run: $*"; }
+bad() { echo "dry-run: FAIL: $*" >&2; fail=1; }
+
+# 1. Version single source + tag equality rules.
+if bash scripts/release/check-version.sh; then
+  note "version consistency ok"
+else
+  bad "check-version.sh failed"
+fi
+ws=$(awk '/^\[/{f=($0=="[workspace.package]")} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+
+# 2. Changelog/tag state. Development state: [Unreleased], no
+#    version heading. Pre-tag state (checklist step 2): entries
+#    moved under a dated "## [$ws] - YYYY-MM-DD" heading, tag
+#    not cut yet -- legitimate, not a false release claim, and
+#    [Unreleased] may already be gone. An undated heading is an
+#    unfinished finalization. Headings for other versions are
+#    history and ignored.
+heading=""
+if [ -n "$ws" ]; then
+  heading=$(awk -v h="## [$ws]" 'index($0, h) == 1 { print; exit }' CHANGELOG.md)
+fi
+tagged=0
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  # Not a git checkout (or git is broken): tag state is unknown,
+  # and "no tag" must not be claimed on no evidence.
+  bad "cannot determine tag state: not a git checkout"
+elif [ -n "$ws" ] && git rev-parse -q --verify "refs/tags/v$ws" >/dev/null 2>&1; then
+  tagged=1
+fi
+if grep -q '^## \[Unreleased\]' CHANGELOG.md; then
+  note "CHANGELOG.md has an [Unreleased] section"
+elif [ -n "$heading" ]; then
+  note "CHANGELOG.md has no [Unreleased] section (finalized changelog)"
+else
+  bad "CHANGELOG.md has neither an [Unreleased] section nor a [$ws] heading"
+fi
+if [ -n "$heading" ]; then
+  if [[ "$heading" =~ \ -\ [0-9]{4}-([0-9]{2})-([0-9]{2})$ ]] &&
+     [ "$((10#${BASH_REMATCH[1]}))" -ge 1 ] &&
+     [ "$((10#${BASH_REMATCH[1]}))" -le 12 ] &&
+     [ "$((10#${BASH_REMATCH[2]}))" -ge 1 ] &&
+     [ "$((10#${BASH_REMATCH[2]}))" -le 31 ]; then
+    if [ "$tagged" -eq 0 ]; then
+      note "pre-tag state: CHANGELOG.md finalized as [$ws], tag v$ws not cut yet"
+    fi
+  else
+    bad "CHANGELOG.md heading '$heading' has no valid date; date it '## [$ws] - YYYY-MM-DD' before tagging"
+  fi
+fi
+
+# 3. Tag state: this script is the pre-tag gate; a v<workspace>
+#    tag claims this version shipped, which no dry-run can prove.
+if [ "$tagged" -eq 1 ]; then
+  if [ -n "$heading" ]; then
+    bad "tag v$ws exists but no verified release artifacts do"
+  else
+    bad "tag v$ws exists but CHANGELOG.md has no [$ws] heading"
+  fi
+else
+  note "no v${ws:-?} tag (correct: nothing released)"
+fi
+
+# 4. Honesty markers: the three public docs must keep saying so.
+for f in README.md CHANGELOG.md docs/release-checklist.md; do
+  if grep -qi 'not release\|not released\|no release' "$f"; then
+    note "$f states not-released"
+  else
+    bad "$f no longer states not-released"
+  fi
+done
+
+# 5. Artifact directories, when given.
+real=0
+refusals=0
+# ${dirs[@]+...} keeps empty-array expansion safe under set -u on
+# bash 3.2 (macOS system bash).
+for dir in ${dirs[@]+"${dirs[@]}"}; do
+  if [ ! -d "$dir" ]; then
+    bad "not a directory: $dir"
+    continue
+  fi
+  if [ ! -f "$dir/MANIFEST.txt" ] || [ ! -f "$dir/SHA256SUMS.txt" ]; then
+    bad "$dir lacks MANIFEST.txt/SHA256SUMS.txt (unverified artifact)"
+    continue
+  fi
+  if (cd "$dir" && sha256sum -c SHA256SUMS.txt >/dev/null 2>&1) ||
+     (cd "$dir" && shasum -a 256 -c SHA256SUMS.txt >/dev/null 2>&1); then
+    note "$dir checksums verify"
+  else
+    bad "$dir SHA256SUMS.txt does not verify"
+    continue
+  fi
+  # Checksums verifying is not enough: SHA256SUMS must list
+  # exactly the files present (minus the manifest/sums pair), or
+  # an unlisted payload could ride along unverified, and a
+  # symlink would be invisible to both lists. The manifest is
+  # not itself checksummed, so also cross-check its claims
+  # against the tree (status below, NOT-A-BUILD marker).
+  if [ -n "$(find "$dir" -type l 2>/dev/null | head -1)" ]; then
+    bad "$dir contains a symlink (unchecksummed payload)"
+    continue
+  fi
+  listed=$(awk '{ print substr($0, 67) }' "$dir/SHA256SUMS.txt" |
+    LC_ALL=C sort)
+  actual=$(cd "$dir" && find . -type f ! -name MANIFEST.txt \
+    ! -name SHA256SUMS.txt | sed 's|^\./||' | LC_ALL=C sort)
+  if [ "$listed" != "$actual" ]; then
+    bad "$dir SHA256SUMS.txt does not list exactly the artifact files"
+    continue
+  fi
+  status_count=$(grep -c '^status:' "$dir/MANIFEST.txt" || true)
+  status=$(sed -n 's/^status: //p' "$dir/MANIFEST.txt" | head -1)
+  if [ "$status_count" -ne 1 ]; then
+    bad "$dir manifest has $status_count status lines, want exactly 1"
+    continue
+  fi
+  case "$status" in
+    real)
+      if [ -f "$dir/NOT-A-BUILD.txt" ]; then
+        bad "$dir claims status=real but carries NOT-A-BUILD.txt"
+        continue
+      fi
+      real=$((real + 1))
+      note "$dir status=real (bits present; usability unproven)"
+      ;;
+    refusal)
+      refusals=$((refusals + 1))
+      note "$dir status=refusal (NOT A BUILD; platform not covered)"
+      [ -f "$dir/NOT-A-BUILD.txt" ] ||
+        bad "$dir is a refusal without NOT-A-BUILD.txt"
+      ;;
+    *)
+      bad "$dir manifest status '${status:-missing}' is not real/refusal"
+      ;;
+  esac
+done
+if [ "${#dirs[@]}" -gt 0 ]; then
+  note "artifacts: $real real, $refusals refusal (not builds)"
+fi
+
+# 6. Known blockers, stated every run so a green dry-run is
+#    never read as release-ready. Keep in sync with
+#    docs/release-checklist.md; delete a line only when its
+#    blocker genuinely clears.
+blockers=(
+  "Windows: no exact packager; preview host untested on a real device, degrade mode leaves inputs/images inert"
+  "macOS: no .app, exact build refuses on host.macos.store binding"
+  "Linux: no build, clipboard copyText forces Rust query worker beside module calls"
+  "Web/Tauri: static emitter cannot carry the live daemon link, no site, no Tauri .exe"
+  "Android: plan refused, no signed APK (mobile deferred)"
+  "Version line undecided: workspace $ws vs koko main 0.3.2 (human decision)"
+  "Installer/signing/notarization undecided, nothing signed (human decision)"
+  "Parity recapture and painted scroll/idle perf proof still owed"
+)
+note "NOT RELEASE-READY. Open blockers (docs/release-checklist.md):"
+for b in "${blockers[@]}"; do
+  note "  - $b"
+done
+
+if [ "$fail" -ne 0 ]; then
+  note "dry-run checks FAILED"
+  exit 1
+fi
+note "dry-run checks passed (this is not a release)"
+if [ "$strict" -eq 1 ]; then
+  note "--strict: exiting 1 while blockers above are open"
+  exit 1
+fi
+exit 0

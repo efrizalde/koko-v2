@@ -1,0 +1,44 @@
+# Desktop first, mobile-ready (2026-12-19)
+
+Priority set by Grope: desktop app first, mobile later. The
+daemon-facing layers and desktop app stay ready for every
+platform and able to receive mobile after, without building
+mobile surfaces now.
+
+## What that means
+
+- Protocol (`koko-protocol`), client transport (`koko-client`),
+  core state (`koko-core`), platform traits (`koko-platform`),
+  and UI tokens (`koko-ui`) stay platform-neutral: no desktop-only
+  assumption in wire types, no OS API outside `koko-platform`.
+- Mobile-only roadmap items (M10 bottom bar, two-pane, mobile
+  schedules/limit card, pairing UI) wait. Their protocol needs
+  (machines, network, updates, crash) still land in protocol/
+  client so a mobile shell can attach later.
+- Desktop targets are the release gate: Windows, macOS, Linux.
+  Android/iOS artifacts are not release blockers until mobile
+  starts; signed APK keystore is deferred with them.
+
+## Verified 2026-12-19
+
+`cargo check --workspace` passes for all three desktop targets
+from this Linux host (then Rust 1.99.1; the workspace pin has
+since moved to 1.100.1, `rust-toolchain.toml`):
+
+- `x86_64-pc-windows-msvc`
+- `aarch64-apple-darwin`
+- `x86_64-unknown-linux-gnu`
+
+That covers protocol/client/core/platform/ui. Since then CI
+runs a native desktop check matrix (windows/macos/ubuntu
+`cargo check --workspace`, `.github/workflows/ci.yml`), the
+Exact contract check with a warning ceiling of 1, and the
+MVP-build workflow attempts every platform build and records
+framework refusals as `*-REFUSAL-NOT-A-BUILD-*` artifacts
+(`docs/packaging-status.md`): only the Windows Exact preview
+produces a real payload — now with native module, daemon
+HTTP/WebSocket carrier, and live refresh from the Exact fork —
+and it is still untested on a real Windows machine, with
+inputs/images inert. Still owed: hostless driver tests (blocked
+on format-7 constructs — paste/drop/decorations/file picker)
+and parity recapture (needs a running host).

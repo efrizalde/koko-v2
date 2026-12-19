@@ -1,0 +1,349 @@
+//! Pairing/token/exposure/storage/machine domain mutations.
+//! Split from `settings_ui.rs` verbatim; public paths are
+//! re-exported by the parent module.
+
+use super::{
+    Answer, ContractValue, DataError, Json, Koko, StoragePhase, Store, Value, arg_bool, arg_f64,
+    arg_str, json, json_bool, json_str, methods, shapes,
+};
+
+impl Koko {
+    pub(super) fn settings_domain_machine_mutation(
+        &mut self,
+        store: &mut Store,
+        source: &str,
+        args: &[Value],
+    ) -> Option<Result<Answer, DataError>> {
+        match source {
+            "pairingOpen" => {
+                self.settings_page.pairing.open = true;
+                self.settings_fetch_tab(store);
+                self.announce();
+            }
+            "pairingClose" => {
+                self.settings_page.pairing.open = false;
+                self.announce();
+            }
+            "pairingRole" => {
+                self.settings_page.pairing.role = arg_str(args, 0);
+                self.announce();
+            }
+            "pairingElevated" => {
+                self.settings_page.pairing.allow_elevated = arg_bool(args, 0);
+                self.announce();
+            }
+            "pairingExpiry" => {
+                self.settings_page.pairing.expiry_secs = arg_f64(args, 0) as u64;
+                self.announce();
+            }
+            "pairingAddress" => {
+                self.settings_page.pairing.address = arg_str(args, 0);
+                self.announce();
+            }
+            "pairingCreate" => {
+                let pairing = self.settings_page.pairing.clone();
+                let mut params = json!({
+                    "role": pairing.role,
+                    "allow_elevated": pairing.allow_elevated,
+                });
+                if pairing.expiry_secs > 0 {
+                    params["expires_in_secs"] = json!(pairing.expiry_secs);
+                }
+                self.settings_page.pairing.creating = true;
+                self.surface_call(
+                    store,
+                    "settings.pairing.create",
+                    methods::access::PAIRING_CREATE,
+                    params,
+                );
+                self.announce();
+            }
+            "pairingCopy" => {
+                self.settings_page
+                    .toast("pairing-copy", "Copied pairing invitation", "");
+                self.announce();
+            }
+            "tokenRevoke" => {
+                self.surface_call(
+                    store,
+                    "settings.tokens.changed",
+                    methods::access::TOKENS_REVOKE,
+                    json!({ "token_id": arg_str(args, 0) }),
+                );
+                self.announce();
+            }
+            "tokenRevokeAll" => {
+                self.surface_call(
+                    store,
+                    "settings.tokens.changed",
+                    methods::access::TOKENS_REVOKE_ALL,
+                    json!({ "except_self": true }),
+                );
+                self.announce();
+            }
+            "exposureToggle" => {
+                self.surface_call(
+                    store,
+                    "settings.exposure",
+                    "access.exposure.set",
+                    json!({ "tailscale": arg_bool(args, 0) }),
+                );
+                self.announce();
+            }
+            "exposureMode" => {
+                self.surface_call(
+                    store,
+                    "settings.exposure",
+                    "access.exposure.set",
+                    json!({ "tailscale": true, "mode": arg_str(args, 0) }),
+                );
+                self.announce();
+            }
+            "storageRefresh" => {
+                self.settings_page.storage_phase = StoragePhase::Loading;
+                self.surface_call(
+                    store,
+                    "settings.storage.stats",
+                    methods::storage::STATS,
+                    json!({}),
+                );
+                self.announce();
+            }
+            "storageReclaim" => {
+                self.settings_page.storage_phase = StoragePhase::Reclaiming;
+                self.surface_call(
+                    store,
+                    "settings.storage.reclaim",
+                    methods::storage::RECLAIM,
+                    json!({}),
+                );
+                self.announce();
+            }
+            "daemonUpdateCheck" => {
+                self.settings_page.daemon_update_busy = true;
+                self.surface_call(
+                    store,
+                    "settings.daemon_update.check",
+                    methods::daemon_update::CHECK,
+                    json!({}),
+                );
+                self.announce();
+            }
+            "daemonUpdateRun" => {
+                self.settings_page.daemon_update_busy = true;
+                self.surface_call(
+                    store,
+                    "settings.daemon_update.run",
+                    methods::daemon_update::RUN,
+                    json!({}),
+                );
+                self.announce();
+            }
+            "harnessUpdate" => {
+                let kind = arg_str(args, 0);
+                self.settings_page.harness_busy.push(kind.clone());
+                self.surface_call(
+                    store,
+                    "settings.harness_run",
+                    "harness_updates.run",
+                    json!({ "kind": kind }),
+                );
+                self.announce();
+            }
+            "harnessUpdateAll" => {
+                self.surface_call(
+                    store,
+                    "settings.harness_run",
+                    "harness_updates.run_all",
+                    json!({}),
+                );
+                self.announce();
+            }
+            "machinesRefresh" => {
+                self.settings_fetch_tab(store);
+                self.announce();
+            }
+            "machinesEnabled" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.set_enabled",
+                    json!({ "enabled": arg_bool(args, 0), "only_if_unconfigured": false }),
+                );
+                self.announce();
+            }
+            "machinesFollowUpdates" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.follow_updates.set",
+                    json!({ "enabled": arg_bool(args, 0) }),
+                );
+                self.announce();
+            }
+            "machinesKeepReachable" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.keep_reachable.set",
+                    json!({ "enabled": arg_bool(args, 0) }),
+                );
+                self.announce();
+            }
+            "machinePause" => {
+                let id = arg_str(args, 0);
+                let paused = self
+                    .settings_page
+                    .network_status
+                    .as_ref()
+                    .and_then(|status| status.get("members"))
+                    .and_then(Json::as_array)
+                    .and_then(|members| {
+                        members
+                            .iter()
+                            .find(|member| json_str(member, "machine_id") == id)
+                            .map(|member| json_bool(member, "paused"))
+                    })
+                    .unwrap_or(false);
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.pause",
+                    json!({ "machine_id": id, "paused": !paused }),
+                );
+                self.announce();
+            }
+            "machineRename" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.rename",
+                    json!({ "machine_id": arg_str(args, 0), "name": arg_str(args, 1) }),
+                );
+                self.announce();
+            }
+            "machineRemoveOpen" => {
+                self.settings_page.remove_machine = arg_str(args, 0);
+                self.settings_page.remove_stolen = false;
+                self.announce();
+            }
+            "machineRemoveStolen" => {
+                self.settings_page.remove_stolen = arg_bool(args, 0);
+                self.announce();
+            }
+            "machineRemoveConfirm" => {
+                let id = self.settings_page.remove_machine.clone();
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.remove",
+                    json!({ "machine_id": id, "stolen": self.settings_page.remove_stolen, "also_remove": true }),
+                );
+                self.settings_page.remove_machine.clear();
+                self.announce();
+            }
+            "machineDoctor" => {
+                self.settings_page.doctor_busy = true;
+                self.surface_call(
+                    store,
+                    "settings.network.doctor",
+                    "network.doctor",
+                    json!({}),
+                );
+                self.announce();
+            }
+            "machineShowCode" => {
+                self.surface_call(
+                    store,
+                    "settings.network.code",
+                    "network.code.create",
+                    json!({}),
+                );
+                self.announce();
+            }
+            "machineJoinField" => {
+                match arg_str(args, 0).as_str() {
+                    "code" => self.settings_page.join_code = arg_str(args, 1),
+                    _ => self.settings_page.join_address = arg_str(args, 1),
+                }
+                self.announce();
+            }
+            "machineJoin" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.join",
+                    json!({ "code": self.settings_page.join_code, "address": self.settings_page.join_address }),
+                );
+                self.announce();
+            }
+            "machineAddFound" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.add",
+                    json!({ "found_id": arg_str(args, 0) }),
+                );
+                self.announce();
+            }
+            "machineMergeFound" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.merge",
+                    json!({ "found_id": arg_str(args, 0) }),
+                );
+                self.announce();
+            }
+            "machinesUpdateAll" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.update_all",
+                    json!({}),
+                );
+                self.announce();
+            }
+            "machinesTailscale" => {
+                self.settings_page.toast(
+                    "tailscale",
+                    "Install Tailscale so your machines can find each other.",
+                    "",
+                );
+                self.announce();
+            }
+            "machinesIntro" => {
+                self.settings_page.toast(
+                    "machines-intro",
+                    "Your machines form one network: threads, projects and settings follow you between them.",
+                    "",
+                );
+                self.announce();
+            }
+            "outboxRetry" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.outbox.retry",
+                    json!({ "id": arg_str(args, 0) }),
+                );
+                self.announce();
+            }
+            "outboxCancel" => {
+                self.surface_call(
+                    store,
+                    "settings.network.changed",
+                    "network.outbox.cancel",
+                    json!({ "id": arg_str(args, 0) }),
+                );
+                self.announce();
+            }
+            "outboxCopy" => {
+                self.settings_page.toast("outbox-copy", "Edit copied", "");
+                self.announce();
+            }
+            _ => return None,
+        }
+        Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())))
+    }
+}

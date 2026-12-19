@@ -1,0 +1,389 @@
+//! Tool, prose, Markdown, files, and marker detail rows.
+//! Split from `transcript.rs` verbatim; public paths are
+//! re-exported by the parent module.
+
+use super::markdown::{MarkdownPart, looks_like_patch, split_diff_runs, split_markdown};
+use super::rows::{TranscriptRow, row};
+use super::summary::failed_tool_label;
+use super::tool_line::{
+    ToolCompletion, ToolResultFlags, tool_line, tool_output_text, tool_result_language,
+};
+use super::turns::TurnGroup;
+use super::{
+    Block, DisclosureDefault, MarkerKind, MediaRef, PatchState, ToolCall, TranscriptState, Value,
+};
+
+pub(super) fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRow>) {
+    let Block::Tool {
+        call,
+        output,
+        stream,
+        output_omitted,
+        stream_omitted,
+        is_error,
+        complete,
+        ..
+    } = block
+    else {
+        return;
+    };
+    let tl = tool_line(
+        call,
+        if *complete {
+            ToolCompletion::Complete
+        } else {
+            ToolCompletion::Running
+        },
+    );
+    let key = format!("tool:{}", call.id);
+    let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
+    let expanded = state.disclosure(&key, DisclosureDefault::Closed);
+    let mut r = row("tool", key.clone());
+    if *is_error {
+        r.text = failed_tool_label(&tl);
+        r.detail = String::new();
+    } else {
+        r.text.clone_from(&tl.verb);
+        r.detail.clone_from(&tl.detail);
+    }
+    r.icon = if *is_error && tl.kind != "fetch" {
+        "alert"
+    } else {
+        tl.kind
+    };
+    r.live = !complete;
+    r.error = *is_error;
+    if has_result {
+        r.toggle = key;
+        r.expanded = expanded;
+    }
+    rows.push(r);
+    if expanded && has_result {
+        tool_result_rows(
+            call,
+            output.as_ref(),
+            stream,
+            ToolResultFlags {
+                omitted: *output_omitted || *stream_omitted,
+                is_error: *is_error,
+            },
+            rows,
+        );
+    }
+}
+
+pub(super) fn tool_result_rows(
+    call: &ToolCall,
+    output: Option<&Value>,
+    stream: &str,
+    flags: ToolResultFlags,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    let mut r = row("result", format!("result:{}", call.id));
+    r.error = flags.is_error;
+    if flags.omitted && output.is_none() && stream.is_empty() {
+        r.text = "Loading the saved result.".to_string();
+        r.live = true;
+        rows.push(r);
+        return;
+    }
+    let text = match output {
+        Some(value) => tool_output_text(value),
+        None => stream.to_string(),
+    };
+    if looks_like_patch(&text) {
+        r.kind = "diff";
+        r.text.clone_from(&text);
+        rows.push(r);
+        for (j, run) in split_diff_runs(&text).into_iter().enumerate() {
+            let mut rr = row("diffrun", format!("result:{}r{j}", call.id));
+            rr.extra = run.kind.to_string();
+            rr.text = run.text;
+            rows.push(rr);
+        }
+        return;
+    }
+    r.kind = "code";
+    r.extra = tool_result_language(call);
+    r.text = text;
+    rows.push(r);
+}
+
+pub(super) fn image_row(block: &Block, source: &str, media: Option<&MediaRef>) -> TranscriptRow {
+    let mut r = row("image", block.id());
+    r.extra = media.map_or_else(|| source.to_string(), |m| format!("asset:{}", m.hash));
+    r.text = "Loading image…".to_string();
+    r
+}
+
+/// Emits prose rows, splitting GitHub-style tables into `tablerow`
+/// rows (the native Markdown reader has no table support). A table is
+/// a run of `|` lines whose second line is a `| --- |` separator;
+/// cells are joined with `\t` in `text`, the header row carries
+/// `extra = "header"`.
+fn prose_rows(prose: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
+    let lines: Vec<&str> = prose.lines().collect();
+    let mut start = 0;
+    let mut seg = 0;
+    let mut i = 0;
+    while i < lines.len() {
+        if is_table_start(&lines, i) {
+            if i > start {
+                push_prose_row(&lines[start..i], &format!("{key_prefix}s{seg}"), rows);
+                seg += 1;
+            }
+            let mut j = i;
+            while j < lines.len() && lines[j].trim_start().starts_with('|') {
+                j += 1;
+            }
+            for (k, line) in lines[i..j].iter().enumerate() {
+                if k == 1 {
+                    continue; // separator line
+                }
+                let mut r = row("tablerow", format!("{key_prefix}t{seg}r{k}"));
+                if k == 0 {
+                    r.extra = "header".to_string();
+                }
+                r.text = table_cells(line).join("\t");
+                rows.push(r);
+            }
+            seg += 1;
+            start = j;
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    if start < lines.len() {
+        push_prose_row(&lines[start..], &format!("{key_prefix}s{seg}"), rows);
+    }
+}
+
+fn push_prose_row(lines: &[&str], key: &str, rows: &mut Vec<TranscriptRow>) {
+    let text = lines.join("\n");
+    if text.trim().is_empty() {
+        return;
+    }
+    let mut r = row("prose", key.to_string());
+    r.text = text;
+    rows.push(r);
+}
+
+fn is_table_start(lines: &[&str], i: usize) -> bool {
+    if i + 1 >= lines.len() || !lines[i].trim_start().starts_with('|') {
+        return false;
+    }
+    let sep = lines[i + 1].trim();
+    sep.starts_with('|')
+        && sep
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+        && sep.contains('-')
+}
+
+fn table_cells(line: &str) -> Vec<String> {
+    let trimmed = line.trim().trim_matches('|');
+    trimmed.split('|').map(|c| c.trim().to_string()).collect()
+}
+
+pub(super) fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
+    for (i, part) in split_markdown(text).into_iter().enumerate() {
+        match part {
+            MarkdownPart::Prose(prose) => {
+                prose_rows(&prose, &format!("{key_prefix}:p{i}"), rows);
+            }
+            MarkdownPart::Code { lang, code } => {
+                if lang == "diff" || lang == "patch" {
+                    let mut r = row("diff", format!("{key_prefix}:c{i}"));
+                    r.extra = lang;
+                    r.text.clone_from(&code);
+                    rows.push(r);
+                    for (j, run) in split_diff_runs(&code).into_iter().enumerate() {
+                        let mut rr = row("diffrun", format!("{key_prefix}:c{i}r{j}"));
+                        rr.extra = run.kind.to_string();
+                        rr.text = run.text;
+                        rows.push(rr);
+                    }
+                } else {
+                    let mermaid = lang == "mermaid";
+                    let mut r = row("code", format!("{key_prefix}:c{i}"));
+                    r.extra = if mermaid {
+                        "Mermaid diagram".to_string()
+                    } else {
+                        lang
+                    };
+                    r.text = code;
+                    rows.push(r);
+                    if mermaid {
+                        let mut c = row("caption", format!("{key_prefix}:c{i}cap"));
+                        c.text = "Diagrams can't be drawn on this platform yet. Copy the source to view it elsewhere."
+                            .to_string();
+                        rows.push(c);
+                    }
+                }
+            }
+            MarkdownPart::Image { alt, src } => {
+                let mut r = row("image", format!("{key_prefix}:i{i}"));
+                r.text = alt;
+                r.extra = src;
+                rows.push(r);
+            }
+        }
+    }
+}
+
+pub(super) fn files_row(
+    state: &TranscriptState,
+    group: &TurnGroup,
+    diff: &koko_protocol::transcript::ThreadsDiffResult,
+    rows: &mut Vec<TranscriptRow>,
+) {
+    if state.reverted_turns.contains(&group.turn_id) {
+        return;
+    }
+    let key = format!("files:{}", group.turn_id);
+    let expanded = state.disclosure(&key, DisclosureDefault::Open);
+    let show_all = state.disclosure(
+        &format!("files-all:{}", group.turn_id),
+        DisclosureDefault::Closed,
+    );
+    let mut r = row("files", key.clone());
+    r.text = format!(
+        "Edited {} file{}",
+        diff.files.len(),
+        if diff.files.len() == 1 { "" } else { "s" }
+    );
+    r.meta = format!("+{} -{}", diff.total_additions(), diff.total_deletions());
+    r.toggle = key;
+    r.expanded = expanded;
+    let is_last = state.blocks.iter().rev().find_map(|b| match b {
+        Block::TurnEnd { turn_id, .. } => Some(turn_id.as_str()),
+        _ => None,
+    }) == Some(group.turn_id.as_str());
+    if is_last {
+        r.action_id = "undo".to_string();
+    }
+    if diff.files.len() > 5 && expanded {
+        r.extra = if show_all {
+            "Show less".to_string()
+        } else {
+            format!(
+                "Show {} more file{}",
+                diff.files.len() - 5,
+                if diff.files.len() - 5 == 1 { "" } else { "s" }
+            )
+        };
+    }
+    rows.push(r);
+    if expanded {
+        let take = if show_all { diff.files.len() } else { 5 };
+        for (i, f) in diff.files.iter().take(take).enumerate() {
+            let mut fr = row("file", format!("file:{}:{i}", group.turn_id));
+            fr.text.clone_from(&f.path);
+            fr.meta = format!("+{} -{}", f.additions, f.deletions);
+            fr.detail = format!("+{}", f.additions);
+            fr.extra = format!("-{}", f.deletions);
+            fr.toggle = format!("patch:{}:{}", group.turn_id, f.path);
+            fr.expanded = state.disclosure(&fr.toggle, DisclosureDefault::Closed);
+            if fr.expanded {
+                fr.detail_text = patch_text(state, &group.turn_id, &f.path);
+            }
+            rows.push(fr);
+        }
+    }
+}
+
+/// Inline patch text for one edited file (lazy per-file diff).
+fn patch_text(state: &TranscriptState, turn_id: &str, path: &str) -> String {
+    match state.patches.get(&format!("{turn_id}:{path}")) {
+        Some(PatchState::Loaded(text)) => text.clone(),
+        Some(PatchState::Failed) => "Unable to load this file's changes.".to_string(),
+        _ => "Loading changes…".to_string(),
+    }
+}
+
+pub(super) fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
+    let mut r = row("marker", block.id());
+    match kind {
+        MarkerKind::SessionCleared => {
+            r.text = "New session".to_string();
+            r.kind = "divider";
+        }
+        MarkerKind::SettingsChanged {
+            provider,
+            model,
+            effort,
+        } => {
+            let mut text = provider.clone();
+            if let Some(model) = model {
+                text.push_str(" · ");
+                text.push_str(model);
+            }
+            if let Some(effort) = effort {
+                text.push_str(" · ");
+                text.push_str(effort);
+            }
+            r.text = text;
+            r.kind = "divider";
+        }
+        MarkerKind::Reverted { .. } => {
+            r.text = "Reverted to before this turn".to_string();
+            r.icon = "undo";
+        }
+        MarkerKind::Rotation {
+            pending,
+            used_tokens,
+            window_tokens,
+            ..
+        } => {
+            r.text = if *pending {
+                "Refreshing context…".to_string()
+            } else {
+                match window_tokens {
+                    Some(window) => {
+                        format!("Context refreshed ({used_tokens} of {window} tokens)")
+                    }
+                    None => "Context refreshed".to_string(),
+                }
+            };
+            r.live = *pending;
+        }
+        MarkerKind::History {
+            from_machine_name,
+            items,
+            omitted,
+            ..
+        } => {
+            r.text = format!("Earlier on {from_machine_name}");
+            r.meta = format!("{} messages", items.len() + *omitted as usize);
+        }
+        MarkerKind::BrowserOpen { host, resolved } => {
+            r.text = if *resolved {
+                format!("Opened {host}")
+            } else {
+                format!("Open {host}?")
+            };
+            r.icon = "browser";
+        }
+        MarkerKind::OutsideRepoChanged { names } => {
+            r.text = format!("Changed outside this repo: {}", names.join(", "));
+            r.icon = "warning";
+        }
+        MarkerKind::PullRequest { link } => {
+            r.kind = "pr";
+            r.text = format!("{}/{} #{}", link.owner, link.repo, link.number);
+            r.detail = format!("{}/{}", link.owner, link.repo);
+            r.extra.clone_from(&link.url);
+            r.meta = match link.reason.as_str() {
+                "created" => "Opened".to_string(),
+                "pushed" => "Pushed".to_string(),
+                other => other.to_string(),
+            };
+            r.action_id = "open-pr".to_string();
+            r.secondary_id = "pr-detail".to_string();
+            r.action_params = link.number.to_string();
+            r.icon = "pr";
+        }
+    }
+    r
+}

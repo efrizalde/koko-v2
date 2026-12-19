@@ -1,0 +1,446 @@
+//! Transcript values, image fetch, and persisted sidebar UI state (split from `lib.rs`).
+
+use crate::*;
+use serde::Deserialize;
+
+impl Koko {
+    pub(crate) fn fold_event(&mut self, event: &koko_protocol::model::RawEvent) -> Vec<String> {
+        let mut frames = Vec::new();
+        self.fold_composer_event(event);
+        // Transcript fold for the open thread.
+        if let Some(state) = &mut self.transcript
+            && event.thread_id.as_deref() == Some(state.thread_id.as_str())
+        {
+            let decoded = koko_protocol::transcript::decode_event(&event.body);
+            let turn_id = event
+                .body
+                .get("turn_id")
+                .and_then(serde_json::Value::as_str);
+            let changed = state.apply_event(
+                event.seq,
+                turn_id,
+                event.at.as_deref().unwrap_or_default(),
+                &decoded,
+            );
+            if changed {
+                self.transcript_dirty = true;
+                let toasts = self.requests_sync();
+                let _ = toasts; // shell event toasts cover arrivals
+                match &decoded {
+                    koko_protocol::transcript::TranscriptEvent::TurnCompleted { .. }
+                    | koko_protocol::transcript::TranscriptEvent::TurnFailed { .. } => {
+                        frames.extend(self.request_missing_diffs());
+                        frames.extend(self.request_pr_details());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let kind = event.kind.as_deref().unwrap_or_default();
+        match kind {
+            "thread_created" | "thread_updated" => {
+                if let Some(raw) = event.body.get("thread")
+                    && let Ok(org) = koko_protocol::projects::ThreadOrg::deserialize(raw)
+                {
+                    self.m8.fold_thread_org(org);
+                }
+                if let Some(thread) = event.thread_payload() {
+                    frames.extend(self.upsert_thread(thread, ThreadSource::Event));
+                }
+                self.announce();
+                frames
+            }
+            "thread_archived" => {
+                if let Some(id) = &event.thread_id {
+                    self.remove_thread(id);
+                }
+                self.announce();
+                // Counts change with archiving; refresh for exactness.
+                frames.extend(self.request_refresh());
+                frames
+            }
+            // Activity, pending requests, and reply previews move with
+            // these; an incremental list read keeps glyphs exact.
+            "runtime_task_updated"
+            | "turn_started"
+            | "turn_completed"
+            | "turn_failed"
+            | "request_created"
+            | "request_resolved"
+            | "message_queued"
+            | "message_removed"
+            | "message_queue_updated" => {
+                frames.extend(self.request_refresh());
+                frames
+            }
+            _ => frames,
+        }
+    }
+
+    /// Requests turn diffs for settled turns that lack one
+    /// (newest first, bounded).
+    pub(crate) fn request_missing_diffs(&mut self) -> Vec<String> {
+        let mut frames = Vec::new();
+        let Some(state) = &mut self.transcript else {
+            return frames;
+        };
+        let thread_id = state.thread_id.clone();
+        let mut turns: Vec<String> = state
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::TurnEnd { turn_id, .. } => Some(turn_id.clone()),
+                _ => None,
+            })
+            .collect();
+        turns.reverse();
+        let mut requested = 0;
+        for turn_id in turns {
+            if requested >= 10 {
+                break;
+            }
+            let entry = state.diffs.entry(turn_id.clone()).or_default();
+            if !entry.requested {
+                entry.requested = true;
+                requested += 1;
+                let out = self
+                    .link
+                    .turn_diff(&thread_id, &turn_id, PatchInclusion::Omit);
+                frames.extend(out.send);
+            }
+        }
+        frames
+    }
+
+    /// Fetches `github.pr.detail` for PR markers lacking one.
+    pub(crate) fn request_pr_details(&mut self) -> Vec<String> {
+        let mut frames = Vec::new();
+        let Some(state) = &self.transcript else {
+            return frames;
+        };
+        let project_id = self
+            .selected_thread()
+            .map(|thread| thread.project_id.clone())
+            .unwrap_or_default();
+        let mut numbers: Vec<u64> = Vec::new();
+        for block in &state.blocks {
+            if let Block::Marker {
+                kind: koko_core::transcript::MarkerKind::PullRequest { link },
+                ..
+            } = block
+                && !self.pr_requested.contains(&link.number)
+            {
+                numbers.push(link.number);
+            }
+        }
+        for number in numbers {
+            self.pr_requested.insert(number);
+            frames.extend(
+                self.link
+                    .surface_call(
+                        &format!("pr.detail:{number}"),
+                        koko_protocol::methods::github::PR_DETAIL,
+                        json!({ "project_id": project_id, "number": number }),
+                    )
+                    .send,
+            );
+        }
+        frames
+    }
+
+    /// Transcript rows for the shell, with image sources resolved
+    /// through the cache (`extra` becomes a data URL or error
+    /// marker). Returns the first unfetched image key, if any.
+    pub(crate) fn transcript_value(&self, store: &Store) -> (Value, Option<String>) {
+        let Some(state) = &self.transcript else {
+            return (Value::list(vec![]), None);
+        };
+        let ctx = RowContext {
+            now_ms: crate::host::unix_ms(store) as i64,
+            utc_offset_min: self.utc_offset_min,
+            provider_label: self.selected_thread().map_or_else(String::new, |t| {
+                koko_core::sidebar::provider_label(&t.provider.kind).to_string()
+            }),
+            machine: None,
+            pending: self
+                .pending_sends
+                .for_thread(&state.thread_id)
+                .into_iter()
+                .cloned()
+                .collect(),
+            thread_is_subagent: self
+                .selected_thread()
+                .is_some_and(|t| t.subagent.is_some() || t.parent_thread_id.is_some()),
+            selected_thread_id: state.thread_id.clone(),
+        };
+        let mut missing = None;
+        // Bottom spacer room: the composer floats over the tail;
+        // the request stack and queue tray float with it.
+        let spacer_height = 196.0 + self.composer_overlay_extra();
+        // Find highlights: hit block seq -> current hit offset
+        // in that block. Rows of a hit block render word
+        // segments with painted matches (atoms do not paint on
+        // Linux/Windows/Android readers).
+        let find = &self.shell.find;
+        let find_active = find.open && !find.state.query.is_empty() && !find.state.hits.is_empty();
+        let mut find_blocks: HashMap<i64, Option<usize>> = HashMap::new();
+        if find_active {
+            let current = find.state.current();
+            for hit in &find.state.hits {
+                let entry = find_blocks.entry(hit.seq).or_default();
+                if current == Some(hit) {
+                    *entry = Some(hit.offset as usize);
+                }
+            }
+        }
+        let find_query = &find.state.query;
+        let find_case = if find.state.case_sensitive {
+            koko_core::find::CaseSensitivity::Sensitive
+        } else {
+            koko_core::find::CaseSensitivity::Insensitive
+        };
+        let mut find_cursors: HashMap<i64, usize> = HashMap::new();
+        let rows = build_transcript_rows(state, &ctx)
+            .into_iter()
+            .map(|r| {
+                let mut extra = r.extra.clone();
+                let mut icon = r.icon.to_string();
+                let mut detail = r.detail.clone();
+                if r.kind == "image" || r.kind == "userimage" {
+                    match self.resolve_image(&extra) {
+                        Some(resolved) => {
+                            if let Some(status) = resolved.strip_prefix("error:") {
+                                icon = "error".to_string();
+                                detail = match status {
+                                    "404" => "Image not found. Retry once the agent has saved it."
+                                        .to_string(),
+                                    "413" => "Image is over 50 MB.".to_string(),
+                                    "415" => "Unsupported image format.".to_string(),
+                                    "401" | "403" => {
+                                        "This computer's access was revoked. Pair it again."
+                                            .to_string()
+                                    }
+                                    _ => "Couldn't load this image.".to_string(),
+                                };
+                                extra = String::new();
+                            } else {
+                                icon = "ready".to_string();
+                                extra = resolved;
+                            }
+                        }
+                        None => {
+                            if missing.is_none() {
+                                missing = Some(extra.clone());
+                            }
+                            icon = "loading".to_string();
+                            extra = String::new();
+                        }
+                    }
+                }
+                let r = if r.kind == "pr" {
+                    match r
+                        .action_params
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|number| self.pr_details.get(&number))
+                    {
+                        Some(detail) => {
+                            let mut detail_row =
+                                koko_core::transcript::pull_request_detail_row(detail);
+                            detail_row.key = r.key;
+                            detail_row
+                        }
+                        None => r,
+                    }
+                } else {
+                    r
+                };
+                if r.kind == "visual"
+                    && let Some(url) = self.visual_urls.get(&r.action_params)
+                {
+                    extra = url.clone();
+                }
+                let text = r.text.clone();
+                let find_segs = if find_active && matches!(r.kind, "prose" | "user") {
+                    match crate::shell_ui::find_row_seq(&r, &state.blocks) {
+                        Some(seq) if find_blocks.contains_key(&seq) => {
+                            let current_offset = find_blocks[&seq];
+                            let base = *find_cursors.get(&seq).unwrap_or(&0);
+                            let segs =
+                                find_segments(&r.text, find_query, find_case, current_offset, base);
+                            find_cursors.insert(seq, base + r.text.chars().count());
+                            segs
+                        }
+                        _ => Vec::new(),
+                    }
+                } else {
+                    Vec::new()
+                };
+                let cells = if r.kind == "tablerow" {
+                    r.text
+                        .split('\t')
+                        .map(|cell| CellRow {
+                            text: cell.to_string(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                TranscriptRow {
+                    kind: r.kind.to_string(),
+                    key: r.key,
+                    text,
+                    detail,
+                    meta: r.meta,
+                    toggle: r.toggle,
+                    expanded: r.expanded,
+                    live: r.live,
+                    error: r.error,
+                    icon,
+                    extra,
+                    tone: r.tone.to_string(),
+                    indent: r.indent,
+                    action_id: r.action_id,
+                    action_params: r.action_params,
+                    secondary_id: r.secondary_id,
+                    detail_text: r.detail_text,
+                    hover_only: r.hover_only,
+                    can_copy: r.can_copy,
+                    can_save: r.can_save,
+                    clamped: r.clamped,
+                    depth: r.depth as f64,
+                    find_segs,
+                    cells,
+                    height: if r.kind == "spacer" {
+                        spacer_height
+                    } else {
+                        0.0
+                    },
+                }
+                .to_value()
+            })
+            .collect();
+        (Value::list(rows), missing)
+    }
+
+    /// Resolves an image source to a data URL / passthrough URL /
+    /// error marker; `None` means a fetch is needed.
+    pub(crate) fn resolve_image(&self, source: &str) -> Option<String> {
+        if source.starts_with("data:")
+            || source.starts_with("http://")
+            || source.starts_with("https://")
+        {
+            return Some(source.to_string());
+        }
+        self.image_cache.get(source).cloned()
+    }
+
+    /// Builds the daemon HTTP request for an image source key
+    /// (`asset:{id}` or a thread-file path).
+    pub(crate) fn image_request(&mut self, source: &str) -> Option<Request> {
+        let endpoint = self.endpoint().ok()?;
+        let token = endpoint.token.clone();
+        let base = endpoint
+            .ws_url
+            .replacen("ws://", "http://", 1)
+            .replacen("wss://", "https://", 1)
+            .trim_end_matches("/ws")
+            .to_string();
+        let url = if let Some(asset) = source.strip_prefix("asset:") {
+            format!("{base}/assets/{asset}")
+        } else {
+            let thread_id = self.transcript.as_ref()?.thread_id.clone();
+            format!(
+                "{base}/threads/{thread_id}/image?path={}",
+                url_encode(source)
+            )
+        };
+        Some(
+            // Host-owned deadline (see link_state ticket request).
+            Request::get(&url).header("Authorization", &format!("Bearer {token}")),
+        )
+    }
+
+    pub(crate) fn ui_state_json(&self) -> String {
+        json!({
+            "collapsed": self.collapsed.iter().collect::<Vec<_>>(),
+            "showAll": self.show_all.iter().collect::<Vec<_>>(),
+            "olderOpen": self.older_open.iter().collect::<Vec<_>>(),
+            "order": self.project_order,
+            "filterKind": match self.filter.threads {
+                ThreadFilterKind::All => "all",
+                ThreadFilterKind::Pinned => "pinned",
+                ThreadFilterKind::Working => "working",
+            },
+            "agent": self.filter.agent,
+            "shell": self.shell_state_json(),
+            "attentionDismissals": self.attention_dismissals,
+            "childrenExpanded": self.children_expanded,
+            "dismissedChildren": self.dismissed_children.iter().collect::<Vec<_>>(),
+        })
+        .to_string()
+    }
+
+    pub(crate) fn load_ui_state(&mut self, text: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        let set = |key: &str| -> HashSet<String> {
+            v.get(key)
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        self.collapsed = set("collapsed");
+        self.show_all = set("showAll");
+        self.older_open = set("olderOpen");
+        self.project_order = v
+            .get("order")
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.filter.threads = match v.get("filterKind").and_then(|k| k.as_str()) {
+            Some("pinned") => ThreadFilterKind::Pinned,
+            Some("working") => ThreadFilterKind::Working,
+            _ => ThreadFilterKind::All,
+        };
+        self.filter.agent = v.get("agent").and_then(|a| a.as_str()).map(str::to_string);
+        if let Some(shell) = v.get("shell") {
+            self.shell_load_state(shell);
+        }
+        if let Some(map) = v.get("attentionDismissals").and_then(|m| m.as_object()) {
+            self.attention_dismissals = map
+                .iter()
+                .filter_map(|(id, seq)| seq.as_i64().map(|seq| (id.clone(), seq)))
+                .collect();
+        }
+        if let Some(map) = v.get("childrenExpanded").and_then(|m| m.as_object()) {
+            self.children_expanded = map
+                .iter()
+                .filter_map(|(id, open)| open.as_bool().map(|open| (id.clone(), open)))
+                .collect();
+        }
+        self.dismissed_children = set("dismissedChildren");
+    }
+
+    pub(crate) fn persist_ui(&self) -> Answer {
+        Answer::Later(crate::host::storage_request(
+            "fs.atomicWriteFile",
+            json!({ "path": SIDEBAR_STATE_PATH, "text": self.ui_state_json() }),
+        ))
+    }
+
+    pub(crate) fn toggle(set: &mut HashSet<String>, id: &str) {
+        if !set.remove(id) {
+            set.insert(id.to_string());
+        }
+    }
+}
