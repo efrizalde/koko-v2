@@ -110,9 +110,22 @@ pub fn tile_state_word(state: AgentTileState) -> &'static str {
     }
 }
 
+/// Whether an agent tile is the default for new chats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentDefault {
+    /// New chats start with this agent.
+    Default,
+    /// Another agent is the default.
+    Other,
+}
+
 /// Popover copy for one tile (verbatim leads).
 #[must_use]
-pub fn tile_popover(tile: &AgentTile, is_default: bool) -> (String, String, Vec<AgentActionView>) {
+pub fn tile_popover(
+    tile: &AgentTile,
+    default: AgentDefault,
+) -> (String, String, Vec<AgentActionView>) {
+    let is_default = default == AgentDefault::Default;
     let action = |id: &str, label: &str, test_id: &str| AgentActionView {
         id: id.to_string(),
         label: label.to_string(),
@@ -227,11 +240,20 @@ pub fn install_package(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether a terminal install is fresh or an update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallMode {
+    /// Fresh install of the pinned package name.
+    Install,
+    /// Update to the latest published version.
+    Update,
+}
+
 /// Terminal install command for a kind.
 #[must_use]
-pub fn install_command(kind: &str, update: bool) -> Option<String> {
+pub fn install_command(kind: &str, mode: InstallMode) -> Option<String> {
     install_package(kind).map(|package| {
-        if update {
+        if mode == InstallMode::Update {
             format!("npm install -g {package}@latest")
         } else {
             format!("npm install -g {package}")

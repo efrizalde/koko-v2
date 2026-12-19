@@ -29,7 +29,7 @@ impl Koko {
                             .get(i)
                             .cloned()
                             .unwrap_or_default(),
-                        icon: self.row_icon(&r.path, true),
+                        icon: self.row_icon(&r.path, RowEntry::Folder),
                     }
                     .to_value()
                 })
@@ -111,7 +111,7 @@ impl Koko {
                     key: i.to_string(),
                     name: d.name.clone(),
                     path: d.path.clone(),
-                    icon: self.row_icon(&d.name, true),
+                    icon: self.row_icon(&d.name, RowEntry::Folder),
                 })
                 .collect(),
             None => Vec::new(),
@@ -155,7 +155,7 @@ impl Koko {
                     // Submodules are listed, not selectable.
                     pickable: c.submodule_of.is_none(),
                     selected: self.m8_scan_selected.iter().any(|p| p == &c.path),
-                    icon: self.row_icon(&c.name, true),
+                    icon: self.row_icon(&c.name, RowEntry::Folder),
                 }
             })
             .collect();
@@ -171,7 +171,7 @@ impl Koko {
                     badge: "rejected".to_string(),
                     pickable: false,
                     selected: false,
-                    icon: self.row_icon(&r.path, true),
+                    icon: self.row_icon(&r.path, RowEntry::Folder),
                 }),
         );
         rows

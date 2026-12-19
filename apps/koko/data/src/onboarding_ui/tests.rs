@@ -37,28 +37,57 @@ fn candidate_mapping_honors_scan_facts() {
 fn import_row_states_map() {
     let running = json!({ "state": "running", "done": 3, "total": 9 });
     assert_eq!(
-        import_row_state(&running, false),
+        import_row_state(&running, ZeroImportOutcome::Imported),
         ImportRowState::Importing { done: 3, total: 9 }
     );
     let done = json!({ "state": "done", "imported": 0, "already_imported": 0, "skipped_count": 0 });
-    assert_eq!(import_row_state(&done, true), ImportRowState::Added);
+    assert_eq!(
+        import_row_state(&done, ZeroImportOutcome::Added),
+        ImportRowState::Added
+    );
     let failed = json!({ "state": "failed" });
-    assert_eq!(import_row_state(&failed, false), ImportRowState::Failed);
+    assert_eq!(
+        import_row_state(&failed, ZeroImportOutcome::Imported),
+        ImportRowState::Failed
+    );
 }
 
 #[test]
 fn welcome_selection() {
+    let base = WelcomeInputs {
+        lists: ListsState::Loading,
+        project_count: 0,
+        thread_count: 0,
+        thread: ThreadPresence::Closed,
+        onboarding: WelcomeOnboarding::Pending,
+    };
+    assert_eq!(welcome_state(base), "connecting");
     assert_eq!(
-        welcome_state(false, false, 0, 0, false, false),
-        "connecting"
-    );
-    assert_eq!(
-        welcome_state(false, true, 0, 0, false, false),
+        welcome_state(WelcomeInputs {
+            lists: ListsState::Failed,
+            ..base
+        }),
         "unavailable"
     );
-    assert_eq!(welcome_state(true, false, 0, 0, false, false), "empty");
-    assert_eq!(welcome_state(true, false, 0, 0, false, true), "none");
-    assert_eq!(welcome_state(true, false, 1, 0, false, false), "none");
+    let loaded = WelcomeInputs {
+        lists: ListsState::Loaded,
+        ..base
+    };
+    assert_eq!(welcome_state(loaded), "empty");
+    assert_eq!(
+        welcome_state(WelcomeInputs {
+            onboarding: WelcomeOnboarding::DoneOrOpen,
+            ..loaded
+        }),
+        "none"
+    );
+    assert_eq!(
+        welcome_state(WelcomeInputs {
+            project_count: 1,
+            ..loaded
+        }),
+        "none"
+    );
 }
 
 #[test]
@@ -68,11 +97,11 @@ fn tile_popover_ready_default() {
         label: "Claude Code".to_string(),
         state: AgentTileState::Ready,
     };
-    let (lead, body, actions) = tile_popover(&tile, true);
+    let (lead, body, actions) = tile_popover(&tile, AgentDefault::Default);
     assert_eq!(lead, "Claude Code is ready");
     assert!(body.contains("New chats start"));
     assert!(actions.is_empty());
-    let (_, _, actions) = tile_popover(&tile, false);
+    let (_, _, actions) = tile_popover(&tile, AgentDefault::Other);
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].test_id, "agent-make-default");
 }
@@ -80,14 +109,14 @@ fn tile_popover_ready_default() {
 #[test]
 fn install_commands() {
     assert_eq!(
-        install_command("codex", false).as_deref(),
+        install_command("codex", InstallMode::Install).as_deref(),
         Some("npm install -g @openai/codex")
     );
     assert_eq!(
-        install_command("codex", true).as_deref(),
+        install_command("codex", InstallMode::Update).as_deref(),
         Some("npm install -g @openai/codex@latest")
     );
-    assert!(install_command("cursor", false).is_none());
+    assert!(install_command("cursor", InstallMode::Install).is_none());
     assert_eq!(sign_in_command("claude-code"), Some("claude auth login"));
 }
 

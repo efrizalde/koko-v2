@@ -5,8 +5,8 @@
 use super::{
     Answer, ContractValue, DataError, Json, Koko, MaterialKind, MaterialPlatform, MaterialVariant,
     McpAccess, ProviderAccess, SettingsCtx, SettingsSection, SettingsTab, SettingsTabRow,
-    SettingsToast, Store, ThemePreference, TranslucencyScope, Value, VariantMaterial, ZOOM_STEPS,
-    arg_bool, arg_f64, arg_str, density_from_wire, json, methods, mixed_use_items,
+    SettingsToast, Store, SwitchState, ThemePreference, TranslucencyScope, Value, VariantMaterial,
+    ZOOM_STEPS, arg_bool, arg_f64, arg_str, density_from_wire, json, methods, mixed_use_items,
     nearest_zoom_index, notes_home_from_wire, parse_edit_value, preview_folders, search_enter_pick,
     shapes, theme_from_wire, window_from_wire,
 };
@@ -156,8 +156,12 @@ impl Koko {
                 let key = arg_str(args, 0).to_string();
                 let text = arg_str(args, 1).to_string();
                 let number = arg_f64(args, 2);
-                let flag = arg_bool(args, 3);
-                self.settings_local(&key, &text, number, flag);
+                let state = if arg_bool(args, 3) {
+                    SwitchState::On
+                } else {
+                    SwitchState::Off
+                };
+                self.settings_local(&key, &text, number, state);
             }
             "settingsMixedUse" => {
                 let path = arg_str(args, 0).to_string();
@@ -341,7 +345,8 @@ impl Koko {
     }
 
     /// Applies a client-local preference edit.
-    pub fn settings_local(&mut self, key: &str, text: &str, number: f64, flag: bool) {
+    pub fn settings_local(&mut self, key: &str, text: &str, number: f64, state: SwitchState) {
+        let flag = state.is_on();
         let (name, variant) = match key.split_once(':') {
             Some((name, variant)) => (name, variant),
             None => (key, ""),

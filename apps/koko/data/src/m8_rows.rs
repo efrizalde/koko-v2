@@ -41,7 +41,7 @@ impl Koko {
             .into_iter()
             .map(|r| {
                 shapes::ProjectRow {
-                    icon: self.row_icon(&r.name, true),
+                    icon: self.row_icon(&r.name, RowEntry::Folder),
                     key: r.id.clone(),
                     id: r.id,
                     name: r.name,

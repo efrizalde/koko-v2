@@ -322,7 +322,14 @@ impl Koko {
             .iter()
             .map(|tile| {
                 let is_default = default_kind.as_deref() == Some(tile.kind.as_str());
-                let (lead, body, actions) = tile_popover(tile, is_default);
+                let (lead, body, actions) = tile_popover(
+                    tile,
+                    if is_default {
+                        AgentDefault::Default
+                    } else {
+                        AgentDefault::Other
+                    },
+                );
                 AgentTileView {
                     kind: tile.kind.clone(),
                     label: tile.label.clone(),
@@ -442,14 +449,27 @@ impl Koko {
         let failed = self.failure.is_some() || self.fatal;
         let done_or_open =
             self.settings_page.prefs.onboarding_completed || self.onboarding.visible();
-        let state = welcome_state(
-            self.lists_loaded,
-            failed,
+        let state = welcome_state(WelcomeInputs {
+            lists: if self.lists_loaded {
+                ListsState::Loaded
+            } else if failed {
+                ListsState::Failed
+            } else {
+                ListsState::Loading
+            },
             project_count,
-            self.threads.len(),
-            self.selected_id.is_some(),
-            done_or_open,
-        );
+            thread_count: self.threads.len(),
+            thread: if self.selected_id.is_some() {
+                ThreadPresence::Open
+            } else {
+                ThreadPresence::Closed
+            },
+            onboarding: if done_or_open {
+                WelcomeOnboarding::DoneOrOpen
+            } else {
+                WelcomeOnboarding::Pending
+            },
+        });
         let connecting_for = crate::host::monotonic_ms(store) - self.attempt_started_ms;
         match state {
             "connecting" => WelcomeView {
@@ -538,7 +558,7 @@ impl Koko {
                 .entries
                 .iter()
                 .map(|entry| BrowseEntryView {
-                    icon: self.row_icon(&entry.name, true),
+                    icon: self.row_icon(&entry.name, RowEntry::Folder),
                     ..entry.clone()
                 })
                 .collect(),

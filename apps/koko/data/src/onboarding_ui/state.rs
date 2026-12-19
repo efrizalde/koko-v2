@@ -130,6 +130,17 @@ pub enum AddProjectPurpose {
     Onboarding,
 }
 
+/// Whether the add-project picker adds one folder or scans it
+/// for group members.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AddProjectMode {
+    /// Add the chosen folder as a single project.
+    #[default]
+    Single,
+    /// Scan the chosen folder for group member candidates.
+    Group,
+}
+
 /// Add-project picker state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AddProjectState {
@@ -452,9 +463,20 @@ pub fn candidate_from_scan(project: &Json) -> (ProjectCandidate, CandidateExtra)
     (candidate, extra)
 }
 
+/// What a finished import with zero imported, already-imported
+/// and skipped chats reads as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroImportOutcome {
+    /// Nothing was imported by design (zero limit or hand-added):
+    /// the project was simply added.
+    Added,
+    /// An import ran and brought in zero chats.
+    Imported,
+}
+
 /// Maps one import-job project entry to a row state.
 #[must_use]
-pub fn import_row_state(entry: &Json, limit_zero: bool) -> ImportRowState {
+pub fn import_row_state(entry: &Json, zero: ZeroImportOutcome) -> ImportRowState {
     match json_str(entry, "state").as_str() {
         "running" => ImportRowState::Importing {
             done: json_u64(entry, "done") as u32,
@@ -470,7 +492,7 @@ pub fn import_row_state(entry: &Json, limit_zero: bool) -> ImportRowState {
                 ImportRowState::AlreadyImported { count: already }
             } else if skipped > 0 {
                 ImportRowState::Skipped { count: skipped }
-            } else if limit_zero {
+            } else if zero == ZeroImportOutcome::Added {
                 ImportRowState::Added
             } else {
                 ImportRowState::Imported { count: 0 }
@@ -481,20 +503,63 @@ pub fn import_row_state(entry: &Json, limit_zero: bool) -> ImportRowState {
     }
 }
 
+/// Whether the project/thread lists have landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListsState {
+    /// Lists landed; counts are real.
+    Loaded,
+    /// Lists are still in flight.
+    Loading,
+    /// Lists failed to load.
+    Failed,
+}
+
+/// Whether a thread is open in the shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThreadPresence {
+    /// A thread is selected/open.
+    Open,
+    /// No thread is open.
+    Closed,
+}
+
+/// Whether onboarding is done or currently showing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WelcomeOnboarding {
+    /// Onboarding completed or its overlay is open.
+    DoneOrOpen,
+    /// Onboarding neither completed nor showing.
+    Pending,
+}
+
+/// Facts the Welcome state selection reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WelcomeInputs {
+    /// Project/thread list load state.
+    pub lists: ListsState,
+    /// Non-free-chat project count.
+    pub project_count: usize,
+    /// Thread count.
+    pub thread_count: usize,
+    /// Whether a thread is open.
+    pub thread: ThreadPresence,
+    /// Onboarding completion/visibility.
+    pub onboarding: WelcomeOnboarding,
+}
+
 /// Welcome state selection (pure).
 #[must_use]
-pub fn welcome_state(
-    lists_loaded: bool,
-    failed: bool,
-    project_count: usize,
-    thread_count: usize,
-    thread_open: bool,
-    onboarding_done_or_open: bool,
-) -> &'static str {
-    if !lists_loaded {
-        return if failed { "unavailable" } else { "connecting" };
+pub fn welcome_state(inputs: WelcomeInputs) -> &'static str {
+    match inputs.lists {
+        ListsState::Loading => return "connecting",
+        ListsState::Failed => return "unavailable",
+        ListsState::Loaded => {}
     }
-    if project_count == 0 && thread_count == 0 && !thread_open && !onboarding_done_or_open {
+    if inputs.project_count == 0
+        && inputs.thread_count == 0
+        && inputs.thread == ThreadPresence::Closed
+        && inputs.onboarding == WelcomeOnboarding::Pending
+    {
         return "empty";
     }
     "none"

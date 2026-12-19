@@ -45,7 +45,7 @@ impl Koko {
                     .to_string(),
                     detail: parts.join(" \u{b7} "),
                     pending: false,
-                    icon: self.row_icon(&m.name, true),
+                    icon: self.row_icon(&m.name, RowEntry::Folder),
                 }
             })
             .collect();
@@ -69,7 +69,7 @@ impl Koko {
                 status: "pending".to_string(),
                 detail: parts.join(" \u{b7} "),
                 pending: true,
-                icon: self.row_icon(&m.name, true),
+                icon: self.row_icon(&m.name, RowEntry::Folder),
             }
         }));
         rows

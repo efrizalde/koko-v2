@@ -169,7 +169,11 @@ impl Koko {
 
     /// Opens the add-project browser (onboarding owns the picker).
     pub fn shell_add_project_open(&mut self, store: &mut Store) -> Vec<String> {
-        self.open_add_project(store, crate::onboarding_ui::AddProjectPurpose::Shell, false);
+        self.open_add_project(
+            store,
+            crate::onboarding_ui::AddProjectPurpose::Shell,
+            crate::onboarding_ui::AddProjectMode::Single,
+        );
         Vec::new()
     }
 

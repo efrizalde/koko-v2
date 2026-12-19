@@ -175,7 +175,11 @@ impl Koko {
                     shapes::M7FileRow {
                         icon: self.row_icon(
                             &e.name,
-                            matches!(e.kind, koko_protocol::dock::FileEntryKind::Directory),
+                            if matches!(e.kind, koko_protocol::dock::FileEntryKind::Directory) {
+                                RowEntry::Folder
+                            } else {
+                                RowEntry::File
+                            },
                         ),
                         key: e.path.clone(),
                         name: e.name.clone(),
@@ -214,7 +218,7 @@ impl Koko {
                 .enumerate()
                 .map(|(i, t)| {
                     shapes::M7EditorTabRow {
-                        icon: self.row_icon(&t.path, false),
+                        icon: self.row_icon(&t.path, RowEntry::File),
                         key: t.path.clone(),
                         path: t.path.clone(),
                         active: i == self.dock.active_editor,
@@ -305,7 +309,7 @@ impl Koko {
                 .into_iter()
                 .map(|f| {
                     shapes::M7ChangeRow {
-                        icon: self.row_icon(&f.path, false),
+                        icon: self.row_icon(&f.path, RowEntry::File),
                         key: f.path.clone(),
                         path: f.path.clone(),
                         old_path: f.old_path.clone().unwrap_or_default(),

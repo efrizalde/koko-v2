@@ -452,7 +452,7 @@ impl Koko {
                         detail,
                         image,
                         is_image: a.is_image(),
-                        icon: self.row_icon(&a.name, false),
+                        icon: self.row_icon(&a.name, RowEntry::File),
                     }
                     .to_value()
                 })
