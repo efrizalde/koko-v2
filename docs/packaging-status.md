@@ -16,7 +16,7 @@ Silicon + Xcode. CI runs `exact build macos --unsigned` and uploads
 Open (unsigned, not notarized).
 
 ### Web — blocked by static emitter
-`exact build web --plan` passes, build refuses:
+`exact --static-web build . --out dist` refuses:
 `web.static-required: Row Markdown text is not a row field path`
 at computed Markdown segments (find-highlight `seg.slice(1)` and
 table-cell `cell` in `app.contract`). Removing `markup="markdown"`
@@ -26,12 +26,27 @@ accepts computed Markdown, or rows restructured so every Markdown
 text is a direct row field. CI web job records the refusal log as
 an artifact; if the build ever passes it uploads the site too.
 
-### Windows — no packager in toolchain
-`exact build windows --plan`:
-`No Windows packager is available in this toolchain.`
-Workspace `cargo check` passes on windows-latest (CI desktop matrix),
-but there is no Exact Windows app packager at this pin. CI attempt
-job records the refusal.
+### Windows — Exact preview exists, severe limits
+No `exact build windows` packager and no `exact dev windows`, but
+the preview path is real (exact.expo.dev/docs/platforms/windows,
+2026-12-18): install `contract/cli` + `host/windows` from the exact
+clone, `contract build app.contract --target windows -o app.plan`,
+run `exact-windows app.plan`. CI `windows-exact` job does this on
+windows-latest and uploads `exact-windows.exe` + `app.plan` (or the
+refusal log) as `koko-mvp-windows-exact-preview-<sha>`.
+
+Honest limits: preview runs views/text/scroll/lists/buttons/routes
+with a bitmap font, state in memory. Not yet: text fields, images,
+TypeScript, HTTP requests, host commands, native modules, browser
+links. Koko needs all of those (composer text field, daemon HTTP,
+rust logic module, images), so even if the plan compiles, the
+preview host refuses plans using unsupported features — expect a
+refusal or a shell that opens without working data. A separate
+forms runner (`exact-windows-form`, host/windows README) adds native
+text fields for form-shaped plans; it does not add HTTP/native
+modules. This is not yet a usable Windows MVP; it proves the plan
+path. Tauri wrapper around the web build is the fallback test
+vehicle, also not the Exact Windows packager.
 
 ### Linux — module calls vs Rust query worker
 `exact build linux --plan`:
