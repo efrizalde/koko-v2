@@ -24,6 +24,9 @@ case "$platform" in
   *) echo "unknown platform: $platform" >&2; exit 2 ;;
 esac
 
+# Start from an empty staging dir: a stale artifact from an
+# earlier run must never be checksummed/uploaded as this run's.
+rm -rf "$out"
 mkdir -p "$out"
 found=0
 if [ -n "$artifact" ]; then

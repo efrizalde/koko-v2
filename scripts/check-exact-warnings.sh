@@ -16,13 +16,24 @@
 # Env: EXACT_BIN (default: exact on PATH),
 #      EXACT_WARNING_CEILING (default: 1)
 set -u
-cd "$(dirname "$0")/.." || exit 1
 
 ceiling=${EXACT_WARNING_CEILING:-1}
+case "$ceiling" in
+  ''|*[!0-9]*)
+    echo "error: EXACT_WARNING_CEILING '$ceiling' is not a count" >&2
+    exit 2 ;;
+esac
 
+# Read the logfile before cd so a relative path resolves against
+# the caller's cwd, not the repo root.
 if [ $# -ge 1 ]; then
   out=$(cat "$1") || exit 1
   status=0
+fi
+cd "$(dirname "$0")/.." || exit 1
+
+if [ $# -ge 1 ]; then
+  :
 else
   out=$(cd apps/koko && "${EXACT_BIN:-exact}" check app.contract 2>&1)
   status=$?

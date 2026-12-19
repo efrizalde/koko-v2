@@ -13,6 +13,19 @@ pid="${1:?usage: measure-idle.sh <pid> [seconds] [budget-percent]}"
 seconds="${2:-30}"
 budget="${3:-1}"
 
+case "$pid" in
+  ''|*[!0-9]*) echo "error: pid '$pid' is not a number" >&2; exit 2 ;;
+esac
+case "$seconds" in
+  ''|*[!0-9.]*|0|0.0)
+    echo "error: seconds '$seconds' is not a positive number" >&2
+    exit 2 ;;
+esac
+case "$budget" in
+  ''|*[!0-9.]*)
+    echo "error: budget '$budget' is not a number" >&2; exit 2 ;;
+esac
+
 ticks() {
   # Fields 14/15 (utime/stime) sit after the parenthesised comm,
   # which may contain spaces; strip through the last ')' first.
