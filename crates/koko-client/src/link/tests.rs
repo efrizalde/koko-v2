@@ -505,3 +505,185 @@ fn m8_detail_and_org_answers_fold_typed() {
     assert!(matches!(&out.events[0], LinkEvent::RootsPreview(p)
         if p.revision == 3));
 }
+
+#[test]
+fn unknown_and_duplicate_responses_are_ignored() {
+    let mut link = live_link();
+    // An id nobody issued, and a string id (we only issue
+    // numbers), fold to nothing and keep the link live.
+    let out = link.on_frame(&json!({"id": 999, "result": {"ok": true}}).to_string());
+    assert!(out.events.is_empty() && out.send.is_empty());
+    let out = link.on_frame(&json!({"id": "5", "result": {"ok": true}}).to_string());
+    assert!(out.events.is_empty());
+    assert!(link.is_live());
+    // The first answer consumes the pending call; a
+    // duplicate answer for the same id is dropped.
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(&json!({"id": 5, "result": {"archived": true}}).to_string());
+    assert_eq!(out.events.len(), 1);
+    let out = link.on_frame(&json!({"id": 5, "result": {"archived": false}}).to_string());
+    assert!(out.events.is_empty());
+    // A response with neither result nor error still
+    // consumes the call: the real answer arriving after
+    // it has nothing to fold into.
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(&json!({"id": 6}).to_string());
+    assert!(out.events.is_empty());
+    let out = link.on_frame(&json!({"id": 6, "result": {"archived": true}}).to_string());
+    assert!(out.events.is_empty());
+    assert!(link.is_live());
+}
+
+#[test]
+fn generic_call_error_fatality_routing() {
+    // A plain error on a generic call is recoverable: the
+    // problem title wins over the raw message, and the
+    // link stays live for the next call.
+    let mut link = live_link();
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(
+        &json!({"id": 5, "error": {"code": -32000, "message": "raw",
+            "data": {"problem": {"kind": "not_found", "title": "No such thread"}}}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::Failed { message, fatal: false } if message == "No such thread"
+    ));
+    assert!(link.is_live());
+    // A retryable permission problem is not fatal; the
+    // hint stands in when there is no title.
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(
+        &json!({"id": 6, "error": {"code": -32000, "message": "raw",
+            "data": {"problem": {"kind": "permission", "hint": "Ask again",
+                                 "retryable": true}}}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::Failed { message, fatal: false } if message == "Ask again"
+    ));
+    assert!(link.is_live());
+    // A non-retryable permission problem kills the link;
+    // later frames fold to nothing.
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(
+        &json!({"id": 7, "error": {"code": -32000, "message": "raw",
+            "data": {"problem": {"kind": "permission", "title": "Denied"}}}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::Failed { message, fatal: true } if message == "Denied"
+    ));
+    assert!(!link.is_live());
+    let out = link.on_frame(
+        &json!({"method": "event", "params": {"subscription_id": "s1",
+            "event": {"seq": 99, "kind": "thread.updated"}}})
+        .to_string(),
+    );
+    assert!(out.events.is_empty(), "dead link ignores frames");
+
+    // Auth codes are fatal even without problem detail.
+    let mut link = live_link();
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(
+        &json!({"id": 5, "error": {"code": -32001, "message": "unauthorized"}}).to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::Failed { fatal: true, .. }
+    ));
+    assert!(!link.is_live());
+}
+
+#[test]
+fn queue_calls_gate_on_live_and_route_errors() {
+    let message = koko_protocol::composer::QueuedMessage {
+        id: "q1".to_string(),
+        thread_id: "t1".to_string(),
+        ..koko_protocol::composer::QueuedMessage::default()
+    };
+    // Nothing queues before the session is live.
+    let mut link = Link::new();
+    assert_eq!(link.queue_add(&message).send.len(), 0);
+    assert_eq!(link.queue_list("t1").send.len(), 0);
+    assert_eq!(link.queue_remove("t1", "q1").send.len(), 0);
+
+    let mut link = live_link();
+    let out = link.queue_add(&message);
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("queue.add"));
+    assert!(out.send[0].contains("\"id\":\"q1\""));
+    // A queue.add error names the thread and message.
+    let out =
+        link.on_frame(&json!({"id": 5, "error": {"code": -32000, "message": "full"}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::QueueCallFailed { thread_id, message_id, message }
+            if thread_id == "t1" && message_id == "q1" && message == "full"
+    ));
+    assert!(link.is_live());
+    let out = link.queue_update(&message);
+    assert!(out.send[0].contains("queue.update"));
+    let out = link.queue_remove("t1", "q1");
+    assert!(out.send[0].contains("queue.remove"));
+    // queue.list errors route as composer failures for
+    // the thread, not queue-message failures.
+    let out = link.queue_list("t1");
+    assert!(out.send[0].contains("queue.list"));
+    let out =
+        link.on_frame(&json!({"id": 8, "error": {"code": -32000, "message": "gone"}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::ComposerCallFailed { thread_id: Some(t), message }
+            if t == "t1" && message == "gone"
+    ));
+}
+
+#[test]
+fn threads_refresh_never_rewinds_last_seq() {
+    let mut link = live_link();
+    assert_eq!(link.last_seq(), 5);
+    // A refresh reporting an older head (list raced the
+    // event stream) must not rewind the resubscribe
+    // cursor.
+    let out = link.refresh_threads(Some(5));
+    assert_eq!(out.send.len(), 1);
+    let out =
+        link.on_frame(&json!({"id": 5, "result": {"threads": [], "head_seq": 3}}).to_string());
+    assert!(matches!(out.events[0], LinkEvent::ThreadsRefreshed { .. }));
+    assert_eq!(link.last_seq(), 5);
+    // A newer head advances it; a missing head keeps it.
+    link.refresh_threads(Some(5));
+    link.on_frame(&json!({"id": 6, "result": {"threads": [], "head_seq": 12}}).to_string());
+    assert_eq!(link.last_seq(), 12);
+    link.refresh_threads(Some(12));
+    link.on_frame(&json!({"id": 7, "result": {"threads": []}}).to_string());
+    assert_eq!(link.last_seq(), 12);
+}
+
+#[test]
+fn base64_decode_edges() {
+    assert_eq!(base64_decode(""), Some(vec![]));
+    assert_eq!(base64_decode("aGVsbG8="), Some(b"hello".to_vec()));
+    assert_eq!(base64_decode("aGk="), Some(b"hi".to_vec()));
+    assert_eq!(base64_decode("aA=="), Some(b"h".to_vec()));
+    assert_eq!(
+        base64_decode("aGVsbG8td29ybGQ="),
+        Some(b"hello-world".to_vec())
+    );
+    // Whitespace from wrapped terminal output is ignored.
+    assert_eq!(base64_decode("aGVs\nbG8= "), Some(b"hello".to_vec()));
+    // Bad length, bad alphabet (url-safe spellings too),
+    // and padding anywhere but the final slots refuse.
+    assert_eq!(base64_decode("aGk"), None);
+    assert_eq!(base64_decode("aG!="), None);
+    assert_eq!(base64_decode("aG-s"), None);
+    assert_eq!(base64_decode("aG_s"), None);
+    assert_eq!(base64_decode("===="), None);
+    assert_eq!(base64_decode("Y==="), None);
+    assert_eq!(base64_decode("=Y=="), None);
+    assert_eq!(base64_decode("YQ==YQ=="), Some(b"aa".to_vec()));
+}
