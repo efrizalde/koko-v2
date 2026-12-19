@@ -90,6 +90,15 @@ jobs:
       - name: Perf gate
         run: cargo run --release -p koko-core --example perf_gate
 
+  deny:
+    name: cargo-deny (licenses, advisories, bans, sources)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   no-js:
     name: No JavaScript/TypeScript
     runs-on: ubuntu-24.04
