@@ -1310,6 +1310,22 @@ impl Koko {
                         self.connection = ConnectionState::NeedsPairing;
                     }
                 }
+                LinkEvent::ThreadFind { thread_id, result } => {
+                    // Typed path folds into the same find state the
+                    // surface call uses; stale threads are dropped.
+                    if self.shell.find.thread_id == thread_id
+                        || self.selected_id.as_deref() == Some(thread_id.as_str())
+                    {
+                        let reading = self.shell.find.reading;
+                        self.shell.find.state.apply_result(*result, reading);
+                        frames.extend(self.shell_find_jump());
+                        self.announce();
+                    }
+                }
+                LinkEvent::GitLog { thread_id, result } => {
+                    self.m8.fold_git_log(thread_id, *result);
+                    self.announce();
+                }
                 _ => {}
             }
         }

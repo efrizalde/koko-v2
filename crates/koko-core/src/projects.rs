@@ -21,7 +21,7 @@ use koko_protocol::model::{
     ThreadActivitySummary, ThreadSearchHit, ThreadStatus, ThreadSummary, is_free_chat_project,
 };
 use koko_protocol::projects::{
-    GitLogEntry, HistorySearchParams, MemberStatus, NoteScope, NoteSummary,
+    GitLogEntry, GitLogResult, HistorySearchParams, MemberStatus, NoteScope, NoteSummary,
     NotesChangedNotification, ProjectDetail, ProjectKind, RootAccess, RootDraft, RootProblem,
     RootProblemKind, Schedule, ScheduleDraft, ScheduleRepoState, ScheduleTiming,
     SchedulesChangedNotification, TaskItem, TaskItemsChangedNotification, TaskStatus, ThreadOrg,
@@ -1139,12 +1139,18 @@ pub struct ProjectsState {
     pub tasks: Vec<TaskItem>,
     /// Last schedules.changed attention wording.
     pub schedule_attention: Option<String>,
+    /// Last `git.log` page and the thread it belongs to.
+    pub git_log: Option<(String, GitLogResult)>,
 }
 
 impl ProjectsState {
     /// Folds `projects.list` / `projects.changed` (replace).
     pub fn fold_projects(&mut self, projects: Vec<ProjectDetail>) {
         self.projects = projects;
+    }
+    /// Folds a `git.log` page for one thread (replace).
+    pub fn fold_git_log(&mut self, thread_id: String, result: GitLogResult) {
+        self.git_log = Some((thread_id, result));
     }
     /// Folds one thread payload's organization fields.
     pub fn fold_thread_org(&mut self, org: ThreadOrg) {
