@@ -41,9 +41,13 @@ HTTP/WebSocket carrier, live refresh, `data:`/`symbol:`
 image rendering, routed text fields, inline Svg +
 host commands, declared plan fetches, and
 paste/selection/pan/drop handlers from the Exact fork — and
-it is still untested on a real Windows machine, with degrade
-mode still required for exactly three constructs
-(`list.row-percentage-inset`, `list.window-policy`,
-`prop.decorations`), so it is not a usable build yet. Still owed: hostless driver tests (blocked
+it is still untested on a real Windows machine. Degrade
+mode is gone (fork `348a723a19`: end lists, percentage row
+insets, and decorations landed; `EXACT_WINDOWS_DEGRADE` was
+removed and `--check-plan` admission with only
+`EXACT_WINDOWS_MODULE` set is now required), but drag-over
+state does not light up and attachment `body_from` cannot
+cross the module seam, so it is not a usable build yet.
+Still owed: hostless driver tests (blocked
 on format-7 constructs — paste/drop/decorations/file picker)
 and parity recapture (needs a running host).

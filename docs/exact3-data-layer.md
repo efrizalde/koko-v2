@@ -85,10 +85,10 @@ contract/platform plans, with the data/logic crates on the
   carries the native module, HTTP/WebSocket/storage carrier,
   live refresh, `data:`/`symbol:` image rendering, routed
   text fields, inline Svg + host commands, declared plan
-  fetches, and paste/selection/pan/drop handlers, but degrade
-  mode is still required for exactly three constructs
-  (`list.row-percentage-inset`, `list.window-policy`,
-  `prop.decorations`), and it is untested on a real Windows
+  fetches, and paste/selection/pan/drop handlers; degrade
+  mode is gone (fork `348a723a19` landed end lists,
+  percentage row insets, and decorations, and removed
+  `EXACT_WINDOWS_DEGRADE`), and it is untested on a real Windows
   machine — not a usable build.
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).

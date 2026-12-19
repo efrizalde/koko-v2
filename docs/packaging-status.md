@@ -77,17 +77,17 @@ Markdown admission inside virtualized lists), not contract
 edits. CI web job records the refusal log as an artifact; if
 the build ever passes it uploads the site too.
 
-### Windows — Exact preview with carrier, images, fields, Svg, host commands, fetches, handlers; not usable
+### Windows — Exact preview with carrier, images, fields, Svg, host commands, fetches, handlers, insets, decorations; not usable
 No `exact build windows` packager and no `exact dev windows`, but
 the preview path is real (exact.expo.dev/docs/platforms/windows,
 2026-12-18): install `contract/cli` + `host/windows` from the exact
 clone, `contract build app.contract --target windows -o app.plan`,
 run `exact-windows app.plan`. CI `windows-exact` job builds the
 preview from the `efrizalde/exact` fork (`koko-windows-host`
-branch: degrade + native-module + HTTP/source carrier +
+branch: native-module + HTTP/source carrier +
 live-refresh + images + routed-text-fields + inline-Svg +
 host-commands + declared-fetches + paste/selection/pan/drop
-slices,
++ end-list/insets/decorations slices (degrade removed),
 `docs/exact-fork-plan.md`) on windows-latest and uploads
 `exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)

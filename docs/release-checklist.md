@@ -85,7 +85,7 @@ this file is the release gate on top of it.
 Framework (upstream or Exact fork, cannot fake in-repo):
 
 1. **Windows**: no `exact build windows` packager in the toolchain.
-   The `efrizalde/exact` fork slices for degradation
+   The `efrizalde/exact` fork slices
    (degrade removed, fork 348a723a19: declared fetches,
    drop/pan/paste/selectionchange handlers, decorations,
    row insets, and window-policy all work), the native
@@ -104,7 +104,8 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    all landed — but no run on a real Windows machine has
    confirmed the preview opens Koko's UI yet, so the preview
    claim is unverified on device. A usable Windows app needs
-   the degrade remainder above cleared (`docs/exact-fork-plan.md`)
+   that device verification (drag-over state and attachment
+   `body_from` still remain, `docs/exact-fork-plan.md`)
    or an upstream packager. The preview host is built from the fork's
    floating `koko-windows-host` branch: CI records its HEAD in
    the artifact (`FORK.txt`) and keys the host cache on it, but
