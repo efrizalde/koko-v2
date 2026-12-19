@@ -56,8 +56,10 @@ this file is the release gate on top of it.
   every run; `--strict` exits 1 while any remain. A green dry-run
   is not a release claim.
 - CI gates: fmt/clippy/test, no-JS, commit messages, Exact contract
-  check, desktop cargo-check matrix, perf gate
-  (`docs/release-perf-gate.md`).
+  check with a warning ceiling of 1
+  (`scripts/check-exact-warnings.sh`; the one remaining warning is
+  the documented bounded row-lookup), desktop cargo-check matrix,
+  perf gate (`docs/release-perf-gate.md`).
 
 ## Blockers before a first real release
 

@@ -73,9 +73,8 @@ jobs:
           git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
           git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
           cargo install --locked --path "$RUNNER_TEMP/exact/cli"
-      - name: Exact check
-        working-directory: apps/koko
-        run: exact check app.contract
+      - name: Exact check (warning ceiling)
+        run: bash scripts/check-exact-warnings.sh
 
   perf:
     name: Perf gate (transcript)
