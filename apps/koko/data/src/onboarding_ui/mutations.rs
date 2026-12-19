@@ -1,0 +1,614 @@
+//! Onboarding mutations, import/finish drivers and the
+//! add-project picker actions.
+//! Split from `onboarding_ui.rs` verbatim; public paths are
+//! re-exported by the parent module.
+
+use super::*;
+
+impl Koko {
+    pub(crate) fn onboarding_mutation(
+        &mut self,
+        store: &mut Store,
+        source: &str,
+        args: &[Value],
+    ) -> Result<Answer, DataError> {
+        match source {
+            "onboardingStart" => {
+                if let Some(flow) = self.onboarding.flow.as_mut() {
+                    flow.advance();
+                }
+                self.onboarding_detect(store);
+                self.onboarding_start_scan(store);
+                self.announce();
+            }
+            "onboardingConnect" => {
+                self.settings_open(store, "machines", "");
+            }
+            "onboardingBack" => {
+                if let Some(flow) = self.onboarding.flow.as_mut() {
+                    flow.go_back();
+                }
+                self.announce();
+            }
+            "onboardingLater" => self.finish_onboarding(store, OnboardingFinish::Later),
+            "onboardingFreeChat" => self.finish_onboarding(store, OnboardingFinish::FreeChat),
+            "onboardingDone" => self.finish_onboarding(store, OnboardingFinish::Built),
+            "agentsContinue" => {
+                let tiles = self
+                    .onboarding
+                    .tiles(&self.settings_page.doc().disabled_providers);
+                if let Some(kind) =
+                    default_agent_kind(&tiles, self.onboarding.picked_agent.as_deref())
+                {
+                    self.settings_edit(store, "default_provider", Json::String(kind));
+                    if self.settings_page.store.is_none() {
+                        let (title, detail) = DEFAULT_AGENT_SAVE_FAILED;
+                        self.onboarding.toast("default-agent", title, detail);
+                    }
+                }
+                if let Some(flow) = self.onboarding.flow.as_mut() {
+                    flow.advance();
+                }
+                self.onboarding_start_scan(store);
+                self.announce();
+            }
+            "agentPick" => {
+                self.onboarding.popover_kind = arg_str(args, 0).to_string();
+                self.announce();
+            }
+            "agentMakeDefault" => {
+                self.onboarding.picked_agent = Some(arg_str(args, 0).to_string());
+                self.announce();
+            }
+            "agentSignInBrowser" => {
+                let kind = arg_str(args, 0).to_string();
+                self.onboarding
+                    .transients
+                    .entry(kind.clone())
+                    .or_default()
+                    .signing_in = true;
+                self.surface_call(
+                    store,
+                    "onboarding.login",
+                    "providers.accounts.login.start",
+                    json!({ "kind": kind, "mode": "browser" }),
+                );
+                self.announce();
+            }
+            "agentSignInTerminal" => {
+                let kind = arg_str(args, 0).to_string();
+                match sign_in_command(&kind) {
+                    Some(command) => {
+                        self.onboarding.terminal = Some(TerminalSheet {
+                            kind: kind.clone(),
+                            mode: "signin".to_string(),
+                            command: command.to_string(),
+                            title: format!(
+                                "Sign in to {}",
+                                koko_core::composer::provider_label(&kind)
+                            ),
+                        });
+                    }
+                    None => {
+                        self.surface_call(
+                            store,
+                            "onboarding.sign_in",
+                            methods::providers::ACCOUNTS_SIGN_IN,
+                            json!({ "kind": kind }),
+                        );
+                    }
+                }
+                self.announce();
+            }
+            "agentWorks" | "agentRecheck" => {
+                self.onboarding_detect(store);
+                self.announce();
+            }
+            "agentInstall" | "agentUpdate" => {
+                let kind = arg_str(args, 0).to_string();
+                let update = source == "agentUpdate";
+                if kind == "cursor" {
+                    self.surface_call(
+                        store,
+                        "onboarding.sign_in",
+                        methods::providers::ACCOUNTS_SIGN_IN,
+                        json!({ "kind": kind }),
+                    );
+                } else if let Some(command) = install_command(&kind, update) {
+                    self.onboarding
+                        .transients
+                        .entry(kind.clone())
+                        .or_default()
+                        .installing = true;
+                    self.onboarding.terminal = Some(TerminalSheet {
+                        kind: kind.clone(),
+                        mode: if update { "update" } else { "install" }.to_string(),
+                        command,
+                        title: format!(
+                            "{} {}",
+                            if update { "Update" } else { "Install" },
+                            koko_core::composer::provider_label(&kind)
+                        ),
+                    });
+                }
+                self.announce();
+            }
+            "agentEnabled" => {
+                let kind = arg_str(args, 0).to_string();
+                let enabled = arg_bool(args, 1);
+                let params = self.settings_page.store.as_mut().and_then(|s| {
+                    s.set_provider_disabled(
+                        &kind,
+                        if enabled {
+                            ProviderAccess::Enabled
+                        } else {
+                            ProviderAccess::Disabled
+                        },
+                    )
+                });
+                self.queue_settings_write(store, params);
+                self.announce();
+            }
+            "onboardingTerminalClose" => {
+                let sheet = self.onboarding.terminal.take();
+                if let Some(sheet) = sheet
+                    && let Some(transient) = self.onboarding.transients.get_mut(&sheet.kind)
+                {
+                    transient.installing = false;
+                    transient.signing_in = false;
+                }
+                if arg_bool(args, 0) {
+                    self.onboarding_detect(store);
+                }
+                self.announce();
+            }
+            "onboardingLoginInput" => {
+                let id = self.onboarding.login_id.clone();
+                self.surface_call(
+                    store,
+                    "onboarding.login",
+                    "providers.accounts.login.input",
+                    json!({ "id": id, "code": arg_str(args, 0) }),
+                );
+                self.announce();
+            }
+            "onboardingLoginCancel" => {
+                let id = self.onboarding.login_id.clone();
+                self.surface_call(
+                    store,
+                    "onboarding.login",
+                    "providers.accounts.login.cancel",
+                    json!({ "id": id }),
+                );
+                self.announce();
+            }
+            "projectsMode" => {
+                self.onboarding.projects.mode = match arg_str(args, 0).as_str() {
+                    "all" => ImportMode::AllChats,
+                    "none" => ImportMode::DontImport,
+                    _ => ImportMode::Latest50,
+                };
+                self.announce();
+            }
+            "projectToggle" => {
+                let id = arg_str(args, 0).to_string();
+                if let Some(candidate) = self
+                    .onboarding
+                    .projects
+                    .candidates
+                    .iter_mut()
+                    .find(|candidate| candidate.id == id)
+                {
+                    candidate.checked = !candidate.checked;
+                }
+                self.announce();
+            }
+            "projectsRescan" => {
+                self.onboarding.projects.scan = ScanState::Idle;
+                self.onboarding_start_scan(store);
+                self.announce();
+            }
+            "projectsChooseFolder" => {
+                self.open_add_project(store, AddProjectPurpose::Onboarding, false);
+            }
+            "projectsPrimary" => match self.onboarding.projects.primary_action() {
+                koko_core::onboarding::ProjectsPrimaryAction::StartImport => {
+                    self.onboarding_start_import(store);
+                }
+                koko_core::onboarding::ProjectsPrimaryAction::Advance => {
+                    if let Some(flow) = self.onboarding.flow.as_mut() {
+                        flow.advance();
+                    }
+                    self.announce();
+                }
+            },
+            "projectsFreeChat" => self.finish_onboarding(store, OnboardingFinish::FreeChat),
+            "skippedOpen" => {
+                self.onboarding.skipped_open = true;
+                self.announce();
+            }
+            "skippedClose" => {
+                self.onboarding.skipped_open = false;
+                self.announce();
+            }
+            "prefsTheme" => {
+                let theme = theme_from_wire(&arg_str(args, 0));
+                self.onboarding.prefs.theme = theme;
+                self.settings_page.prefs.theme = theme;
+                self.settings_page.dirty.appearance = true;
+                self.announce();
+            }
+            "prefsWindow" => {
+                let choice = window_from_wire(&arg_str(args, 0));
+                self.onboarding.prefs.window = choice;
+                let platform = self.settings_page.platform;
+                choice.apply(
+                    &mut self.settings_page.prefs.dark_material,
+                    MaterialVariant::Dark,
+                    platform,
+                );
+                choice.apply(
+                    &mut self.settings_page.prefs.light_material,
+                    MaterialVariant::Light,
+                    platform,
+                );
+                self.settings_page.dirty.appearance = true;
+                self.announce();
+            }
+            "prefsAdjust" => {
+                self.onboarding.prefs_adjust_open = arg_bool(args, 0);
+                self.announce();
+            }
+            "prefsSlider" => {
+                let name = arg_str(args, 0).to_string();
+                let value = arg_f64(args, 1);
+                let dark =
+                    self.settings_page
+                        .prefs
+                        .theme
+                        .is_dark(if self.settings_page.system_dark {
+                            SystemTheme::Dark
+                        } else {
+                            SystemTheme::Light
+                        });
+                let variant = if dark { "dark" } else { "light" };
+                let key = format!("{name}:{variant}");
+                self.settings_local(&key, "", value, false);
+            }
+            "prefsPermission" => {
+                let mode = parse_permission_mode(&arg_str(args, 0));
+                self.onboarding.prefs.permission_mode = mode;
+                self.onboarding.permission_attempts = 0;
+                self.settings_edit(
+                    store,
+                    "default_permission_mode",
+                    Json::String(mode.as_str().to_string()),
+                );
+            }
+            "addProjectOpen" => {
+                self.open_add_project(store, AddProjectPurpose::Shell, arg_bool(args, 0));
+            }
+            "addProjectClose" => {
+                self.onboarding.add_project.open = false;
+                self.onboarding.add_project.scan_loading = false;
+                self.announce();
+            }
+            "addProjectGroup" => {
+                // Mode toggle on the browse step; switching
+                // drops any scan so stale members never apply.
+                let state = &mut self.onboarding.add_project;
+                if state.purpose == AddProjectPurpose::Shell {
+                    state.group = arg_bool(args, 0);
+                }
+                state.step_scan = false;
+                state.scan_loading = false;
+                state.scan = None;
+                state.scan_selected.clear();
+                state.problem.clear();
+                self.announce();
+            }
+            "addProjectBack" => {
+                let state = &mut self.onboarding.add_project;
+                state.step_scan = false;
+                state.scan_loading = false;
+                state.scan = None;
+                state.scan_selected.clear();
+                state.problem.clear();
+                self.announce();
+            }
+            "addProjectToggleMember" => {
+                let path = arg_str(args, 0);
+                let state = &mut self.onboarding.add_project;
+                if state.step_scan
+                    && let Some(scan) = &state.scan
+                    && scan
+                        .candidates
+                        .iter()
+                        .any(|c| c.path == path && c.submodule_of.is_none())
+                {
+                    if let Some(i) = state.scan_selected.iter().position(|p| p == &path) {
+                        state.scan_selected.remove(i);
+                    } else {
+                        state.scan_selected.push(path);
+                    }
+                }
+                self.announce();
+            }
+            "addProjectPath" => {
+                self.onboarding.add_project.path = arg_str(args, 0).to_string();
+                self.announce();
+            }
+            "addProjectOpenFolder" => {
+                let path = arg_str(args, 0).to_string();
+                self.browse_folder(store, &path);
+            }
+            "addProjectParent" => {
+                let parent = self.onboarding.add_project.parent.clone();
+                if !parent.is_empty() {
+                    self.browse_folder(store, &parent);
+                }
+            }
+            "addProjectAdd" => self.add_project_add(store),
+            "welcomeAddProject" => {
+                self.open_add_project(store, AddProjectPurpose::Shell, false);
+            }
+            "welcomeReconnect" => {
+                self.reconnect_now = true;
+                self.announce();
+            }
+            "onboardingToastDismiss" => {
+                let id = arg_str(args, 0).to_string();
+                self.onboarding.toasts.retain(|toast| toast.id != id);
+                self.announce();
+            }
+            _ => return Ok(Answer::Now(shapes::Reply { ok: true }.to_value())),
+        }
+        Ok(Answer::Now(shapes::Reply { ok: true }.to_value()))
+    }
+
+    /// Starts the import for the checked candidates.
+    pub fn onboarding_start_import(&mut self, store: &mut Store) {
+        if !self.link.is_live() {
+            self.onboarding.projects.scan = ScanState::Failed(IMPORT_NO_CLIENT_ERROR.to_string());
+            self.announce();
+            return;
+        }
+        let mode = self.onboarding.projects.mode;
+        let roots: Vec<Json> = self
+            .onboarding
+            .projects
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.checked && !candidate.hidden)
+            .map(|candidate| {
+                let extra = self
+                    .onboarding
+                    .candidate_extra
+                    .get(&candidate.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let limit = if extra.hand_added {
+                    json!(0)
+                } else {
+                    match mode.import_limit() {
+                        Some(limit) => json!(limit),
+                        None => Json::Null,
+                    }
+                };
+                json!({
+                    "root": candidate.path,
+                    "project_id": extra.project_id,
+                    "limit": limit,
+                })
+            })
+            .collect();
+        let total = roots.len() as u32;
+        self.onboarding.projects.import_running = true;
+        self.onboarding.projects.import_started = true;
+        self.onboarding.projects.import_total_projects = total;
+        self.onboarding.projects.import_done_projects = 0;
+        self.surface_call(
+            store,
+            "onboarding.import",
+            "sessions.import_all",
+            json!({ "roots": roots, "scan_id": self.onboarding.scan_id }),
+        );
+        self.announce();
+    }
+
+    /// Finishes the flow: marker, cancellations, handoff toasts.
+    pub fn finish_onboarding(&mut self, store: &mut Store, kind: OnboardingFinish) {
+        if let Some(flow) = self.onboarding.flow.as_mut() {
+            flow.finish(kind);
+        }
+        self.settings_mark_onboarding_completed();
+        if matches!(self.onboarding.projects.scan, ScanState::Scanning) {
+            let scan_id = self.onboarding.scan_id.clone();
+            self.surface_call(
+                store,
+                "onboarding.scan_cancel",
+                "sessions.scan_cancel",
+                json!({ "scan_id": scan_id }),
+            );
+            self.onboarding.projects.scan = ScanState::Done;
+        }
+        match kind {
+            OnboardingFinish::Later => {
+                self.onboarding.toast(
+                    "onboarding-later",
+                    "You can finish setup later",
+                    "Set up an agent anytime in Settings \u{203a} Agent providers.",
+                );
+            }
+            OnboardingFinish::Built => {
+                let target = self
+                    .onboarding
+                    .imported_projects
+                    .values()
+                    .next()
+                    .cloned()
+                    .or_else(|| {
+                        self.projects
+                            .iter()
+                            .find(|project| !is_free_chat_project(&project.id))
+                            .map(|project| project.id.clone())
+                    });
+                if let Some(project_id) = target {
+                    self.draft_project_id = Some(project_id);
+                    self.draft_chosen = true;
+                    self.selected_id = None;
+                }
+                if self.onboarding.projects.import_running {
+                    let done = self.onboarding.projects.import_done_projects;
+                    let total = self.onboarding.projects.import_total_projects;
+                    self.onboarding.toast(
+                        "onboarding-importing",
+                        "Importing your chats",
+                        &format!("{done} of {total} projects done. You can start working now."),
+                    );
+                }
+            }
+            OnboardingFinish::FreeChat => {}
+        }
+        self.announce();
+    }
+
+    /// Opens the add-project picker and browses the home folder.
+    pub fn open_add_project(&mut self, store: &mut Store, purpose: AddProjectPurpose, group: bool) {
+        self.onboarding.add_project = AddProjectState {
+            open: true,
+            purpose,
+            group,
+            ..AddProjectState::default()
+        };
+        self.browse_folder(store, "");
+    }
+
+    pub(crate) fn browse_folder(&mut self, store: &mut Store, path: &str) {
+        self.onboarding.add_project.loading = true;
+        self.onboarding.add_project.problem.clear();
+        let params = ProjectsBrowseParams {
+            path: if path.is_empty() {
+                None
+            } else {
+                Some(path.to_string())
+            },
+        };
+        self.surface_call(
+            store,
+            "onboarding.browse",
+            methods::projects::BROWSE,
+            serde_json::to_value(params).unwrap_or_else(|_| json!({})),
+        );
+        self.announce();
+    }
+
+    pub(crate) fn add_project_add(&mut self, store: &mut Store) {
+        let path = self.onboarding.add_project.path.clone();
+        if path.is_empty() {
+            return;
+        }
+        // Group mode, browse step: scan the chosen folder for
+        // member candidates instead of adding it as a single
+        // project.
+        if self.onboarding.add_project.group
+            && self.onboarding.add_project.purpose == AddProjectPurpose::Shell
+            && !self.onboarding.add_project.step_scan
+        {
+            let state = &mut self.onboarding.add_project;
+            state.step_scan = true;
+            state.scan_loading = true;
+            state.scan_requested = path.clone();
+            state.scan = None;
+            state.scan_selected.clear();
+            state.problem.clear();
+            let params = ProjectsScanReposParams {
+                path,
+                include: Vec::new(),
+                depth: None,
+            };
+            self.surface_call(
+                store,
+                "onboarding.scan_repos",
+                koko_protocol::projects::methods::PROJECTS_SCAN_REPOS,
+                serde_json::to_value(params).unwrap_or_else(|_| json!({})),
+            );
+            self.announce();
+            return;
+        }
+        // Group mode, scan step: create the group project from
+        // the member selection (`projects.add {kind: group,
+        // members}`; core owns the eligibility checks, and a
+        // locally known project path blocks like the folders
+        // editor, since conversion has no wire call).
+        if self.onboarding.add_project.step_scan {
+            let known: Vec<String> = self
+                .m8
+                .projects
+                .iter()
+                .map(|project| project.path.clone())
+                .collect();
+            let params = self.onboarding.add_project.scan.as_ref().and_then(|scan| {
+                picker_can_create_group(scan, &self.onboarding.add_project.scan_selected, &known)
+                    .then(|| {
+                        koko_core::projects::group_add_params(
+                            scan,
+                            &self.onboarding.add_project.scan_selected,
+                        )
+                    })
+                    .flatten()
+            });
+            if let Some(params) = params {
+                self.onboarding.add_project.problem.clear();
+                self.surface_call(
+                    store,
+                    "onboarding.projects.add",
+                    methods::projects::ADD,
+                    serde_json::to_value(params).unwrap_or_else(|_| json!({})),
+                );
+                self.announce();
+            }
+            return;
+        }
+        match self.onboarding.add_project.purpose {
+            AddProjectPurpose::Shell => {
+                let params = ProjectsAddParams {
+                    path,
+                    name: None,
+                    space_id: None,
+                };
+                self.surface_call(
+                    store,
+                    "onboarding.projects.add",
+                    methods::projects::ADD,
+                    serde_json::to_value(params).unwrap_or_else(|_| json!({})),
+                );
+            }
+            AddProjectPurpose::Onboarding => {
+                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                let candidate = ProjectCandidate {
+                    id: path.clone(),
+                    name,
+                    path: path.clone(),
+                    session_count: 0,
+                    imported_count: 0,
+                    suggested: true,
+                    checked: true,
+                    hidden: false,
+                    import_state: ImportRowState::Waiting,
+                };
+                self.onboarding.candidate_extra.insert(
+                    path.clone(),
+                    CandidateExtra {
+                        hand_added: true,
+                        ..CandidateExtra::default()
+                    },
+                );
+                self.onboarding.projects.candidates.retain(|c| c.id != path);
+                self.onboarding.projects.candidates.insert(0, candidate);
+                self.onboarding.add_project.open = false;
+                self.announce();
+            }
+        }
+    }
+}
