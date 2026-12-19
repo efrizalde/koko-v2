@@ -92,9 +92,13 @@ or toggling case re-issues as a fresh search so a previous
 search's page cannot append. A restarted graph search clears
 `has_more` until its first page folds, so a failed first page
 never offers a next page at the previous graph's offset. The
-dock history fetch still folds as a legacy first page and
-resets graph paging (no recorded query); it unsticks paging
-loading first so a superseded page cannot block load-more.
+dock history fetch records its own unsearched params
+(current branch, limit 50) through `begin_git_log` like the
+graph fetch, so its folded page seeds paging with the query
+it actually ran: load-more pages that same query, the graph
+footer stays closed while a graph search text differs from
+it, and recording supersedes any graph page in flight (a
+page that still folds drops on the unexpected offset).
 
 Typed link events now also cover the remaining read answers
 that used to drop to `M8CallDone`: `schedules.get` (upserts

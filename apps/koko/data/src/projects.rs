@@ -68,6 +68,27 @@ pub fn git_log_params(thread_id: &str, query: &str) -> GitLogParams {
     }
 }
 
+/// Commits per dock history (`git.log`) page.
+pub const DOCK_GIT_LOG_LIMIT: u32 = 50;
+
+/// Params for the dock history fetch of one thread's
+/// checkout: current branch only, unsearched. Distinct from
+/// the graph params above; the shell records these through
+/// `ProjectsState::begin_git_log` too, so the folded first
+/// page seeds paging with the query it actually ran and
+/// load-more never pages a graph search over dock rows (or
+/// the reverse).
+#[must_use]
+pub fn dock_git_log_params(thread_id: &str) -> GitLogParams {
+    GitLogParams {
+        thread_id: thread_id.to_string(),
+        limit: Some(DOCK_GIT_LOG_LIMIT),
+        offset: None,
+        all_branches: false,
+        query: None,
+    }
+}
+
 /// `schedules.list`, optionally one project.
 #[must_use]
 #[allow(
@@ -378,6 +399,14 @@ mod tests {
         assert!(graph.get("offset").is_none());
         let blank = serde_json::to_value(git_log_params("t1", "   ")).unwrap();
         assert!(blank.get("query").is_none());
+        // Dock history: unsearched, current branch, its own
+        // page size — recorded verbatim for paging.
+        let dock = serde_json::to_value(dock_git_log_params("t1")).unwrap();
+        assert_eq!(dock["thread_id"], "t1");
+        assert_eq!(dock["limit"], DOCK_GIT_LOG_LIMIT);
+        assert!(dock.get("query").is_none());
+        assert!(dock.get("all_branches").is_none());
+        assert!(dock.get("offset").is_none());
         assert_eq!(notes_get("n1").unwrap().method, "notes.get");
         let browse = projects_browse(None).unwrap();
         assert_eq!(browse.method, "projects.browse");

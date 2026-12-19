@@ -921,9 +921,11 @@ impl Koko {
     /// Whether the graph footer offers another page: the
     /// folded graph belongs to the selected thread, paging
     /// recorded that same thread+query, the daemon said more
-    /// exist, and no page is in flight. A legacy (dock) first
-    /// page records no params, so it offers nothing rather
-    /// than paging the wrong query.
+    /// exist, and no page is in flight. A first page folded
+    /// without recorded params offers nothing rather than
+    /// paging the wrong query; a dock history page records
+    /// its unsearched params, so it only offers load-more
+    /// while the graph search text is likewise empty.
     fn git_graph_can_load_more(&self) -> bool {
         let paging = &self.m8.git_log_paging;
         if paging.loading || !paging.has_more || self.git_graph_page().is_none() {
@@ -3170,22 +3172,28 @@ impl Koko {
     }
 
     /// Issues `git.log` for the selected thread (changes panel
-    /// open / history refresh). No thread, no call.
+    /// open / history refresh). No thread or not live: no
+    /// call. Params are recorded via `begin_git_log` like the
+    /// graph fetch, so the folded page seeds paging with the
+    /// dock's own unsearched query: load-more then pages that
+    /// same query, and the graph footer stays closed while a
+    /// graph search text differs from it. Recording also
+    /// supersedes any graph page in flight (latest `git.log`
+    /// seq wins in the link; a page that still folds drops on
+    /// the unexpected offset), so no separate unstick is
+    /// needed.
     fn request_git_log(&mut self, store: &mut Store) {
         let Some(thread_id) = self.selected_id.clone() else {
             return;
         };
-        // This fetch supersedes any graph page in flight in
-        // the link (latest git.log seq wins); unstick paging
-        // loading so a dropped page cannot block load-more
-        // forever. Its answer folds as a legacy first page
-        // and resets paging (no recorded graph query).
-        self.m8.git_log_page_failed();
-        let out = self.link.call_m8(
-            koko_protocol::projects::methods::GIT_LOG,
-            json!({ "thread_id": thread_id, "limit": 50 }),
-        );
-        self.send_frames(store, &out.send);
+        if !self.link.is_live() {
+            return;
+        }
+        let params = projects::dock_git_log_params(&thread_id);
+        if let Some(effect) = self.m8.begin_git_log(params) {
+            let out = self.link.call_m8(effect.method, effect.params);
+            self.send_frames(store, &out.send);
+        }
     }
 
     /// Folds one link event into dock state (M7): typed dock
@@ -6370,6 +6378,61 @@ mod diff_comment_tests {
         // Last page: affordance closes.
         koko.m8.git_log_next_page().unwrap();
         assert!(koko.fold_git_log_page_event("t1".to_string(), 4, page(&["d"], false)));
+        assert!(!koko.git_graph_can_load_more());
+    }
+
+    #[test]
+    fn dock_history_records_its_query_for_paging() {
+        let page = |hashes: &[&str], has_more: bool| koko_protocol::projects::GitLogResult {
+            commits: hashes
+                .iter()
+                .map(|h| koko_protocol::projects::GitLogEntry {
+                    hash: (*h).to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            branch: Some("main".to_string()),
+            has_more,
+        };
+        let mut koko = Koko {
+            selected_id: Some("t1".to_string()),
+            git_graph_query: "fix".to_string(),
+            ..Koko::default()
+        };
+        // Graph search folds, next page goes in flight, then
+        // the dock history fetch supersedes it and records
+        // its own unsearched params.
+        koko.m8
+            .begin_git_log(projects::git_log_params("t1", "fix"))
+            .unwrap();
+        koko.m8
+            .fold_git_log("t1".to_string(), page(&["a", "b"], true));
+        koko.m8.git_log_next_page().unwrap();
+        let dock = koko
+            .m8
+            .begin_git_log(projects::dock_git_log_params("t1"))
+            .unwrap();
+        assert_eq!(dock.method, "git.log");
+        assert_eq!(dock.params["limit"], projects::DOCK_GIT_LOG_LIMIT);
+        assert!(dock.params.get("query").is_none());
+        // The superseded graph page drops on offset; the dock
+        // first page folds and seeds paging.
+        assert!(!koko.fold_git_log_page_event("t1".to_string(), 2, page(&["x"], true)));
+        koko.m8
+            .fold_git_log("t1".to_string(), page(&["a", "b", "c"], true));
+        // Graph search text still says "fix": the footer must
+        // not page the dock's unsearched query under it.
+        assert!(!koko.git_graph_can_load_more());
+        // Search cleared: load-more pages the recorded dock
+        // query at the raw fetched offset, same page size.
+        koko.git_graph_query.clear();
+        assert!(koko.git_graph_can_load_more());
+        let next = koko.m8.git_log_next_page().unwrap();
+        assert_eq!(next.params["offset"], 3);
+        assert_eq!(next.params["limit"], projects::DOCK_GIT_LOG_LIMIT);
+        assert!(next.params.get("query").is_none());
+        assert!(next.params.get("all_branches").is_none());
+        assert!(koko.fold_git_log_page_event("t1".to_string(), 3, page(&["c", "d"], false)));
         assert!(!koko.git_graph_can_load_more());
     }
 
