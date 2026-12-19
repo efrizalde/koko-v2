@@ -6,10 +6,13 @@
 # Exercises verify-mvp-artifact.sh (real/refusal/invalid outcomes,
 # MANIFEST/SHA256SUMS, NOT-A-BUILD labelling), check-version.sh
 # (tag match/mismatch), check-exact-warnings.sh (ceiling parsing),
-# release/dry-run.sh (artifact dirs, --strict), collect-artifacts.sh
-# and measure-idle.sh against temp fixtures. No network, seconds.
-# check-version/dry-run read the real repo (version, changelog) --
-# that is their job; everything else runs on fixtures.
+# release/dry-run.sh (artifact dirs, --strict, changelog/tag
+# states), collect-artifacts.sh and measure-idle.sh against temp
+# fixtures. No network, seconds. check-version/dry-run read the
+# real repo (version, changelog) -- that is their job; the
+# changelog/tag states dry-run must distinguish (development,
+# pre-tag finalized, undated heading, tagged) run on a fixture
+# repo the script is copied into, so the real tree is untouched.
 #
 # CI note: no workflow runs this yet; wiring it needs a
 # .github/workflows edit (one step: bash scripts/test-scripts.sh).
@@ -402,6 +405,111 @@ expect_status "dry-run relative dir from caller cwd" 0
 run bash "$ROOT/scripts/release/dry-run.sh" --bogus
 expect_status "dry-run unknown flag" 2
 expect_contains "dry-run unknown flag named" "unknown option"
+
+# Changelog/tag states, on a fixture repo: dry-run + check-version
+# copied in (they cd relative to themselves), minimal files for
+# every check they run, git repo so tag state is controllable.
+FIX="$TMP/dry-fixture"
+mkdir -p "$FIX/scripts/release" "$FIX/crates/x" "$FIX/apps/koko/data" \
+  "$FIX/apps/koko/logic" "$FIX/mvp/tauri/src-tauri" "$FIX/docs"
+cp "$ROOT/scripts/release/dry-run.sh" "$ROOT/scripts/release/check-version.sh" \
+  "$FIX/scripts/release/"
+printf '[workspace.package]\nversion = "0.1.0"\n' > "$FIX/Cargo.toml"
+for f in crates/x/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.toml; do
+  printf 'version.workspace = true\n' > "$FIX/$f"
+done
+printf 'version = "0.1.0"\n' > "$FIX/mvp/tauri/src-tauri/Cargo.toml"
+printf '{"version": "0.1.0"}\n' > "$FIX/mvp/tauri/src-tauri/tauri.conf.json"
+make_text "$FIX/README.md" "not released"
+make_text "$FIX/docs/release-checklist.md" "not release-ready"
+fixture_changelog() { printf '%s\n' "$1" > "$FIX/CHANGELOG.md"; }
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+- work'
+(cd "$FIX" && git init -q && git add -A &&
+  git -c user.email=test@example.invalid -c user.name=test commit -qm fixture)
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run fixture development state" 0
+expect_contains "dry-run fixture no tag" "no v0.1.0 tag"
+# Pre-tag: dated heading, Unreleased kept -- finalized, not a
+# false release claim (release-checklist step 2 state).
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-20
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run pre-tag dated heading" 0
+expect_contains "dry-run names pre-tag state" "pre-tag state"
+# Pre-tag with Unreleased already removed.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [0.1.0] - 2026-12-20
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run pre-tag without Unreleased" 0
+expect_contains "dry-run finalized without Unreleased" "finalized changelog"
+# A heading for another version is history, not a claim on 0.1.0.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+- work
+
+## [0.0.9] - 2026-12-01
+
+- old'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run other-version heading is history" 0
+# Undated heading: unfinished finalization, fails with the fix.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0]
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run undated heading" 1
+expect_contains "dry-run undated heading named" "has no date"
+# Neither Unreleased nor a version heading.
+fixture_changelog '# Changelog
+Not released yet.
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run changelog with no sections" 1
+expect_contains "dry-run missing sections named" "neither an [Unreleased] section"
+# Tagged: pre-tag gate cannot prove a release, dated heading or not.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [0.1.0] - 2026-12-20
+
+- work'
+(cd "$FIX" && git tag v0.1.0)
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run tagged with dated heading" 1
+expect_contains "dry-run tagged named" "tag v0.1.0 exists"
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run tagged without heading" 1
+expect_contains "dry-run tagged without heading named" "no [0.1.0] heading"
 
 echo "== parity compare =="
 run python3 "$ROOT/scripts/parity/test_parity.py"

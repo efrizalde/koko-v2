@@ -54,7 +54,9 @@ below is unreleased development, summarized from git history
   `--locked` workspace build, `LICENSE` in release artifacts,
   framework-pin/fork-HEAD verification and cache keying, and the
   Windows preview job now fails if `app.plan` ships without
-  `koko_logic.dll`. (M11)
+  `koko_logic.dll`. `scripts/release/dry-run.sh` accepts the
+  pre-tag changelog state (dated version heading, tag not cut
+  yet) instead of flagging it as a false release claim. (M11)
 
 ### Known gaps (not shipped, not faked)
 
