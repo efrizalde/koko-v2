@@ -213,8 +213,14 @@ pub struct Koko {
     visual_urls: std::collections::HashMap<String, String>,
     /// Settings/usage/privacy panel state (M6).
     settings_panel: settings::SettingsUi,
-    /// Dock state (M7): folded from typed dock link events.
+    /// Dock state (M7) for the current dock key; other
+    /// thread/project docks park in `dock_cache` instead of
+    /// being reset on switch.
     dock: koko_core::dock::DockState,
+    /// Key of `dock` (thread/project/root, see dock::DockContext).
+    dock_key: String,
+    /// Parked dock states by key.
+    dock_cache: std::collections::HashMap<String, koko_core::dock::DockState>,
     /// File a diff comment is being written for ("" = closed).
     comment_path: String,
     /// Diff comment draft text.
@@ -298,6 +304,8 @@ impl Default for Koko {
             visual_urls: std::collections::HashMap::new(),
             settings_panel: settings::SettingsUi::default(),
             dock: koko_core::dock::DockState::default(),
+            dock_key: String::new(),
+            dock_cache: std::collections::HashMap::new(),
             comment_path: String::new(),
             comment_draft: String::new(),
             last_now_ms: 0,
@@ -1672,8 +1680,24 @@ impl Koko {
                 .map(|t| t.project_id.clone())
                 .or_else(|| self.draft_project_id.clone())
                 .unwrap_or_default(),
+            // Main folder; no root picker exists yet.
             root_id: None,
         }
+    }
+
+    /// Park the current dock and restore the selected
+    /// thread/project dock (fresh when first visited).
+    fn dock_switch(&mut self) {
+        let key = self.dock_context().key();
+        if key == self.dock_key {
+            return;
+        }
+        let parked = std::mem::take(&mut self.dock);
+        if !self.dock_key.is_empty() {
+            self.dock_cache.insert(self.dock_key.clone(), parked);
+        }
+        self.dock = self.dock_cache.remove(&key).unwrap_or_default();
+        self.dock_key = key;
     }
 
     /// One intent gateway for UI actions and link folds: reduce,
@@ -1686,6 +1710,7 @@ impl Koko {
         intent: koko_core::dock::DockIntent,
     ) -> Vec<String> {
         use koko_core::dock::{DockEffect, TerminalBadge};
+        self.dock_switch();
         let effects = koko_core::dock::reduce(&mut self.dock, intent);
         for effect in &effects {
             if let DockEffect::NotifyTerminal { terminal_id, badge } = effect {
@@ -2061,10 +2086,21 @@ impl Koko {
                 note.target.clone(),
             ));
         }
-        if let Some(intent) = dock::dock_intent(event) {
-            frames.extend(self.apply_dock_intent(store, intent));
+        self.dock_switch();
+        if let Some((key, intent)) = dock::dock_intent(event) {
+            // Late result for a dock the person left: park it in
+            // that dock instead of folding into the selected one.
+            // Empty key = notification, folds into current dock.
+            if key.is_empty() || key == self.dock_key {
+                frames.extend(self.apply_dock_intent(store, intent));
+            } else {
+                let state = self.dock_cache.entry(key).or_default();
+                let _ = koko_core::dock::reduce(state, intent);
+            }
         }
-        if let Some(effect) = dock::follow_up_effect(event) {
+        if let Some((key, effect)) = dock::follow_up_effect(event)
+            && key == self.dock_key
+        {
             let ctx = self.dock_context();
             frames.extend(dock::dispatch_effect(&mut self.link, &effect, &self.dock, &ctx).send);
             self.announce();
@@ -3044,10 +3080,8 @@ impl DataSource for Koko {
             }
             "selectThread" => {
                 let id = arg_str(args, 0);
-                if self.selected_id.as_deref() != Some(id.as_str()) {
-                    self.dock = koko_core::dock::DockState::default();
-                }
                 let mut frames = self.shell_select_thread(&id);
+                self.dock_switch();
                 frames.extend(self.requests_refresh());
                 self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))

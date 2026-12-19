@@ -14,11 +14,12 @@
 use koko_client::dock::DockResult;
 use koko_client::link::{Link, LinkEvent, LinkOutput};
 use koko_core::dock::{DockEffect, DockIntent, DockState, EditorTab, StashAction};
+#[cfg(test)]
+use koko_protocol::dock::GitStatus;
 use koko_protocol::dock::{
     FilesListParams, FilesReadParams, FilesWriteParams, GitCommitDraftParams, GitCommitParams,
-    GitPathsParams, GitPushParams, GitStashActionParams, GitStashCreateParams, GitStashListResult,
-    GitStatus, GitStatusParams, PrActionParams, PrListParams, PrListResult,
-    PreviewServersListParams, TerminalsHistoryListParams, TerminalsHistoryListResult,
+    GitPathsParams, GitPushParams, GitStashActionParams, GitStashCreateParams, GitStatusParams,
+    PrActionParams, PrListParams, PreviewServersListParams, TerminalsHistoryListParams,
     TerminalsListParams,
 };
 use koko_protocol::methods;
@@ -33,8 +34,44 @@ pub struct DockContext {
     pub thread_id: String,
     /// Selected project, for files/pulls calls.
     pub project_id: String,
-    /// Additional-folder root, when acting on one.
+    /// Additional-folder root, when acting on one. `None` is the
+    /// project main folder; no root picker exists yet, so the
+    /// data layer always acts on the main folder.
     pub root_id: Option<String>,
+}
+
+impl DockContext {
+    /// Identity of the dock this context acts on. State is keyed
+    /// by it and every pending call carries it, so a late result
+    /// for a thread/project the person left cannot fold into the
+    /// newly selected dock.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!(
+            "{}\u{1f}{}\u{1f}{}",
+            self.thread_id,
+            self.project_id,
+            self.root_id.as_deref().unwrap_or_default()
+        )
+    }
+}
+
+/// Split a pending context echo into (dock key, caller context).
+/// Contexts issued before keying (no separator pair) return an
+/// empty key, which never matches a live dock.
+#[must_use]
+pub fn split_context(context: Option<&str>) -> (String, Option<String>) {
+    let Some(context) = context else {
+        return (String::new(), None);
+    };
+    let mut parts = context.splitn(4, '\u{1f}');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(t), Some(p), Some(r), rest) => (
+            format!("{t}\u{1f}{p}\u{1f}{r}"),
+            rest.filter(|c| !c.is_empty()).map(str::to_string),
+        ),
+        _ => (String::new(), Some(context.to_string())),
+    }
 }
 
 /// One daemon call to issue: method name plus JSON params.
@@ -217,41 +254,6 @@ fn paths_params(ctx: &DockContext, paths: &[String]) -> GitPathsParams {
     }
 }
 
-/// Parse a dock call result into the intent that folds it. `None` for
-/// methods whose result needs no fold (or a malformed payload, which
-/// the caller surfaces as `DockIntent::Failed`).
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "typed link events fold dock results; JSON path kept for parity tests"
-)]
-pub fn result_intent(method: &str, result: Value) -> Option<DockIntent> {
-    match method {
-        methods::git::STATUS
-        | methods::git::STAGE
-        | methods::git::UNSTAGE
-        | methods::git::DISCARD
-        | methods::git::STASH_CREATE
-        | methods::git::STASH_APPLY
-        | methods::git::STASH_POP
-        | methods::git::STASH_DROP => serde_json::from_value::<GitStatus>(result)
-            .ok()
-            .map(|s| DockIntent::GitStatusLoaded(Box::new(s))),
-        methods::git::STASH_LIST => serde_json::from_value::<GitStashListResult>(result)
-            .ok()
-            .map(|r| DockIntent::StashesLoaded(r.stashes)),
-        methods::terminals::HISTORY_LIST => {
-            serde_json::from_value::<TerminalsHistoryListResult>(result)
-                .ok()
-                .map(|r| DockIntent::HistoryLoaded(r.entries))
-        }
-        methods::github_pr::LIST => serde_json::from_value::<PrListResult>(result)
-            .ok()
-            .map(|r| DockIntent::PullsLoaded(r.pull_requests)),
-        _ => None,
-    }
-}
-
 /// Issue one dock effect through the link's typed dock pendings.
 /// Shell-side effects (composer handoff, terminal notify) and
 /// effects whose params cannot be built send nothing. The editor
@@ -266,12 +268,13 @@ pub fn dispatch_effect(
     let Some(call) = effect_call(effect, state, ctx) else {
         return LinkOutput::default();
     };
-    let context = match effect {
-        DockEffect::SaveEditor { path } | DockEffect::ReadFile(path) => Some(path.clone()),
-        DockEffect::ListFiles(folder) => Some(folder.clone()),
-        _ => None,
+    let caller = match effect {
+        DockEffect::SaveEditor { path } | DockEffect::ReadFile(path) => path.clone(),
+        DockEffect::ListFiles(folder) => folder.clone(),
+        _ => String::new(),
     };
-    link.dock_call(call.method, call.params, context)
+    let context = format!("{}\u{1f}{caller}", ctx.key());
+    link.dock_call(call.method, call.params, Some(context))
 }
 
 /// Fold one link event into a dock intent, when it is a dock
@@ -279,33 +282,47 @@ pub fn dispatch_effect(
 /// (commit/push/PR-action acks, terminal output bytes) return
 /// `None`; see [`follow_up_effect`] for the refresh they trigger.
 #[must_use]
-pub fn dock_intent(event: &LinkEvent) -> Option<DockIntent> {
+pub fn dock_intent(event: &LinkEvent) -> Option<(String, DockIntent)> {
     match event {
         LinkEvent::Dock {
             context, result, ..
-        } => typed_intent(context.as_deref(), result),
+        } => {
+            let (key, caller) = split_context(context.as_deref());
+            typed_intent(caller.as_deref(), result).map(|intent| (key, intent))
+        }
         LinkEvent::DockFailed {
             method,
             context,
             message,
-        } => Some(
-            if matches!(
-                *method,
-                methods::files::WRITE | methods::thread_files::WRITE
-            ) && let Some(path) = context
-            {
-                DockIntent::EditorSaveFailed {
-                    path: path.clone(),
-                    error: message.clone(),
-                }
-            } else {
-                DockIntent::Failed(message.clone())
-            },
-        ),
-        LinkEvent::TerminalActivity(note) => Some(DockIntent::TerminalActivity((**note).clone())),
-        LinkEvent::PreviewOpenRequested(note) => {
-            Some(DockIntent::PreviewOpened(note.target.clone()))
+        } => {
+            let (key, caller) = split_context(context.as_deref());
+            Some((
+                key,
+                if matches!(
+                    *method,
+                    methods::files::WRITE | methods::thread_files::WRITE
+                ) && let Some(path) = caller
+                {
+                    DockIntent::EditorSaveFailed {
+                        path,
+                        error: message.clone(),
+                    }
+                } else {
+                    DockIntent::Failed(message.clone())
+                },
+            ))
         }
+        // Notifications carry no pending key; empty key means the
+        // caller folds them into the current dock only when the
+        // terminal/preview belongs there (checked in lib.rs).
+        LinkEvent::TerminalActivity(note) => Some((
+            String::new(),
+            DockIntent::TerminalActivity((**note).clone()),
+        )),
+        LinkEvent::PreviewOpenRequested(note) => Some((
+            String::new(),
+            DockIntent::PreviewOpened(note.target.clone()),
+        )),
         _ => None,
     }
 }
@@ -350,29 +367,39 @@ pub fn typed_intent(context: Option<&str>, result: &DockResult) -> Option<DockIn
 /// not status). `None` when the result already folded fresh
 /// state or the caller re-lists (PR actions).
 #[must_use]
-pub fn follow_up_effect(event: &LinkEvent) -> Option<DockEffect> {
+pub fn follow_up_effect(event: &LinkEvent) -> Option<(String, DockEffect)> {
     match event {
-        LinkEvent::Dock { method, result, .. } => match **result {
-            DockResult::GitCommit(_) | DockResult::GitPush(_) => Some(DockEffect::RefreshGitStatus),
-            // Stash verbs answer with fresh status; the stash list
-            // itself is stale until re-listed.
-            DockResult::GitStatus(_)
-                if matches!(
-                    *method,
-                    methods::git::STASH_CREATE
-                        | methods::git::STASH_APPLY
-                        | methods::git::STASH_POP
-                        | methods::git::STASH_DROP
-                ) =>
-            {
-                Some(DockEffect::RefreshStashes)
-            }
-            // PR actions ack with no fresh list.
-            DockResult::Ack(_) if *method == methods::github_pr::ACTION => {
-                Some(DockEffect::ListPulls)
-            }
-            _ => None,
-        },
+        LinkEvent::Dock {
+            method,
+            context,
+            result,
+        } => {
+            let (key, _) = split_context(context.as_deref());
+            let effect = match **result {
+                DockResult::GitCommit(_) | DockResult::GitPush(_) => {
+                    Some(DockEffect::RefreshGitStatus)
+                }
+                // Stash verbs answer with fresh status; the stash list
+                // itself is stale until re-listed.
+                DockResult::GitStatus(_)
+                    if matches!(
+                        *method,
+                        methods::git::STASH_CREATE
+                            | methods::git::STASH_APPLY
+                            | methods::git::STASH_POP
+                            | methods::git::STASH_DROP
+                    ) =>
+                {
+                    Some(DockEffect::RefreshStashes)
+                }
+                // PR actions ack with no fresh list.
+                DockResult::Ack(_) if *method == methods::github_pr::ACTION => {
+                    Some(DockEffect::ListPulls)
+                }
+                _ => None,
+            };
+            effect.map(|effect| (key, effect))
+        }
         _ => None,
     }
 }
@@ -435,13 +462,20 @@ mod tests {
 
     #[test]
     fn results_fold_to_intents() {
-        let intent = result_intent(
-            "git.status",
-            json!({"is_git": true, "dirty_files": 0, "ahead": 0, "behind": 0}),
-        )
-        .unwrap();
-        assert!(matches!(intent, DockIntent::GitStatusLoaded(_)));
-        assert!(result_intent("git.status", json!({"is_git": "nope"})).is_none());
+        // Typed results fold; late results keep their dock key so
+        // lib.rs can drop them after a thread switch.
+        let event = LinkEvent::DockFailed {
+            method: "git.status",
+            context: Some("t1\u{1f}p1\u{1f}\u{1f}".into()),
+            message: "boom".into(),
+        };
+        let (key, intent) = dock_intent(&event).unwrap();
+        assert_eq!(key, ctx().key());
+        assert!(matches!(intent, DockIntent::Failed(_)));
+        let (key, caller) = split_context(Some("t2\u{1f}p2\u{1f}r1\u{1f}src/main.rs"));
+        assert_ne!(key, ctx().key());
+        assert_eq!(caller.as_deref(), Some("src/main.rs"));
+        assert_eq!(split_context(None).0, "");
         let state = DockState::default();
         let c = effect_call(
             &DockEffect::PullAction {
@@ -461,7 +495,7 @@ mod tests {
         use koko_client::dock::DockResult;
         let ev = LinkEvent::Dock {
             method: "files.write",
-            context: Some("a.txt".into()),
+            context: Some("t1\u{1f}p1\u{1f}\u{1f}a.txt".into()),
             result: Box::new(DockResult::FilesWrite(Box::new(
                 koko_protocol::dock::FilesWriteResult {
                     version: "v3".into(),
@@ -471,23 +505,29 @@ mod tests {
         };
         assert_eq!(
             dock_intent(&ev),
-            Some(DockIntent::EditorSaved {
-                path: "a.txt".into(),
-                version: "v3".into()
-            })
+            Some((
+                ctx().key(),
+                DockIntent::EditorSaved {
+                    path: "a.txt".into(),
+                    version: "v3".into()
+                }
+            ))
         );
         assert!(follow_up_effect(&ev).is_none());
         let ev = LinkEvent::DockFailed {
             method: "files.write",
-            context: Some("a.txt".into()),
+            context: Some("t1\u{1f}p1\u{1f}\u{1f}a.txt".into()),
             message: "disk full".into(),
         };
         assert_eq!(
             dock_intent(&ev),
-            Some(DockIntent::EditorSaveFailed {
-                path: "a.txt".into(),
-                error: "disk full".into()
-            })
+            Some((
+                ctx().key(),
+                DockIntent::EditorSaveFailed {
+                    path: "a.txt".into(),
+                    error: "disk full".into()
+                }
+            ))
         );
         let ev = LinkEvent::DockFailed {
             method: "git.stage",
@@ -496,7 +536,7 @@ mod tests {
         };
         assert_eq!(
             dock_intent(&ev),
-            Some(DockIntent::Failed("index locked".into()))
+            Some((String::new(), DockIntent::Failed("index locked".into())))
         );
         let ev = LinkEvent::Dock {
             method: "git.commit",
@@ -504,7 +544,10 @@ mod tests {
             result: Box::new(DockResult::GitCommit(Box::default())),
         };
         assert!(dock_intent(&ev).is_none());
-        assert_eq!(follow_up_effect(&ev), Some(DockEffect::RefreshGitStatus));
+        assert_eq!(
+            follow_up_effect(&ev),
+            Some((String::new(), DockEffect::RefreshGitStatus))
+        );
         // Non-dock events are not dock intents.
         assert!(dock_intent(&LinkEvent::Lagged).is_none());
     }
