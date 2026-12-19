@@ -172,10 +172,51 @@ side by side without following the current scheme.
 
 Kept, deliberately:
 
-- 1 `lower-row-lookup`: `patchLines` renders inside the
-  `shellDockRows` loop, but only under the single expanded
-  file row (`d.kind == "file" && shellChanges.expandedPath ==
-  d.value`), so at most one row ever iterates it. The
-  analyzer cannot see the guard's uniqueness; the suggested
-  data-module join would move the patch out from under its
-  file row or duplicate it per row.
+- 1 `lower-row-lookup`, the last warning (rechecked
+  2026-12-19, exact at pin 23ac7cd): "each row of
+  `shellDockRows` searches `patchLines` (a nested `for`), so
+  an update walks every row times every item (1,000 × 1,000
+  is about 100 ms on a Mac): join it in the data module,
+  giving each row the field it reads", at the
+  `for pl in patchLines` inside the `shellDockRows` loop.
+  The rows-times-items walk never happens: the patch column
+  sits under `d.kind == "file" &&
+  shellChanges.expandedPath == d.value`, `expandedPath` is a
+  single path string in the data module, and the changes
+  panel emits one file row per changed path, so at most one
+  row iterates `patchLines`; every other row evaluates only
+  the two guard comparisons. Actual cost is rows × guard +
+  1 × patch lines. The analyzer cannot see the guard's
+  uniqueness, and every restructure that silences it is
+  worse or unprovable without a running host:
+  - Data-module join (the checker's suggestion): giving
+    `DockContentRow` a patch-lines field is a Rust/shape
+    change that bloats every dock row's payload and refresh
+    with lines only one row shows, or moves the patch out
+    from under its file row.
+  - Hoisting the patch loop out of the rows loop renders it
+    after all rows instead of under the expanded file: a
+    layout and scroll behavior change.
+  - Splitting rows into before/after derives around a
+    hoisted patch duplicates the row markup (or introduces
+    the contract's first child component), takes the first
+    path match where the current guard renders under every
+    matching file row, and moves rows across loop parents
+    as expansion changes, so keyed identity/remount behavior
+    is unproven; empty `expandedPath`, no matching row, and
+    a non-file row sharing the value all need extra guards.
+  - Extracting the patch column into a child component
+    taking the list and comment action as props only hides
+    the nesting from the analyzer; the contract is a single
+    `Koko` component today, and reconciliation equivalence
+    cannot be verified hostless.
+  Revisit only if the data module ever emits multiple file
+  rows per path or the patch stops being single-expansion;
+  then the warning becomes a real rows-times-items cost.
+  Separate latent bug found while verifying the guard
+  (2026-12-19, not fixed here): explorer-panel file rows
+  carry `value == ""`, so with `expandedPath` empty the
+  guard matches every explorer row and renders an empty
+  patch column under each; adding `d.value != ""` to the
+  guard fixes it without touching intended patch display,
+  but that is a behavior change for its own slice.
