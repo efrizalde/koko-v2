@@ -1,0 +1,643 @@
+//! Surface failures, dock rows, and dock content actions.
+//! Split from `shell_ui.rs` verbatim; public paths are
+//! re-exported by the parent module.
+
+use super::*;
+
+impl Koko {
+    /// Folds a surface-call failure for shell tags.
+    pub fn shell_on_surface_failed(&mut self, tag: &str, message: &str) -> Vec<String> {
+        let frames = Vec::new();
+        match tag {
+            "archived.search" => {
+                self.shell.archived.loading = false;
+                self.shell.archived.error = message.to_string();
+            }
+            "palette.search" => {
+                self.shell.palette.searching = false;
+            }
+            "coordinator.open" => {
+                self.shell.coord_pending = None;
+                self.shell.coord_error = message.to_string();
+            }
+            "coordinator.switch" | "coordinator.setup" => {
+                self.shell.coord_error = message.to_string();
+            }
+            "coordinator.refresh" => {
+                self.shell.coord_refreshing = false;
+                self.shell.coord_error = message.to_string();
+            }
+            "sessions.resume" => {
+                self.shell.sessions.dialog.opening = false;
+                self.shell.sessions.error = message.to_string();
+            }
+            "worktree.inspect" | "worktree.remove" => {
+                if let Some(worktree) = &mut self.shell.worktree {
+                    worktree.busy = false;
+                    worktree.error = message.to_string();
+                }
+            }
+            "projects.browse" | "projects.add" => {
+                self.shell.add_project.loading = false;
+                self.shell.add_project.error = message.to_string();
+            }
+            "spaces.create" | "spaces.update" => {
+                if let Some(entry) = &mut self.shell.new_space {
+                    entry.sending = false;
+                }
+            }
+            "usage.summary" | "usage.limits" => {
+                self.shell.usage.loading = false;
+                self.shell.usage.error = message.to_string();
+            }
+            "tasks.list" => {
+                self.shell.tasks_loading = false;
+            }
+            "explorer.search" => {
+                self.shell.explorer_loading = false;
+            }
+            "dock.gitstatus" => {
+                self.shell.changes.status_error = message.to_string();
+            }
+            "dock.diff" => {
+                self.shell.changes.loading = false;
+                self.shell.changes.loaded = true;
+                if message.contains("no checkpoints") {
+                    // A thread with no checkpoints has no diff
+                    // yet: the panel's empty state, not an error.
+                    self.shell.changes.files.clear();
+                    self.shell.changes.diff_error.clear();
+                } else {
+                    self.shell.changes.diff_error = message.to_string();
+                }
+            }
+            "dock.checkpoints" => {
+                if self.shell.changes.scope == ChangesScope::Turn {
+                    self.shell.changes.loading = false;
+                    self.shell.changes.loaded = true;
+                    self.shell.changes.diff_error = message.to_string();
+                }
+            }
+            "dock.gitlog" => {
+                // No commit list (older daemon, empty repo):
+                // the Commit scope settles on its empty state.
+                self.shell.changes.commits.clear();
+                self.shell.changes.commit.clear();
+                if self.shell.changes.scope == ChangesScope::Commit {
+                    self.shell.changes.loading = false;
+                    self.shell.changes.loaded = true;
+                }
+            }
+            "dock.patch" => {
+                self.shell.changes.patch_state = "failed";
+                self.shell.changes.patch_text.clear();
+            }
+            "dock.commit" => {
+                self.shell.changes.commit_busy = false;
+                self.shell.changes.status_error = format!("Unable to commit: {message}");
+            }
+            "github.pr.create" => {
+                if self.shell.changes.pr_busy {
+                    self.shell.changes.pr_busy = false;
+                    self.shell.changes.status_error =
+                        format!("Unable to open pull request: {message}");
+                }
+            }
+            "threads.release" => {
+                self.shell.pending_release = false;
+            }
+            "fork.note" => {
+                if let Some(fork) = &mut self.shell.fork {
+                    fork.note_loading = false;
+                }
+            }
+            "fork.confirm" => {
+                if let Some(fork) = &mut self.shell.fork {
+                    fork.sending = false;
+                    fork.error = message.to_string();
+                }
+            }
+            _ => {
+                if let Some(provider) = tag.strip_prefix("sessions.list:") {
+                    self.shell
+                        .sessions
+                        .errors
+                        .push(format!("{}: {message}", provider_label(provider)));
+                    self.shell.sessions.outstanding =
+                        self.shell.sessions.outstanding.saturating_sub(1);
+                    if self.shell.sessions.outstanding == 0 {
+                        self.shell_sessions_finish();
+                    }
+                }
+            }
+        }
+        frames
+    }
+
+    /// Dock content rows for the active panel.
+    #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
+    pub fn shell_dock_rows(&self) -> Vec<DockRow> {
+        let mut rows: Vec<DockRow> = Vec::new();
+        if self.shell.dock.panels.is_empty() {
+            return rows;
+        }
+        let Some(selected) = self.selected_id.clone() else {
+            return rows;
+        };
+        match self.shell.dock.active_panel {
+            ShellPanel::Agents => {
+                for child in self
+                    .threads
+                    .iter()
+                    .filter(|thread| thread.parent_thread_id.as_deref() == Some(&selected))
+                {
+                    let working = matches!(
+                        child.status,
+                        ThreadStatus::Running | ThreadStatus::AwaitingApproval
+                    );
+                    let badge = self
+                        .activity
+                        .get(&child.id)
+                        .and_then(|activity| activity.pending_request.clone())
+                        .unwrap_or_else(|| {
+                            if working {
+                                "Working".to_string()
+                            } else {
+                                "Done".to_string()
+                            }
+                        });
+                    rows.push(DockRow {
+                        id: child.id.clone(),
+                        test_id: format!("dock-agent-{}", child.id),
+                        title: thread_title(child),
+                        detail: provider_label(&child.provider.kind),
+                        badge,
+                        kind: "agent",
+                        depth: 0,
+                        action: "open".to_string(),
+                        value: String::new(),
+                    });
+                    if working {
+                        rows.push(DockRow {
+                            id: format!("stop:{}", child.id),
+                            test_id: format!("dock-agent-stop-{}", child.id),
+                            title: "Stop".to_string(),
+                            detail: String::new(),
+                            badge: String::new(),
+                            kind: "agent-action",
+                            depth: 1,
+                            action: "stop".to_string(),
+                            value: child.id.clone(),
+                        });
+                    }
+                    if child.worktree.is_some() {
+                        rows.push(DockRow {
+                            id: format!("worktree:{}", child.id),
+                            test_id: format!("dock-agent-worktree-{}", child.id),
+                            title: "Remove worktree".to_string(),
+                            detail: Self::shell_worktree_branch(child).unwrap_or_default(),
+                            badge: String::new(),
+                            kind: "agent-action",
+                            depth: 1,
+                            action: "remove-worktree".to_string(),
+                            value: child.id.clone(),
+                        });
+                    }
+                }
+            }
+            ShellPanel::Activity | ShellPanel::Tasks => {
+                if let Some(activity) = self.activity.get(&selected) {
+                    rows.push(DockRow {
+                        id: "activity-summary".to_string(),
+                        test_id: "dock-activity-summary".to_string(),
+                        title: format!(
+                            "{} agents \u{b7} {} processes \u{b7} {} monitors",
+                            activity.active_agents,
+                            activity.active_processes,
+                            activity.active_monitors
+                        ),
+                        detail: activity.state.clone().unwrap_or_default(),
+                        badge: String::new(),
+                        kind: "summary",
+                        depth: 0,
+                        action: String::new(),
+                        value: String::new(),
+                    });
+                }
+                for task in &self.shell.tasks {
+                    rows.push(DockRow {
+                        id: task.id.clone(),
+                        test_id: format!("dock-task-{}", task.id),
+                        title: if task.title.is_empty() {
+                            task.id.clone()
+                        } else {
+                            task.title.clone()
+                        },
+                        detail: task.kind.clone(),
+                        badge: task.status.clone(),
+                        kind: "task",
+                        depth: 0,
+                        action: "open".to_string(),
+                        value: String::new(),
+                    });
+                }
+            }
+            ShellPanel::Changes => {
+                let changes = &self.shell.changes;
+                match changes.scope {
+                    ChangesScope::Turn => {
+                        for (index, entry) in changes.checkpoints.iter().enumerate() {
+                            rows.push(DockRow {
+                                id: entry.turn_id.clone(),
+                                test_id: format!("changes-turn-{}", entry.turn_id),
+                                title: format!("Turn {}", index + 1),
+                                detail: entry.created_at.clone(),
+                                badge: String::new(),
+                                kind: "turn",
+                                depth: 0,
+                                action: "pick-turn".to_string(),
+                                value: entry.turn_id.clone(),
+                            });
+                        }
+                    }
+                    ChangesScope::Commit => {
+                        for entry in &changes.commits {
+                            rows.push(DockRow {
+                                id: entry.hash.clone(),
+                                test_id: format!("changes-commit-{}", hash7(&entry.hash)),
+                                title: format!("{} {}", hash7(&entry.hash), entry.subject),
+                                detail: format!("{} \u{b7} {}", entry.author, entry.date),
+                                badge: String::new(),
+                                kind: "commit",
+                                depth: 0,
+                                action: "pick-commit".to_string(),
+                                value: entry.hash.clone(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+                for file in &changes.files {
+                    rows.push(DockRow {
+                        id: file.path.clone(),
+                        test_id: format!("dock-change-{}", file.path),
+                        title: file.path.clone(),
+                        detail: format!("+{} \u{2212}{}", file.additions, file.deletions),
+                        badge: file.status.clone(),
+                        kind: "file",
+                        depth: 0,
+                        action: "file".to_string(),
+                        value: file.path.clone(),
+                    });
+                }
+            }
+            ShellPanel::Explorer => {
+                for path in &self.shell.explorer_files {
+                    rows.push(DockRow {
+                        id: path.clone(),
+                        test_id: format!("dock-file-{path}"),
+                        title: path.clone(),
+                        detail: String::new(),
+                        badge: String::new(),
+                        kind: "file",
+                        depth: 0,
+                        action: "open".to_string(),
+                        value: String::new(),
+                    });
+                }
+            }
+            ShellPanel::Artifacts => {
+                if let Some(state) = &self.transcript {
+                    for block in &state.blocks {
+                        let (kind, title) = match block {
+                            Block::Visual { visual, .. } => {
+                                ("visual", format!("Visual {}", visual.id))
+                            }
+                            Block::Image { id, .. } => ("image", format!("Image {id}")),
+                            _ => continue,
+                        };
+                        rows.push(DockRow {
+                            id: block.id(),
+                            test_id: format!("dock-artifact-{}", block.id()),
+                            title,
+                            detail: kind.to_string(),
+                            badge: String::new(),
+                            kind: "artifact",
+                            depth: 0,
+                            action: "open".to_string(),
+                            value: kind.to_string(),
+                        });
+                    }
+                }
+            }
+            ShellPanel::Map => {
+                for project in &self.projects {
+                    rows.push(DockRow {
+                        id: project.id.clone(),
+                        test_id: format!("dock-map-project-{}", project.id),
+                        title: project.name.clone(),
+                        detail: project.path.clone(),
+                        badge: String::new(),
+                        kind: "project",
+                        depth: 0,
+                        action: "open".to_string(),
+                        value: String::new(),
+                    });
+                    for thread in self
+                        .threads
+                        .iter()
+                        .filter(|thread| thread.project_id == project.id && !thread.is_child())
+                    {
+                        rows.push(DockRow {
+                            id: thread.id.clone(),
+                            test_id: format!("dock-map-thread-{}", thread.id),
+                            title: thread_title(thread),
+                            detail: provider_label(&thread.provider.kind),
+                            badge: String::new(),
+                            kind: "thread",
+                            depth: 1,
+                            action: "open".to_string(),
+                            value: String::new(),
+                        });
+                        for child in self.threads.iter().filter(|candidate| {
+                            candidate.parent_thread_id.as_deref() == Some(thread.id.as_str())
+                        }) {
+                            rows.push(DockRow {
+                                id: child.id.clone(),
+                                test_id: format!("dock-map-thread-{}", child.id),
+                                title: thread_title(child),
+                                detail: provider_label(&child.provider.kind),
+                                badge: String::new(),
+                                kind: "thread",
+                                depth: 2,
+                                action: "open".to_string(),
+                                value: String::new(),
+                            });
+                        }
+                    }
+                }
+            }
+            ShellPanel::Notes => {}
+            ShellPanel::Project => {
+                rows.extend(self.shell_project_panel_rows());
+            }
+        }
+        rows
+    }
+
+    /// Coordinator project-pane rows (Project dock panel).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
+    pub(crate) fn shell_project_panel_rows(&self) -> Vec<DockRow> {
+        let mut rows = Vec::new();
+        let Some(thread) = self.selected_thread() else {
+            return rows;
+        };
+        let Some(project_id) = thread.coordinator_project_id.clone() else {
+            return rows;
+        };
+        let project_name = project_name_of(&self.projects, &project_id);
+        let overrides = self.shell.coord_overrides.get(&project_id);
+        let defaults = koko_core::coordinator::CoordinatorDefaults::default();
+        let effective = effective_settings(&defaults, overrides);
+        let setting =
+            |id: &str, test_id: &str, title: &str, detail: &str, value: String| -> DockRow {
+                DockRow {
+                    id: id.to_string(),
+                    test_id: test_id.to_string(),
+                    title: title.to_string(),
+                    detail: detail.to_string(),
+                    badge: String::new(),
+                    kind: "setting",
+                    depth: 0,
+                    action: "set".to_string(),
+                    value,
+                }
+            };
+        rows.push(DockRow {
+            id: "brief".to_string(),
+            test_id: "dock-project-brief".to_string(),
+            title: format!("{project_name} brief"),
+            detail: "Saved in the project notes.".to_string(),
+            badge: String::new(),
+            kind: "note",
+            depth: 0,
+            action: "open".to_string(),
+            value: String::new(),
+        });
+        rows.push(setting(
+            "autonomy",
+            "dock-project-autonomy",
+            "Autonomy",
+            "How much the Coordinator does without asking.",
+            match effective.lead_autonomy {
+                CoordinatorAutonomy::Act => "act".to_string(),
+                CoordinatorAutonomy::ProposeLarge => "propose-large".to_string(),
+                CoordinatorAutonomy::ProposeAll => "propose-all".to_string(),
+            },
+        ));
+        rows.push(setting(
+            "workspace",
+            "dock-project-workspace",
+            "Workspace",
+            "Where the Coordinator's agents work.",
+            match effective.lead_workspace {
+                CoordinatorWorkspace::Worktree => "worktree".to_string(),
+                CoordinatorWorkspace::Shared => "checkout".to_string(),
+            },
+        ));
+        rows.push(setting(
+            "rotation",
+            "dock-project-rotation-budget",
+            "Context rotation",
+            "Start a fresh context past this many tokens.",
+            match overrides.and_then(|overrides| overrides.rotation_budget_tokens) {
+                None => "default".to_string(),
+                Some(0) => "off".to_string(),
+                Some(tokens) => tokens.to_string(),
+            },
+        ));
+        rows.push(setting(
+            "push",
+            "dock-project-push",
+            "Push without asking",
+            "Let the Coordinator push finished work.",
+            if effective.lead_push_without_asking {
+                "on".to_string()
+            } else {
+                "off".to_string()
+            },
+        ));
+        for role in [
+            CoordinatorRole::Research,
+            CoordinatorRole::Implementation,
+            CoordinatorRole::Review,
+            CoordinatorRole::Design,
+            CoordinatorRole::Test,
+        ] {
+            let chip = role_chip(role, &defaults, overrides, &self.composer.providers);
+            let (label, value) = match chip {
+                koko_core::coordinator::RoleChip::Set { label } => (label, "set".to_string()),
+                koko_core::coordinator::RoleChip::Inherited { label } => {
+                    (label, "default".to_string())
+                }
+                koko_core::coordinator::RoleChip::Coordinator { label } => {
+                    (label, "default".to_string())
+                }
+            };
+            rows.push(setting(
+                &format!("role:{}", role.wire()),
+                &format!("dock-project-role-{}", role.wire()),
+                role.label(),
+                &label,
+                value,
+            ));
+        }
+        rows.push(DockRow {
+            id: "redo-setup".to_string(),
+            test_id: "dock-project-redo".to_string(),
+            title: "Redo setup".to_string(),
+            detail: "Answer the setup questions again.".to_string(),
+            badge: String::new(),
+            kind: "action",
+            depth: 0,
+            action: "redo".to_string(),
+            value: String::new(),
+        });
+        rows.push(DockRow {
+            id: "reset".to_string(),
+            test_id: "dock-project-reset".to_string(),
+            title: "Reset settings".to_string(),
+            detail: "Back to the Coordinator defaults.".to_string(),
+            badge: String::new(),
+            kind: "action",
+            depth: 0,
+            action: "reset".to_string(),
+            value: String::new(),
+        });
+        rows
+    }
+
+    /// Dispatches a dock content-row action.
+    pub fn shell_dock_content_action(
+        &mut self,
+        store: &mut Store,
+        row_id: &str,
+        action: &str,
+        value: &str,
+    ) -> Vec<String> {
+        let mut frames = Vec::new();
+        match (self.shell.dock.active_panel, action) {
+            (ShellPanel::Agents, "open") => {
+                frames.extend(self.shell_select_thread(row_id));
+            }
+            (ShellPanel::Agents, "stop") => {
+                let route = self
+                    .shell_thread(value)
+                    .map(|child| {
+                        if child.delegation.is_some() {
+                            StopRoute::ThreadsInterrupt
+                        } else {
+                            StopRoute::TasksStop
+                        }
+                    })
+                    .unwrap_or(StopRoute::ThreadsInterrupt);
+                frames.extend(self.shell_stop_child(value, route));
+            }
+            (ShellPanel::Agents, "remove-worktree") => {
+                let title = self
+                    .shell_thread(value)
+                    .map(thread_title)
+                    .unwrap_or_else(|| "This agent".to_string());
+                self.shell.confirm = Some(Confirm::RemoveChildWorktree {
+                    child_id: value.to_string(),
+                    title,
+                });
+            }
+            (ShellPanel::Changes, "review") => {
+                frames.extend(self.shell_dock_open_tab(
+                    TabKind::Diff,
+                    row_id.to_string(),
+                    row_id.to_string(),
+                ));
+            }
+            (ShellPanel::Changes, "pick-turn") => {
+                frames.extend(self.shell_changes_pick_turn(value));
+            }
+            (ShellPanel::Changes, "pick-commit") => {
+                frames.extend(self.shell_changes_pick_commit(value));
+            }
+            (ShellPanel::Changes, "file") => {
+                frames.extend(self.shell_changes_file(value));
+            }
+            (ShellPanel::Explorer, "open") => {
+                frames.extend(self.shell_dock_open_tab(
+                    TabKind::File,
+                    row_id.to_string(),
+                    row_id.to_string(),
+                ));
+            }
+            (ShellPanel::Artifacts, "open") => {
+                let kind = if value == "image" {
+                    TabKind::Image
+                } else {
+                    TabKind::Visual
+                };
+                frames.extend(self.shell_dock_open_tab(
+                    kind,
+                    row_id.to_string(),
+                    row_id.to_string(),
+                ));
+            }
+            (ShellPanel::Map, "open") => {
+                if self.projects.iter().any(|project| project.id == row_id) {
+                    frames.extend(
+                        self.shell_open_draft(Some(row_id.to_string()), DraftPurpose::Thread),
+                    );
+                } else {
+                    frames.extend(self.shell_select_thread(row_id));
+                }
+            }
+            (ShellPanel::Activity | ShellPanel::Tasks, "open") => {
+                frames.extend(self.shell_dock_open_tab(
+                    TabKind::Task,
+                    row_id.to_string(),
+                    row_id.to_string(),
+                ));
+            }
+            (ShellPanel::Project, "set") => {
+                if let Some(project_id) = self
+                    .selected_thread()
+                    .and_then(|thread| thread.coordinator_project_id.clone())
+                {
+                    frames.extend(self.shell_coordinator_override(&project_id, row_id, value));
+                }
+            }
+            (ShellPanel::Project, "redo") => {
+                if let Some(project_id) = self
+                    .selected_thread()
+                    .and_then(|thread| thread.coordinator_project_id.clone())
+                {
+                    self.shell.confirm = Some(Confirm::RedoSetup { project_id });
+                }
+            }
+            (ShellPanel::Project, "reset") => {
+                if let Some(project_id) = self
+                    .selected_thread()
+                    .and_then(|thread| thread.coordinator_project_id.clone())
+                {
+                    self.shell.confirm = Some(Confirm::ResetCoordinator { project_id });
+                }
+            }
+            _ => {}
+        }
+        let _ = store;
+        frames
+    }
+}
