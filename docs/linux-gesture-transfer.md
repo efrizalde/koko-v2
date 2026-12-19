@@ -48,29 +48,68 @@ classification so this stays testable without the framework:
 No composer feature was removed: drop, paste, picker, and
 copy all stay.
 
-## Exact contract change still needed (contract owner)
+## Seam move verified impossible at the pin (2026-12-19)
 
 Removing `copyText` would delete real copy behavior, so the
-fix is to move the clipboard write behind the data seam,
-where the Rust module already runs:
+intended fix was to move the clipboard write behind the data
+seam, where the Rust module already runs. That was checked
+against the framework and does not exist yet:
 
-1. `apps/koko/data`: add a clipboard-write request next to
-   the existing storage request in `data/src/host.rs`
-   (e.g. `Request::clipboard(text)` if the seam exposes one
-   at the pin; if it does not, this step is framework work
-   and Linux stays blocked upstream — verify against
-   `exact-data-seam` before promising it).
-2. `apps/koko/app.contract`: replace both `copyText(text)`
-   calls (`copyDetails`, `copyRow`) with a mutation send,
-   e.g. `send copied = copyToClipboard(text)`, keeping the
-   `copiedKey = key` feedback in `copyDetails`. Regenerate
-   `data/src/shapes.rs` in the same commit.
-3. Re-run `exact build linux --plan`: with no `copyText`
-   left, `clipboard_writer_required` is false, no `local/`
-   package is declared, and the plan should be admitted
-   with `rust.module` intact. `LinuxPlanInputs` above is
-   the regression test for that state.
+- `exact-data-seam` at the pin has no clipboard request.
+  `Request` constructors are HTTP (`get`/`post_json`/
+  `socket`), `storage`, surface capture/restore, `native`,
+  `auth`, `listen`, and `continuation` — nothing that writes
+  the clipboard, and no `clipboard` mention anywhere in
+  `data/seam/src`. The framework checkout head
+  (`125e1d80a7c6`, ahead of the pin) is the same, so a pin
+  bump does not fix this either.
+- The other contract spelling does not help. Replacing both
+  `copyText(text)` calls with the standard package
+  (`use writeText from "@exact/clipboard"`, `writeText(text=
+  text)` as a statement, `@exact/clipboard` added to
+  `app.json` `packages`; grant `clipboard.write` already
+  declared) passes `exact check app.contract`, but
+  `exact build linux --plan` refuses with the identical
+  "Linux module calls cannot be combined with a Rust query
+  worker". That matches the framework source:
+  `clipboard_writer_required` counts an `@exact/clipboard`
+  `writeText` module send as a clipboard writer too
+  (`clipboard_command_for::<true>` in
+  `engine/core-plan/src/code.rs`), so any real clipboard
+  write plus `rust.module` is refused on Linux.
+- A mutation into the data crate cannot substitute: with no
+  seam request to issue, the handler could only no-op
+  (copy silently broken everywhere) or write the OS
+  clipboard itself from the logic worker (no display or
+  clipboard-ownership guarantee there, and the same contract
+  serves web/macOS/Windows, where the data code has no OS
+  clipboard). `Request::native` is not routed by the Linux
+  host at the pin either. All of those delete or break real
+  copy behavior, so none was taken; `copyText` stays.
 
-Until step 1 is verified against the seam, the honest
-status is: Linux plan blocked on clipboard-writer vs
-module combination, not on pan/drop gestures.
+## What unblocks Linux (framework work)
+
+Either of these upstream changes, then the in-repo move is
+small:
+
+1. A clipboard-write request in `exact-data-seam` (e.g.
+   `Request::clipboard(text)` answered by the host, like
+   `Request::storage`). Then: add the request next to storage
+   in `apps/koko/data/src/host.rs`, replace both
+   `copyText(text)` calls (`copyDetails`, `copyRow`) with a
+   mutation send keeping the `copiedKey = key` feedback,
+   regenerate `data/src/shapes.rs` in the same commit, and
+   re-run `exact build linux --plan` — with no clipboard
+   writer in the plan and no `local/` package, admission
+   should pass with `rust.module` intact.
+   `LinuxPlanInputs` above is the regression test for that
+   state.
+2. Or the Linux live product learning to combine module
+   calls with the Rust query worker, in which case
+   `copyText` (or `writeText`) stays as-is and only the
+   admission rule changes.
+
+Until one lands, the honest status is: Linux plan blocked
+upstream on clipboard-writer vs module combination — not on
+pan/drop gestures, and not fixable from this repo without
+removing copy.

@@ -62,7 +62,12 @@ pub enum HostInteraction {
     FileDrop,
     /// Composer `paste=` with a `ClipboardEvent` payload.
     ClipboardPaste,
-    /// Host `copyText(...)` clipboard write.
+    /// Clipboard write, either spelling: the host
+    /// `copyText(...)` command or an `@exact/clipboard`
+    /// `writeText` module send. Both count as a clipboard
+    /// writer in the framework's Linux admission, so
+    /// respelling the call does not unblock the plan
+    /// (docs/linux-gesture-transfer.md).
     ClipboardWrite,
     /// Host `showOpenFilePicker(...)`.
     FilePicker,
@@ -94,7 +99,8 @@ impl HostInteraction {
 pub struct LinuxPlanInputs {
     /// `rust.module.package` declared in `app.json`.
     pub rust_module_declared: bool,
-    /// Plan needs a clipboard writer (any `copyText` call).
+    /// Plan needs a clipboard writer (any `copyText` call
+    /// or `@exact/clipboard` `writeText` send).
     pub clipboard_writer_required: bool,
     /// Plan declares a `local/` module or view package.
     pub local_package_declared: bool,
