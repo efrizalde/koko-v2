@@ -35,7 +35,7 @@ type SidebarRow = { kind: string, key: string, id: string, projectId: string, pr
 
 type ScheduleRow = { key: string, id: string, name: string, projectName: string, status: string, timing: string, timeZone: string, enabled: bool, nextRunAt: string, reason: string, unseenFailedRuns: number, actionable: bool }
 
-type ProjectRow = { key: string, id: string, name: string, path: string, kind: string, folderCount: number, rootCount: number, threadCount: number, attentionCount: number, empty: bool }
+type ProjectRow = { key: string, id: string, name: string, path: string, kind: string, icon: string, folderCount: number, rootCount: number, threadCount: number, attentionCount: number, empty: bool }
 
 type NoteRow = { key: string, id: string, title: string, preview: string, scope: string, pinned: bool, checklist: string }
 
@@ -139,15 +139,15 @@ type ExportState = { markdown: string }
 
 type M7DockState = { branch: string, operation: string, writesAllowed: bool, loaded: bool, commitDraft: string, checkedCount: number, discardConfirm: string, error: string, folder: string, historyQuery: string, historyFailuresOnly: bool, mergeMethod: string, previewTarget: string, commentPath: string, commentDraft: string, diffCommentCount: number, gitLogLoaded: bool }
 
-type M7ChangeRow = { key: string, path: string, oldPath: string, staged: bool, unstaged: bool, untracked: bool, conflicted: bool, checked: bool, canStage: bool, canUnstage: bool }
+type M7ChangeRow = { key: string, path: string, icon: string, oldPath: string, staged: bool, unstaged: bool, untracked: bool, conflicted: bool, checked: bool, canStage: bool, canUnstage: bool }
 
 type M7StashRow = { key: string, index: number, message: string, createdAt: number }
 
-type M7FileRow = { key: string, name: string, path: string, isDir: bool }
+type M7FileRow = { key: string, name: string, path: string, icon: string, isDir: bool }
 
 type M7EditorState = { path: string, content: string, readOnly: bool, saveState: string }
 
-type M7EditorTabRow = { key: string, path: string, active: bool }
+type M7EditorTabRow = { key: string, path: string, icon: string, active: bool }
 
 type M7HistoryRow = { key: string, command: string, cwd: string, exitCode: number, secretLike: bool }
 
@@ -225,7 +225,7 @@ type AccountListRow = { key: string, name: string, detail: string, status: strin
 
 type SettingsSearchRow = { controlId: string, tab: string, section: string, title: string }
 
-type IconPackRow = { id: string, name: string, subtitle: string, selected: bool }
+type IconPackRow = { id: string, name: string, subtitle: string, previewFolder: string, previewFile: string, selected: bool }
 
 routes nav
   home "/"
@@ -375,7 +375,7 @@ component Koko
   mutation settingsRefreshed as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
-  mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
+  mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks, m7Files, m7Changes, m7EditorTabs, projectRows
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits, editorProjects, editorProviders, editorModels, rootsRows
   mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, composer
   state draftText = ""
@@ -1942,6 +1942,7 @@ component Koko
                       text "No projects yet." color="text.secondary" font-size="12px" testId="projects-empty"
                     for pr in projectRows key=pr.key
                       row display="flex" align-items="center" gap=8 height="40px" padding="0 8px" border-radius="8px" testId=`project-${pr.id}`
+                        image pr.icon width="18px" height="18px"
                         column flex=1 gap=2
                           text pr.name line-clamp=1 font-weight=600
                           text pr.path color="text.tertiary" font-size="11px" line-clamp=1
@@ -3542,13 +3543,14 @@ component Koko
                                 text "No files here." color="text.tertiary" font-size="12px" testId="m7-files-empty"
                               for f in m7Files key=f.key
                                 button press=m7OpenEntry(f.path, f.isDir) testId=`m7-file-${f.path}` min-height="28px" border-radius="7px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                                  image (f.isDir ? "symbol:document" : "symbol:list") color="text.secondary"
+                                  image f.icon width="16px" height="16px"
                                   text f.name line-clamp=1 font-size="13px"
                               if m7EditorTabs.length > 0
                                 row display="flex" align-items="center" gap=4 testId="m7-editor-tabs"
                                   for t in m7EditorTabs key=t.key
                                     row display="flex" align-items="center" gap=2
-                                      button press=m7OpenFile(t.path) testId=`m7-editor-tab-${t.path}` height="24px" border-radius="7px" border="none" padding="0 8px" background-color=(t.active ? "fill.selected" : "transparent")
+                                      button press=m7OpenFile(t.path) testId=`m7-editor-tab-${t.path}` height="24px" border-radius="7px" border="none" padding="0 8px" background-color=(t.active ? "fill.selected" : "transparent") display="flex" align-items="center" gap=4
+                                        image t.icon width="13px" height="13px"
                                         text t.path line-clamp=1 font-size="11px"
                                       button press=m7EditorClose(t.path) testId=`m7-editor-close-${t.path}` aria-label="Close editor tab" width="18px" height="18px" background-color="transparent" border="none"
                                         image "symbol:close"
@@ -3580,6 +3582,7 @@ component Koko
                                 row display="flex" align-items="center" gap=6 min-height="30px" padding="0 6px" testId=`m7-change-${f.path}`
                                   button press=m7ToggleChecked(f.path) testId=`m7-check-${f.path}` aria-label="Select file" width="22px" height="22px" background-color="transparent" border="none"
                                     image (f.checked ? "symbol:select" : "symbol:circle") color=(f.checked ? "accent.controlFg" : "text.tertiary")
+                                  image f.icon width="15px" height="15px"
                                   column flex=1 min-width=0
                                     text f.path line-clamp=1 font-size="13px"
                                     text (f.conflicted ? "conflicted" : f.untracked ? "untracked" : f.staged && f.unstaged ? "staged + unstaged" : f.staged ? "staged" : "unstaged") color="text.tertiary" font-size="11px"
@@ -4451,6 +4454,8 @@ component Koko
                           text "Icon set" font-weight=600 font-size="13px" testId="icon-packs-title"
                           for pack in iconPacks key=pack.id
                             button press=pickIconPack(pack.id) testId=`icon-pack-${pack.id}` height="32px" border-radius="8px" border="none" padding="0 10px" background-color=(pack.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                              image pack.previewFolder width="16px" height="16px"
+                              image pack.previewFile width="16px" height="16px"
                               text pack.name font-size="13px"
                               text pack.subtitle color="text.tertiary" font-size="12px"
                               column flex=1

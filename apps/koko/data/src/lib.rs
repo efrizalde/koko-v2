@@ -356,6 +356,16 @@ impl Default for Koko {
 }
 
 impl Koko {
+    /// Icon-pack glyph for a row, in the selected set (M6).
+    fn row_icon(&self, name: &str, is_dir: bool) -> String {
+        let kind = if is_dir {
+            koko_core::icons::IconKind::Folder
+        } else {
+            koko_core::icons::IconKind::for_file_name(name)
+        };
+        koko_core::icons::icon_data_url(self.settings_panel.icons.selected(), kind)
+    }
+
     fn shell_inputs(&self, store: &Store) -> ShellInputs {
         ShellInputs {
             lists_loaded: self.lists_loaded,
@@ -734,6 +744,7 @@ impl Koko {
             .into_iter()
             .map(|r| {
                 shapes::ProjectRow {
+                    icon: self.row_icon(&r.name, true),
                     key: r.id.clone(),
                     id: r.id,
                     name: r.name,
@@ -2178,6 +2189,10 @@ impl Koko {
                 .iter()
                 .map(|e| {
                     shapes::M7FileRow {
+                        icon: self.row_icon(
+                            &e.name,
+                            matches!(e.kind, koko_protocol::dock::FileEntryKind::Directory),
+                        ),
                         key: e.path.clone(),
                         name: e.name.clone(),
                         path: e.path.clone(),
@@ -2215,6 +2230,7 @@ impl Koko {
                 .enumerate()
                 .map(|(i, t)| {
                     shapes::M7EditorTabRow {
+                        icon: self.row_icon(&t.path, false),
                         key: t.path.clone(),
                         path: t.path.clone(),
                         active: i == self.dock.active_editor,
@@ -2305,6 +2321,7 @@ impl Koko {
                 .into_iter()
                 .map(|f| {
                     shapes::M7ChangeRow {
+                        icon: self.row_icon(&f.path, false),
                         key: f.path.clone(),
                         path: f.path.clone(),
                         old_path: f.old_path.clone().unwrap_or_default(),

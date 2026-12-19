@@ -12,6 +12,7 @@ pub mod coordinator;
 pub mod dock;
 pub mod find;
 pub mod handoff;
+pub mod icons;
 pub mod menus;
 pub mod onboarding;
 pub mod projects; // M8 (W4)

@@ -2069,6 +2069,8 @@ pub struct IconPackRow {
     pub id: ::std::string::String,
     pub name: ::std::string::String,
     pub subtitle: ::std::string::String,
+    pub preview_folder: ::std::string::String,
+    pub preview_file: ::std::string::String,
     pub selected: ::core::primitive::bool,
 }
 impl ContractValue for IconPackRow {
@@ -2078,6 +2080,8 @@ impl ContractValue for IconPackRow {
                 self.id.to_value(),
                 self.name.to_value(),
                 self.subtitle.to_value(),
+                self.preview_folder.to_value(),
+                self.preview_file.to_value(),
                 self.selected.to_value(),
             ]
             .into(),
@@ -2087,14 +2091,16 @@ impl ContractValue for IconPackRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 4 {
+        if fields.len() != 6 {
             return None;
         }
         Some(Self {
             id: ContractValue::from_value(&fields[0])?,
             name: ContractValue::from_value(&fields[1])?,
             subtitle: ContractValue::from_value(&fields[2])?,
-            selected: ContractValue::from_value(&fields[3])?,
+            preview_folder: ContractValue::from_value(&fields[3])?,
+            preview_file: ContractValue::from_value(&fields[4])?,
+            selected: ContractValue::from_value(&fields[5])?,
         })
     }
 }
@@ -2269,6 +2275,7 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for LinkState {
 pub struct M7ChangeRow {
     pub key: ::std::string::String,
     pub path: ::std::string::String,
+    pub icon: ::std::string::String,
     pub old_path: ::std::string::String,
     pub staged: ::core::primitive::bool,
     pub unstaged: ::core::primitive::bool,
@@ -2284,6 +2291,7 @@ impl ContractValue for M7ChangeRow {
             [
                 self.key.to_value(),
                 self.path.to_value(),
+                self.icon.to_value(),
                 self.old_path.to_value(),
                 self.staged.to_value(),
                 self.unstaged.to_value(),
@@ -2300,20 +2308,21 @@ impl ContractValue for M7ChangeRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 10 {
+        if fields.len() != 11 {
             return None;
         }
         Some(Self {
             key: ContractValue::from_value(&fields[0])?,
             path: ContractValue::from_value(&fields[1])?,
-            old_path: ContractValue::from_value(&fields[2])?,
-            staged: ContractValue::from_value(&fields[3])?,
-            unstaged: ContractValue::from_value(&fields[4])?,
-            untracked: ContractValue::from_value(&fields[5])?,
-            conflicted: ContractValue::from_value(&fields[6])?,
-            checked: ContractValue::from_value(&fields[7])?,
-            can_stage: ContractValue::from_value(&fields[8])?,
-            can_unstage: ContractValue::from_value(&fields[9])?,
+            icon: ContractValue::from_value(&fields[2])?,
+            old_path: ContractValue::from_value(&fields[3])?,
+            staged: ContractValue::from_value(&fields[4])?,
+            unstaged: ContractValue::from_value(&fields[5])?,
+            untracked: ContractValue::from_value(&fields[6])?,
+            conflicted: ContractValue::from_value(&fields[7])?,
+            checked: ContractValue::from_value(&fields[8])?,
+            can_stage: ContractValue::from_value(&fields[9])?,
+            can_unstage: ContractValue::from_value(&fields[10])?,
         })
     }
 }
@@ -2514,6 +2523,7 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for M7EditorState {
 pub struct M7EditorTabRow {
     pub key: ::std::string::String,
     pub path: ::std::string::String,
+    pub icon: ::std::string::String,
     pub active: ::core::primitive::bool,
 }
 impl ContractValue for M7EditorTabRow {
@@ -2522,6 +2532,7 @@ impl ContractValue for M7EditorTabRow {
             [
                 self.key.to_value(),
                 self.path.to_value(),
+                self.icon.to_value(),
                 self.active.to_value(),
             ]
             .into(),
@@ -2531,13 +2542,14 @@ impl ContractValue for M7EditorTabRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 3 {
+        if fields.len() != 4 {
             return None;
         }
         Some(Self {
             key: ContractValue::from_value(&fields[0])?,
             path: ContractValue::from_value(&fields[1])?,
-            active: ContractValue::from_value(&fields[2])?,
+            icon: ContractValue::from_value(&fields[2])?,
+            active: ContractValue::from_value(&fields[3])?,
         })
     }
 }
@@ -2559,6 +2571,7 @@ pub struct M7FileRow {
     pub key: ::std::string::String,
     pub name: ::std::string::String,
     pub path: ::std::string::String,
+    pub icon: ::std::string::String,
     pub is_dir: ::core::primitive::bool,
 }
 impl ContractValue for M7FileRow {
@@ -2568,6 +2581,7 @@ impl ContractValue for M7FileRow {
                 self.key.to_value(),
                 self.name.to_value(),
                 self.path.to_value(),
+                self.icon.to_value(),
                 self.is_dir.to_value(),
             ]
             .into(),
@@ -2577,14 +2591,15 @@ impl ContractValue for M7FileRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 4 {
+        if fields.len() != 5 {
             return None;
         }
         Some(Self {
             key: ContractValue::from_value(&fields[0])?,
             name: ContractValue::from_value(&fields[1])?,
             path: ContractValue::from_value(&fields[2])?,
-            is_dir: ContractValue::from_value(&fields[3])?,
+            icon: ContractValue::from_value(&fields[3])?,
+            is_dir: ContractValue::from_value(&fields[4])?,
         })
     }
 }
@@ -3795,6 +3810,7 @@ pub struct ProjectRow {
     pub name: ::std::string::String,
     pub path: ::std::string::String,
     pub kind: ::std::string::String,
+    pub icon: ::std::string::String,
     pub folder_count: ::core::primitive::f64,
     pub root_count: ::core::primitive::f64,
     pub thread_count: ::core::primitive::f64,
@@ -3810,6 +3826,7 @@ impl ContractValue for ProjectRow {
                 self.name.to_value(),
                 self.path.to_value(),
                 self.kind.to_value(),
+                self.icon.to_value(),
                 self.folder_count.to_value(),
                 self.root_count.to_value(),
                 self.thread_count.to_value(),
@@ -3823,7 +3840,7 @@ impl ContractValue for ProjectRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 10 {
+        if fields.len() != 11 {
             return None;
         }
         Some(Self {
@@ -3832,11 +3849,12 @@ impl ContractValue for ProjectRow {
             name: ContractValue::from_value(&fields[2])?,
             path: ContractValue::from_value(&fields[3])?,
             kind: ContractValue::from_value(&fields[4])?,
-            folder_count: ContractValue::from_value(&fields[5])?,
-            root_count: ContractValue::from_value(&fields[6])?,
-            thread_count: ContractValue::from_value(&fields[7])?,
-            attention_count: ContractValue::from_value(&fields[8])?,
-            empty: ContractValue::from_value(&fields[9])?,
+            icon: ContractValue::from_value(&fields[5])?,
+            folder_count: ContractValue::from_value(&fields[6])?,
+            root_count: ContractValue::from_value(&fields[7])?,
+            thread_count: ContractValue::from_value(&fields[8])?,
+            attention_count: ContractValue::from_value(&fields[9])?,
+            empty: ContractValue::from_value(&fields[10])?,
         })
     }
 }
