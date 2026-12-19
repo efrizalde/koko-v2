@@ -433,3 +433,46 @@ fn change_rows_conflicted_first_then_path_and_checked_paths_filter() {
     reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(not_git)));
     assert!(!s.git_writes_allowed());
 }
+
+#[test]
+fn patch_lines_hunk_counts_bound_content() {
+    // Removed/added content that itself starts with `-- `/`++ `
+    // is content, not a file header; the `\ No newline` marker
+    // consumes no line on either side; once the hunk's counts
+    // are spent, the next file's headers are headers again.
+    let patch = "diff --git a/a.md b/a.md\n--- a/a.md\n+++ b/a.md\n@@ -1,2 +1,2 @@\n--- old rule\n+++ new rule\n ctx\n\\ No newline at end of file\ndiff --git a/b.rs b/b.rs\nnew file mode 100644\n--- /dev/null\n+++ b/b.rs\n@@ -0,0 +1 @@\n+fn main() {}";
+    let lines = parse_patch_lines(patch);
+    let coords: Vec<(u32, &str, &str, &str)> = lines
+        .iter()
+        .map(|l| (l.line, l.side.as_str(), l.kind.as_str(), l.text.as_str()))
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            (0, "", "header", "diff --git a/a.md b/a.md"),
+            (0, "", "header", "--- a/a.md"),
+            (0, "", "header", "+++ b/a.md"),
+            (0, "", "hunk", "@@ -1,2 +1,2 @@"),
+            (1, "LEFT", "removed", "-- old rule"),
+            (1, "RIGHT", "added", "++ new rule"),
+            (2, "RIGHT", "context", "ctx"),
+            (0, "", "header", "\\ No newline at end of file"),
+            (0, "", "header", "diff --git a/b.rs b/b.rs"),
+            (0, "", "header", "new file mode 100644"),
+            (0, "", "header", "--- /dev/null"),
+            (0, "", "header", "+++ b/b.rs"),
+            (0, "", "hunk", "@@ -0,0 +1 @@"),
+            (1, "RIGHT", "added", "fn main() {}"),
+        ]
+    );
+}
+
+#[test]
+fn patch_lines_huge_hunk_start_saturates() {
+    // A hostile/corrupt hunk header near u32::MAX must not
+    // overflow-panic the counter advance.
+    let patch = "@@ -4294967295,2 +4294967295,2 @@\n ctx\n+more";
+    let lines = parse_patch_lines(patch);
+    assert_eq!(lines[1].line, u32::MAX);
+    assert_eq!(lines[2].line, u32::MAX);
+}

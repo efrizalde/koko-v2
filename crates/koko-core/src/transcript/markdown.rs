@@ -36,7 +36,7 @@ pub fn split_markdown(text: &str) -> Vec<MarkdownPart> {
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
-        if let Some(fence) = fence_open(trimmed) {
+        if let Some((fence_char, fence_len)) = fence_open(trimmed) {
             if prose.trim().is_empty() {
                 prose.clear();
             } else {
@@ -44,13 +44,13 @@ pub fn split_markdown(text: &str) -> Vec<MarkdownPart> {
             }
             let mut code = String::new();
             for inner in lines.by_ref() {
-                if inner.trim_start().starts_with(fence) {
+                if fence_close(inner.trim_start(), fence_char, fence_len) {
                     break;
                 }
                 code.push_str(inner);
                 code.push('\n');
             }
-            let lang = trimmed[fence.len()..]
+            let lang = trimmed[fence_len..]
                 .split_whitespace()
                 .next()
                 .unwrap_or("text")
@@ -67,14 +67,23 @@ pub fn split_markdown(text: &str) -> Vec<MarkdownPart> {
     parts
 }
 
-fn fence_open(trimmed: &str) -> Option<&'static str> {
-    if trimmed.starts_with("```") {
-        Some("```")
-    } else if trimmed.starts_with("~~~") {
-        Some("~~~")
-    } else {
-        None
-    }
+/// An opening fence: its character and run length (at least
+/// three). A longer fence can quote shorter fence lines.
+fn fence_open(trimmed: &str) -> Option<(char, usize)> {
+    let fence_char = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let run = trimmed.chars().take_while(|c| *c == fence_char).count();
+    // A backtick fence's info string cannot contain backticks;
+    // that shape is an inline code span, not a block.
+    let inline_span = fence_char == '`' && trimmed[run..].contains('`');
+    (run >= 3 && !inline_span).then_some((fence_char, run))
+}
+
+/// A closing fence is a bare run of the opening character at
+/// least as long as the opener — no info string, so a
+/// ```` ```rust ```` line inside a block stays code.
+fn fence_close(trimmed: &str, fence_char: char, fence_len: usize) -> bool {
+    let run = trimmed.chars().take_while(|c| *c == fence_char).count();
+    run >= fence_len && trimmed[run..].trim().is_empty()
 }
 
 fn push_prose(parts: &mut Vec<MarkdownPart>, prose: &str) {
@@ -281,5 +290,38 @@ mod tests {
         // Markers past the 40-line scan window do not count.
         let buried = format!("{}\n--- a/x\n@@ -1 +1 @@", "filler\n".repeat(40));
         assert!(!looks_like_patch(&buried));
+    }
+
+    #[test]
+    fn longer_fence_contains_shorter_fence_lines() {
+        // Quoting Markdown inside a four-backtick fence: the
+        // inner triple-backtick lines are code, not closers.
+        let parts = code_parts("````md\n```rust\nfn main() {}\n```\n````\nafter");
+        assert_eq!(
+            parts,
+            vec![("md".to_string(), "```rust\nfn main() {}\n```\n".to_string())]
+        );
+        // A longer run than the opener also closes.
+        let parts = code_parts("```\nx\n`````\n");
+        assert_eq!(parts, vec![("text".to_string(), "x\n".to_string())]);
+    }
+
+    #[test]
+    fn backtick_info_string_with_backtick_is_not_a_fence() {
+        // An inline code span quoting fences stays prose.
+        let parts = split_markdown("use ```x``` inline\n");
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(&parts[0], MarkdownPart::Prose(_)));
+    }
+
+    #[test]
+    fn closing_fence_carries_no_info_string() {
+        // ```rust inside a block is content; only a bare fence
+        // line closes it.
+        let parts = code_parts("```\n```rust\nstill code\n```\n");
+        assert_eq!(
+            parts,
+            vec![("text".to_string(), "```rust\nstill code\n".to_string())]
+        );
     }
 }

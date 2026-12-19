@@ -84,7 +84,16 @@ impl Connection {
             (ConnectionState::Authenticating, ConnectionEvent::AuthNeedsPairing) => {
                 ConnectionState::NeedsPairing
             }
-            (_, ConnectionEvent::SocketLost) => {
+            // Only a live or connecting socket can be lost. A
+            // stray close while disconnected, already backing
+            // off, or terminally awaiting pairing must not
+            // start (or escalate) a reconnect loop.
+            (
+                ConnectionState::Connecting
+                | ConnectionState::Authenticating
+                | ConnectionState::Ready,
+                ConnectionEvent::SocketLost,
+            ) => {
                 let delay = self.backoff.next_delay(rand_unit);
                 ConnectionState::Backoff {
                     delay_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
@@ -191,6 +200,38 @@ mod tests {
         assert_eq!(
             *c.apply(ConnectionEvent::ConnectStarted, 0.5),
             ConnectionState::Connecting
+        );
+    }
+
+    #[test]
+    fn socket_lost_is_sticky_without_a_live_socket() {
+        // A stray close while disconnected must not start a
+        // reconnect backoff nobody asked for.
+        let mut c = Connection::new();
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 1.0),
+            ConnectionState::Disconnected
+        );
+        // Pairing rejection is terminal: the daemon closing the
+        // socket after rejecting must not turn it into a
+        // reconnect loop.
+        c.apply(ConnectionEvent::ConnectStarted, 1.0);
+        c.apply(ConnectionEvent::SocketOpened, 1.0);
+        c.apply(ConnectionEvent::AuthNeedsPairing, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 1.0),
+            ConnectionState::NeedsPairing
+        );
+        // A duplicate close during backoff keeps the same delay
+        // instead of escalating for one loss.
+        c.apply(ConnectionEvent::ConnectStarted, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 1.0),
+            ConnectionState::Backoff { delay_ms: 500 }
+        );
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 1.0),
+            ConnectionState::Backoff { delay_ms: 500 }
         );
     }
 }

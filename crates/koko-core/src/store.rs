@@ -93,6 +93,12 @@ mod tests {
     #[test]
     fn backoff_elapsed_requests_reconnect() {
         let mut s = State::default();
+        // Only a connecting/live socket can be lost into backoff.
+        reduce(
+            &mut s,
+            Intent::Connection(ConnectionEvent::ConnectStarted),
+            1.0,
+        );
         reduce(&mut s, Intent::Connection(ConnectionEvent::SocketLost), 1.0);
         let fx = reduce(
             &mut s,
