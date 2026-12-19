@@ -384,7 +384,7 @@ fn attention_kinds_badges_and_dismissals() {
     );
     assert_eq!(attention_kind(&child, None, ReadState::Unread, None), None);
 
-    let threads = vec![done.clone(), failed.clone(), blocked.clone(), child];
+    let threads = vec![done, failed, blocked, child];
     let items = attention_items(&threads, &activity, &unread, &HashMap::new());
     let ids: Vec<&str> = items.iter().map(|i| i.thread_id.as_str()).collect();
     assert_eq!(ids, vec!["tb", "tf", "td"]);

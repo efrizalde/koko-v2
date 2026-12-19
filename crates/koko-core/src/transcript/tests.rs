@@ -156,7 +156,7 @@ fn work_runs_fold_into_summary_rows() {
     assert_eq!(run.text, "Edited 1 file · ran 1 command");
     assert_eq!(run.meta, "1 failed");
     assert!(!rows.iter().any(|r| r.kind == "tool"));
-    state.toggle_disclosure(&run.key.clone(), DisclosureDefault::Closed);
+    state.toggle_disclosure(&run.key, DisclosureDefault::Closed);
     let rows = build_rows(&state, &ctx);
     let tools: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "tool").collect();
     assert_eq!(tools.len(), 3);
@@ -363,7 +363,7 @@ fn subagent_prompt_clamp_toggles() {
     let toggle = rows.iter().find(|r| r.kind == "prompttoggle").unwrap();
     assert_eq!(toggle.text, "Show full prompt");
     assert_eq!(toggle.toggle, "prompt:2026-12-09T06:00:00Z");
-    state.toggle_disclosure(&toggle.toggle.clone(), DisclosureDefault::Closed);
+    state.toggle_disclosure(&toggle.toggle, DisclosureDefault::Closed);
     let rows = build_rows(&state, &ctx);
     let user = rows.iter().find(|r| r.kind == "user").unwrap();
     assert!(!user.clamped);
