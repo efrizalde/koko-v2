@@ -346,6 +346,108 @@ mod tests {
         let rows = icon_pack_rows(&ui.icons);
         assert_eq!(rows.iter().filter(|r| r["selected"] == true).count(), 1);
     }
+
+    #[test]
+    fn prefs_wrong_shape_fails_closed_not_open() {
+        // Present-but-wrong-shaped prefs are unreadable: reading
+        // them as "mask absent" would unmask saved identities.
+        for text in [
+            "[]",
+            "42",
+            "\"masked\"",
+            "null",
+            r#"{"privacyMask":"true"}"#,
+            r#"{"privacyMask":1}"#,
+            r#"{"iconSet":3}"#,
+        ] {
+            let mut ui = SettingsUi::default();
+            ui.load_prefs(Some(text));
+            assert!(ui.privacy.enabled(), "{text}");
+        }
+        // An empty object is a readable file with defaults.
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some("{}"));
+        assert!(!ui.privacy.enabled());
+    }
+
+    #[test]
+    fn rail_usage_rows_shape_null_tightest_and_untracked() {
+        let result: UsageLimitsResult = serde_json::from_value(json!({
+            "providers": [
+                { "provider": "pi", "limits": [] },
+                { "provider": "claude-code", "limits": [
+                    { "name": "Weekly", "used_percent": 25.0,
+                      "window_minutes": 10080, "resets_at": 1767225600 }
+                ] },
+                { "provider": "codex", "limits": [
+                    { "name": "Weekly", "used_percent": 99.0 }
+                ] }
+            ],
+            "refreshing": ["claude-code"]
+        }))
+        .unwrap();
+        let rows = rail_usage_rows(&result, &BTreeSet::from(["codex".to_string()]));
+        assert_eq!(rows.len(), 2, "untracked provider excluded");
+        assert_eq!(rows[0]["provider"], "claude-code");
+        assert_eq!(rows[0]["tightestRemaining"], 75.0);
+        assert_eq!(rows[0]["refreshing"], true);
+        assert_eq!(rows[0]["windows"][0]["name"], "Weekly");
+        assert_eq!(rows[0]["windows"][0]["remainingPercent"], 75.0);
+        assert_eq!(rows[0]["windows"][0]["windowMinutes"], 10080);
+        // No windows: tightest is null, never a fabricated zero.
+        assert_eq!(rows[1]["provider"], "pi");
+        assert!(rows[1]["tightestRemaining"].is_null());
+        assert_eq!(rows[1]["windows"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn account_list_rows_mask_identity_when_mask_on() {
+        let result: AccountsListResult = serde_json::from_value(json!({
+            "accounts": [{
+                "provider": { "kind": "claude-code", "instance": "default" },
+                "name": "person@example.com",
+                "identity": { "email": "person@example.com", "plan": "Max" },
+                "status": "signed_in",
+                "is_default": true,
+                "can_sign_out": true
+            }]
+        }))
+        .unwrap();
+        let masked = account_list_rows(
+            &result,
+            PrivacyMask::from_saved(Some(true), PrefsReadability::Readable),
+        );
+        assert_eq!(masked.len(), 1);
+        assert_eq!(masked[0]["kind"], "claude-code");
+        assert_eq!(masked[0]["instance"], "default");
+        assert_eq!(masked[0]["status"], "SignedIn");
+        assert_eq!(masked[0]["isDefault"], true);
+        assert_eq!(masked[0]["canSignOut"], true);
+        assert_ne!(masked[0]["name"], "person@example.com");
+        assert!(
+            !masked[0]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("person@example.com"),
+            "masked detail leaks the email: {}",
+            masked[0]["detail"]
+        );
+        let plain = account_list_rows(&result, PrivacyMask::default());
+        assert_eq!(plain[0]["name"], "person@example.com");
+    }
+
+    #[test]
+    fn settings_search_and_icon_rows_empty_and_selected() {
+        assert!(settings_search_rows("").is_empty());
+        assert!(settings_search_rows("no-such-control-xyz").is_empty());
+        let mut selection = IconSelection::default();
+        selection.select("kawaii");
+        let rows = icon_pack_rows(&selection);
+        let selected: Vec<&Value> = rows.iter().filter(|r| r["selected"] == true).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["id"], "kawaii");
+        assert!(rows.iter().all(|r| r["installed"] == true));
+    }
 }
 
 // ---- mounted surface ----
@@ -401,7 +503,15 @@ impl SettingsUi {
         match text {
             None => {}
             Some(text) => match serde_json::from_str::<Value>(text) {
-                Ok(v) => {
+                // A present file that is not a prefs object, or
+                // whose fields carry the wrong type, is unreadable
+                // too: reading it as "mask absent" would fail open
+                // and unmask identities the saved file hid.
+                Ok(v)
+                    if v.is_object()
+                        && v.get("privacyMask").is_none_or(Value::is_boolean)
+                        && v.get("iconSet").is_none_or(Value::is_string) =>
+                {
                     self.privacy = PrivacyMask::from_saved(
                         v.get("privacyMask").and_then(Value::as_bool),
                         PrefsReadability::Readable,
@@ -409,7 +519,7 @@ impl SettingsUi {
                     let saved = v.get("iconSet").and_then(Value::as_str);
                     self.icons = IconSelection::resolve(saved, BTreeSet::new());
                 }
-                Err(_) => {
+                _ => {
                     self.privacy = PrivacyMask::from_saved(None, PrefsReadability::Unreadable);
                 }
             },

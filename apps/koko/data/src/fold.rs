@@ -436,14 +436,25 @@ impl Koko {
                                 .replacen("wss://", "https://", 1)
                                 .trim_end_matches("/ws")
                                 .to_string();
-                            let url = if frame.url.starts_with("http") {
-                                frame.url
+                            let url = if frame.url.starts_with("http://")
+                                || frame.url.starts_with("https://")
+                            {
+                                Some(frame.url)
+                            } else if frame.url.starts_with('/') {
+                                Some(format!("{base}{}", frame.url))
                             } else if !frame.url.is_empty() {
-                                format!("{base}{}", frame.url)
+                                Some(format!("{base}/{}", frame.url))
+                            } else if !frame.ticket.is_empty() {
+                                Some(format!(
+                                    "{base}/visual-frame/{}",
+                                    url_encode(&frame.ticket).replace('/', "%2F")
+                                ))
                             } else {
-                                format!("{base}/visual-frame/{}", frame.ticket)
+                                None
                             };
-                            self.visual_urls.insert(visual_id.to_string(), url);
+                            if let Some(url) = url {
+                                self.visual_urls.insert(visual_id.to_string(), url);
+                            }
                         }
                         self.announce();
                     } else if tag.starts_with("secrets.")

@@ -293,7 +293,8 @@ impl Koko {
                 }
                 let ticket = serde_json::from_slice::<serde_json::Value>(&resp.body)
                     .ok()
-                    .and_then(|v| v.get("ticket").and_then(|t| t.as_str()).map(str::to_string));
+                    .and_then(|v| v.get("ticket").and_then(|t| t.as_str()).map(str::to_string))
+                    .filter(|ticket| !ticket.is_empty());
                 let Some(ticket) = ticket else {
                     self.failure = Some(
                         "This computer sent an unexpected reply. Update Koko on it, then reconnect."
@@ -304,7 +305,7 @@ impl Koko {
                 let ws_url = format!(
                     "{}?ticket={}",
                     self.endpoint().map_err(DataError::Unavailable)?.ws_url,
-                    ticket
+                    url_encode(&ticket)
                 );
                 self.connection = ConnectionState::Connecting;
                 // Host-owned socket idle deadline: an idle timeout

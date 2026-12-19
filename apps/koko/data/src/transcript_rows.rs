@@ -360,11 +360,12 @@ impl Koko {
             .trim_end_matches("/ws")
             .to_string();
         let url = if let Some(asset) = source.strip_prefix("asset:") {
-            format!("{base}/assets/{asset}")
+            format!("{base}/assets/{}", url_encode(asset).replace('/', "%2F"))
         } else {
             let thread_id = self.transcript.as_ref()?.thread_id.clone();
             format!(
-                "{base}/threads/{thread_id}/image?path={}",
+                "{base}/threads/{}/image?path={}",
+                url_encode(&thread_id).replace('/', "%2F"),
                 url_encode(source)
             )
         };

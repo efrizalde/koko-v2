@@ -53,7 +53,10 @@ impl Koko {
     /// Loads shell state written by [`Self::shell_state_json`].
     pub fn shell_load_state(&mut self, state: &Json) {
         if let Some(zoom) = state.get("zoom").and_then(Json::as_f64) {
-            self.shell.zoom = zoom;
+            // Snap like the settings prefs load: a corrupt saved
+            // zoom (0, negative, huge) must not stick the UI at an
+            // unusable scale.
+            self.shell.zoom = ZOOM_STEPS[nearest_zoom_index(zoom)];
         }
         if let Some(page) = state.get("rail_page").and_then(Json::as_str) {
             self.shell.rail_page = page.to_string();
@@ -84,6 +87,10 @@ impl Koko {
             }
         }
         if let Some(threads) = state.get("dock_threads").and_then(Json::as_object) {
+            // Reloading replaces, never appends: a second load
+            // must not duplicate the order or keep stale threads.
+            self.shell.dock.per_thread.clear();
+            self.shell.dock.per_thread_order.clear();
             for (thread_id, saved) in threads {
                 let panels: Vec<ShellPanel> = saved
                     .get("panels")
