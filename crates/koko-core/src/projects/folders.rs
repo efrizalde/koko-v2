@@ -1,0 +1,202 @@
+//! Multi-folder projects: folder derivation, group-from-scan
+//! params, and root draft validation. Split from
+//! `projects.rs` verbatim; public paths are re-exported by
+//! the parent module.
+
+use koko_protocol::projects::{
+    MemberStatus, ProjectDetail, ProjectKind, ProjectsAddParams, ProjectsScanReposResult,
+    RootAccess, RootDraft, RootProblem, RootProblemKind,
+};
+use std::collections::HashMap;
+
+// ---- multi-folder projects ----
+
+/// One folder a project reaches, for the folders editor and
+/// per-folder Git scoping labels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFolder {
+    /// Display alias (project name for main, member path, root alias).
+    pub alias: String,
+    /// Absolute path when known (member paths are relative).
+    pub path: String,
+    /// Access new threads get here.
+    pub access: RootAccess,
+    /// Live state.
+    pub status: MemberStatus,
+    /// Main folder, group member, or additional root.
+    pub kind: FolderKind,
+}
+
+/// Which kind of project folder a row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderKind {
+    /// The project's main folder (identity + default cwd).
+    Main,
+    /// A group member repository.
+    Member,
+    /// An additional folder (#997).
+    Root,
+}
+
+/// Every folder of a project: main first, then group members,
+/// then additional roots in display order.
+#[must_use]
+pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
+    let mut out = vec![ProjectFolder {
+        alias: project.name.clone(),
+        path: project.path.clone(),
+        access: RootAccess::ReadWrite,
+        status: MemberStatus::Ok,
+        kind: FolderKind::Main,
+    }];
+    if project.kind == ProjectKind::Group {
+        for m in &project.members {
+            if m.path == "." {
+                continue; // the group folder is the main row
+            }
+            out.push(ProjectFolder {
+                alias: m.name.clone(),
+                path: format!("{}/{}", project.path.trim_end_matches('/'), m.path),
+                access: RootAccess::ReadWrite,
+                status: m.status,
+                kind: FolderKind::Member,
+            });
+        }
+    }
+    for r in &project.roots {
+        out.push(ProjectFolder {
+            alias: r.alias.clone(),
+            path: r.path.clone(),
+            access: r.access,
+            status: r.status,
+            kind: FolderKind::Root,
+        });
+    }
+    out
+}
+
+/// Scan candidates the user selected as group members, in scan
+/// order (primary first). Submodules are never selectable and
+/// stale selections the scan did not list drop out.
+#[must_use]
+pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -> Vec<String> {
+    scan.candidates
+        .iter()
+        .filter(|c| c.submodule_of.is_none() && selected.contains(&c.path))
+        .map(|c| c.path.clone())
+        .collect()
+}
+
+/// Whether a scan can become a new group project: the folder is
+/// not already a project and at least two member candidates
+/// exist. Converting an existing single project is not offered:
+/// `projects.update` has no kind field and replaces members for
+/// groups only, so there is no wire call for it.
+#[must_use]
+pub fn scan_can_create_group(scan: &ProjectsScanReposResult) -> bool {
+    scan.existing_project_id.is_none()
+        && scan
+            .candidates
+            .iter()
+            .filter(|c| c.submodule_of.is_none())
+            .count()
+            >= 2
+}
+
+/// `projects.add {kind: group, members}` params for creating a
+/// group project from a scan, or `None` when the folder is
+/// already a project or fewer than two members are selected.
+#[must_use]
+pub fn group_add_params(
+    scan: &ProjectsScanReposResult,
+    selected: &[String],
+) -> Option<ProjectsAddParams> {
+    if scan.existing_project_id.is_some() {
+        return None;
+    }
+    let members = scan_group_members(scan, selected);
+    if members.len() < 2 {
+        return None;
+    }
+    Some(ProjectsAddParams {
+        path: scan.path.clone(),
+        name: None,
+        space_id: None,
+        kind: Some(ProjectKind::Group),
+        members: Some(members),
+    })
+}
+
+/// Client-side checks the folders editor can do before asking
+/// the daemon to preview: count, alias shape/uniqueness. Path
+/// existence/overlap stay daemon checks (`roots.preview`).
+#[must_use]
+pub fn root_draft_problems(drafts: &[RootDraft]) -> Vec<(usize, RootProblem)> {
+    let mut problems = Vec::new();
+    let mut aliases: HashMap<String, usize> = HashMap::new();
+    for (i, draft) in drafts.iter().enumerate() {
+        if i >= koko_protocol::projects::PROJECT_ROOTS_MAX {
+            problems.push((
+                i,
+                RootProblem {
+                    kind: RootProblemKind::TooMany,
+                    message: format!(
+                        "A project can have at most {} additional folders.",
+                        koko_protocol::projects::PROJECT_ROOTS_MAX
+                    ),
+                    conflict_path: None,
+                },
+            ));
+        }
+        if let Some(alias) = draft.alias.as_deref().map(str::trim) {
+            if alias.is_empty() || alias.len() > 64 || alias.contains(['/', '\\']) {
+                problems.push((
+                    i,
+                    RootProblem {
+                        kind: RootProblemKind::AliasInvalid,
+                        message: "Folder names cannot be empty or contain a path separator."
+                            .to_string(),
+                        conflict_path: None,
+                    },
+                ));
+            } else if let Some(first) = aliases.insert(alias.to_lowercase(), i) {
+                problems.push((
+                    i,
+                    RootProblem {
+                        kind: RootProblemKind::AliasTaken,
+                        message: format!("\"{alias}\" is already used by another folder."),
+                        conflict_path: Some(drafts[first].path.clone()),
+                    },
+                ));
+            }
+        }
+        if !draft.path.starts_with('/') && !draft.path.contains(":\\") {
+            problems.push((
+                i,
+                RootProblem {
+                    kind: RootProblemKind::NotAbsolute,
+                    message: "Choose a folder with its full path.".to_string(),
+                    conflict_path: None,
+                },
+            ));
+        }
+    }
+    problems
+}
+
+/// Access a resumed thread effectively gets in a root: the
+/// narrower of what it started with and the project's current
+/// grant. A project edit can only narrow, never widen.
+#[must_use]
+pub fn effective_root_access(
+    thread_access: RootAccess,
+    project: &ProjectDetail,
+    root_id: &str,
+) -> RootAccess {
+    match project.roots.iter().find(|r| r.id == root_id) {
+        Some(root) => thread_access.narrowest(root.access),
+        // Root removed from the project: history keeps the alias,
+        // access falls to read-only.
+        None => RootAccess::ReadOnly,
+    }
+}
