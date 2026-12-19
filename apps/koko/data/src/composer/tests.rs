@@ -740,3 +740,205 @@ fn edit_send_unknown_id_is_a_no_op_and_known_id_restores_draft() {
     assert_eq!(koko.composer.restore_caret, 13);
     assert!(koko.composer.persist_dirty);
 }
+
+#[test]
+fn branches_value_marks_base_over_current() {
+    use crate::shapes::ContractValue;
+    let mut koko = Koko::default();
+    let branch = |name: &str| BranchInfo {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    koko.composer.branches = vec![branch("main"), branch("feature")];
+    koko.composer.branch_current = "main".to_string();
+    let rows = Vec::<shapes::BranchRow>::from_value(&koko.branches_value()).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.name.as_str(), r.current))
+            .collect::<Vec<_>>(),
+        vec![("main", true), ("feature", false)]
+    );
+    // A chosen base wins over the checkout's current branch.
+    koko.composer.base_branch = Some("feature".to_string());
+    let rows = Vec::<shapes::BranchRow>::from_value(&koko.branches_value()).unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.current).collect::<Vec<_>>(),
+        vec![false, true]
+    );
+}
+
+#[test]
+fn permissions_value_pending_and_unsupported_modes() {
+    use crate::shapes::ContractValue;
+    let mut koko = Koko::default();
+    koko.composer.draft_target.mode = PermissionMode::Supervised;
+    koko.composer.draft_target.pending_mode = Some(PermissionMode::Auto);
+    koko.composer.providers = vec![ProviderStatus {
+        kind: koko.composer.draft_target.provider.kind.clone(),
+        supported_permission_modes: vec![PermissionMode::Supervised, PermissionMode::Auto],
+        ..Default::default()
+    }];
+    let rows = Vec::<shapes::PermissionRow>::from_value(&koko.permissions_value()).unwrap();
+    assert_eq!(rows.len(), 4);
+    let by_mode = |mode: &str| rows.iter().find(|r| r.mode == mode).unwrap();
+    assert!(by_mode("supervised").selected);
+    assert!(!by_mode("supervised").disabled);
+    assert!(
+        by_mode("supervised")
+            .detail
+            .contains("pick to cancel the pending change"),
+        "{}",
+        by_mode("supervised").detail
+    );
+    assert!(
+        by_mode("auto")
+            .detail
+            .contains("applies when this turn ends"),
+        "{}",
+        by_mode("auto").detail
+    );
+    // Modes the provider cannot honor render disabled, not hidden.
+    assert!(by_mode("full-access").disabled);
+}
+
+#[test]
+fn queue_and_quote_rows_carry_editing_and_preview() {
+    use crate::shapes::ContractValue;
+    let mut koko = Koko::default();
+    koko.composer.queue.items = vec![queued("q1", "one"), queued("q2", "two")];
+    koko.composer.queue.editing = Some("q2".to_string());
+    let rows = Vec::<shapes::QueueRow>::from_value(&koko.queue_value()).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, "one");
+    assert!(!rows[0].editing);
+    assert!(rows[1].editing);
+
+    let mut draft = draft("hi", Vec::new());
+    draft.quotes = vec![
+        koko_core::composer::QuoteChip::new(
+            "c1".to_string(),
+            "\n  quoted line\nsecond",
+            "t1".to_string(),
+            7,
+        )
+        .unwrap(),
+    ];
+    koko.composer.drafts.insert(koko.composer_key(), draft);
+    let rows = Vec::<shapes::QuoteRow>::from_value(&koko.quotes_value()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "quote-0");
+    assert_eq!(rows[0].preview, "quoted line");
+}
+
+#[test]
+fn context_rows_cache_context_and_limit_reset() {
+    use crate::shapes::ContractValue;
+    use koko_protocol::composer::{ContextUsage, PromptCache, UsageLimit};
+    let mut koko = Koko::default();
+    // No usage yet: only the compaction note.
+    let rows = Vec::<shapes::ContextRow>::from_value(&koko.context_rows_value()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].has_percent);
+
+    koko.composer.usage.prompt_cache = Some(PromptCache {
+        ttl_seconds: Some(300),
+        estimated: true,
+        ..Default::default()
+    });
+    koko.composer.usage.context = Some(ContextUsage {
+        used_tokens: 50_000,
+        window_tokens: 200_000,
+    });
+    koko.composer.usage.limits = vec![UsageLimit {
+        name: "Weekly".to_string(),
+        used_percent: 42.6,
+        // Unix seconds (2026-01-01T00:00:00Z), as the daemon
+        // sends it; the label is a UTC wall time.
+        resets_at: Some(1_767_225_600),
+        ..Default::default()
+    }];
+    let rows = Vec::<shapes::ContextRow>::from_value(&koko.context_rows_value()).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].label, "Prompt cache warm");
+    assert_eq!(rows[0].value, "estimated");
+    assert_eq!(rows[1].label, "Context");
+    assert_eq!(rows[1].value, "50k of 200k tokens");
+    assert_eq!(rows[1].percent, 25.0);
+    assert_eq!(rows[2].label, "Weekly");
+    assert_eq!(rows[2].value, "resets 00:00");
+    assert_eq!(rows[2].percent, 43.0);
+    // Keys stay unique per row for the contract list.
+    let keys: std::collections::HashSet<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys.len(), rows.len());
+}
+
+#[test]
+fn completion_empty_copy_by_trigger_and_loading() {
+    let mut koko = Koko::default();
+    assert_eq!(koko.completion_empty(), "");
+    let trigger = |kind: TriggerKind, at_filter: Option<AtFilter>| Trigger {
+        kind,
+        start_utf16: 0,
+        query: "zzz".to_string(),
+        at_filter,
+        skills_only: false,
+    };
+    koko.composer.trigger = Some(trigger(TriggerKind::Skill, None));
+    assert_eq!(koko.completion_empty(), "No matching skills");
+    koko.composer.skills_loading = true;
+    assert_eq!(koko.completion_empty(), "Loading agent skills…");
+    koko.composer.skills_loading = false;
+
+    koko.composer.trigger = Some(trigger(TriggerKind::Command, None));
+    assert_eq!(koko.completion_empty(), "No matching commands");
+
+    koko.composer.trigger = Some(trigger(TriggerKind::Mention, Some(AtFilter::Files)));
+    assert_eq!(koko.completion_empty(), "No matching files");
+    koko.composer.at_filter = Some(AtFilter::Threads);
+    assert_eq!(koko.completion_empty(), "No matching threads");
+    koko.composer.files_loading = true;
+    assert_eq!(koko.completion_empty(), "Searching…");
+}
+
+#[test]
+fn candidate_maps_free_chat_and_untitled() {
+    let koko = Koko {
+        projects: vec![
+            serde_json::from_value(json!({
+                "id": "p1", "name": "Alpha"
+            }))
+            .unwrap(),
+        ],
+        ..Default::default()
+    };
+    let thread = |id: &str, project: &str, title: &str| {
+        serde_json::from_value::<koko_protocol::model::ThreadSummary>(json!({
+            "id": id, "project_id": project, "title": title,
+            "status": "idle", "latest_reply_preview": "last words"
+        }))
+        .unwrap()
+    };
+    let in_project = koko.candidate(&thread("t1", "p1", ""));
+    assert_eq!(in_project.title, "Untitled");
+    assert_eq!(in_project.snippet, "last words");
+    assert_eq!(in_project.project_id.as_deref(), Some("p1"));
+    assert_eq!(in_project.project_name, "Alpha");
+
+    let free = koko.candidate(&thread(
+        "t2",
+        koko_protocol::model::FREE_CHAT_PROJECT_ID,
+        "Chat",
+    ));
+    assert_eq!(free.project_id, None);
+    assert_eq!(free.project_name, "Free chat");
+}
+
+#[test]
+fn model_label_falls_back_to_model_then_provider() {
+    let mut koko = Koko::default();
+    koko.composer.draft_target.provider.kind = "claude-code".to_string();
+    koko.composer.draft_target.model = None;
+    assert_eq!(koko.model_label(), "Claude Code");
+    koko.composer.draft_target.model = Some("custom-model".to_string());
+    assert_eq!(koko.model_label(), "custom-model");
+}

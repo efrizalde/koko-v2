@@ -173,9 +173,10 @@ impl Koko {
             );
         }
         for limit in &usage.limits {
+            // `resets_at` is unix seconds; `epoch_time` takes ms.
             let reset = limit
                 .resets_at
-                .map(|r| format!("resets {}", epoch_time(r)))
+                .map(|r| format!("resets {}", epoch_time(r.saturating_mul(1000))))
                 .unwrap_or_default();
             push(&limit.name, reset, limit.used_percent.round(), true);
         }

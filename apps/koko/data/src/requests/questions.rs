@@ -122,7 +122,10 @@ impl Koko {
     /// Jumps to a question step (review-row edit).
     pub fn question_edit_step(&mut self, step: usize) {
         if let Some(state) = &mut self.requests.question {
-            state.step = step;
+            // Clamp to the review step: a contract arg past it
+            // (huge f64 saturates to usize::MAX) would strand
+            // the card where custom/attach writes vanish.
+            state.step = step.min(state.custom.len());
             state.cursor = 0;
             self.requests.cursor = 0;
         }
@@ -160,8 +163,10 @@ impl Koko {
             if let Some(slot) = state.touched.get_mut(step) {
                 *slot = true;
             }
+            // Only latch the row open for a live card; a stray
+            // edit must not pre-open the next card's custom row.
+            self.requests.async_custom_open = true;
         }
-        self.requests.async_custom_open = true;
         self.announce();
     }
 

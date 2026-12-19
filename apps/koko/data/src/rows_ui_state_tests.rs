@@ -540,3 +540,132 @@ fn fold_project_added_upserts_and_clears_scan() {
     assert_eq!(koko.m8.projects.len(), 1);
     assert_eq!(koko.m8.projects[0].name, "Renamed");
 }
+
+fn schedule_editor(koko: &mut Koko) {
+    koko.m8_editor.kind = "schedule".to_string();
+    koko.m8_editor.title = "  Nightly  ".to_string();
+    koko.m8_editor.body = "run it".to_string();
+    koko.m8_editor.project_id = " p1 ".to_string();
+    koko.m8_editor.timing_kind = "daily".to_string();
+    koko.m8_editor.time = "09:30".to_string();
+}
+
+#[test]
+fn schedule_draft_none_for_other_editor_kinds() {
+    let mut koko = Koko::default();
+    assert!(koko.schedule_editor_draft().is_none());
+    koko.m8_editor.kind = "note".to_string();
+    assert!(koko.schedule_editor_draft().is_none());
+}
+
+#[test]
+fn schedule_draft_trims_and_defaults_provider_instance() {
+    let mut koko = Koko::default();
+    schedule_editor(&mut koko);
+    koko.m8_editor.provider_kind = "claude-code".to_string();
+    let draft = koko.schedule_editor_draft().unwrap();
+    assert_eq!(draft.name, "Nightly");
+    assert_eq!(draft.project_id, "p1");
+    assert_eq!(draft.provider.kind, "claude-code");
+    assert_eq!(draft.provider.instance, "default");
+    assert_eq!(draft.model, None);
+    assert!(matches!(
+        draft.timing,
+        koko_protocol::projects::ScheduleTiming::Daily { ref time } if time == "09:30"
+    ));
+    // Naming a model carries it; clearing it drops it again.
+    koko.m8_editor.model = "opus".to_string();
+    assert_eq!(
+        koko.schedule_editor_draft().unwrap().model.as_deref(),
+        Some("opus")
+    );
+}
+
+#[test]
+fn schedule_draft_timing_kinds_parse_editor_value() {
+    use koko_protocol::projects::ScheduleTiming as T;
+    let mut koko = Koko::default();
+    schedule_editor(&mut koko);
+
+    koko.m8_editor.timing_kind = "weekly".to_string();
+    koko.m8_editor.days = "5, 1,5,3".to_string();
+    koko.m8_editor.time = "08:00".to_string();
+    let draft = koko.schedule_editor_draft().unwrap();
+    // Weekdays come out sorted and deduped, whatever order the
+    // toggle string accumulated them in.
+    assert!(matches!(
+        draft.timing,
+        T::Weekly { ref days, ref time } if days == &[1, 3, 5] && time == "08:00"
+    ));
+
+    koko.m8_editor.timing_kind = "cron".to_string();
+    koko.m8_editor.time = " 0 9 * * 1 ".to_string();
+    assert!(matches!(
+        koko.schedule_editor_draft().unwrap().timing,
+        T::Cron { ref expr } if expr == "0 9 * * 1"
+    ));
+
+    koko.m8_editor.timing_kind = "once".to_string();
+    koko.m8_editor.time = "2026-12-25T09:00:00Z".to_string();
+    assert!(matches!(
+        koko.schedule_editor_draft().unwrap().timing,
+        T::Once { ref at } if at == "2026-12-25T09:00:00Z"
+    ));
+
+    koko.m8_editor.timing_kind = "after_finish".to_string();
+    koko.m8_editor.time = "45".to_string();
+    assert!(matches!(
+        koko.schedule_editor_draft().unwrap().timing,
+        T::AfterFinish { minutes: 45 }
+    ));
+    // Garbage numbers become 0, which the draft-problems check
+    // then refuses instead of sending a guessed cadence.
+    koko.m8_editor.time = "soon".to_string();
+    assert!(matches!(
+        koko.schedule_editor_draft().unwrap().timing,
+        T::AfterFinish { minutes: 0 }
+    ));
+}
+
+#[test]
+fn schedule_draft_every_hours_keeps_existing_anchor() {
+    use koko_protocol::projects::ScheduleTiming as T;
+    let mut koko = Koko::default();
+    schedule_editor(&mut koko);
+    koko.m8_editor.timing_kind = "every_hours".to_string();
+    koko.m8_editor.time = "6".to_string();
+    // New schedule: epoch anchor.
+    assert!(matches!(
+        koko.schedule_editor_draft().unwrap().timing,
+        T::EveryHours { hours: 6, ref from } if from == "1970-01-01T00:00:00Z"
+    ));
+    // Editing one: its own anchor survives the hours change.
+    let mut base = koko.schedule_editor_draft().unwrap();
+    base.timing = T::EveryHours {
+        hours: 2,
+        from: "2026-01-01T00:00:00Z".to_string(),
+    };
+    koko.m8_editor.schedule_base = Some(base);
+    assert!(matches!(
+        koko.schedule_editor_draft().unwrap().timing,
+        T::EveryHours { hours: 6, ref from } if from == "2026-01-01T00:00:00Z"
+    ));
+}
+
+#[test]
+fn schedule_draft_preserves_unknown_timing_from_base() {
+    use koko_protocol::projects::ScheduleTiming as T;
+    let mut koko = Koko::default();
+    schedule_editor(&mut koko);
+    let mut base = koko.schedule_editor_draft().unwrap();
+    base.timing = T::Unknown;
+    koko.m8_editor.schedule_base = Some(base);
+    // The editor cannot represent a newer daemon's timing; it
+    // must round-trip as Unknown (save then refuses with the
+    // newer-app copy) instead of silently becoming daily 09:00.
+    koko.m8_editor.timing_kind = "unknown".to_string();
+    assert!(matches!(
+        koko.schedule_editor_draft().unwrap().timing,
+        T::Unknown
+    ));
+}

@@ -46,7 +46,7 @@ impl Koko {
                                 T::AfterFinish { minutes } => {
                                     ("after_finish", minutes.to_string(), String::new())
                                 }
-                                T::Unknown => ("daily", "09:00".to_string(), String::new()),
+                                T::Unknown => ("unknown", String::new(), String::new()),
                             };
                             self.m8_editor.timing_kind = kind.to_string();
                             self.m8_editor.time = value;
