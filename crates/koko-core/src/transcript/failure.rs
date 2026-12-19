@@ -105,7 +105,18 @@ pub fn failure_card(
     });
     let where_ = machine.unwrap_or("this computer");
     let on_machine = machine.map_or_else(String::new, |m| format!(" on {m}"));
-    let label = tool_label(subject);
+    // No subject: name the thread's provider instead of leaving a
+    // blank label (" is signed out"). The other label users guard
+    // the empty subject themselves, so this only fills that gap.
+    let label = if subject.is_empty() {
+        if provider_label.is_empty() {
+            "Your agent".to_string()
+        } else {
+            provider_label.to_string()
+        }
+    } else {
+        tool_label(subject)
+    };
     let mut card = match problem.kind.as_str() {
         "tool_missing" => tool_missing_card(problem, subject, &label, where_, detail),
         "signed_out" | "permission" | "offline" | "update_needed" | "not_found" => {

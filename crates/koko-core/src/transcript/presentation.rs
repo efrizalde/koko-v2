@@ -153,7 +153,7 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
             let passed = num(&["passed", "success", "successful", "succeeded"]);
             let failed = num(&["failed", "failure", "failures"]);
             let pending = num(&["pending", "running", "queued"]);
-            let total = num(&["total"]).max(passed + failed + pending);
+            let total = num(&["total"]).max(passed.saturating_add(failed).saturating_add(pending));
             if total > 0 {
                 return counts_label(passed, failed, pending, total);
             }

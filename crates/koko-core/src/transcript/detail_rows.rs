@@ -182,8 +182,35 @@ fn is_table_start(lines: &[&str], i: usize) -> bool {
 }
 
 fn table_cells(line: &str) -> Vec<String> {
-    let trimmed = line.trim().trim_matches('|');
-    trimmed.split('|').map(|c| c.trim().to_string()).collect()
+    // Split on unescaped pipes only: `\|` is a literal pipe inside
+    // a cell (union types in prose tables), and empty cells keep
+    // their place, including a trailing one.
+    let trimmed = line.trim();
+    let mut cells: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                chars.next();
+                cell.push('|');
+            }
+            '|' => cells.push(std::mem::take(&mut cell)),
+            _ => cell.push(c),
+        }
+    }
+    cells.push(cell);
+    // The outer pipes produce empty edge cells; drop exactly those.
+    if trimmed.starts_with('|') && cells.first().is_some_and(String::is_empty) {
+        cells.remove(0);
+    }
+    if trimmed.ends_with('|')
+        && !trimmed.ends_with("\\|")
+        && cells.last().is_some_and(String::is_empty)
+    {
+        cells.pop();
+    }
+    cells.iter().map(|c| c.trim().to_string()).collect()
 }
 
 pub(super) fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<TranscriptRow>) {
