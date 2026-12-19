@@ -645,4 +645,206 @@ mod tests {
         assert_eq!(status.pull_request.map(|pr| pr.number), Some(7));
         assert!(status.extra.contains_key("repos"));
     }
+
+    #[test]
+    fn coordinator_params_omit_absent_optionals() {
+        let params = CoordinatorOpenParams {
+            project_id: "p1".to_string(),
+            provider: ProviderInstance {
+                kind: "codex".to_string(),
+                instance: "default".to_string(),
+            },
+            model: None,
+            effort: None,
+            permission_mode: None,
+            opening_message: None,
+            thread_id: None,
+            message_id: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&params).expect("serializes"),
+            serde_json::json!({
+                "project_id": "p1",
+                "provider": {"kind": "codex", "instance": "default"},
+            })
+        );
+        let switch: CoordinatorSwitchParams = serde_json::from_value(serde_json::json!({
+            "project_id": "p1",
+            "provider": {"kind": "pi", "instance": "default"},
+            "permission_mode": "full-access",
+        }))
+        .expect("switch parses");
+        assert_eq!(switch.permission_mode, Some(PermissionMode::FullAccess));
+        assert!(switch.model.is_none());
+    }
+
+    #[test]
+    fn session_and_browse_results_default_tolerantly() {
+        let sessions: SessionsListResult = serde_json::from_value(serde_json::json!({
+            "sessions": [{"provider": "codex", "id": "s1", "future_field": true}],
+        }))
+        .expect("sessions parse");
+        assert_eq!(sessions.sessions.len(), 1);
+        assert_eq!(sessions.sessions[0].title, "");
+        assert!(sessions.next_cursor.is_none());
+        // Serializing back drops the absent optionals.
+        let value = serde_json::to_value(&sessions.sessions[0]).expect("serializes");
+        assert!(value.get("model").is_none());
+        assert!(value.get("thread_id").is_none());
+        let browse: ProjectsBrowseResult = serde_json::from_value(serde_json::json!({
+            "path": "/work",
+            "directories": [{"name": "alpha"}],
+            "has_more": true,
+        }))
+        .expect("browse parses");
+        assert!(browse.parent.is_none());
+        assert_eq!(browse.directories[0].path, "");
+        assert!(browse.has_more);
+        let params = serde_json::to_value(SessionsListParams {
+            provider: "codex".to_string(),
+            query: None,
+            project_id: None,
+            cursor: Some("c2".to_string()),
+        })
+        .expect("serializes");
+        assert_eq!(
+            params,
+            serde_json::json!({"provider": "codex", "cursor": "c2"})
+        );
+    }
+
+    #[test]
+    fn find_and_diff_params_omit_defaults() {
+        let find = serde_json::to_value(ThreadsFindParams {
+            thread_id: "t1".to_string(),
+            query: "needle".to_string(),
+            case_sensitive: None,
+            limit: Some(50),
+        })
+        .expect("serializes");
+        assert_eq!(
+            find,
+            serde_json::json!({"thread_id": "t1", "query": "needle", "limit": 50})
+        );
+        let result: ThreadsFindResult = serde_json::from_value(serde_json::json!({
+            "hits": [{"seq": 9, "part": "message"}],
+            "truncated": true,
+        }))
+        .expect("find result parses");
+        assert_eq!(result.hits[0].offset, 0);
+        assert!(result.truncated);
+        assert_eq!(result.through_seq, 0);
+        let diff = serde_json::to_value(ThreadsDiffParams {
+            thread_id: "t1".to_string(),
+            ..ThreadsDiffParams::default()
+        })
+        .expect("serializes");
+        assert_eq!(diff, serde_json::json!({"thread_id": "t1"}));
+        // An unknown diff source kind is a decode error, never a
+        // silently widened diff.
+        assert!(
+            serde_json::from_value::<DiffSource>(serde_json::json!({"kind": "everything"}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn surface_results_keep_unknown_fields_in_extra() {
+        let pr: PullRequestDetail = serde_json::from_value(serde_json::json!({
+            "number": 12,
+            "state": "open",
+            "labels": ["bug"],
+        }))
+        .expect("pr parses");
+        assert_eq!(pr.number, 12);
+        assert!(!pr.draft);
+        assert!(pr.extra.contains_key("labels"));
+        let usage: UsageSummaryResult = serde_json::from_value(serde_json::json!({
+            "buckets": [{"key": "codex", "turns": 3, "cost_usd": 1.5}],
+            "total_cost_usd": 1.5,
+        }))
+        .expect("usage parses");
+        assert_eq!(usage.buckets[0].input_tokens, 0);
+        assert!(usage.extra.contains_key("total_cost_usd"));
+        let storage: StorageStats = serde_json::from_value(serde_json::json!({
+            "total_bytes": 42,
+            "quota_bytes": 100,
+        }))
+        .expect("storage parses");
+        assert_eq!(storage.categories.len(), 0);
+        assert!(storage.extra.contains_key("quota_bytes"));
+    }
+
+    #[test]
+    fn misc_surface_types_default_and_omit() {
+        let terminal: TerminalInfo =
+            serde_json::from_value(serde_json::json!({"id": "term1", "running": true}))
+                .expect("terminal parses");
+        assert!(terminal.running);
+        assert_eq!(terminal.command, "");
+        let create = serde_json::to_value(TerminalsCreateParams {
+            thread_id: "t1".to_string(),
+            cols: 100,
+            rows: 24,
+        })
+        .expect("serializes");
+        assert_eq!(
+            create,
+            serde_json::json!({"thread_id": "t1", "cols": 100, "rows": 24})
+        );
+        let tasks: TasksListResult = serde_json::from_value(serde_json::json!({
+            "tasks": [{"id": "task1", "kind": "agent"}],
+        }))
+        .expect("tasks parse");
+        assert_eq!(tasks.tasks[0].tokens, 0);
+        let spaces: SpacesListResult = serde_json::from_value(serde_json::json!({
+            "spaces": [{"id": "sp1", "is_default": true, "position": -1}],
+        }))
+        .expect("spaces parse");
+        assert!(spaces.spaces[0].is_default);
+        assert_eq!(spaces.spaces[0].position, -1);
+        let update: DaemonUpdateStatus =
+            serde_json::from_value(serde_json::json!({"current": "0.3.2"})).expect("parses");
+        assert!(update.available.is_none());
+        assert!(!update.updating);
+        let checkpoint = serde_json::to_value(Checkpoint {
+            thread_id: "t1".to_string(),
+            turn_id: "turn1".to_string(),
+            ..Checkpoint::default()
+        })
+        .expect("serializes");
+        assert!(checkpoint.get("after").is_none());
+        assert!(checkpoint.get("provider_turn_id").is_none());
+        assert_eq!(checkpoint["incomplete"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn projects_update_params_keep_raw_coordinator() {
+        // `coordinator: null` (clear) and an absent coordinator
+        // both decode to None; a present object stays raw.
+        let cleared: ProjectsUpdateParams = serde_json::from_value(serde_json::json!({
+            "project_id": "p1",
+            "coordinator": null,
+        }))
+        .expect("parses");
+        assert!(cleared.coordinator.is_none());
+        let set: ProjectsUpdateParams = serde_json::from_value(serde_json::json!({
+            "project_id": "p1",
+            "name": "Renamed",
+            "coordinator": {"provider": "codex"},
+        }))
+        .expect("parses");
+        assert_eq!(set.name.as_deref(), Some("Renamed"));
+        assert_eq!(
+            set.coordinator.expect("raw")["provider"],
+            serde_json::json!("codex")
+        );
+        let add = serde_json::to_value(ProjectsAddParams {
+            path: "/work/alpha".to_string(),
+            name: None,
+            space_id: None,
+        })
+        .expect("serializes");
+        assert_eq!(add, serde_json::json!({"path": "/work/alpha"}));
+    }
 }

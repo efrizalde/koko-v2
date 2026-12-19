@@ -821,3 +821,266 @@ fn send_gate_waits_for_uploads_then_stale() {
         Some("Re-attach or remove the highlighted file first.")
     );
 }
+
+#[test]
+fn inserted_range_deletions_replacements_and_utf16() {
+    assert_eq!(inserted_range("abc", "abc"), None);
+    assert_eq!(inserted_range("abc", "ac"), None);
+    assert_eq!(inserted_range("abc", ""), None);
+    assert_eq!(inserted_range("abc", "axc"), Some((1, 2)));
+    // Repeated-char appends attribute the insert to the end.
+    assert_eq!(inserted_range("aa", "aaa"), Some((2, 3)));
+    // Ranges are UTF-16 units: the emoji counts as two.
+    assert_eq!(inserted_range("a", "a\u{1f600}b"), Some((1, 4)));
+    assert_eq!(inserted_range("", "hi"), Some((0, 2)));
+}
+
+#[test]
+fn secret_catch_scan_respects_kept_values_and_relocates() {
+    use std::collections::BTreeSet;
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let next = format!("use {anthropic} please");
+    let caught = SecretCatch::scan("use  please", &next, &BTreeSet::new()).expect("caught");
+    assert_eq!(caught.phase, SecretCatchPhase::Detected);
+    assert!(caught.blocks_send());
+    // A value the user already kept as text is not caught again.
+    let kept = BTreeSet::from([anthropic.clone()]);
+    assert!(SecretCatch::scan("use  please", &next, &kept).is_none());
+    // Relocation follows the value when text shifts around it...
+    let shifted = format!("note: {next}");
+    let moved = caught.relocate(&shifted).expect("still there");
+    assert_eq!(moved.secret.value, anthropic);
+    assert!(moved.secret.start > caught.secret.start);
+    // ...and clears when the secret leaves or is swapped out.
+    assert!(caught.relocate("use nothing please").is_none());
+    let other = format!("sk-ant-api03-{}", fake_key(88, 99));
+    assert!(caught.relocate(&format!("use {other} please")).is_none());
+}
+
+#[test]
+fn secret_catch_phases_and_keep_as_text() {
+    use std::collections::BTreeSet;
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let mut caught =
+        SecretCatch::scan("", &anthropic, &BTreeSet::from(["older".to_string()])).expect("caught");
+    caught.open_name_form();
+    assert_eq!(caught.phase, SecretCatchPhase::Name);
+    caught.cancel_name_form();
+    assert_eq!(caught.phase, SecretCatchPhase::Detected);
+    let kept = caught.keep_as_text();
+    assert!(kept.contains(&anthropic));
+    assert!(kept.contains("older"));
+}
+
+#[test]
+fn secret_target_check_precedence_and_feedback() {
+    let tracked = SecretTargetCheck {
+        exists: true,
+        ignored: false,
+        tracked: true,
+        replaces: true,
+    };
+    assert!(tracked.blocked());
+    assert_eq!(tracked.confirm_label(), "Replace");
+    assert!(tracked.message(".env", "API_KEY").contains("Git tracks"));
+    let replaces = SecretTargetCheck {
+        exists: true,
+        ignored: true,
+        tracked: false,
+        replaces: true,
+    };
+    assert!(!replaces.blocked());
+    assert!(replaces.message(".env", "API_KEY").contains("already has"));
+    let unignored = SecretTargetCheck::default();
+    assert_eq!(unignored.confirm_label(), "Store");
+    assert!(unignored.message(".env", "API_KEY").contains(".gitignore"));
+    let clean = SecretTargetCheck {
+        exists: true,
+        ignored: true,
+        ..SecretTargetCheck::default()
+    };
+    assert!(clean.message(".env", "API_KEY").contains("Git ignores"));
+    assert_eq!(
+        secret_stored_feedback("API_KEY", ".env", GitignoreUpdate::Updated),
+        "Stored API_KEY in .env and added it to .gitignore"
+    );
+    assert_eq!(
+        secret_stored_feedback("API_KEY", ".env", GitignoreUpdate::Unchanged),
+        "Stored API_KEY in .env"
+    );
+}
+
+#[test]
+fn quote_chip_caps_previews_and_serializes() {
+    assert!(QuoteChip::new("q".into(), "  \n ", "t".into(), 1).is_none());
+    let chip = QuoteChip::new("q".into(), "\n  first line  \nsecond", "t".into(), 3).expect("chip");
+    assert_eq!(chip.preview(), "first line");
+    assert!(!chip.truncated);
+    let mut commented = chip.clone();
+    commented.comment = "  why? ".to_string();
+    assert_eq!(
+        commented.serialize(),
+        "Quoting the assistant's earlier reply:\n> first line  \n> second\n\nwhy?"
+    );
+    let long_line = "x".repeat(80);
+    let wide = QuoteChip::new("q".into(), &long_line, "t".into(), 1).expect("chip");
+    assert_eq!(wide.preview(), format!("{}\u{2026}", "x".repeat(63)));
+    let at_cap =
+        QuoteChip::new("q".into(), &"y".repeat(MAX_QUOTE_CHARS), "t".into(), 1).expect("chip");
+    assert!(!at_cap.truncated);
+    let over =
+        QuoteChip::new("q".into(), &"y".repeat(MAX_QUOTE_CHARS + 1), "t".into(), 1).expect("chip");
+    assert!(over.truncated);
+    assert_eq!(over.text.chars().count(), MAX_QUOTE_CHARS);
+    assert!(over.serialize().contains("selection truncated"));
+}
+
+#[test]
+fn thread_and_mention_tokens_disambiguate() {
+    use std::collections::BTreeSet;
+    let none = BTreeSet::new();
+    assert_eq!(
+        thread_token("  Fix   login ", None, &none),
+        "@\"Fix login\""
+    );
+    assert_eq!(thread_token("   ", None, &none), "@\"Untitled\"");
+    assert_eq!(
+        thread_token("Say \"hi\"", None, &none),
+        "@\"Say \\\"hi\\\"\""
+    );
+    let taken = BTreeSet::from(["@\"Fix login\"".to_string()]);
+    assert_eq!(
+        thread_token("Fix login", Some("Web"), &taken),
+        "@\"Fix login \u{b7} Web\""
+    );
+    assert_eq!(
+        thread_token("Fix login", None, &taken),
+        "@\"Fix login (2)\""
+    );
+    let both = BTreeSet::from([
+        "@\"Fix login\"".to_string(),
+        "@\"Fix login \u{b7} Web\"".to_string(),
+    ]);
+    assert_eq!(
+        thread_token("Fix login", Some("Web"), &both),
+        "@\"Fix login (2) \u{b7} Web\""
+    );
+    // A whitespace-only project name does not disambiguate.
+    assert_eq!(
+        thread_token("Fix login", Some("  "), &taken),
+        "@\"Fix login (2)\""
+    );
+    let mention_taken = BTreeSet::from(["@\"Notes\"".to_string(), "@\"Notes (2)\"".to_string()]);
+    assert_eq!(mention_token("Notes", &mention_taken), "@\"Notes (3)\"");
+    assert_eq!(mention_token("", &none), "@\"Untitled\"");
+}
+
+#[test]
+fn agent_command_skills_are_acp_only_and_deduped() {
+    let command = |name: &str, description: &str| ProviderCommand {
+        name: name.to_string(),
+        description: description.to_string(),
+        ..ProviderCommand::default()
+    };
+    let commands = vec![
+        command("$deploy now", "ship it"),
+        command("$Deploy Now", "duplicate, other case"),
+        command("$", "blank"),
+        command("plain", "not a skill"),
+        command("$a/b", ""),
+    ];
+    assert!(agent_command_skills(&commands, "codex").is_empty());
+    let skills = agent_command_skills(&commands, "acp");
+    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["deploy now", "a/b"]);
+    assert_eq!(skills[0].path, "acp://skill/deploy%20now");
+    assert_eq!(skills[0].description.as_deref(), Some("ship it"));
+    assert_eq!(skills[1].path, "acp://skill/a%2Fb");
+    assert!(skills[1].description.is_none());
+    assert!(skills.iter().all(|s| s.enabled));
+}
+
+#[test]
+fn native_command_specs_apply_provider_filters() {
+    let command = |name: &str| ProviderCommand {
+        name: name.to_string(),
+        description: format!("{name} desc"),
+        ..ProviderCommand::default()
+    };
+    let names = |specs: Vec<NativeCommandSpec>| -> Vec<String> {
+        specs.into_iter().map(|s| s.name).collect()
+    };
+    // Control commands and skill-sourced rows never list.
+    let mut skill_row = command("review");
+    skill_row.source = Some("skill".to_string());
+    assert_eq!(
+        names(native_command_specs(
+            &[command("model"), skill_row, command("review-code")],
+            "codex"
+        )),
+        vec!["review-code".to_string()]
+    );
+    let labelled = native_command_specs(&[command("review-code")], "codex");
+    assert_eq!(labelled[0].label, "Review code");
+    assert_eq!(labelled[0].invocation, "review-code");
+    // omp terminal commands hide; omp compact lists only with
+    // subcommands, prefixed so the local /compact stays reachable.
+    let mut compact = command("compact");
+    assert_eq!(native_command_specs(&[compact.clone()], "omp").len(), 0);
+    compact.subcommands = vec![command("now")];
+    assert_eq!(
+        names(native_command_specs(
+            &[command("stats"), command("browser"), compact],
+            "omp"
+        )),
+        vec!["omp:compact".to_string()]
+    );
+    // Antigravity hides its own browser/schedule; collisions with
+    // local commands take the provider short name.
+    assert_eq!(
+        names(native_command_specs(
+            &[command("browser"), command("schedule"), command("archive")],
+            "antigravity"
+        )),
+        vec!["agy:archive".to_string()]
+    );
+    // ACP $ commands surface as skills, not native rows.
+    assert_eq!(native_command_specs(&[command("$deploy")], "acp").len(), 0);
+}
+
+#[test]
+fn provider_label_steer_and_compact_tables() {
+    assert_eq!(provider_label("claude-code"), "Claude Code");
+    assert_eq!(provider_label("omp"), "Oh My Pi");
+    assert_eq!(provider_label("some-new-harness"), "some-new-harness");
+    for kind in ["claude-code", "codex", "cursor", "pi", "omp"] {
+        assert!(can_steer(kind), "{kind}");
+    }
+    for kind in ["opencode", "antigravity", "grok-build", "acp", ""] {
+        assert!(!can_steer(kind), "{kind}");
+    }
+    // Compact needs a live session and a supporting harness.
+    assert!(can_compact("opencode", ProviderSession::Present));
+    assert!(!can_compact("opencode", ProviderSession::Absent));
+    assert!(!can_compact("acp", ProviderSession::Present));
+    assert!(!can_compact("grok-build", ProviderSession::Present));
+}
+
+#[test]
+fn draft_emptiness_labels_and_bytes() {
+    let mut draft = ComposerDraft {
+        text: "  \n".to_string(),
+        ..ComposerDraft::default()
+    };
+    assert!(draft.is_empty());
+    draft
+        .quotes
+        .push(QuoteChip::new("q".into(), "quoted", "t".into(), 1).expect("chip"));
+    assert!(!draft.is_empty());
+    draft.quotes.clear();
+    draft.attachments = vec![attachment("image1", "a1"), attachment("file1", "a2")];
+    assert!(!draft.is_empty());
+    assert_eq!(draft.attachment_bytes(), 20);
+    assert!(draft.taken_labels().contains("image1"));
+    assert!(draft.taken_labels().contains("file1"));
+}
