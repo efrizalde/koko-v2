@@ -2756,7 +2756,7 @@ component Koko
                                 button press=cancelQueueEdit testId="queue-cancel-edit" height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
                                   text "Cancel" color="text.secondary" font-size="12px"
                             if quotes.length > 0
-                              row display="flex" gap=6
+                              row display="flex" flex-wrap="wrap" gap=6
                                 for q, qi in quotes key=q.key
                                   row height="28px" border-radius="8px" background-color="fill.hover" padding="0 6px 0 8px" display="flex" align-items="center" gap=6 testId=`quote-${qi}`
                                     text q.preview line-clamp=1 font-size="12px"
@@ -2764,7 +2764,7 @@ component Koko
                                       image "symbol:close"
                             if attachments.length > 0
                               column gap=6
-                                row display="flex" gap=8
+                                row display="flex" flex-wrap="wrap" gap=8
                                   for a in attachments key=a.label
                                     if a.isImage
                                       column width="64px" height="64px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") overflow="hidden" position="relative" testId=`attachment-${a.label}`
@@ -2781,7 +2781,7 @@ component Koko
                                         button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" position="absolute" right="2px" top="2px" width="20px" height="20px" border-radius="999px" background-color="surface.popover" border="none" display="flex" align-items="center" justify-content="center"
                                           image "symbol:close"
                                     else
-                                      row width="240px" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
+                                      row width="240px" max-width="100%" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
                                         image "symbol:document" color="text.secondary"
                                         column flex=1 display="flex" flex-direction="column"
                                           text a.name line-clamp=1 font-size="12px"
@@ -3131,7 +3131,7 @@ component Koko
                                 button press=cancelQueueEdit testId="queue-cancel-edit" height="24px" border-radius="6px" background-color="transparent" border="none" padding="0 6px"
                                   text "Cancel" color="text.secondary" font-size="12px"
                             if quotes.length > 0
-                              row display="flex" gap=6
+                              row display="flex" flex-wrap="wrap" gap=6
                                 for q, qi in quotes key=q.key
                                   row height="28px" border-radius="8px" background-color="fill.hover" padding="0 6px 0 8px" display="flex" align-items="center" gap=6 testId=`quote-${qi}`
                                     text q.preview line-clamp=1 font-size="12px"
@@ -3139,7 +3139,7 @@ component Koko
                                       image "symbol:close"
                             if attachments.length > 0
                               column gap=6
-                                row display="flex" gap=8
+                                row display="flex" flex-wrap="wrap" gap=8
                                   for a in attachments key=a.label
                                     if a.isImage
                                       column width="64px" height="64px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") overflow="hidden" position="relative" testId=`attachment-${a.label}`
@@ -3156,7 +3156,7 @@ component Koko
                                         button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" position="absolute" right="2px" top="2px" width="20px" height="20px" border-radius="999px" background-color="surface.popover" border="none" display="flex" align-items="center" justify-content="center"
                                           image "symbol:close"
                                     else
-                                      row width="240px" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
+                                      row width="240px" max-width="100%" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
                                         image "symbol:document" color="text.secondary"
                                         column flex=1 display="flex" flex-direction="column"
                                           text a.name line-clamp=1 font-size="12px"
@@ -4416,7 +4416,7 @@ component Koko
                           button press=projectsChooseFolder testId="projects-choose-folder" height="28px" border-radius="999px" background-color="fill.hover" border="none" padding="0 12px"
                             text "Choose a folder" font-size="12px"
                         if onboardingChips.length > 0
-                          row display="flex" align-items="center" gap=6
+                          row display="flex" flex-wrap="wrap" align-items="center" gap=6
                             for chip in onboardingChips key=chip.kind
                               row height="26px" border-radius="999px" background-color="surface.panel" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6 testId=`harness-chip-${chip.kind}`
                                 text chip.label font-size="12px"

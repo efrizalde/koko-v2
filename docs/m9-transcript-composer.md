@@ -34,3 +34,29 @@ touched states; 1,000-message scroll gate.
 - Parity re-capture both themes vs koko v0.3.2 for touched
   states, once Exact verify runs and a reference capture exists.
 - Compact layouts + chips audit against v0.3.2 screenshots.
+
+## Compact/chips audit (2026-12-19, contract-level)
+
+Checked `apps/koko/app.contract` transcript/composer at narrow
+widths (no live host yet, so this is layout-structure audit, not
+painted verification):
+
+- Fixed: attachment and quote chip rows in both composer copies
+  had no `flex-wrap` — chips overflowed the composer at narrow
+  widths. Now wrap; file-attachment chip capped at container
+  width (`max-width="100%"` on the 240px chip). Onboarding
+  harness chips wrap too.
+- OK already: transcript column 736px/`max-width:100%`, user and
+  pending bubbles `max-width:80%`, composer popovers (stash,
+  permission, model picker, context) fixed width with
+  `max-width:100%`, prose/user text wrap.
+- Still owed / not fixed blind: content column `min-width:416px`
+  plus sidebar `min-width:208px` means windows under ~640px
+  overflow horizontally; popovers with left offsets (permission
+  80px, context right 60px) can clip at very narrow widths.
+  Needs a compact breakpoint decision (collapse sidebar vs
+  shrink content) against v0.3.2 screenshots — parity recapture
+  item, not guessed here.
+- Request/coordinator chips are single-line text with no
+  truncation; long chip labels will push their rows. Needs
+  line-clamp support check on host.
