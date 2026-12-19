@@ -477,6 +477,7 @@ pub struct AttachmentRow {
     pub detail: ::std::string::String,
     pub image: ::std::string::String,
     pub is_image: ::core::primitive::bool,
+    pub icon: ::std::string::String,
 }
 impl ContractValue for AttachmentRow {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -488,6 +489,7 @@ impl ContractValue for AttachmentRow {
                 self.detail.to_value(),
                 self.image.to_value(),
                 self.is_image.to_value(),
+                self.icon.to_value(),
             ]
             .into(),
         )
@@ -496,7 +498,7 @@ impl ContractValue for AttachmentRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 6 {
+        if fields.len() != 7 {
             return None;
         }
         Some(Self {
@@ -506,6 +508,7 @@ impl ContractValue for AttachmentRow {
             detail: ContractValue::from_value(&fields[3])?,
             image: ContractValue::from_value(&fields[4])?,
             is_image: ContractValue::from_value(&fields[5])?,
+            icon: ContractValue::from_value(&fields[6])?,
         })
     }
 }
@@ -605,21 +608,30 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for BranchRow {
 pub struct BrowseEntryView {
     pub name: ::std::string::String,
     pub path: ::std::string::String,
+    pub icon: ::std::string::String,
 }
 impl ContractValue for BrowseEntryView {
     fn to_value(&self) -> ::exact_data_seam::Value {
-        ::exact_data_seam::Value::Record([self.name.to_value(), self.path.to_value()].into())
+        ::exact_data_seam::Value::Record(
+            [
+                self.name.to_value(),
+                self.path.to_value(),
+                self.icon.to_value(),
+            ]
+            .into(),
+        )
     }
     fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 2 {
+        if fields.len() != 3 {
             return None;
         }
         Some(Self {
             name: ContractValue::from_value(&fields[0])?,
             path: ContractValue::from_value(&fields[1])?,
+            icon: ContractValue::from_value(&fields[2])?,
         })
     }
 }
@@ -641,6 +653,7 @@ pub struct BrowseRow {
     pub key: ::std::string::String,
     pub name: ::std::string::String,
     pub path: ::std::string::String,
+    pub icon: ::std::string::String,
 }
 impl ContractValue for BrowseRow {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -649,6 +662,7 @@ impl ContractValue for BrowseRow {
                 self.key.to_value(),
                 self.name.to_value(),
                 self.path.to_value(),
+                self.icon.to_value(),
             ]
             .into(),
         )
@@ -657,13 +671,14 @@ impl ContractValue for BrowseRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 3 {
+        if fields.len() != 4 {
             return None;
         }
         Some(Self {
             key: ContractValue::from_value(&fields[0])?,
             name: ContractValue::from_value(&fields[1])?,
             path: ContractValue::from_value(&fields[2])?,
+            icon: ContractValue::from_value(&fields[3])?,
         })
     }
 }
@@ -3272,6 +3287,7 @@ pub struct MemberRow {
     pub status: ::std::string::String,
     pub detail: ::std::string::String,
     pub pending: ::core::primitive::bool,
+    pub icon: ::std::string::String,
 }
 impl ContractValue for MemberRow {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -3283,6 +3299,7 @@ impl ContractValue for MemberRow {
                 self.status.to_value(),
                 self.detail.to_value(),
                 self.pending.to_value(),
+                self.icon.to_value(),
             ]
             .into(),
         )
@@ -3291,7 +3308,7 @@ impl ContractValue for MemberRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 6 {
+        if fields.len() != 7 {
             return None;
         }
         Some(Self {
@@ -3301,6 +3318,7 @@ impl ContractValue for MemberRow {
             status: ContractValue::from_value(&fields[3])?,
             detail: ContractValue::from_value(&fields[4])?,
             pending: ContractValue::from_value(&fields[5])?,
+            icon: ContractValue::from_value(&fields[6])?,
         })
     }
 }
@@ -4908,6 +4926,7 @@ pub struct RootRow {
     pub path: ::std::string::String,
     pub access: ::std::string::String,
     pub problem: ::std::string::String,
+    pub icon: ::std::string::String,
 }
 impl ContractValue for RootRow {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -4919,6 +4938,7 @@ impl ContractValue for RootRow {
                 self.path.to_value(),
                 self.access.to_value(),
                 self.problem.to_value(),
+                self.icon.to_value(),
             ]
             .into(),
         )
@@ -4927,7 +4947,7 @@ impl ContractValue for RootRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 6 {
+        if fields.len() != 7 {
             return None;
         }
         Some(Self {
@@ -4937,6 +4957,7 @@ impl ContractValue for RootRow {
             path: ContractValue::from_value(&fields[3])?,
             access: ContractValue::from_value(&fields[4])?,
             problem: ContractValue::from_value(&fields[5])?,
+            icon: ContractValue::from_value(&fields[6])?,
         })
     }
 }
@@ -5006,6 +5027,7 @@ pub struct ScanRow {
     pub badge: ::std::string::String,
     pub pickable: ::core::primitive::bool,
     pub selected: ::core::primitive::bool,
+    pub icon: ::std::string::String,
 }
 impl ContractValue for ScanRow {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -5018,6 +5040,7 @@ impl ContractValue for ScanRow {
                 self.badge.to_value(),
                 self.pickable.to_value(),
                 self.selected.to_value(),
+                self.icon.to_value(),
             ]
             .into(),
         )
@@ -5026,7 +5049,7 @@ impl ContractValue for ScanRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 7 {
+        if fields.len() != 8 {
             return None;
         }
         Some(Self {
@@ -5037,6 +5060,7 @@ impl ContractValue for ScanRow {
             badge: ContractValue::from_value(&fields[4])?,
             pickable: ContractValue::from_value(&fields[5])?,
             selected: ContractValue::from_value(&fields[6])?,
+            icon: ContractValue::from_value(&fields[7])?,
         })
     }
 }
