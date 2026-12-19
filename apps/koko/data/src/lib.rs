@@ -2487,22 +2487,12 @@ impl Koko {
             return;
         }
         let key = self.composer_key();
-        let mut text = self
+        let existing = self
             .composer
             .drafts
             .get(&key)
-            .map(|draft| draft.text.clone())
-            .unwrap_or_default();
-        for comment in comments {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&comment.composer_text());
-            text.push('\n');
-        }
+            .map_or("", |draft| draft.text.as_str());
+        let text = koko_core::dock::append_diff_comments_text(existing, comments);
         let caret = koko_core::composer::utf16_len(&text);
         self.set_draft_text(&key, text, caret);
         self.composer.persist_dirty = true;
@@ -5845,6 +5835,60 @@ mod diff_comment_tests {
         assert_eq!(
             text,
             "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs:7 (LEFT)\nremoved\n"
+        );
+        assert!(koko.composer.persist_dirty);
+    }
+
+    fn comment(path: &str, line: u32, side: &str, body: &str) -> koko_core::dock::DiffComment {
+        koko_core::dock::DiffComment {
+            path: path.into(),
+            line,
+            side: side.into(),
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn empty_queue_leaves_draft_and_persist_flag_untouched() {
+        let mut koko = Koko::default();
+        let key = koko.composer_key();
+        koko.set_draft_text(&key, "keep\n".to_string(), 5);
+        koko.composer.persist_dirty = false;
+        koko.append_diff_comments(&[]);
+        assert_eq!(koko.composer.drafts[&key].text, "keep\n");
+        assert!(!koko.composer.persist_dirty);
+
+        // No draft yet: an empty queue creates none.
+        let mut fresh = Koko::default();
+        let fresh_key = fresh.composer_key();
+        fresh.append_diff_comments(&[]);
+        assert!(!fresh.composer.drafts.contains_key(&fresh_key));
+        assert!(!fresh.composer.persist_dirty);
+    }
+
+    #[test]
+    fn trailing_newline_draft_gets_exactly_one_blank_line() {
+        let mut koko = Koko::default();
+        let key = koko.composer_key();
+        koko.set_draft_text(&key, "look at this\n".to_string(), 13);
+        koko.append_diff_comments(&[comment("src/lib.rs", 42, "RIGHT", "why?")]);
+        assert_eq!(
+            koko.composer.drafts[&key].text,
+            "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n"
+        );
+    }
+
+    #[test]
+    fn empty_draft_gets_no_leading_blank_line() {
+        let mut koko = Koko::default();
+        let key = koko.composer_key();
+        koko.append_diff_comments(&[
+            comment("src/lib.rs", 42, "RIGHT", "why?"),
+            comment("src/main.rs", 0, "RIGHT", "split this file"),
+        ]);
+        assert_eq!(
+            koko.composer.drafts[&key].text,
+            "src/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs\nsplit this file\n"
         );
         assert!(koko.composer.persist_dirty);
     }
