@@ -234,7 +234,7 @@ fn group_from_scan_needs_new_folder_and_two_members() {
     assert!(group_add_params(&scan, &["web".to_string()]).is_none());
     // An existing project folder cannot be converted: the
     // wire has no kind change for it.
-    let mut existing = scan.clone();
+    let mut existing = scan;
     existing.existing_project_id = Some("p1".to_string());
     assert!(!scan_can_create_group(&existing));
     assert!(group_add_params(&existing, &selected).is_none());

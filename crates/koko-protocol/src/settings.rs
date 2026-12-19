@@ -494,7 +494,7 @@ mod tests {
             "computer_use": {"enabled": true},
             "future_field": [1, 2, 3]
         });
-        let settings: Settings = serde_json::from_value(raw.clone()).unwrap();
+        let settings: Settings = serde_json::from_value(raw).unwrap();
         assert_eq!(settings.default_provider, "codex");
         assert!(!settings.notifications);
         let out = serde_json::to_value(&settings).unwrap();

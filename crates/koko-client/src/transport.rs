@@ -40,12 +40,14 @@ impl Transport {
     /// [`ClientError::Unreachable`] when the socket cannot be opened,
     /// [`ClientError::AuthFailed`] on a 401 upgrade rejection.
     pub async fn connect(endpoint: &Endpoint) -> Result<Self, ClientError> {
-        let mut request = endpoint.ws_url.clone().into_client_request().map_err(|e| {
-            ClientError::Unreachable {
+        let mut request = endpoint
+            .ws_url
+            .as_str()
+            .into_client_request()
+            .map_err(|e| ClientError::Unreachable {
                 endpoint: endpoint.ws_url.clone(),
                 source: std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()),
-            }
-        })?;
+            })?;
         request.headers_mut().insert(
             AUTHORIZATION,
             format!("Bearer {}", endpoint.token).parse().map_err(|_| {

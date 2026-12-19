@@ -213,7 +213,7 @@ impl PromptStash {
         } else {
             None
         };
-        Some((entry.draft(), entry.refs.clone(), auto_stashed))
+        Some((entry.draft(), entry.refs, auto_stashed))
     }
 }
 
