@@ -257,6 +257,10 @@ pub struct Koko {
     dock_cache: std::collections::HashMap<String, koko_core::dock::DockState>,
     /// File a diff comment is being written for ("" = closed).
     comment_path: String,
+    /// Line the comment targets (0 = file-level).
+    comment_line: u32,
+    /// Diff side for `comment_line` (RIGHT/LEFT).
+    comment_side: String,
     /// Diff comment draft text.
     comment_draft: String,
     /// Last unix-ms reading (for folds without a store).
@@ -349,6 +353,8 @@ impl Default for Koko {
             dock_key: String::new(),
             dock_cache: std::collections::HashMap::new(),
             comment_path: String::new(),
+            comment_line: 0,
+            comment_side: "RIGHT".to_string(),
             comment_draft: String::new(),
             last_now_ms: 0,
         }
@@ -2164,6 +2170,15 @@ impl Koko {
             },
             preview_target: self.dock.preview_target.clone().unwrap_or_default(),
             comment_path: self.comment_path.clone(),
+            comment_line: f64::from(self.comment_line),
+            comment_label: if self.comment_line == 0 {
+                self.comment_path.clone()
+            } else {
+                format!(
+                    "{}:{} ({})",
+                    self.comment_path, self.comment_line, self.comment_side
+                )
+            },
             comment_draft: self.comment_draft.clone(),
             diff_comment_count: self.dock.diff_comments.len() as f64,
             git_log_loaded: self.m8.git_log.is_some(),
@@ -2356,6 +2371,25 @@ impl Koko {
                             format!("{}:{} ({})", c.path, c.line, c.side)
                         },
                         body: c.body.clone(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn patch_line_rows_value(&self) -> Value {
+        Value::list(
+            koko_core::dock::parse_patch_lines(&self.shell.changes.patch_text)
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    shapes::PatchLineRow {
+                        key: format!("patch-{i}"),
+                        line: f64::from(l.line),
+                        side: l.side,
+                        kind: l.kind,
+                        text: l.text,
                     }
                     .to_value()
                 })
@@ -4781,6 +4815,10 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.m7_diff_comment_rows_value()))
             }
+            "patchLineRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.patch_line_rows_value()))
+            }
             "m7GitLogRows" => {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.m7_git_log_rows_value()))
@@ -4807,6 +4845,7 @@ impl DataSource for Koko {
             | "dockM7MergeMethod"
             | "dockM7PreviewOpen"
             | "dockM7CommentOpen"
+            | "dockM7CommentOpenLine"
             | "dockM7CommentDraft"
             | "dockM7CommentQueue"
             | "dockM7CommentRemove"
@@ -4819,6 +4858,16 @@ impl DataSource for Koko {
                 match source {
                     "dockM7CommentOpen" => {
                         self.comment_path = path;
+                        self.comment_line = 0;
+                        self.comment_side = "RIGHT".to_string();
+                        self.comment_draft.clear();
+                        self.announce();
+                        return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                    }
+                    "dockM7CommentOpenLine" => {
+                        self.comment_path = path;
+                        self.comment_line = arg_f64(args, 1) as u32;
+                        self.comment_side = arg_str(args, 2);
                         self.comment_draft.clear();
                         self.announce();
                         return Ok(Answer::Now(Reply { ok: true }.to_value()));
@@ -4832,8 +4881,11 @@ impl DataSource for Koko {
                         if !self.comment_path.is_empty() && !self.comment_draft.trim().is_empty() {
                             let comment = koko_core::dock::DiffComment {
                                 path: std::mem::take(&mut self.comment_path),
-                                line: 0,
-                                side: "RIGHT".to_string(),
+                                line: std::mem::take(&mut self.comment_line),
+                                side: std::mem::replace(
+                                    &mut self.comment_side,
+                                    "RIGHT".to_string(),
+                                ),
                                 body: std::mem::take(&mut self.comment_draft),
                             };
                             let frames = self

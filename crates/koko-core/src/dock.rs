@@ -951,6 +951,90 @@ fn paths_effect(
     }
 }
 
+/// One rendered patch line with its real diff coordinates.
+/// `line` is 0 for headers/hunks (not commentable).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchLine {
+    /// 1-based line in `side` (0 = header/hunk).
+    pub line: u32,
+    /// `RIGHT`, `LEFT`, or empty for headers/hunks.
+    pub side: String,
+    /// `added`, `removed`, `context`, `hunk`, or `header`.
+    pub kind: String,
+    /// Line text without the diff prefix.
+    pub text: String,
+}
+
+/// Parse unified-diff patch text into commentable lines.
+/// Hunk headers reset old/new counters; `+` lines take the new
+/// counter (RIGHT), `-` the old (LEFT), context advances both.
+#[must_use]
+pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
+    let mut out = Vec::new();
+    let (mut old_line, mut new_line) = (0u32, 0u32);
+    let mut in_hunk = false;
+    for raw in patch.lines() {
+        if let Some(rest) = raw.strip_prefix("@@ ") {
+            // @@ -old[,n] +new[,n] @@
+            let mut parts = rest.split_whitespace();
+            let parse_start = |tok: Option<&str>, sign: char| {
+                tok.and_then(|t| t.strip_prefix(sign))
+                    .and_then(|t| t.split(',').next())
+                    .and_then(|t| t.parse::<u32>().ok())
+                    .unwrap_or(0)
+            };
+            old_line = parse_start(parts.next(), '-');
+            new_line = parse_start(parts.next(), '+');
+            in_hunk = true;
+            out.push(PatchLine {
+                line: 0,
+                side: String::new(),
+                kind: "hunk".into(),
+                text: raw.into(),
+            });
+        } else if !in_hunk
+            || raw.starts_with("diff ")
+            || raw.starts_with("index ")
+            || raw.starts_with("--- ")
+            || raw.starts_with("+++ ")
+        {
+            out.push(PatchLine {
+                line: 0,
+                side: String::new(),
+                kind: "header".into(),
+                text: raw.into(),
+            });
+        } else if let Some(text) = raw.strip_prefix('+') {
+            out.push(PatchLine {
+                line: new_line,
+                side: "RIGHT".into(),
+                kind: "added".into(),
+                text: text.into(),
+            });
+            new_line += 1;
+        } else if let Some(text) = raw.strip_prefix('-') {
+            out.push(PatchLine {
+                line: old_line,
+                side: "LEFT".into(),
+                kind: "removed".into(),
+                text: text.into(),
+            });
+            old_line += 1;
+        } else {
+            let text = raw.strip_prefix(' ').unwrap_or(raw);
+            out.push(PatchLine {
+                line: new_line,
+                side: "RIGHT".into(),
+                kind: "context".into(),
+                text: text.into(),
+            });
+            old_line += 1;
+            new_line += 1;
+        }
+    }
+    out
+}
+
 /// Drain queued diff comments into one composer payload.
 pub fn take_diff_comments(state: &mut DockState) -> Option<DockEffect> {
     if state.diff_comments.is_empty() {
@@ -1199,6 +1283,31 @@ mod tests {
         );
         reduce(&mut s, DockIntent::PreviewFindStep(false));
         assert_eq!(s.preview.find_index, 1);
+    }
+
+    #[test]
+    fn patch_lines_carry_real_line_numbers() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,3 +20,3 @@ fn x\n ctx\n-old\n+new\n tail\n@@ -30 +40 @@\n+added";
+        let lines = parse_patch_lines(patch);
+        let coords: Vec<(u32, &str, &str)> = lines
+            .iter()
+            .map(|l| (l.line, l.side.as_str(), l.kind.as_str()))
+            .collect();
+        assert_eq!(
+            coords,
+            vec![
+                (0, "", "header"),
+                (0, "", "header"),
+                (0, "", "header"),
+                (0, "", "hunk"),
+                (20, "RIGHT", "context"),
+                (11, "LEFT", "removed"),
+                (21, "RIGHT", "added"),
+                (22, "RIGHT", "context"),
+                (0, "", "hunk"),
+                (40, "RIGHT", "added"),
+            ]
+        );
     }
 
     #[test]
