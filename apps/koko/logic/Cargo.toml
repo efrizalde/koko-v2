@@ -1,7 +1,7 @@
 # The independently linked Koko logic module (Exact 3 rust.module).
 [package]
 name = "koko-logic"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false

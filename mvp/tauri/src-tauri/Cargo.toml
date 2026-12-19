@@ -1,6 +1,6 @@
 [package]
 name = "koko-mvp"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 description = "Unsigned dev MVP test vehicle: Tauri shell around the Exact web build. Not the Exact Windows packager."
 
