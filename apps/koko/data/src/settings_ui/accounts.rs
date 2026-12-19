@@ -4,7 +4,8 @@
 
 use super::{
     AccountSummary, Json, Settings, SettingsCtx, SettingsOption, SettingsRow, SettingsSection,
-    SettingsUi, button_row, json_bool, note_row, provider_label, select_row, switch_row,
+    SettingsUi, SwitchState, button_row, json_bool, note_row, provider_label, select_row,
+    switch_row,
 };
 
 impl SettingsUi {
@@ -181,7 +182,11 @@ impl SettingsUi {
             &format!("Default for {}", provider_label(ctx, kind)),
             "",
             &format!("accounts_shared.defaults.{kind}"),
-            is_default,
+            if is_default {
+                SwitchState::On
+            } else {
+                SwitchState::Off
+            },
         );
         default_row.action = "accountDefault".to_string();
         default_row.action_arg = selected.clone();
@@ -202,7 +207,11 @@ impl SettingsUi {
                 "accounts_shared.profiles.{}.manual_only",
                 account_cross_key(account)
             ),
-            !manual_only,
+            if manual_only {
+                SwitchState::Off
+            } else {
+                SwitchState::On
+            },
         );
         suggest.action = "accountSuggest".to_string();
         suggest.action_arg = selected.clone();

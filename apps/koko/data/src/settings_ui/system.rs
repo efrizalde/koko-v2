@@ -4,7 +4,7 @@
 
 use super::{
     BackgroundField, Json, SettingsCtx, SettingsOption, SettingsRow, SettingsSection, SettingsUi,
-    StoragePhase, background_path, format_bytes, json, json_str, json_u64, note_row,
+    StoragePhase, SwitchState, background_path, format_bytes, json, json_str, json_u64, note_row,
     on_this_computer, storage_category, switch_row,
 };
 
@@ -77,7 +77,11 @@ impl SettingsUi {
             "Save power on battery",
             "Releases idle agents after a minute and holds harness updates until you plug in.",
             "background.save_power_on_battery",
-            background.save_power_on_battery,
+            if background.save_power_on_battery {
+                SwitchState::On
+            } else {
+                SwitchState::Off
+            },
         ));
         vec![SettingsSection::new("background", "Background", rows)]
     }

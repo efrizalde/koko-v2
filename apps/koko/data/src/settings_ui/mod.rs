@@ -85,6 +85,16 @@ fn json_bool(value: &Json, key: &str) -> bool {
     value.get(key).and_then(Json::as_bool).unwrap_or(false)
 }
 
+/// A stored switch read as its typed state (missing reads off,
+/// matching `json_bool`).
+fn json_switch(value: &Json, key: &str) -> SwitchState {
+    if json_bool(value, key) {
+        SwitchState::On
+    } else {
+        SwitchState::Off
+    }
+}
+
 fn json_u64(value: &Json, key: &str) -> u64 {
     value.get(key).and_then(Json::as_u64).unwrap_or(0)
 }

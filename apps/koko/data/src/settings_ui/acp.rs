@@ -4,7 +4,7 @@
 
 use super::{
     AcpAgentSummary, AcpRegistryAgent, Json, Settings, SettingsCtx, SettingsRow, SettingsSection,
-    SettingsUi, button_row, json, json_bool, json_str, note_row, switch_row,
+    SettingsUi, SwitchState, button_row, json, json_bool, json_str, note_row, switch_row,
 };
 
 impl SettingsUi {
@@ -37,7 +37,11 @@ impl SettingsUi {
             "Use added agents for new work",
             "Applies to all agents in this section on this machine.",
             "disabled_providers.acp",
-            !acp_disabled,
+            if !acp_disabled {
+                SwitchState::On
+            } else {
+                SwitchState::Off
+            },
         )];
         if !self.acp_loaded {
             rows.push(note_row("acp-loading", "Looking for agents\u{2026}", ""));
@@ -381,7 +385,11 @@ impl SettingsUi {
             "Koko tools",
             "Lets Antigravity use Koko\u{2019}s notes, tasks and agents. Koko adds one MCP server to Antigravity.",
             "antigravity.koko_tools",
-            tools,
+            if tools {
+                SwitchState::On
+            } else {
+                SwitchState::Off
+            },
         ));
         Some(SettingsSection::new("antigravity", "Antigravity", rows))
     }
