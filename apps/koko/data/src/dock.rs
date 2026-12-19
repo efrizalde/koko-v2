@@ -1,6 +1,6 @@
 //! Dock data wiring (M7): maps `koko_core::dock` effects to daemon
-//! method + params, parses results back into dock intents, and builds
-//! the JSON rows the Contract dock section renders.
+//! method + params and parses results back into dock intents.
+//! Contract rows are built as shapes in `lib.rs`.
 //!
 //! Dispatch: [`dispatch_effect`] issues an effect through the
 //! link's typed dock pendings (`Link::dock_call`); results return
