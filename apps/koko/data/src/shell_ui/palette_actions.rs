@@ -331,7 +331,7 @@ impl Koko {
         let Some(thread) = self.selected_thread().cloned() else {
             return frames;
         };
-        let Some(project_id) = thread.coordinator_project_id.clone() else {
+        let Some(project_id) = thread.coordinator_project_id else {
             return frames;
         };
         let running = matches!(
@@ -391,7 +391,7 @@ impl Koko {
         let Some(thread) = self.selected_thread().cloned() else {
             return frames;
         };
-        let Some(project_id) = thread.coordinator_project_id.clone() else {
+        let Some(project_id) = thread.coordinator_project_id else {
             return frames;
         };
         let running = matches!(

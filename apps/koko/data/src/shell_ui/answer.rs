@@ -478,7 +478,7 @@ impl Koko {
                 if !self.shell.find.state.query.is_empty() {
                     // Fresh search (see shell_find_open): the
                     // previous search's pages must not append.
-                    let query = self.shell.find.state.query.clone();
+                    let query = std::mem::take(&mut self.shell.find.state.query);
                     self.shell.find.state.begin_search(&query);
                     frames.extend(self.shell_find_search());
                 }

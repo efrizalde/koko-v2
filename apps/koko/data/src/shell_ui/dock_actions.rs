@@ -47,11 +47,11 @@ impl Koko {
 
     /// Fetches the selected thread's tasks.
     pub fn shell_tasks_fetch(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.clone() else {
+        let Some(thread_id) = self.selected_id.as_deref() else {
             return Vec::new();
         };
         self.shell.tasks_loading = true;
-        self.shell.tasks_thread = thread_id.clone();
+        self.shell.tasks_thread = thread_id.to_string();
         self.link
             .surface_call(
                 "tasks.list",
@@ -80,11 +80,11 @@ impl Koko {
     /// Refreshes the Changes panel: git status, checkpoints,
     /// recent commits, and the scoped diff.
     pub fn shell_changes_refresh(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.clone() else {
+        let Some(thread_id) = self.selected_id.as_deref() else {
             return Vec::new();
         };
         if self.shell.changes.thread_id != thread_id {
-            self.shell.changes.reset_for_thread(&thread_id);
+            self.shell.changes.reset_for_thread(thread_id);
         }
         self.shell.changes.loading = true;
         let mut frames = Vec::new();
@@ -121,7 +121,7 @@ impl Koko {
 
     /// Fetches the scoped diff (file list, no patches).
     pub fn shell_changes_fetch_diff(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.clone() else {
+        let Some(thread_id) = self.selected_id.as_deref() else {
             return Vec::new();
         };
         let Some(source) = self.shell.changes.source() else {
@@ -144,14 +144,14 @@ impl Koko {
             .surface_call(
                 "dock.diff",
                 methods::threads::DIFF,
-                changes_diff_params(&thread_id, source, PatchInclusion::Omit, None),
+                changes_diff_params(thread_id, source, PatchInclusion::Omit, None),
             )
             .send
     }
 
     /// Fetches one file's patch for the current scope.
     pub fn shell_changes_fetch_patch(&mut self, path: &str) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.clone() else {
+        let Some(thread_id) = self.selected_id.as_deref() else {
             return Vec::new();
         };
         let Some(source) = self.shell.changes.source() else {
@@ -165,7 +165,7 @@ impl Koko {
             .surface_call(
                 "dock.patch",
                 methods::threads::DIFF,
-                changes_diff_params(&thread_id, source, PatchInclusion::Include, Some(path)),
+                changes_diff_params(thread_id, source, PatchInclusion::Include, Some(path)),
             )
             .send
     }
@@ -226,7 +226,7 @@ impl Koko {
 
     /// Commits and pushes the working tree (`git.commit`).
     pub fn shell_changes_commit(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.clone() else {
+        let Some(thread_id) = self.selected_id.as_deref() else {
             return Vec::new();
         };
         let ready = self
@@ -251,7 +251,7 @@ impl Koko {
     /// Opens the branch PR tab, or creates the PR when none
     /// exists yet (`github.pr.create`).
     pub fn shell_changes_pr(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.clone() else {
+        let Some(thread_id) = self.selected_id.as_deref() else {
             return Vec::new();
         };
         if let Some(number) = self
@@ -300,7 +300,7 @@ impl Koko {
 
     /// Lists the selected thread's terminals.
     pub fn shell_terminals_list(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.clone() else {
+        let Some(thread_id) = self.selected_id.as_deref() else {
             return Vec::new();
         };
         self.link
@@ -425,7 +425,7 @@ impl Koko {
             // Re-issue as a fresh search: loading blocks the
             // load-more affordance until the first page folds,
             // so a page of the previous search cannot append.
-            let query = self.shell.find.state.query.clone();
+            let query = std::mem::take(&mut self.shell.find.state.query);
             self.shell.find.state.begin_search(&query);
             return self.shell_find_search();
         }

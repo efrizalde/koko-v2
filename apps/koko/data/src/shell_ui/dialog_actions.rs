@@ -91,21 +91,25 @@ impl Koko {
             .find(|project| project.id == project_id)
             .map(|project| project.name.clone())
             .unwrap_or_default();
+        let space_name = if announce == MoveAnnouncement::Announce {
+            space_id
+                .as_deref()
+                .and_then(|id| self.shell.spaces.iter().find(|space| space.id == id))
+                .map(|space| space.name.clone())
+                .unwrap_or_else(|| "the default space".to_string())
+        } else {
+            String::new()
+        };
         if let Some(project) = self.projects.iter_mut().find(|p| p.id == project_id) {
             project.space_id = space_id.clone();
         }
         frames.extend(self.shell_projects_update(&ProjectsUpdateParams {
             project_id: project_id.to_string(),
             name: None,
-            space_id: space_id.clone(),
+            space_id,
             coordinator: None,
         }));
         if announce == MoveAnnouncement::Announce {
-            let space_name = space_id
-                .as_deref()
-                .and_then(|id| self.shell.spaces.iter().find(|space| space.id == id))
-                .map(|space| space.name.clone())
-                .unwrap_or_else(|| "the default space".to_string());
             self.shell_push_toast(
                 store,
                 ToastKind::SpaceMove,

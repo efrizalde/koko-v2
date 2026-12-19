@@ -48,11 +48,11 @@ impl Koko {
     /// toasts, swaps dock memory, opens the transcript.
     pub fn shell_select_thread(&mut self, thread_id: &str) -> Vec<String> {
         let mut frames = Vec::new();
-        if let Some(previous) = self.selected_id.clone()
+        if let Some(previous) = self.selected_id.as_deref()
             && previous != thread_id
         {
-            self.shell.prev_selected_id = Some(previous.clone());
-            self.shell.dock.save_thread(&previous);
+            self.shell.prev_selected_id = Some(previous.to_string());
+            self.shell.dock.save_thread(previous);
         }
         self.unread.remove(thread_id);
         self.shell.toasts.retain(|toast| {
@@ -105,8 +105,8 @@ impl Koko {
         purpose: DraftPurpose,
     ) -> Vec<String> {
         let mut frames = Vec::new();
-        if let Some(previous) = self.selected_id.clone() {
-            self.shell.dock.save_thread(&previous);
+        if let Some(previous) = self.selected_id.as_deref() {
+            self.shell.dock.save_thread(previous);
         }
         self.selected_id = None;
         self.draft_chosen = true;

@@ -122,7 +122,7 @@ impl Koko {
             return Vec::new();
         }
         entry.sending = true;
-        if let Some(space_id) = entry.rename_space_id.clone() {
+        if let Some(space_id) = entry.rename_space_id.as_deref() {
             return self
                 .link
                 .surface_call(
@@ -234,12 +234,11 @@ impl Koko {
         };
         fork.machine_id = Some(machine_id.to_string());
         fork.note_loading = true;
-        let thread_id = fork.thread_id.clone();
         self.link
             .surface_call(
                 "fork.note",
                 "threads.fork_note",
-                json!({ "thread_id": thread_id, "machine_id": machine_id }),
+                json!({ "thread_id": fork.thread_id, "machine_id": machine_id }),
             )
             .send
     }
@@ -249,9 +248,9 @@ impl Koko {
         let Some(fork) = &mut self.shell.fork else {
             return Vec::new();
         };
-        let Some(machine_id) = fork.machine_id.clone() else {
+        if fork.machine_id.is_none() {
             return Vec::new();
-        };
+        }
         fork.sending = true;
         fork.error.clear();
         let method = if fork.mode == "move" {
@@ -261,7 +260,7 @@ impl Koko {
         };
         let params = json!({
             "thread_id": fork.thread_id,
-            "machine_id": machine_id,
+            "machine_id": fork.machine_id,
             "provider": { "kind": fork.provider_kind, "instance": "default" },
             "note": fork.note,
             "push_origin": fork.push_origin,
