@@ -4,8 +4,12 @@
 //!
 //! Mounted: privacy masking and icon set render in the settings
 //! page Appearance tab, masked accounts and usage-left in Accounts.
-//! Privacy masking also covers the M5 account rows/detail and the
-//! Antigravity sign-in line via `SettingsCtx::privacy`. Icon-pack
+//! Privacy masking also covers the M5 account rows/detail, the
+//! Antigravity sign-in line, pairing/device sign-in codes, and
+//! login-card identity via `SettingsCtx::privacy` /
+//! `PrivacyMask::display_secret`. Editable inputs (paste-code,
+//! pairing address) and link hrefs stay verbatim: masking is
+//! display-only and must not corrupt what submits. Icon-pack
 //! selection persists and marks the picker, but no pack glyph
 //! assets ship in this repo yet, so file/tab icons do not change
 //! with the selection; that needs the asset bundle, not a stub.

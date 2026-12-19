@@ -568,8 +568,8 @@ pub struct SettingsCtx {
     pub app_version: String,
     /// Connected daemon version ("" before daemon.info).
     pub daemon_version: String,
-    /// Per-device privacy mask (M6 panel): identity detail in
-    /// account rows renders masked while this is on.
+    /// Per-device privacy mask (M6 panel): identity detail, pairing
+    /// and device sign-in codes render masked while this is on.
     pub privacy: PrivacyMask,
 }
 
@@ -2450,16 +2450,16 @@ impl SettingsUi {
             anchor: self.anchor.clone(),
             env_name: ctx.machine_name.clone(),
             env_connected: ctx.connected,
-            appearance_problem: self.appearance_problem.clone(),
+            appearance_problem: ctx.privacy.display(&self.appearance_problem),
             add_account_open: self.add_account.open,
             pairing_open: self.pairing.open,
-            pairing_code: self.pairing.code.clone(),
+            pairing_code: ctx.privacy.display_secret(&self.pairing.code),
             pairing_expiry_hint: self.pairing_expiry_hint(),
             pairing_address: self.pairing.address.clone(),
             pairing_role: self.pairing.role.clone(),
             pairing_elevated: self.pairing.allow_elevated,
             pairing_create_disabled: elevated_blocked || self.pairing.creating,
-            pairing_problem: self.pairing.problem.clone(),
+            pairing_problem: ctx.privacy.display(&self.pairing.problem),
             remove_account_open: !self.remove_account.is_empty()
                 || !self.sign_out_account.is_empty(),
             acp_install_confirm: self.acp_install_confirm.clone(),
@@ -2476,9 +2476,9 @@ impl SettingsUi {
             add_account_mode: self.add_account.mode.clone(),
             add_account_phase: self.add_account.phase.clone(),
             add_account_url: self.add_account.url.clone(),
-            add_account_user_code: self.add_account.user_code.clone(),
+            add_account_user_code: ctx.privacy.display_secret(&self.add_account.user_code),
             add_account_paste_code: self.add_account.paste_code.clone(),
-            add_account_problem: self.add_account.problem.clone(),
+            add_account_problem: ctx.privacy.display(&self.add_account.problem),
             add_account_make_default: self.add_account.make_default,
             remove_account_sign_out: !self.sign_out_account.is_empty(),
         }
@@ -4054,7 +4054,7 @@ impl SettingsUi {
         } else if !self.accounts_problem.is_empty() {
             rows.push(note_row(
                 "accounts-problem",
-                &self.accounts_problem.clone(),
+                &ctx.privacy.display(&self.accounts_problem),
                 "",
             ));
         }
@@ -4112,7 +4112,7 @@ impl SettingsUi {
                 let mut row = SettingsRow::new(
                     &format!("account-{id}"),
                     &format!("account-row-{id}"),
-                    &account.name,
+                    &ctx.privacy.display(&account.name),
                     "account",
                 )
                 .desc(
@@ -4193,7 +4193,11 @@ impl SettingsUi {
                     identity.plan.clone().unwrap_or_default()
                 )
             });
-        let mut rows = vec![note_row("account-detail-summary", &account.name, &detail)];
+        let mut rows = vec![note_row(
+            "account-detail-summary",
+            &ctx.privacy.display(&account.name),
+            &detail,
+        )];
         if let Some(percent) = self.account_usage.get(selected)
             && *percent >= 0.0
         {
@@ -5516,7 +5520,7 @@ impl SettingsUi {
         )];
         rows[0].disabled = !ctx.connected;
         if self.pairing.open {
-            rows.extend(self.pairing_rows(env));
+            rows.extend(self.pairing_rows(env, ctx.privacy));
         }
         let mut token_rows = Vec::new();
         if !self.tokens_loaded {
@@ -5580,7 +5584,7 @@ impl SettingsUi {
         ]
     }
 
-    fn pairing_rows(&self, env: &str) -> Vec<SettingsRow> {
+    fn pairing_rows(&self, env: &str, privacy: PrivacyMask) -> Vec<SettingsRow> {
         let mut rows = Vec::new();
         let exposure = self.exposure.clone().unwrap_or_else(|| json!({}));
         let mut tailscale_row = switch_row(
@@ -5614,7 +5618,7 @@ impl SettingsUi {
         if !self.exposure_problem.is_empty() {
             rows.push(note_row(
                 "environment-tailscale-error",
-                &self.exposure_problem.clone(),
+                &privacy.display(&self.exposure_problem),
                 "",
             ));
         }
@@ -5679,7 +5683,7 @@ impl SettingsUi {
         if !self.pairing.code.is_empty() {
             let mut code = note_row(
                 "pairing-code",
-                &self.pairing.code.clone(),
+                &privacy.display_secret(&self.pairing.code),
                 "Scan with the Koko mobile app, or copy the invitation below.",
             );
             code.test_id = "pairing-code".to_string();
@@ -8018,5 +8022,29 @@ mod tests {
                 .iter()
                 .any(|row| row.description.contains("grope@example.com"))
         );
+    }
+
+    #[test]
+    fn pairing_and_device_codes_mask_when_privacy_on() {
+        let mut ui = loaded_ui();
+        ui.pairing.open = true;
+        ui.pairing.code = "123 456".to_string();
+        ui.add_account.user_code = "WXYZ-9876".to_string();
+        let mut masked = ctx();
+        masked.privacy.set(true);
+        let view = ui.state_view(&masked);
+        assert!(!view.pairing_code.contains("123"), "{}", view.pairing_code);
+        assert!(!view.add_account_user_code.contains("WXYZ"));
+        let rows = ui.pairing_rows("this machine", masked.privacy);
+        let code_row = rows
+            .iter()
+            .find(|row| row.id == "pairing-code")
+            .expect("pairing code row");
+        assert!(!code_row.title.contains("123"), "{}", code_row.title);
+        // Display-only: stored codes still copy/submit verbatim,
+        // and unmasked rendering is unchanged.
+        assert_eq!(ui.pairing.code, "123 456");
+        assert_eq!(ui.state_view(&ctx()).pairing_code, "123 456");
+        assert_eq!(ui.state_view(&ctx()).add_account_user_code, "WXYZ-9876");
     }
 }
