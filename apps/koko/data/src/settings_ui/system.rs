@@ -12,10 +12,11 @@ impl SettingsUi {
     pub(super) fn background_sections(&self) -> Vec<SettingsSection> {
         let doc = self.doc();
         let background = &doc.background;
-        let activity = self.activity.clone().unwrap_or_else(|| json!({}));
+        let empty = json!({});
+        let activity = self.activity.as_ref().unwrap_or(&empty);
         let counter = |id: &str, title: &str, key: &str| {
             let mut row = note_row(id, title, "");
-            row.value = json_u64(&activity, key).to_string();
+            row.value = json_u64(activity, key).to_string();
             row
         };
         let mut rows = vec![
@@ -183,7 +184,8 @@ impl SettingsUi {
 
     pub(super) fn about_sections(&self, ctx: &SettingsCtx) -> Vec<SettingsSection> {
         let doc = self.doc();
-        let info = self.daemon_info.clone().unwrap_or_else(|| json!({}));
+        let empty = json!({});
+        let info = self.daemon_info.as_ref().unwrap_or(&empty);
         let mut app =
             SettingsRow::new("about-app", "about-app", "Koko", "button").fires("appUpdateRun", "");
         app.value = if self.app_update_busy {
@@ -210,7 +212,7 @@ impl SettingsUi {
             SettingsOption::new("dev", "Dev"),
         ];
         let mut daemon = note_row("about-daemon", "Daemon", "");
-        daemon.value = json_str(&info, "version");
+        daemon.value = json_str(info, "version");
         daemon.mono = true;
         let mut protocol = note_row("about-protocol", "Protocol", "");
         protocol.value = info
@@ -221,16 +223,16 @@ impl SettingsUi {
         let mut host = note_row("about-host", "Host", "");
         host.value = format!(
             "{} \u{b7} {} {}",
-            json_str(&info, "hostname"),
-            json_str(&info, "os"),
-            json_str(&info, "arch")
+            json_str(info, "hostname"),
+            json_str(info, "os"),
+            json_str(info, "arch")
         );
         let mut data = note_row("about-data", "Data", "");
-        data.value = json_str(&info, "data_dir");
+        data.value = json_str(info, "data_dir");
         data.mono = true;
         let mut rows = vec![app, track, daemon, protocol, host, data];
         if self.daemon_info.is_none() && !self.daemon_update_problem.is_empty() {
-            let mut problem = note_row("about-problem", &self.daemon_update_problem.clone(), "");
+            let mut problem = note_row("about-problem", &self.daemon_update_problem, "");
             problem.test_id = "about-problem".to_string();
             rows.push(problem);
         }

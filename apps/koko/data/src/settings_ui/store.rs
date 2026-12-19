@@ -9,6 +9,8 @@ use super::{
     validate_max_children, validate_rotation_budget,
 };
 
+use serde::Deserialize;
+
 impl Koko {
     /// Sends one generic surface call and forwards its frames.
     pub fn surface_call(&mut self, store: &mut Store, tag: &str, method: &str, params: Json) {
@@ -334,7 +336,7 @@ impl Koko {
 
     /// Folds a `settings.changed` notification.
     pub fn settings_changed_event(&mut self, settings: &Json) {
-        if let Ok(document) = serde_json::from_value::<Settings>(settings.clone()) {
+        if let Ok(document) = Settings::deserialize(settings) {
             match self.settings_page.store.as_mut() {
                 Some(store) => store.settings_changed(document),
                 None => self.settings_page.store = Some(SettingsStore::new(document)),

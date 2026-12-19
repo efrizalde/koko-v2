@@ -204,7 +204,7 @@ impl Koko {
                         .map(|r| r.path.clone())
                         .collect();
                     self.m8_editor.roots_preview_project = self.m8_editor.id.clone();
-                    let req = projects::roots_preview(&self.m8_editor.id.clone(), &path, draft);
+                    let req = projects::roots_preview(&self.m8_editor.id, &path, draft);
                     self.send_m8(store, req);
                 }
                 self.announce();

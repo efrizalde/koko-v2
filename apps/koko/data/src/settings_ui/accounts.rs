@@ -85,7 +85,7 @@ impl SettingsUi {
                             format!(
                                 "{} \u{b7} {}",
                                 ctx.privacy
-                                    .display(&identity.email.clone().unwrap_or_default()),
+                                    .display(identity.email.as_deref().unwrap_or_default()),
                                 identity.plan.clone().unwrap_or_default()
                             )
                         })
@@ -155,7 +155,7 @@ impl SettingsUi {
                 format!(
                     "{} \u{b7} {}",
                     ctx.privacy
-                        .display(&identity.email.clone().unwrap_or_default()),
+                        .display(identity.email.as_deref().unwrap_or_default()),
                     identity.plan.clone().unwrap_or_default()
                 )
             });

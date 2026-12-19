@@ -2,6 +2,8 @@
 //! Split from `shell_ui.rs` verbatim; public paths are
 //! re-exported by the parent module.
 
+use serde::Deserialize;
+
 use super::*;
 
 impl Koko {
@@ -14,14 +16,14 @@ impl Koko {
         let mut frames = Vec::new();
         match tag {
             "threads.archive" => {
-                if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone())
+                if let Ok(thread) = ThreadSummary::deserialize(result)
                     && self.selected_id.as_deref() == Some(thread.id.as_str())
                 {
                     self.shell.archived_selected = Some(thread);
                 }
             }
             "threads.unarchive" => {
-                if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
+                if let Ok(thread) = ThreadSummary::deserialize(result) {
                     let id = thread.id.clone();
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     if self.selected_id.as_deref() == Some(id.as_str()) {
@@ -91,8 +93,7 @@ impl Koko {
                 }
             }
             "coordinator.open" => {
-                if let Ok(opened) = serde_json::from_value::<CoordinatorOpenResult>(result.clone())
-                {
+                if let Ok(opened) = CoordinatorOpenResult::deserialize(result) {
                     let pending = self.shell.coord_pending.take();
                     let optimistic = pending
                         .as_ref()
@@ -125,7 +126,7 @@ impl Koko {
                 }
             }
             "coordinator.switch" | "coordinator.setup" => {
-                if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
+                if let Ok(thread) = ThreadSummary::deserialize(result) {
                     let id = thread.id.clone();
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     if tag == "coordinator.setup" {
@@ -143,13 +144,11 @@ impl Koko {
             }
             "sessions.resume" => {
                 self.shell.sessions.dialog.opening = false;
-                let thread = serde_json::from_value::<ThreadSummary>(result.clone())
-                    .ok()
-                    .or_else(|| {
-                        result.get("thread").and_then(|thread| {
-                            serde_json::from_value::<ThreadSummary>(thread.clone()).ok()
-                        })
-                    });
+                let thread = ThreadSummary::deserialize(result).ok().or_else(|| {
+                    result
+                        .get("thread")
+                        .and_then(|thread| ThreadSummary::deserialize(thread).ok())
+                });
                 if let Some(thread) = thread {
                     let id = thread.id.clone();
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
@@ -158,7 +157,7 @@ impl Koko {
                 }
             }
             "projects.update" => {
-                if let Ok(project) = serde_json::from_value::<ProjectSummary>(result.clone())
+                if let Ok(project) = ProjectSummary::deserialize(result)
                     && let Some(existing) = self.projects.iter_mut().find(|p| p.id == project.id)
                 {
                     *existing = project;
@@ -169,7 +168,7 @@ impl Koko {
             }
             "projects.browse" => {
                 self.shell.add_project.loading = false;
-                if let Ok(browse) = serde_json::from_value::<ProjectsBrowseResult>(result.clone()) {
+                if let Ok(browse) = ProjectsBrowseResult::deserialize(result) {
                     self.shell.add_project.path = browse.path;
                     self.shell.add_project.parent = browse.parent;
                     self.shell.add_project.directories = browse.directories;
@@ -180,7 +179,7 @@ impl Koko {
                 self.shell.add_project.loading = false;
                 self.shell.add_project.open = false;
                 frames.extend(self.link.refresh_projects().send);
-                if let Ok(project) = serde_json::from_value::<ProjectSummary>(result.clone()) {
+                if let Ok(project) = ProjectSummary::deserialize(result) {
                     let id = project.id.clone();
                     if !self.projects.iter().any(|p| p.id == id) {
                         self.projects.push(project);
@@ -190,14 +189,14 @@ impl Koko {
             }
             "spaces.list" => {
                 self.shell.spaces_loaded = true;
-                if let Ok(list) = serde_json::from_value::<SpacesListResult>(result.clone()) {
+                if let Ok(list) = SpacesListResult::deserialize(result) {
                     let mut spaces = list.spaces;
                     spaces.sort_by_key(|space| space.position);
                     self.shell.spaces = spaces;
                 }
             }
             "spaces.create" => {
-                let created = serde_json::from_value::<Space>(result.clone()).ok();
+                let created = Space::deserialize(result).ok();
                 if let Some(entry) = self.shell.new_space.take() {
                     frames.extend(self.shell_refresh_spaces());
                     if let Some(space) = created
@@ -235,12 +234,12 @@ impl Koko {
                 }
             }
             "delegations.worktree_remove" => {
-                if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
+                if let Ok(thread) = ThreadSummary::deserialize(result) {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                 }
             }
             "terminals.create" => {
-                if let Ok(info) = serde_json::from_value::<TerminalInfo>(result.clone()) {
+                if let Ok(info) = TerminalInfo::deserialize(result) {
                     let title = if info.command.is_empty() {
                         "Terminal".to_string()
                     } else {
@@ -280,7 +279,7 @@ impl Koko {
             "terminals.list" => {
                 if let Some(items) = result.get("terminals").and_then(Json::as_array) {
                     for item in items {
-                        if let Ok(info) = serde_json::from_value::<TerminalInfo>(item.clone())
+                        if let Ok(info) = TerminalInfo::deserialize(item)
                             && !self.shell.terminals.iter().any(|t| t.id == info.id)
                         {
                             self.shell.terminals.push(TerminalUi {
@@ -305,7 +304,7 @@ impl Koko {
                 if let Some(items) = result.get("tasks").and_then(Json::as_array) {
                     self.shell.tasks = items
                         .iter()
-                        .filter_map(|item| serde_json::from_value::<TaskSummary>(item.clone()).ok())
+                        .filter_map(|item| TaskSummary::deserialize(item).ok())
                         .collect();
                 }
             }
@@ -314,7 +313,7 @@ impl Koko {
             }
             "usage.summary" => {
                 self.shell.usage.loading = false;
-                if let Ok(summary) = serde_json::from_value::<UsageSummaryResult>(result.clone()) {
+                if let Ok(summary) = UsageSummaryResult::deserialize(result) {
                     self.shell.usage.buckets = summary.buckets;
                 }
             }
@@ -354,7 +353,7 @@ impl Koko {
             }
             "dock.gitstatus" => {
                 if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
-                    match serde_json::from_value::<GitStatus>(result.clone()) {
+                    match GitStatus::deserialize(result) {
                         Ok(status) => {
                             self.shell.changes.status = Some(status);
                             self.shell.changes.status_error.clear();
@@ -368,7 +367,7 @@ impl Koko {
             }
             "dock.checkpoints" => {
                 if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str())
-                    && let Ok(found) = serde_json::from_value::<CheckpointsResult>(result.clone())
+                    && let Ok(found) = CheckpointsResult::deserialize(result)
                 {
                     self.shell.changes.checkpoints = found.checkpoints;
                     let known = self
@@ -398,7 +397,7 @@ impl Koko {
             }
             "dock.gitlog" => {
                 if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str())
-                    && let Ok(found) = serde_json::from_value::<GitLogResult>(result.clone())
+                    && let Ok(found) = GitLogResult::deserialize(result)
                 {
                     self.shell.changes.commits = found.commits;
                     let known = self
@@ -430,7 +429,7 @@ impl Koko {
                 if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
                     self.shell.changes.loading = false;
                     self.shell.changes.loaded = true;
-                    match serde_json::from_value::<ThreadsDiffResult>(result.clone()) {
+                    match ThreadsDiffResult::deserialize(result) {
                         Ok(diff) => {
                             self.shell.changes.diff_error.clear();
                             self.shell.changes.diff_from = if diff.from.is_empty() {
@@ -467,7 +466,7 @@ impl Koko {
             }
             "dock.patch" => {
                 if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
-                    match serde_json::from_value::<ThreadsDiffResult>(result.clone()) {
+                    match ThreadsDiffResult::deserialize(result) {
                         Ok(diff) => {
                             let expanded = self.shell.changes.expanded_path.clone();
                             let binary = diff
@@ -541,7 +540,7 @@ impl Koko {
                 if let Some(fork) = &mut self.shell.fork {
                     fork.sending = false;
                 }
-                if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
+                if let Ok(thread) = ThreadSummary::deserialize(result) {
                     let id = thread.id.clone();
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     self.shell.fork = None;
@@ -551,7 +550,7 @@ impl Koko {
             _ => {
                 if let Some(provider) = tag.strip_prefix("sessions.list:") {
                     let provider = provider.to_string();
-                    let sessions = serde_json::from_value::<SessionsListResult>(result.clone())
+                    let sessions = SessionsListResult::deserialize(result)
                         .map(|list| list.sessions)
                         .unwrap_or_default();
                     self.shell.sessions.partial.insert(provider, sessions);

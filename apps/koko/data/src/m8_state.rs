@@ -198,7 +198,7 @@ impl Koko {
                 let req = if self.m8_editor.id.is_empty() {
                     projects::schedules_create(&draft)
                 } else {
-                    projects::schedules_update(&self.m8_editor.id.clone(), draft)
+                    projects::schedules_update(&self.m8_editor.id, draft)
                 };
                 self.send_m8(store, req);
             }
@@ -211,7 +211,7 @@ impl Koko {
                     .filter(|t| !t.is_empty())
                     .collect();
                 if let Some(effect) = koko_core::projects::org_effect(
-                    &self.m8_editor.id.clone(),
+                    &self.m8_editor.id,
                     koko_core::projects::OrgAction::SetTags(tags),
                     None,
                 ) {
@@ -236,7 +236,7 @@ impl Koko {
                     return;
                 }
                 let req = projects::roots_apply(
-                    &self.m8_editor.id.clone(),
+                    &self.m8_editor.id,
                     self.m8_editor.roots_revision,
                     self.m8_editor.roots.clone(),
                 );

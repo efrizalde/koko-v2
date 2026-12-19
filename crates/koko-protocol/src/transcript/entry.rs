@@ -358,13 +358,12 @@ pub(super) fn get_opt_str(v: &Value, key: &str) -> Option<String> {
 
 pub(super) fn decode<T: serde::de::DeserializeOwned + Default>(v: &Value, key: &str) -> T {
     v.get(key)
-        .and_then(|x| serde_json::from_value(x.clone()).ok())
+        .and_then(|x| T::deserialize(x).ok())
         .unwrap_or_default()
 }
 
 pub(super) fn decode_opt<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Option<T> {
-    v.get(key)
-        .and_then(|x| serde_json::from_value(x.clone()).ok())
+    v.get(key).and_then(|x| T::deserialize(x).ok())
 }
 
 impl<'de> Deserialize<'de> for TranscriptEntry {

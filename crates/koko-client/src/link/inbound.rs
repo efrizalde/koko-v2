@@ -2,6 +2,7 @@ use super::m8::{decode_org_list, on_m8_response};
 use super::{FailureSeverity, Link, LinkEvent, LinkOutput, Pending, Stage};
 use koko_protocol::envelope::{Inbound, Request, RequestId};
 use koko_protocol::model::{EventsSubscribeResult, ProjectsListResult, ThreadsListResult};
+use serde::Deserialize;
 use serde_json::Value;
 
 impl Link {
@@ -83,9 +84,8 @@ impl Link {
         match kind {
             Pending::Info => self.on_info(result, out),
             Pending::Projects => {
-                if let Ok(details) = serde_json::from_value::<
-                    koko_protocol::projects::ProjectsListDetailResult,
-                >(result.clone())
+                if let Ok(details) =
+                    koko_protocol::projects::ProjectsListDetailResult::deserialize(&result)
                 {
                     out.events.push(LinkEvent::ProjectDetails(details.projects));
                 }
@@ -95,9 +95,8 @@ impl Link {
                 }
             }
             Pending::ProjectsRefresh => {
-                if let Ok(details) = serde_json::from_value::<
-                    koko_protocol::projects::ProjectsListDetailResult,
-                >(result.clone())
+                if let Ok(details) =
+                    koko_protocol::projects::ProjectsListDetailResult::deserialize(&result)
                 {
                     out.events.push(LinkEvent::ProjectDetails(details.projects));
                 }

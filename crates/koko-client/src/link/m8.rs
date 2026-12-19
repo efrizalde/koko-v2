@@ -1,11 +1,12 @@
 use super::{LinkEvent, LinkOutput};
+use serde::Deserialize;
 use serde_json::Value;
 
 /// Org overlay from one thread payload; malformed org fields
 /// fall back to unorganized (the summary row is never lost).
 pub(super) fn decode_org(value: &Value) -> koko_protocol::projects::ThreadOrg {
     let mut org: koko_protocol::projects::ThreadOrg =
-        serde_json::from_value(value.clone()).unwrap_or_default();
+        koko_protocol::projects::ThreadOrg::deserialize(value).unwrap_or_default();
     if org.id.is_empty()
         && let Some(id) = value.get("id").and_then(Value::as_str)
     {

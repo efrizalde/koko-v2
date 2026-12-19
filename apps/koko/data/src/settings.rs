@@ -33,6 +33,7 @@ use koko_protocol::settings::{
     AccountsListResult, UsageLimitsParams, UsageLimitsResult, UsageSummaryParams,
     UsageSummaryResult, methods,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Whether a settings read bypasses the daemon cache.
@@ -350,23 +351,17 @@ impl Koko {
                 let ui = &mut self.settings_panel;
                 match tag.as_str() {
                     methods::USAGE_LIMITS | methods::USAGE_LIMITS_CHANGED => {
-                        if let Ok(limits) =
-                            serde_json::from_value::<UsageLimitsResult>(result.clone())
-                        {
+                        if let Ok(limits) = UsageLimitsResult::deserialize(result) {
                             ui.limits = Some(limits);
                         }
                     }
                     methods::USAGE_SUMMARY => {
-                        if let Ok(summary) =
-                            serde_json::from_value::<UsageSummaryResult>(result.clone())
-                        {
+                        if let Ok(summary) = UsageSummaryResult::deserialize(result) {
                             ui.summary = Some(summary);
                         }
                     }
                     methods::ACCOUNTS_LIST => {
-                        if let Ok(accounts) =
-                            serde_json::from_value::<AccountsListResult>(result.clone())
-                        {
+                        if let Ok(accounts) = AccountsListResult::deserialize(result) {
                             ui.accounts = Some(accounts);
                         }
                     }

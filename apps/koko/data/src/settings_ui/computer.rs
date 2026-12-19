@@ -10,13 +10,10 @@ use super::{
 impl SettingsUi {
     pub(super) fn computer_sections(&self, ctx: &SettingsCtx) -> Vec<SettingsSection> {
         let doc = self.doc();
-        let computer = doc
-            .extra
-            .get("computer_use")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let status = self.computer.clone().unwrap_or_else(|| json!({}));
-        if self.computer.is_some() && !json_bool(&status, "supported") {
+        let empty = json!({});
+        let computer = doc.extra.get("computer_use").unwrap_or(&empty);
+        let status = self.computer.as_ref().unwrap_or(&empty);
+        if self.computer.is_some() && !json_bool(status, "supported") {
             return vec![SettingsSection::new(
                 "computer",
                 "Computer use",
@@ -41,7 +38,7 @@ impl SettingsUi {
                     "",
                 ));
             } else {
-                let mut problem = note_row("computer-problem", &self.computer_problem.clone(), "");
+                let mut problem = note_row("computer-problem", &self.computer_problem, "");
                 problem.test_id = "computer-problem".to_string();
                 access_rows.push(problem);
             }
@@ -52,7 +49,7 @@ impl SettingsUi {
             &format!("Let agents use apps on {where_text}"),
             "Agents can read an app\u{2019}s window and click and type in it. You approve each app the first time a conversation uses it.",
             "computer_use.enabled",
-            json_bool(&computer, "enabled"),
+            json_bool(computer, "enabled"),
         ));
         access_rows.push(select_row(
             "computer-foreground",
@@ -66,14 +63,14 @@ impl SettingsUi {
                 SettingsOption::new("never", "Never"),
             ],
         ));
-        if json_str(&status, "driver") == "cua_driver" {
+        if json_str(status, "driver") == "cua_driver" {
             access_rows.push(switch_row(
                 "computer-cursor",
                 "computer-cursor",
                 "Show the agent\u{2019}s cursor",
                 "Draws a second cursor on screen where agents click. CuaDriver can use over a gigabyte of memory while it\u{2019}s on. The preview in each chat shows every step either way.",
                 "computer_use.show_cursor",
-                json_bool(&computer, "show_cursor"),
+                json_bool(computer, "show_cursor"),
             ));
         }
         access_rows.push(note_row(
@@ -138,25 +135,25 @@ impl SettingsUi {
                     .collect(),
             ));
         }
-        let holder = json_str(&status, "permission_holder");
+        let holder = json_str(status, "permission_holder");
         let holder = if holder.is_empty() {
             "Koko"
         } else {
             holder.as_str()
         };
-        if json_str(&status, "os") == "macos" {
+        if json_str(status, "os") == "macos" {
             for (id, title, description, granted) in [
                 (
                     "accessibility",
                     "Accessibility",
                     format!("Lets {holder} read app windows and click and type in them."),
-                    json_bool(&status, "accessibility"),
+                    json_bool(status, "accessibility"),
                 ),
                 (
                     "screen-recording",
                     "Screen Recording",
                     format!("Lets {holder} take screenshots of app windows."),
-                    json_bool(&status, "screen_recording"),
+                    json_bool(status, "screen_recording"),
                 ),
             ] {
                 let mut row = button_row(
@@ -180,14 +177,14 @@ impl SettingsUi {
                 "computerSetup",
                 "grant",
             ));
-        } else if json_str(&status, "os") == "linux" {
+        } else if json_str(status, "os") == "linux" {
             setup_rows.push(note_row(
                 "computer-display",
                 "Display session",
-                &json_str(&status, "display_session"),
+                &json_str(status, "display_session"),
             ));
         }
-        if !json_bool(&computer, "enabled") {
+        if !json_bool(computer, "enabled") {
             setup_rows.push(note_row(
                 "computer-setup-hint",
                 "",
@@ -199,7 +196,7 @@ impl SettingsUi {
             "computer-install",
             "Driver setup",
             "",
-            if json_bool(&status, "installing") {
+            if json_bool(status, "installing") {
                 "Installing\u{2026}"
             } else {
                 "Set up"

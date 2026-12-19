@@ -592,7 +592,7 @@ fn question_card_view(
         String::new()
     };
     card.step_label = if questions.len() > 1 {
-        let header = question.header.clone().unwrap_or_default();
+        let header = question.header.as_deref().unwrap_or_default();
         if header.is_empty() {
             format!("{} of {}", state.step + 1, questions.len())
         } else {
