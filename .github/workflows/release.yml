@@ -1,0 +1,59 @@
+name: Release artifacts (unsigned, dev)
+
+# Honest scope: builds the Rust workspace in release mode per desktop OS
+# and uploads the artifacts with checksums. There is no Windows
+# installer, no Authenticode signing, and no signed APK yet
+# (docs/release-checklist.md). Do not present these as a release.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.os }}
+      - name: Build workspace (release)
+        run: cargo build --workspace --release
+      - name: Collect artifacts + checksums
+        shell: bash
+        run: |
+          mkdir -p dist
+          # Logic cdylib is the shippable module today; copy whatever
+          # platform libraries/executables the workspace produced.
+          find target/release -maxdepth 1 -type f \
+            \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' -o -name '*.exe' \) \
+            -exec cp {} dist/ \; || true
+          ls -la dist
+          cd dist
+          if command -v sha256sum >/dev/null; then
+            sha256sum * > SHA256SUMS.txt || true
+          else
+            shasum -a 256 * > SHA256SUMS.txt || true
+          fi
+          cat SHA256SUMS.txt || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: koko-unsigned-dev-${{ matrix.os }}-${{ github.sha }}
+          path: dist/
+          if-no-files-found: warn
