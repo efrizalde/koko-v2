@@ -286,11 +286,12 @@ jobs:
         id: pin
         shell: bash
         run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
-      - name: Clone exact fork (koko-windows-host degradation slice)
+      - name: Clone exact fork (koko-windows-host carrier slice)
+        id: fork
         shell: bash
         run: |
           git clone --filter=blob:none --branch koko-windows-host https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
-          git -C "$RUNNER_TEMP/exact" rev-parse HEAD
+          echo "fork=$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@v4
@@ -299,7 +300,7 @@ jobs:
             ~/.cargo/bin/contract.exe
             ~/exact-windows-form.exe
             ~/exact-windows.exe
-          key: exact-windows-form-fork-module-v1-${{ runner.os }}-${{ runner.arch }}
+          key: exact-windows-form-fork-${{ steps.fork.outputs.fork }}-${{ runner.os }}-${{ runner.arch }}
       - name: Install contract CLI + combined Windows preview
         if: steps.win-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -328,7 +329,7 @@ jobs:
           cp ../../target/release/koko_logic.dll "$GITHUB_WORKSPACE/dist-win-exact/" || true
           if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
           if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
-            printf 'Koko Windows MVP (Exact fork, native module slice).\r\nFirst check the module loads (no window):\r\n  .\\exact-windows.exe --check-module .\\koko_logic.dll .\\app.plan\r\nThen run from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  $env:EXACT_WINDOWS_MODULE="$PWD\\koko_logic.dll"\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nThe module answers app-source calls; staged HTTP/socket work is refused by name until the carrier slice (inputs/images still inert; not yet a usable app, docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+            printf 'Koko Windows MVP (Exact fork, HTTP/source carrier slice).\r\nFirst check the module loads (no window):\r\n  .\\exact-windows.exe --check-module .\\koko_logic.dll .\\app.plan\r\nThen run from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  $env:EXACT_WINDOWS_MODULE="$PWD\\koko_logic.dll"\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nThe module answers app-source calls and staged host work runs: daemon HTTP ticket, WebSocket frames, storage files under %LOCALAPPDATA%\\exact-windows (override EXACT_WINDOWS_DATA_DIR). Needs kokod running (daemon.token/port discovery) or KOKO_URL+KOKO_TOKEN set. Inputs/images still inert and daemon-event UI refresh is not wired yet; not yet a usable app (docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           else
             printf 'No app.plan in this artifact: contract build refused (see windows-plan.log).\r\nThe host exes alone are not Koko; do not try to run this as the app.\r\nUnsigned dev MVP workflow; not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           fi
