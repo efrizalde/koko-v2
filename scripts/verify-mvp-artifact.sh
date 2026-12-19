@@ -142,7 +142,7 @@ count_matches() {
 # lines of its own.
 scan=$(mktemp "${TMPDIR:-/tmp}/koko-verify-scan.XXXXXX") || exit 2
 trap 'rm -f "$scan"' EXIT
-find "$dir" -mindepth 1 \( -type l -o -type f \) -print0 > "$scan" || {
+find "$dir" -mindepth 1 ! -type d -print0 > "$scan" || {
   echo "error: cannot list artifact directory: $dir" >&2
   exit 2
 }
@@ -156,6 +156,11 @@ while IFS= read -r -d '' entry; do
   esac
   if [ -L "$entry" ]; then
     problems="$problems symlink:$rel"
+  elif [ ! -f "$entry" ]; then
+    # FIFO/socket/device: omitted from MANIFEST/SHA256SUMS by the
+    # -type f listing below, so it would ride along unchecksummed
+    # (and can hang an uploader that tries to read it).
+    problems="$problems special-file:$rel"
   elif [ ! -r "$entry" ]; then
     # Unreadable payload cannot be sized/hashed; it must not ride
     # along unchecksummed. Invalid, not an I/O error: the staging
@@ -166,7 +171,14 @@ done < "$scan"
 
 case "$kind" in
   windows-exact)
-    if [ -f "$dir/app.plan" ]; then
+    if [ -e "$dir/app.plan" ] && [ ! -f "$dir/app.plan" ]; then
+      # A directory (or FIFO) named app.plan is broken staging,
+      # not a refusal: its contents would ride in a log-only
+      # labelled artifact.
+      problems="$problems not-a-file:app.plan"
+      status=refusal
+      detail="app.plan exists but is not a regular file"
+    elif [ -f "$dir/app.plan" ]; then
       # A plan exists, so this claims to be the real preview: every
       # documented file must be present and non-trivial.
       require_file "$dir/app.plan" "$MIN_PLAN" app.plan
@@ -178,7 +190,7 @@ case "$kind" in
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
       status=real
-      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; EXACT_WINDOWS_DEGRADE still required for Svg/fetches/host commands; untested on a real device, not a usable app claim yet)"
+      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; EXACT_WINDOWS_DEGRADE still required for declared fetches/handlers; untested on a real device, not a usable app claim yet)"
     else
       require_file "$dir/windows-plan.log" 1 windows-plan.log
       status=refusal
@@ -209,13 +221,25 @@ case "$kind" in
       while IFS= read -r -d '' site_file; do
         sz=$(size_of "$site_file"); total=$((total + ${sz:-0}))
       done < <(find "$dir/site" -type f -print0 2>/dev/null)
-      html=$(find "$dir/site" -name '*.html' -type f 2>/dev/null | head -1)
       [ "${total:-0}" -ge "$MIN_SITE" ] ||
         problems="$problems trivial:site(${total:-0}B<$MIN_SITE""B)"
-      if [ -z "$html" ]; then
+      # Any one real page satisfies the floor; find order must
+      # not let a trivial stub page fail a real site (or the
+      # reverse: the total floor above still gates the site).
+      html_ok=0
+      html_seen=0
+      while IFS= read -r -d '' html; do
+        html_seen=1
+        html_size=$(size_of "$html")
+        case "$html_size" in
+          ''|*[!0-9]*) ;;
+          *) [ "$html_size" -ge "$MIN_HTML" ] && html_ok=1 ;;
+        esac
+      done < <(find "$dir/site" -name '*.html' -type f -print0 2>/dev/null)
+      if [ "$html_seen" -eq 0 ]; then
         problems="$problems missing:site-html"
-      else
-        require_file "$html" "$MIN_HTML" site-html
+      elif [ "$html_ok" -eq 0 ]; then
+        problems="$problems trivial:site-html(<${MIN_HTML}B)"
       fi
       status=real
       detail="static web site present"
@@ -243,7 +267,11 @@ case "$kind" in
     ;;
   attempt)
     log=$(find "$dir" -maxdepth 1 -name '*-build.log' -type f 2>/dev/null | head -1)
-    [ -n "$log" ] || problems="$problems missing:build-log"
+    if [ -z "$log" ]; then
+      problems="$problems missing:build-log"
+    else
+      require_file "$log" 1 build-log
+    fi
     big=""
     if [ -d "$dir/output" ]; then
       big=$(find "$dir/output" -type f -size +1048575c 2>/dev/null | head -1)
@@ -418,7 +446,8 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         MANIFEST.txt|SHA256SUMS.txt) continue ;;
         *$'\n'*|*\\*) continue ;;
       esac
-      echo "| $rel | $(size_of "$dir/$rel") | \`$(sha_of "$dir/$rel")\` |"
+      esc=$(printf '%s' "$rel" | sed 's/|/\\|/g; s/`/\\`/g')
+      echo "| $esc | $(size_of "$dir/$rel") | \`$(sha_of "$dir/$rel")\` |"
     done || exit 2
     echo ""
   } >> "$GITHUB_STEP_SUMMARY" || {

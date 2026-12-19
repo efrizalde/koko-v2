@@ -371,6 +371,67 @@ def main():
                         path("base.png"), path("base.png"))
     check("bad tolerance exits 2", code == 2, out)
 
+    # Global options after the subcommand too: run.sh passes
+    # extra args after `tree`, and its header documents
+    # `run.sh --min-similarity 97`.
+    code, out = run_cli("pair", path("base.png"),
+                        path("changed5.png"), "--min-similarity", "95.1")
+    check("min-similarity after subcommand", code == 1, out)
+    code, out = run_cli("--min-similarity", "95.1", "pair",
+                        path("base.png"), path("changed5.png"))
+    check("min-similarity before subcommand still works",
+          code == 1, out)
+    code, out = run_cli("pair", path("base4.png"), path("near8.png"),
+                        "--tolerance", "0")
+    check("tolerance after subcommand", code == 1
+          and "unrecognized" not in out, out)
+
+    # Malformed IHDRs are exit 2, never a pass or a traceback.
+    def raw_png(name, ihdr, idat=b""):
+        with open(path(name), "wb") as fh:
+            fh.write(compare.PNG_SIG + _chunk(b"IHDR", ihdr)
+                     + _chunk(b"IDAT", zlib.compress(idat))
+                     + _chunk(b"IEND", b""))
+    raw_png("zero.png", struct.pack(">IIBBBBB", 0, 0, 8, 6, 0, 0, 0))
+    code, out = run_cli("pair", path("zero.png"), path("zero.png"))
+    check("zero-dimension PNG exits 2, not 100% pass",
+          code == 2 and "zero" in out, out)
+    raw_png("short-ihdr.png", b"\x00\x00")
+    code, out = run_cli("pair", path("short-ihdr.png"),
+                        path("short-ihdr.png"))
+    check("short IHDR exits 2 without traceback",
+          code == 2 and "Traceback" not in out, out)
+    raw_png("huge.png",
+            struct.pack(">IIBBBBB", 100000, 100000, 8, 6, 0, 0, 0))
+    code, out = run_cli("pair", path("huge.png"), path("huge.png"))
+    check("implausible dimensions exit 2 without traceback",
+          code == 2 and "Traceback" not in out, out)
+    # IDAT decompressing past the IHDR geometry is corrupt, not
+    # silently truncated to the expected size.
+    raw_png("bomb.png", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0),
+            idat=b"\x00" * 100000)
+    code, out = run_cli("pair", path("bomb.png"), path("bomb.png"))
+    check("oversized image data exits 2", code == 2, out)
+
+    # Unwritable diff-out is an error outcome (exit 2).
+    code, out = run_cli("pair", path("base.png"), path("base.png"),
+                        "--diff-out",
+                        os.path.join(path("base.png"), "sub", "d.png"))
+    check("unwritable diff-out exits 2 without traceback",
+          code == 2 and "Traceback" not in out, out)
+
+    # Manifest fields: empty or path-escaping rows are errors.
+    for name, row in (("empty-field", "shell\t\tdark\t10x10\t\n"),
+                      ("escape-field",
+                       "../etc\tempty\tdark\t10x10\t\n")):
+        bad_manifest = path(name + ".tsv")
+        with open(bad_manifest, "w", encoding="utf-8") as fh:
+            fh.write(row)
+        code, out = run_cli("tree", "--root", root,
+                            "--manifest", bad_manifest)
+        check("manifest %s exits 2" % name,
+              code == 2 and "manifest field" in out, out)
+
     print("test_parity: %d passed, %d failed" % (pass_count, fail_count))
     return 0 if fail_count == 0 else 1
 

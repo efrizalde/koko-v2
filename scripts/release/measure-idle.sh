@@ -89,8 +89,10 @@ sample() {
 # at either end of the window instead of reporting 0.000%.
 check_state() { # <state> <when>
   case "$1" in
-    Z|X|x)
-      echo "error: process $pid is $2 in state $1 (dead/zombie); not measurable" >&2
+    Z|X|x|I)
+      # I is an idle kernel thread: 0.000% by construction, same
+      # non-measurement as a zombie.
+      echo "error: process $pid is $2 in state $1 (dead/zombie/idle); not measurable" >&2
       exit 1 ;;
     T|t)
       echo "error: process $pid is $2 in state $1 (stopped); resume it before measuring" >&2

@@ -41,7 +41,9 @@ if [ $# -gt 1 ]; then
   exit 2
 fi
 input="${1:-/dev/stdin}"
-if [ $# -eq 1 ] && [ ! -r "$input" ]; then
+if [ $# -eq 1 ] && { [ ! -r "$input" ] || [ -d "$input" ]; }; then
+  # A directory is "readable" but read fails on it mid-loop,
+  # which used to surface as an unbound-variable crash.
   echo "error: cannot read '$input'" >&2
   exit 2
 fi

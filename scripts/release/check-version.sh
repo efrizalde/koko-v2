@@ -23,9 +23,17 @@ cd "$(dirname "$0")/../.."
 # one, and the Tauri check reads [package] version, not any
 # dependency that happens to share the workspace version string.
 toml_version() {
+  # Whitespace around '=' and single-quoted (literal) strings are
+  # valid TOML; a reformatted Cargo.toml must not read as a
+  # missing version. The value is the first quoted string.
   awk -v table="[$2]" '
-    /^\[/ { f = ($0 == table) }
-    f && /^version = / { gsub(/"/, "", $3); print $3; exit }
+    /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+             gsub(/[ \t]/, "", line); f = (line == table) }
+    f && /^[ \t]*version[ \t]*=/ {
+      if (match($0, /"[^"]*"/) || match($0, /'\''[^'\'']*'\''/)) {
+        print substr($0, RSTART + 1, RLENGTH - 2); exit
+      }
+    }
   ' "$1"
 }
 
@@ -35,7 +43,7 @@ echo "workspace version: $ws"
 
 bad=0
 for f in crates/*/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.toml; do
-  grep -qx 'version\.workspace = true' "$f" || {
+  grep -qE '^[ \t]*version\.workspace[ \t]*=[ \t]*true[ \t]*(#.*)?$' "$f" || {
     echo "error: $f does not inherit the workspace version" >&2; bad=1; }
 done
 

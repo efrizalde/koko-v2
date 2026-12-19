@@ -24,6 +24,10 @@
 # this script's canonical list together, in one commit.
 set -u
 
+if [ $# -gt 1 ]; then
+  echo "usage: check-perf-coverage.sh [repo-root]" >&2
+  exit 2
+fi
 root="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 gate_rs="$root/crates/koko-core/examples/perf_gate.rs"
 doc="$root/docs/release-perf-gate.md"

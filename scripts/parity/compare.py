@@ -171,6 +171,8 @@ def decode_png(path):
         if len(chunk) < length:
             raise PngError("%s: truncated %s chunk" % (path, ctype))
         if ctype == b"IHDR":
+            if len(chunk) < 13:
+                raise PngError("%s: short IHDR chunk" % path)
             ihdr = struct.unpack(">IIBBBBB", chunk[:13])
         elif ctype == b"PLTE":
             palette = chunk
@@ -184,6 +186,10 @@ def decode_png(path):
     if ihdr is None:
         raise PngError("%s: missing IHDR" % path)
     width, height, bit_depth, color_type, comp, filt, interlace = ihdr
+    if width == 0 or height == 0:
+        # Invalid PNG; without this it decodes to zero pixels and
+        # compares as a 100% pass against itself.
+        raise PngError("%s: zero image dimension" % path)
     if color_type not in CHANNELS:
         raise PngError("%s: unsupported colour type %d" % (path, color_type))
     if bit_depth not in (1, 2, 4, 8, 16):
@@ -191,23 +197,43 @@ def decode_png(path):
     if bit_depth < 8 and color_type not in (0, 3):
         raise PngError("%s: bit depth %d with colour type %d"
                        % (path, bit_depth, color_type))
+    if color_type == 3 and bit_depth == 16:
+        raise PngError("%s: palette image at bit depth 16" % path)
     if comp != 0 or filt != 0:
         raise PngError("%s: unsupported compression/filter method" % path)
     if color_type == 3 and not palette:
         raise PngError("%s: palette image without PLTE" % path)
+    channels = CHANNELS[color_type]
+    if interlace not in (0, 1):
+        raise PngError("%s: unsupported interlace %d" % (path, interlace))
+    # Bound decompression by the geometry IHDR claims: a crafted
+    # header (100000x100000) or a zip-bomb IDAT must fail as a
+    # PngError (exit 2), not MemoryError/traceback. Screenshots
+    # are far under the pixel cap; the raw cap is exact.
+    if width * height > 100_000_000:
+        raise PngError("%s: implausible dimensions %dx%d"
+                       % (path, width, height))
+    expected_raw = 0
+    for x0, y0, dx, dy in (ADAM7 if interlace == 1 else [(0, 0, 1, 1)]):
+        pw = max(0, (width - x0 + dx - 1) // dx)
+        ph = max(0, (height - y0 + dy - 1) // dy)
+        if pw and ph:
+            stride = (pw * channels * bit_depth + 7) // 8
+            expected_raw += ph * (1 + stride)
     try:
-        raw = zlib.decompress(bytes(idat))
+        decomp = zlib.decompressobj()
+        raw = decomp.decompress(bytes(idat), expected_raw + 1)
+        if len(raw) > expected_raw or decomp.unconsumed_tail:
+            raise PngError("%s: image data larger than IHDR geometry"
+                           % path)
+        raw += decomp.flush()
     except zlib.error as exc:
         raise PngError("%s: corrupt IDAT (%s)" % (path, exc))
-
-    channels = CHANNELS[color_type]
     # Bytes per pixel for filtering (rounded up, per PNG spec).
     bpp = max(1, (channels * bit_depth + 7) // 8)
     rgba = bytearray(width * height * 4)
 
     passes = ADAM7 if interlace == 1 else [(0, 0, 1, 1)]
-    if interlace not in (0, 1):
-        raise PngError("%s: unsupported interlace %d" % (path, interlace))
     offset = 0
     for x0, y0, dx, dy in passes:
         pw = max(0, (width - x0 + dx - 1) // dx)
@@ -396,9 +422,12 @@ def compare_pair(ref_path, new_path, tolerance, diff_out=None):
         else _abs_diff_bytes(ref[2], new[2])
     stats = compare_rgba(ref, new, tolerance, deltas)
     if diff_out:
-        write_diff(diff_out, ref, new, tolerance,
-                   deltas if deltas is not None
-                   else bytes(ref[0] * ref[1] * 4))
+        try:
+            write_diff(diff_out, ref, new, tolerance,
+                       deltas if deltas is not None
+                       else bytes(ref[0] * ref[1] * 4))
+        except OSError as exc:
+            return "error", "%s: %s" % (diff_out, exc.strerror or exc)
         stats["diff"] = diff_out
     return "compared", stats
 
@@ -445,6 +474,15 @@ def load_manifest(path):
             surface, state, themes, size = (f.strip() for f in fields[:4])
             for theme in themes.split(","):
                 theme = theme.strip()
+                # Empty fields invent scenes like "state--size.png";
+                # separators escape the parity tree. The manifest
+                # is hand-edited, so fail loudly on either.
+                if not all((surface, state, theme, size)) or any(
+                        "/" in f or "\\" in f or f in (".", "..")
+                        for f in (surface, state, theme, size)):
+                    raise PngError(
+                        "%s:%d: empty or path-escaping manifest field"
+                        % (path, lineno))
                 key = (surface, state, theme, size)
                 if key in seen:
                     raise PngError("%s:%d: duplicate scene %s"
@@ -553,20 +591,32 @@ def cmd_tree(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Compare parity screenshot pairs (see module doc).")
-    parser.add_argument("--tolerance", type=int, default=8,
+    def common(ap, suppress):
+        # Also accepted after the subcommand: run.sh passes extra
+        # args through after `tree`, so `run.sh --min-similarity
+        # 97` must work. SUPPRESS defaults keep a value given
+        # before the subcommand from being overwritten.
+        d = argparse.SUPPRESS if suppress else None
+        ap.add_argument("--tolerance", type=int,
+                        default=d if suppress else 8,
                         help="per-channel delta that still counts as "
                              "same pixel (default 8)")
-    parser.add_argument("--min-similarity", type=float, default=95.0,
+        ap.add_argument("--min-similarity", type=float,
+                        default=d if suppress else 95.0,
                         help="pass threshold, %% of pixels within "
                              "tolerance (default 95.0, uncalibrated)")
-    parser.add_argument("--json", action="store_true",
+        ap.add_argument("--json", action="store_true",
+                        default=d if suppress else False,
                         help="also print machine-readable results")
+
+    common(parser, suppress=False)
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_pair = sub.add_parser("pair", help="compare two PNG files")
     p_pair.add_argument("ref")
     p_pair.add_argument("new")
     p_pair.add_argument("--diff-out", help="write a diff PNG here")
+    common(p_pair, suppress=True)
     p_pair.set_defaults(func=cmd_pair)
 
     here = os.path.dirname(os.path.abspath(__file__))
@@ -583,6 +633,7 @@ def main(argv=None):
                         help="missing captures do not force exit 2 "
                              "(still listed; zero compared pairs "
                              "still exits 2)")
+    common(p_tree, suppress=True)
     p_tree.set_defaults(func=cmd_tree)
 
     args = parser.parse_args(argv)

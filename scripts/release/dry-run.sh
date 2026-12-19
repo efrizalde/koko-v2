@@ -67,7 +67,18 @@ if bash scripts/release/check-version.sh; then
 else
   bad "check-version.sh failed"
 fi
-ws=$(awk '/^\[/{f=($0=="[workspace.package]")} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+# Same parsing as check-version.sh's toml_version (whitespace and
+# quote variants are valid TOML); an empty $ws here would silently
+# skip the heading/tag checks below.
+ws=$(awk '
+  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+           gsub(/[ \t]/, "", line); f = (line == "[workspace.package]") }
+  f && /^[ \t]*version[ \t]*=/ {
+    if (match($0, /"[^"]*"/) || match($0, /'\''[^'\'']*'\''/)) {
+      print substr($0, RSTART + 1, RLENGTH - 2); exit
+    }
+  }' Cargo.toml)
+[ -n "$ws" ] || bad "cannot read workspace version from Cargo.toml"
 
 # 2. Changelog/tag state. Development state: [Unreleased], no
 #    version heading. Pre-tag state (checklist step 2): entries
@@ -96,11 +107,29 @@ else
   bad "CHANGELOG.md has neither an [Unreleased] section nor a [$ws] heading"
 fi
 if [ -n "$heading" ]; then
-  if [[ "$heading" =~ \ -\ [0-9]{4}-([0-9]{2})-([0-9]{2})$ ]] &&
-     [ "$((10#${BASH_REMATCH[1]}))" -ge 1 ] &&
-     [ "$((10#${BASH_REMATCH[1]}))" -le 12 ] &&
-     [ "$((10#${BASH_REMATCH[2]}))" -ge 1 ] &&
-     [ "$((10#${BASH_REMATCH[2]}))" -le 31 ]; then
+  # Real calendar date, not just digit shape: 2026-02-31 is an
+  # unfinished finalization however well-formed it looks.
+  heading_date_ok=0
+  if [[ "$heading" =~ \ -\ ([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]]; then
+    hy=$((10#${BASH_REMATCH[1]}))
+    hm=$((10#${BASH_REMATCH[2]}))
+    hd=$((10#${BASH_REMATCH[3]}))
+    case "$hm" in
+      1|3|5|7|8|10|12) hmax=31 ;;
+      4|6|9|11) hmax=30 ;;
+      2)
+        hmax=28
+        if [ $((hy % 4)) -eq 0 ] &&
+           { [ $((hy % 100)) -ne 0 ] || [ $((hy % 400)) -eq 0 ]; }; then
+          hmax=29
+        fi ;;
+      *) hmax=0 ;;
+    esac
+    if [ "$hd" -ge 1 ] && [ "$hd" -le "$hmax" ]; then
+      heading_date_ok=1
+    fi
+  fi
+  if [ "$heading_date_ok" -eq 1 ]; then
     if [ "$tagged" -eq 0 ]; then
       note "pre-tag state: CHANGELOG.md finalized as [$ws], tag v$ws not cut yet"
     fi
@@ -204,7 +233,7 @@ fi
 #    docs/release-checklist.md; delete a line only when its
 #    blocker genuinely clears.
 blockers=(
-  "Windows: no exact packager; preview host untested on a real device; data:/symbol: images render, routed text fields type (caret-at-end/single-line/no-IME), live refresh works; EXACT_WINDOWS_DEGRADE still required for Svg/fetches/host commands"
+  "Windows: no exact packager; preview host untested on a real device; data:/symbol: images render, routed text fields type (caret-at-end/single-line/no-IME), live refresh works; EXACT_WINDOWS_DEGRADE still required for declared fetches/handlers"
   "macOS: no .app, exact build refuses on host.macos.store binding"
   "Linux: no build, clipboard copyText forces Rust query worker beside module calls"
   "Web/Tauri: static emitter cannot carry the live daemon link, no site, no Tauri .exe"

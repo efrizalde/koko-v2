@@ -99,7 +99,7 @@ GITHUB_OUTPUT=$TMP/gh-out GITHUB_STEP_SUMMARY=$TMP/gh-summary \
 expect_status "windows-exact real" 0
 expect_contains "windows-exact real status" "status=real"
 expect_contains "windows-exact detail states degrade remainder" \
-  "EXACT_WINDOWS_DEGRADE still required for Svg/fetches/host commands"
+  "EXACT_WINDOWS_DEGRADE still required for declared fetches/handlers"
 expect_contains "windows-exact detail states images/fields landed" \
   "data:/symbol: images render, routed text fields type"
 case "$OUT" in
@@ -363,6 +363,37 @@ GITHUB_STEP_SUMMARY="$TMP/no-such-dir/summary" \
   run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$TMP/mac-refusal"
 expect_status "unwritable GITHUB_STEP_SUMMARY" 2
 
+# FIFO payload: omitted from MANIFEST/SHA256SUMS, must be invalid,
+# never ride along unchecksummed under a refusal label.
+d=$TMP/mac-fifo
+make_text "$d/macos-build.log" "refused"
+mkfifo "$d/pipe"
+verify macos "$d"
+expect_status "fifo payload invalid" 1
+expect_contains "invalid names special file" "special-file:pipe"
+# A directory named app.plan is broken staging, not a refusal.
+d=$TMP/win-plan-dir
+mkdir -p "$d/app.plan"
+make_text "$d/app.plan/inner.bin" "payload"
+make_text "$d/windows-plan.log" "built"
+verify windows-exact "$d"
+expect_status "app.plan directory invalid" 1
+expect_contains "invalid names app.plan not-a-file" "not-a-file:app.plan"
+# Empty attempt log proves no refusal; other kinds require >=1B.
+d=$TMP/attempt-empty-log
+mkdir -p "$d"
+: > "$d/linux-build.log"
+verify attempt "$d"
+expect_status "attempt empty log invalid" 1
+# Web: a trivial stub page beside a real one must not fail the
+# site by find order; the site total floor still gates.
+d=$TMP/web-stub-and-real
+make_text "$d/web-build.log" "built"
+make_file "$d/site/stub.html" 100 "<html>"
+make_file "$d/site/index.html" 20000 "<html>"
+verify web "$d"
+expect_status "web stub+real html real" 0
+
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
 run bash "$ROOT/scripts/release/check-version.sh"
@@ -412,6 +443,12 @@ run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version missing workspace version" 1
 expect_contains "check-version missing version named" \
   "no workspace.package version"
+# Valid TOML reformatting (no spaces, single quotes, trailing
+# comment, spaced table header) must not read as missing/drifted.
+printf '[ workspace.package ]\nversion=%s # pinned\n' "'0.1.0'" > "$VFIX/Cargo.toml"
+printf 'version.workspace=true\n' > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version TOML whitespace variants" 0
 
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
@@ -450,6 +487,11 @@ EXACT_BIN="$TMP/exact-fail" run bash "$ROOT/scripts/check-exact-warnings.sh"
 expect_status "exact failure propagates" 7
 EXACT_BIN="$TMP/exact-warn" run bash "$ROOT/scripts/check-exact-warnings.sh"
 expect_status "exact warnings over ceiling" 1
+# ANSI-coloured warnings (log saved from a terminal) still count.
+printf '\033[33mwarning[a]: one\033[0m\n\033[33mwarning[b]: two\033[0m\n' \
+  > "$TMP/log-ansi"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-ansi"
+expect_status "ANSI-coloured warnings counted" 1
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -506,6 +548,31 @@ expect_status "collect empty explicit artifact" 1
 # Artifact inside the staging dir would be wiped before copying.
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused dist/windows/koko.exe' _ "$TMP/collect4" "$ROOT"
 expect_status "collect artifact inside staging dir" 2
+# Same staging dir, other spellings: ./ prefix, absolute path and
+# .. segments must not bypass the guard and delete the input.
+mkdir -p "$TMP/collect5/dist/windows"
+make_file "$TMP/collect5/dist/windows/koko.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows ./dist/windows' _ "$TMP/collect5" "$ROOT"
+expect_status "collect ./staging search root rejected" 2
+expect_file "staging input survives ./ spelling" "$TMP/collect5/dist/windows/koko.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows "$1/dist/windows"' _ "$TMP/collect5" "$ROOT"
+expect_status "collect absolute staging search root rejected" 2
+expect_file "staging input survives absolute spelling" "$TMP/collect5/dist/windows/koko.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused dist/../dist/windows/koko.exe' _ "$TMP/collect5" "$ROOT"
+expect_status "collect .. staging artifact rejected" 2
+expect_file "staging input survives .. spelling" "$TMP/collect5/dist/windows/koko.exe"
+# Search-found empty artifact: explicit path rejects empty, the
+# search must not checksum a stub either.
+mkdir -p "$TMP/collect6/src"
+: > "$TMP/collect6/src/empty.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect6" "$ROOT"
+expect_status "collect search-found empty artifact" 1
+expect_contains "collect empty search hit named" "artifact is empty"
+# Newline in a search-found name corrupts the checksum listing.
+mkdir -p "$TMP/collect7/src"
+make_file "$TMP/collect7/src/$(printf 'evil\nname.exe')" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect7" "$ROOT"
+expect_status "collect newline artifact name" 1
 
 echo "== measure-idle =="
 sleep 5 &
@@ -618,6 +685,10 @@ run env KOKO_PROC_ROOT="$procfix" \
   bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
 expect_status "stopped process refused" 1
 expect_contains "stopped named" "stopped"
+write_stat 100 555 I
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "idle kernel thread refused" 1
 # Stopping mid-window is refused at the end sample too.
 write_stat 100 555 S
 ( sleep 0.3; write_stat 100 555 T ) &
@@ -703,6 +774,8 @@ run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/no-such.log"
 expect_status "unreadable perf log rejected" 2
 run bash "$ROOT/scripts/release/check-perf-medians.sh" "$perf_log" extra
 expect_status "perf medians extra argument rejected" 2
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP"
+expect_status "perf medians directory input rejected" 2
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -792,13 +865,15 @@ expect_contains "loosened ceiling named" "ceiling"
 cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored" 0
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix" extra
+expect_status "perf coverage extra argument rejected" 2
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
 expect_status "dry-run repo checks" 0
 expect_contains "dry-run states not release-ready" "NOT RELEASE-READY"
 expect_contains "dry-run Windows blocker states degrade remainder" \
-  "EXACT_WINDOWS_DEGRADE still required for Svg/fetches/host commands"
+  "EXACT_WINDOWS_DEGRADE still required for declared fetches/handlers"
 expect_contains "dry-run Windows blocker states fields limits" \
   "routed text fields type (caret-at-end/single-line/no-IME)"
 case "$OUT" in
@@ -957,6 +1032,37 @@ Not released yet.
 run bash "$FIX/scripts/release/dry-run.sh"
 expect_status "dry-run impossible heading date" 1
 expect_contains "dry-run impossible date named" "has no valid date"
+# Digit-shaped but impossible calendar dates are unfinished too.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-02-31
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run Feb 31 heading" 1
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0] - 2025-02-29
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run non-leap Feb 29 heading" 1
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0] - 2024-02-29
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run leap Feb 29 heading" 0
 # Neither Unreleased nor a version heading.
 fixture_changelog '# Changelog
 Not released yet.
