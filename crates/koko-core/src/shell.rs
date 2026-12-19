@@ -216,4 +216,63 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn needs_pairing_is_unavailable_even_after_a_session() {
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t1".to_string());
+        assert_eq!(
+            phase(&ConnectionState::NeedsPairing, &i),
+            ShellPhase::Unavailable
+        );
+        i.ever_connected = false;
+        assert_eq!(
+            phase(&ConnectionState::NeedsPairing, &i),
+            ShellPhase::Unavailable
+        );
+    }
+
+    #[test]
+    fn ready_selected_thread_and_unloaded_lists_skip_welcome() {
+        // A selected thread wins over the welcome-empty conditions.
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t9".to_string());
+        assert_eq!(
+            phase(&ConnectionState::Ready, &i),
+            ShellPhase::ThreadOpen {
+                thread_id: "t9".to_string()
+            }
+        );
+        // Lists not loaded yet: never flash the welcome empty state.
+        let mut i = ready_inputs();
+        i.lists_loaded = false;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // Any project or thread also skips welcome.
+        let mut i = ready_inputs();
+        i.thread_count = 1;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+    }
+
+    #[test]
+    fn banner_failure_wins_and_ready_hides() {
+        let i = ready_inputs();
+        assert_eq!(banner(&ConnectionState::Ready, &i, None), Banner::Hidden);
+        assert_eq!(
+            banner(&ConnectionState::Ready, &i, Some("Pair it again.")),
+            Banner::Failed {
+                message: "Pair it again.".to_string()
+            }
+        );
+        // Before any session, in-flight states show no banner.
+        let mut fresh = ready_inputs();
+        fresh.ever_connected = false;
+        assert_eq!(
+            banner(&ConnectionState::Connecting, &fresh, None),
+            Banner::Hidden
+        );
+        assert_eq!(
+            banner(&ConnectionState::Authenticating, &fresh, None),
+            Banner::Hidden
+        );
+    }
 }

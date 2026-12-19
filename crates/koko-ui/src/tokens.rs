@@ -327,4 +327,66 @@ mod tests {
         assert_ne!(DARK.palette.accent, DARK.palette.control_accent);
         assert_ne!(LIGHT.palette.accent, LIGHT.palette.control_accent);
     }
+
+    #[test]
+    fn color_rgb_extracts_channels_and_is_opaque() {
+        let c = Color::rgb(0x12_34_56);
+        assert_eq!((c.r, c.g, c.b, c.a), (0x12, 0x34, 0x56, 255));
+        // Bits above the low 24 are ignored, not treated as alpha.
+        assert_eq!(Color::rgb(0xFF_12_34_56), c);
+        assert_eq!(Color::rgb(0), Color::rgba(0, 0, 0, 255));
+        assert_eq!(Color::rgba(1, 2, 3, 4).a, 4);
+    }
+
+    #[test]
+    fn luminance_endpoints_and_channel_weights() {
+        assert!(Color::rgb(0x00_00_00).luminance().abs() < f64::EPSILON);
+        assert!((Color::rgb(0xFF_FF_FF).luminance() - 1.0).abs() < 1e-9);
+        // Green dominates, then red, then blue (Rec. 709 weights).
+        let red = Color::rgb(0xFF_00_00).luminance();
+        let green = Color::rgb(0x00_FF_00).luminance();
+        let blue = Color::rgb(0x00_00_FF).luminance();
+        assert!(green > red && red > blue);
+        assert!((red + green + blue - 1.0).abs() < 1e-9);
+        // Alpha does not affect luminance.
+        assert_eq!(
+            Color::rgba(10, 20, 30, 0).luminance(),
+            Color::rgba(10, 20, 30, 255).luminance()
+        );
+    }
+
+    #[test]
+    fn themes_share_geometry_and_invert_text() {
+        assert_eq!(DARK.spacing, LIGHT.spacing);
+        assert_eq!(DARK.radii, LIGHT.radii);
+        assert_eq!(DARK.shell, LIGHT.shell);
+        assert_eq!(DARK.typography, LIGHT.typography);
+        // Primary button is the inverse of the content surface text.
+        assert_eq!(DARK.palette.button_primary, DARK.palette.text);
+        assert_eq!(LIGHT.palette.button_primary, LIGHT.palette.text);
+        assert_eq!(DARK.palette.button_primary_text, LIGHT.palette.text);
+        assert_eq!(LIGHT.palette.button_primary_text, DARK.palette.text);
+        assert!(DARK.palette.text.luminance() > DARK.palette.content.luminance());
+        assert!(LIGHT.palette.text.luminance() < LIGHT.palette.content.luminance());
+    }
+
+    #[test]
+    fn scales_are_monotonic_and_fills_are_translucent() {
+        let s = DARK.spacing;
+        assert!(s.xxs < s.xs && s.xs < s.sm && s.sm < s.md && s.md < s.lg);
+        assert!(s.lg < s.xl && s.xl < s.xxl && s.xxl < s.huge && s.huge < s.max);
+        let r = DARK.radii;
+        assert!(r.xs < r.sm && r.sm < r.md && r.md < r.lg && r.lg < r.xl);
+        assert!(r.popover < r.card && r.card < r.xl && r.pill > r.xl);
+        // Neutral fills are ink-alpha composites, never solid.
+        for palette in [DARK.palette, LIGHT.palette] {
+            assert!(palette.hover.a < 255 && palette.selected.a < 255);
+            assert!(palette.border.a < 255 && palette.card_edge.a < 255);
+            assert!(palette.text_secondary.a > palette.text_tertiary.a);
+            assert_eq!(palette.text.a, 255);
+        }
+        let shell = DARK.shell;
+        assert!(shell.sidebar_min < shell.sidebar_width);
+        assert!(shell.sidebar_width < shell.sidebar_max);
+    }
 }
