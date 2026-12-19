@@ -1768,6 +1768,7 @@ pub struct FindState {
     pub jump_rev: ::core::primitive::f64,
     pub focus_rev: ::core::primitive::f64,
     pub loading: ::core::primitive::bool,
+    pub has_more: ::core::primitive::bool,
 }
 impl ContractValue for FindState {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -1782,6 +1783,7 @@ impl ContractValue for FindState {
                 self.jump_rev.to_value(),
                 self.focus_rev.to_value(),
                 self.loading.to_value(),
+                self.has_more.to_value(),
             ]
             .into(),
         )
@@ -1790,7 +1792,7 @@ impl ContractValue for FindState {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 9 {
+        if fields.len() != 10 {
             return None;
         }
         Some(Self {
@@ -1803,6 +1805,7 @@ impl ContractValue for FindState {
             jump_rev: ContractValue::from_value(&fields[6])?,
             focus_rev: ContractValue::from_value(&fields[7])?,
             loading: ContractValue::from_value(&fields[8])?,
+            has_more: ContractValue::from_value(&fields[9])?,
         })
     }
 }

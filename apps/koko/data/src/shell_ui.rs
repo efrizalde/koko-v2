@@ -69,8 +69,7 @@ use koko_protocol::surfaces::{
     Checkpoint, CheckpointsResult, CoordinatorOpenResult, CoordinatorSwitchParams, DiffSource,
     GitLogEntry, GitLogResult, GitStatus, ProjectsAddParams, ProjectsBrowseResult,
     ProjectsUpdateParams, SavedSession, SessionsListResult, Space, SpacesListResult, TaskSummary,
-    TerminalInfo, TerminalsCreateParams, ThreadsDiffParams, ThreadsFindParams, ThreadsFindResult,
-    UsageBucket, UsageSummaryResult,
+    TerminalInfo, TerminalsCreateParams, ThreadsDiffParams, UsageBucket, UsageSummaryResult,
 };
 use koko_protocol::transcript::{
     ApprovalDecision, ContentPart, DiffFile, ThreadsDiffResult, UserMessage,
@@ -3433,6 +3432,9 @@ pub struct FindView {
     pub focus_rev: f64,
     /// A search is in flight.
     pub loading: bool,
+    /// More matches exist beyond the loaded pages and no
+    /// page is in flight (load-more affordance gate).
+    pub has_more: bool,
 }
 
 impl FindView {
@@ -3449,6 +3451,7 @@ impl FindView {
             num(self.jump_rev),
             num(self.focus_rev),
             flag(self.loading),
+            flag(self.has_more),
         ])
     }
 }
@@ -6254,6 +6257,11 @@ impl Koko {
         self.shell.find.focus_rev += 1;
         self.shell.find.thread_id = self.selected_id.clone().unwrap_or_default();
         if !self.shell.find.state.query.is_empty() {
+            // Re-issue as a fresh search: loading blocks the
+            // load-more affordance until the first page folds,
+            // so a page of the previous search cannot append.
+            let query = self.shell.find.state.query.clone();
+            self.shell.find.state.begin_search(&query);
             return self.shell_find_search();
         }
         Vec::new()
@@ -6270,14 +6278,31 @@ impl Koko {
         self.shell_find_search()
     }
 
+    /// Issues `threads.find` through the typed M8 link: the
+    /// first page answers `ThreadFind`, later pages
+    /// `ThreadFindPage`, failures `M8CallFailed` — and a
+    /// restarted search stale-drops the previous search's
+    /// pages and errors in the link.
     fn shell_find_search(&mut self) -> Vec<String> {
+        self.shell_find_page(None)
+    }
+
+    /// Issues one `threads.find` page (`None` offset = first
+    /// page) for the current query/case settings.
+    fn shell_find_page(&mut self, offset: Option<u32>) -> Vec<String> {
         let Some(thread_id) = self.selected_id.clone() else {
             self.shell.find.state.fail("Open a thread to search it.");
             return Vec::new();
         };
+        if !self.link.is_live() {
+            self.shell.find.state.fail("Not connected yet.");
+            return Vec::new();
+        }
         self.shell.find.thread_id = thread_id.clone();
-        self.shell.find.reading = self.find_reading_position();
-        let params = ThreadsFindParams {
+        if offset.is_none() {
+            self.shell.find.reading = self.find_reading_position();
+        }
+        let params = koko_protocol::projects::ThreadsFindParams {
             thread_id,
             query: self.shell.find.state.query.clone(),
             case_sensitive: if self.shell.find.state.case_sensitive {
@@ -6286,11 +6311,31 @@ impl Koko {
                 None
             },
             limit: Some(FIND_LIMIT),
+            offset,
+            from_at: None,
+            to_at: None,
         };
         let value = serde_json::to_value(&params).unwrap_or(Json::Null);
         self.link
-            .surface_call("threads.find", methods::threads::FIND, value)
+            .call_m8(koko_protocol::projects::methods::THREADS_FIND, value)
             .send
+    }
+
+    /// Load-more affordance: fetches the next `threads.find`
+    /// page when the daemon truncated, no page is in flight,
+    /// and the bar still searches the selected thread. The
+    /// answer appends via `ThreadFindPage`; a failure keeps
+    /// the offset, so pressing again retries the same page.
+    pub fn shell_find_load_more(&mut self) -> Vec<String> {
+        if !self.link.is_live()
+            || self.selected_id.as_deref() != Some(self.shell.find.thread_id.as_str())
+        {
+            return Vec::new();
+        }
+        match self.shell.find.state.begin_next_page() {
+            Some(offset) => self.shell_find_page(Some(offset)),
+            None => Vec::new(),
+        }
     }
 
     /// The reading position for a new find search: the row at
@@ -6774,13 +6819,6 @@ impl Koko {
                         ToastAction::None,
                         Some(DEFAULT_TOAST_TTL_MS),
                     );
-                }
-            }
-            "threads.find" => {
-                if let Ok(found) = serde_json::from_value::<ThreadsFindResult>(result.clone()) {
-                    let reading = self.shell.find.reading;
-                    self.shell.find.state.apply_result(found, reading);
-                    frames.extend(self.shell_find_jump());
                 }
             }
             "archived.search" => {
@@ -7327,7 +7365,6 @@ impl Koko {
     pub fn shell_on_surface_failed(&mut self, tag: &str, message: &str) -> Vec<String> {
         let frames = Vec::new();
         match tag {
-            "threads.find" => self.shell.find.state.fail(message.to_string()),
             "archived.search" => {
                 self.shell.archived.loading = false;
                 self.shell.archived.error = message.to_string();
@@ -8890,6 +8927,7 @@ impl Koko {
             jump_rev: u64_f64(find.jump_rev),
             focus_rev: u64_f64(find.focus_rev),
             loading: find.state.loading,
+            has_more: find.state.next_offset().is_some(),
         }
         .to_value()
     }
@@ -9590,9 +9628,14 @@ impl Koko {
             "findEdit" => frames.extend(self.shell_find_edit(&arg_str(args, 0))),
             "findNext" => frames.extend(self.shell_find_step(1)),
             "findPrev" => frames.extend(self.shell_find_step(-1)),
+            "findLoadMore" => frames.extend(self.shell_find_load_more()),
             "findCase" => {
                 self.shell.find.state.case_sensitive = !self.shell.find.state.case_sensitive;
                 if !self.shell.find.state.query.is_empty() {
+                    // Fresh search (see shell_find_open): the
+                    // previous search's pages must not append.
+                    let query = self.shell.find.state.query.clone();
+                    self.shell.find.state.begin_search(&query);
                     frames.extend(self.shell_find_search());
                 }
             }
