@@ -9,10 +9,10 @@ use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
     NotesPinParams, NotesUpdateParams, ProjectRefParams, ProjectsBrowseParams,
     ProjectsMembersRetryParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
-    ProjectsScanReposParams, ProjectsUpdateParams, RootDraft, ScheduleDraft, ScheduleRef,
-    SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams,
-    SchedulesSetEnabledParams, SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams,
-    TaskItemsUpdateParams, methods,
+    ProjectsScanReposParams, ProjectsScanReposResult, ProjectsUpdateParams, RootDraft,
+    ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams,
+    SchedulesPreviewParams, SchedulesSetEnabledParams, SchedulesUpdateParams,
+    TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams, methods,
 };
 use serde_json::Value;
 
@@ -336,6 +336,17 @@ pub fn projects_update_members(project_id: &str, members: Vec<String>) -> Option
     )
 }
 
+/// `projects.add {kind: group, members}` creating a group
+/// project from a scan selection. `None` when the scanned
+/// folder is already a project (single-to-group conversion has
+/// no wire call) or fewer than two members are selected; core
+/// owns those checks.
+#[must_use]
+pub fn projects_add_group(scan: &ProjectsScanReposResult, selected: &[String]) -> Option<Request> {
+    let params = koko_core::projects::group_add_params(scan, selected)?;
+    req!(methods::PROJECTS_ADD, &params)
+}
+
 /// `projects.map` for one project.
 #[must_use]
 pub fn projects_map(project_id: &str) -> Option<Request> {
@@ -394,6 +405,17 @@ mod tests {
         assert_eq!(members.params["members"], serde_json::json!(["api", "web"]));
         assert!(members.params.get("name").is_none());
         assert!(members.params.get("worktree_copy").is_none());
+        let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+            "path": "/home/u/group", "name": "group", "is_git": false,
+            "candidates": [{"path": "api", "name": "api"}, {"path": "web", "name": "web"}]
+        }))
+        .unwrap();
+        let add = projects_add_group(&scan, &["web".into(), "api".into()]).unwrap();
+        assert_eq!(add.method, "projects.add");
+        assert_eq!(add.params["path"], "/home/u/group");
+        assert_eq!(add.params["kind"], "group");
+        assert_eq!(add.params["members"], serde_json::json!(["api", "web"]));
+        assert!(projects_add_group(&scan, &["api".into()]).is_none());
         let map = projects_map("p1").unwrap();
         assert_eq!(map.method, "projects.map");
         assert_eq!(map.params["project_id"], "p1");

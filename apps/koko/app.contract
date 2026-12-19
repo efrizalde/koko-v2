@@ -2066,10 +2066,12 @@ component Koko
                                     text sr.badge color="status.warning" font-size="11px"
                         if m8.scanMembersNote != ""
                           text m8.scanMembersNote color="text.tertiary" font-size="11px" testId="roots-scan-members-note"
+                        if m8.error != ""
+                          text m8.error color="status.red" font-size="11px" testId="roots-scan-error"
                         if m8.scanMembersEligible
                           row display="flex" align-items="center" gap=8
                             button press=rootsScanApplyMembers disabled=!m8.scanCanApplyMembers testId="roots-scan-apply-members" height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
-                              text `Apply ${m8.scanSelectedCount} as group members` font-size="12px" color="accent.controlText"
+                              text `Use ${m8.scanSelectedCount} as group members` font-size="12px" color="accent.controlText"
                         if m8.editorPreview != ""
                           text m8.editorPreview color="text.secondary" font-size="12px" testId="roots-editor-preview-text"
                         if m8.editorProblems != ""

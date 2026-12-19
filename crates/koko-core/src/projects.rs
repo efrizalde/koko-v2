@@ -22,10 +22,11 @@ use koko_protocol::model::{
 };
 use koko_protocol::projects::{
     GitLogEntry, GitLogParams, GitLogResult, HistorySearchParams, MemberStatus, NoteScope,
-    NoteSummary, NotesChangedNotification, ProjectDetail, ProjectKind, RootAccess, RootDraft,
-    RootProblem, RootProblemKind, Schedule, ScheduleDraft, ScheduleRepoState, ScheduleTiming,
-    SchedulesChangedNotification, TaskItem, TaskItemsChangedNotification, TaskStatus,
-    ThreadFindHit, ThreadOrg, ThreadsFindParams, ThreadsFindResult, normalize_thread_tags,
+    NoteSummary, NotesChangedNotification, ProjectDetail, ProjectKind, ProjectsAddParams,
+    ProjectsScanReposResult, RootAccess, RootDraft, RootProblem, RootProblemKind, Schedule,
+    ScheduleDraft, ScheduleRepoState, ScheduleTiming, SchedulesChangedNotification, TaskItem,
+    TaskItemsChangedNotification, TaskStatus, ThreadFindHit, ThreadOrg, ThreadsFindParams,
+    ThreadsFindResult, normalize_thread_tags,
 };
 use serde_json::Value;
 
@@ -587,6 +588,58 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
         });
     }
     out
+}
+
+/// Scan candidates the user selected as group members, in scan
+/// order (primary first). Submodules are never selectable and
+/// stale selections the scan did not list drop out.
+#[must_use]
+pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -> Vec<String> {
+    scan.candidates
+        .iter()
+        .filter(|c| c.submodule_of.is_none() && selected.contains(&c.path))
+        .map(|c| c.path.clone())
+        .collect()
+}
+
+/// Whether a scan can become a new group project: the folder is
+/// not already a project and at least two member candidates
+/// exist. Converting an existing single project is not offered:
+/// `projects.update` has no kind field and replaces members for
+/// groups only, so there is no wire call for it.
+#[must_use]
+pub fn scan_can_create_group(scan: &ProjectsScanReposResult) -> bool {
+    scan.existing_project_id.is_none()
+        && scan
+            .candidates
+            .iter()
+            .filter(|c| c.submodule_of.is_none())
+            .count()
+            >= 2
+}
+
+/// `projects.add {kind: group, members}` params for creating a
+/// group project from a scan, or `None` when the folder is
+/// already a project or fewer than two members are selected.
+#[must_use]
+pub fn group_add_params(
+    scan: &ProjectsScanReposResult,
+    selected: &[String],
+) -> Option<ProjectsAddParams> {
+    if scan.existing_project_id.is_some() {
+        return None;
+    }
+    let members = scan_group_members(scan, selected);
+    if members.len() < 2 {
+        return None;
+    }
+    Some(ProjectsAddParams {
+        path: scan.path.clone(),
+        name: None,
+        space_id: None,
+        kind: Some(ProjectKind::Group),
+        members: Some(members),
+    })
 }
 
 /// Client-side checks the folders editor can do before asking
@@ -1985,6 +2038,40 @@ mod tests {
             .collect();
         assert!(kinds.contains(&RootProblemKind::AliasTaken));
         assert!(kinds.contains(&RootProblemKind::NotAbsolute));
+    }
+
+    #[test]
+    fn group_from_scan_needs_new_folder_and_two_members() {
+        let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+            "path": "/home/u/group", "name": "group", "is_git": false,
+            "candidates": [
+                {"path": "web", "name": "web"},
+                {"path": "api", "name": "api"},
+                {"path": "api/vendor", "name": "vendor", "submodule_of": "api"}
+            ]
+        }))
+        .unwrap();
+        assert!(scan_can_create_group(&scan));
+        // Scan order wins (primary first); submodules and stale
+        // selections never become members.
+        let selected = vec![
+            "api".to_string(),
+            "api/vendor".to_string(),
+            "gone".to_string(),
+            "web".to_string(),
+        ];
+        let params = group_add_params(&scan, &selected).unwrap();
+        assert_eq!(params.path, "/home/u/group");
+        assert_eq!(params.kind, Some(ProjectKind::Group));
+        assert_eq!(params.members, Some(vec!["web".into(), "api".into()]));
+        // Fewer than two members cannot create a group.
+        assert!(group_add_params(&scan, &["web".to_string()]).is_none());
+        // An existing project folder cannot be converted: the
+        // wire has no kind change for it.
+        let mut existing = scan.clone();
+        existing.existing_project_id = Some("p1".to_string());
+        assert!(!scan_can_create_group(&existing));
+        assert!(group_add_params(&existing, &selected).is_none());
     }
 
     #[test]
