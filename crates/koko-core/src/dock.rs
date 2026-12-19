@@ -617,36 +617,39 @@ pub struct PatchLine {
 /// Parse unified-diff patch text into commentable lines.
 /// Hunk headers reset old/new counters; `+` lines take the new
 /// counter (RIGHT), `-` the old (LEFT), context advances both.
+/// The hunk's declared line counts bound its content, so
+/// `--- `/`+++ ` content lines stay content and the next
+/// file's headers (or a `\ No newline` marker, which consumes
+/// no line) are not mistaken for context.
 #[must_use]
 pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
     let mut out = Vec::new();
     let (mut old_line, mut new_line) = (0u32, 0u32);
-    let mut in_hunk = false;
+    // Lines each side still owes the current hunk.
+    let (mut old_left, mut new_left) = (0u32, 0u32);
     for raw in patch.lines() {
         if let Some(rest) = raw.strip_prefix("@@ ") {
-            // @@ -old[,n] +new[,n] @@
+            // @@ -old[,n] +new[,n] @@ (an omitted count is 1)
             let mut parts = rest.split_whitespace();
-            let parse_start = |tok: Option<&str>, sign: char| {
-                tok.and_then(|t| t.strip_prefix(sign))
-                    .and_then(|t| t.split(',').next())
-                    .and_then(|t| t.parse::<u32>().ok())
-                    .unwrap_or(0)
+            let parse_range = |tok: Option<&str>, sign: char| {
+                let Some(range) = tok.and_then(|t| t.strip_prefix(sign)) else {
+                    return (0, 0);
+                };
+                let (start, count) = match range.split_once(',') {
+                    Some((start, count)) => (start, count.parse::<u32>().unwrap_or(0)),
+                    None => (range, 1),
+                };
+                (start.parse::<u32>().unwrap_or(0), count)
             };
-            old_line = parse_start(parts.next(), '-');
-            new_line = parse_start(parts.next(), '+');
-            in_hunk = true;
+            (old_line, old_left) = parse_range(parts.next(), '-');
+            (new_line, new_left) = parse_range(parts.next(), '+');
             out.push(PatchLine {
                 line: 0,
                 side: String::new(),
                 kind: "hunk".into(),
                 text: raw.into(),
             });
-        } else if !in_hunk
-            || raw.starts_with("diff ")
-            || raw.starts_with("index ")
-            || raw.starts_with("--- ")
-            || raw.starts_with("+++ ")
-        {
+        } else if (old_left == 0 && new_left == 0) || raw.starts_with('\\') {
             out.push(PatchLine {
                 line: 0,
                 side: String::new(),
@@ -660,7 +663,8 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
                 kind: "added".into(),
                 text: text.into(),
             });
-            new_line += 1;
+            new_line = new_line.saturating_add(1);
+            new_left = new_left.saturating_sub(1);
         } else if let Some(text) = raw.strip_prefix('-') {
             out.push(PatchLine {
                 line: old_line,
@@ -668,7 +672,8 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
                 kind: "removed".into(),
                 text: text.into(),
             });
-            old_line += 1;
+            old_line = old_line.saturating_add(1);
+            old_left = old_left.saturating_sub(1);
         } else {
             let text = raw.strip_prefix(' ').unwrap_or(raw);
             out.push(PatchLine {
@@ -677,8 +682,10 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
                 kind: "context".into(),
                 text: text.into(),
             });
-            old_line += 1;
-            new_line += 1;
+            old_line = old_line.saturating_add(1);
+            new_line = new_line.saturating_add(1);
+            old_left = old_left.saturating_sub(1);
+            new_left = new_left.saturating_sub(1);
         }
     }
     out

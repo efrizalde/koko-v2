@@ -169,11 +169,17 @@ pub fn session_in_visible_projects(session: &SavedSession, project_paths: &[Stri
     if project_paths.is_empty() {
         return true;
     }
+    // Trailing slashes on either side name the same directory;
+    // the root path owns every absolute cwd.
+    let cwd = session.cwd.trim_end_matches('/');
     project_paths.iter().any(|path| {
-        session.cwd == *path
-            || session
-                .cwd
-                .strip_prefix(path.as_str())
+        if path.is_empty() {
+            return false;
+        }
+        let path = path.trim_end_matches('/');
+        cwd == path
+            || cwd
+                .strip_prefix(path)
                 .is_some_and(|rest| rest.starts_with('/'))
     })
 }
@@ -808,5 +814,37 @@ mod tests {
             page.footer_buttons(),
             vec![PREVIOUS_LABEL, NEXT_LABEL, LOAD_MORE_LABEL]
         );
+    }
+
+    #[test]
+    fn visible_projects_tolerate_trailing_slashes_and_root() {
+        let mut row = session("codex", "a", "2026-12-01T00:00:00Z");
+        // A project path recorded with a trailing slash still
+        // owns its own directory and children.
+        assert!(session_in_visible_projects(
+            &row,
+            &["/work/alpha/".to_string()]
+        ));
+        row.cwd = "/work/alpha/sub".to_string();
+        assert!(session_in_visible_projects(
+            &row,
+            &["/work/alpha/".to_string()]
+        ));
+        // A sibling sharing a name prefix is not a child.
+        row.cwd = "/work/alphabet".to_string();
+        assert!(!session_in_visible_projects(
+            &row,
+            &["/work/alpha/".to_string()]
+        ));
+        // The root project owns every absolute cwd; an empty
+        // recorded path owns nothing.
+        assert!(session_in_visible_projects(&row, &["/".to_string()]));
+        assert!(!session_in_visible_projects(&row, &[String::new()]));
+        // A cwd recorded with a trailing slash matches its project.
+        row.cwd = "/work/alpha/".to_string();
+        assert!(session_in_visible_projects(
+            &row,
+            &["/work/alpha".to_string()]
+        ));
     }
 }

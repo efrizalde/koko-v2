@@ -107,10 +107,12 @@ impl SecretMatch {
         } else {
             ""
         };
-        let trail = if text[end_byte..].starts_with(|c: char| c.is_whitespace()) {
-            ""
-        } else {
+        let trail = if end_byte < text.len()
+            && !text[end_byte..].starts_with(|c: char| c.is_whitespace())
+        {
             " "
+        } else {
+            ""
         };
         format!(
             "{}{lead}{token}{trail}{}",
@@ -215,7 +217,10 @@ pub fn to_env_name(raw: &str) -> Option<String> {
         return None;
     }
     if name.starts_with(|c: char| c.is_ascii_digit()) {
-        Some(format!("_{name}"))
+        // The `_` prefix counts toward the 128-char limit
+        // `valid_env_name` enforces; never hand back a name
+        // that validation would reject.
+        (name.len() < 128).then(|| format!("_{name}"))
     } else {
         Some(name)
     }

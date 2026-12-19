@@ -1351,3 +1351,43 @@ fn token_ranges_utf16_after_emoji_and_stash_feedback() {
         "No stashed prompts yet \u{2014} Ctrl+S stashes the current draft"
     );
 }
+
+#[test]
+fn secret_replace_at_text_edges_adds_no_padding() {
+    let secret = SecretMatch {
+        start: 4,
+        end: 15,
+        value_start: 4,
+        value_end: 15,
+        value: "supersecret".to_string(),
+        provider: "a key",
+        name: "API_KEY".to_string(),
+    };
+    // End of text is not a non-whitespace neighbour: no
+    // trailing pad is invented.
+    assert_eq!(
+        secret.replace_with_stored("use supersecret", "API_KEY"),
+        "use $API_KEY"
+    );
+    let whole = SecretMatch {
+        start: 0,
+        end: 11,
+        ..secret
+    };
+    assert_eq!(
+        whole.replace_with_stored("supersecret", "API_KEY"),
+        "$API_KEY"
+    );
+}
+
+#[test]
+fn env_name_never_exceeds_the_valid_length() {
+    // A 128-char digit-leading name would need a 129th char for
+    // the `_` prefix, past what valid_env_name accepts.
+    let raw = format!("9{}", "a".repeat(127));
+    assert_eq!(to_env_name(&raw), None);
+    let raw = format!("9{}", "a".repeat(126));
+    let name = to_env_name(&raw).expect("127 chars plus prefix fits");
+    assert_eq!(name.len(), 128);
+    assert!(valid_env_name(&name));
+}
