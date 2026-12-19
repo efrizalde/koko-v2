@@ -457,6 +457,9 @@ pub const ROTATION_BUDGET_CHOICES: [(u64, &str); 5] = [
 pub fn rotation_budget_label(tokens: u64) -> String {
     match tokens {
         0 => "Off".to_string(),
+        // The "Use default" choice's sentinel value; never show
+        // it as a raw token count.
+        u64::MAX => "Use default".to_string(),
         value if value % 1000 == 0 => format!("{}k", value / 1000),
         value => value.to_string(),
     }
