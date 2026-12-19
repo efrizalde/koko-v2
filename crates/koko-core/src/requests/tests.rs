@@ -311,3 +311,74 @@ fn expired_restore_keeps_only_touched_non_secret_answers() {
     assert_eq!(merge_restore_text(&merged, &lines), merged);
     assert_eq!(merge_restore_text("", &lines), lines[0]);
 }
+
+#[test]
+fn async_state_joined_custom_wins_and_incomplete_is_none() {
+    use koko_protocol::requests::{AsyncQuestion, AsyncQuestionRequest};
+    let request = AsyncQuestionRequest {
+        id: "r1".into(),
+        questions: vec![
+            AsyncQuestion {
+                title: "Ship?".into(),
+                options: vec!["Yes".into(), "No".into()],
+            },
+            AsyncQuestion {
+                title: "Note?".into(),
+                options: vec![],
+            },
+        ],
+    };
+    let mut state = AsyncState::new(&request);
+    assert_eq!(state.joined(&request), None);
+    state.picked[0] = Some("Yes".into());
+    assert_eq!(state.joined(&request), None, "second unanswered");
+    state.custom[1] = "  later  ".into();
+    assert_eq!(
+        state.joined(&request),
+        Some(vec!["Yes".to_string(), "later".to_string()])
+    );
+    // Custom text beats the pick; whitespace-only custom does not.
+    state.custom[0] = "maybe".into();
+    assert_eq!(state.joined(&request).unwrap()[0], "maybe");
+    state.custom[0] = "   ".into();
+    assert_eq!(state.joined(&request).unwrap()[0], "Yes");
+    // Untouched answers never restore; touched ones collapse
+    // the question title to one line.
+    assert!(async_restore_lines(&request, &state).is_empty());
+    state.touched[1] = true;
+    assert_eq!(
+        async_restore_lines(&request, &state),
+        ["For \u{201c}Note?\u{201d}: later"]
+    );
+    assert_eq!(
+        reply_in_chat_message("multi\n line\t question", "ans"),
+        "For \u{201c}multi line question\u{201d}: ans"
+    );
+}
+
+#[test]
+fn question_state_answered_edges() {
+    let questions = vec![UserInputQuestion {
+        id: "q".into(),
+        question: "Q?".into(),
+        options: vec![],
+        allow_custom: true,
+        ..Default::default()
+    }];
+    let mut state = QuestionState::new(&questions);
+    assert!(!state.answered(&questions, 0));
+    assert!(!state.answered(&questions, 9), "out of range");
+    assert_eq!(state.primary_label(&questions), "Send");
+    state.custom[0] = "  ".into();
+    assert!(!state.answered(&questions, 0), "whitespace is no answer");
+    state.custom[0] = " typed ".into();
+    assert!(state.answered(&questions, 0));
+    state.sending = true;
+    assert!(!state.can_advance(&questions));
+    assert_eq!(state.primary_label(&questions), "Sending\u{2026}");
+    // Review step with every question answered can send.
+    state.sending = false;
+    state.step = 1;
+    assert!(state.can_advance(&questions));
+    assert_eq!(state.primary_label(&questions), "Send");
+}

@@ -911,3 +911,74 @@ fn turn_diff_patch_inclusion_is_encoded() {
     ));
     assert!(link.is_live());
 }
+
+#[test]
+fn admin_and_request_calls_gate_on_live_and_encode_params() {
+    // Nothing leaves before the link is live.
+    let mut link = Link::new();
+    assert!(link.target_get("t1").send.is_empty());
+    assert!(link.permissions_apply("t1").send.is_empty());
+    assert!(link.accounts_list().send.is_empty());
+    assert!(link.git_branches("p1").send.is_empty());
+    assert!(link.workspace_skip("t1").send.is_empty());
+    assert!(link.refresh_projects().send.is_empty());
+    assert!(link.load_older("t1", 10, 20).send.is_empty());
+    assert!(
+        link.file_patch("t1", "turn1", "src/main.rs")
+            .send
+            .is_empty()
+    );
+    assert!(link.approvals_list(None).send.is_empty());
+    assert!(
+        link.thread_answer("t1", "r1", &["yes".into()])
+            .send
+            .is_empty()
+    );
+    assert!(link.requests_progress(Some("t1")).send.is_empty());
+
+    let mut link = live_link();
+    let frame = |out: super::LinkOutput| {
+        assert_eq!(out.send.len(), 1);
+        out.send.into_iter().next().unwrap()
+    };
+    assert!(frame(link.target_get("t1")).contains("threads.target.get"));
+    assert!(frame(link.permissions_apply("t1")).contains("threads.permissions.apply"));
+    assert!(frame(link.accounts_list()).contains("providers.accounts.list"));
+    let branches = frame(link.git_branches("p1"));
+    assert!(branches.contains("git.branches"));
+    assert!(branches.contains("\"project_id\":\"p1\""));
+    assert!(frame(link.workspace_skip("t1")).contains("threads.workspace_skip"));
+    assert!(frame(link.refresh_projects()).contains("projects.list"));
+    let older = frame(link.load_older("t1", 10, 20));
+    assert!(older.contains("threads.get"));
+    assert!(older.contains("\"before_seq\":10"));
+    let patch = frame(link.file_patch("t1", "turn1", "src/main.rs"));
+    assert!(patch.contains("\"include_patch\":true"));
+    assert!(patch.contains("\"path\":\"src/main.rs\""));
+    // Unscoped lists send an explicit null thread filter.
+    assert!(frame(link.approvals_list(None)).contains("\"thread_id\":null"));
+    let answer = frame(link.thread_answer("t1", "r1", &["yes".into(), "no".into()]));
+    assert!(answer.contains("\"answers\":[\"yes\",\"no\"]"));
+    assert!(frame(link.requests_progress(Some("t1"))).contains("\"thread_id\":\"t1\""));
+}
+
+#[test]
+fn create_thread_gates_on_live_and_keeps_client_ids() {
+    let params = koko_protocol::composer::ThreadsCreateParams {
+        provider: koko_protocol::model::ProviderInstance {
+            kind: "codex".into(),
+            instance: "default".into(),
+        },
+        thread_id: Some("thread-1".into()),
+        message_id: Some("msg-1".into()),
+        ..Default::default()
+    };
+    let mut link = Link::new();
+    assert!(link.create_thread(&params).send.is_empty());
+    let mut link = live_link();
+    let out = link.create_thread(&params);
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("threads.create"));
+    assert!(out.send[0].contains("\"thread_id\":\"thread-1\""));
+    assert!(out.send[0].contains("\"message_id\":\"msg-1\""));
+}

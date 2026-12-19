@@ -455,11 +455,19 @@ pub fn tool_result_language(call: &ToolCall) -> String {
     let leaf = leaf_name(&call.name);
     if (leaf.starts_with("read") || leaf == "view")
         && let Some(path) = input_string(&call.input, &["file_path", "filePath", "path"])
-        && let Some(ext) = path.rsplit('.').next()
-        && ext.len() <= 12
-        && ext != path
     {
-        return ext.to_string();
+        // Extension of the file name only: a dotted directory
+        // ("a.b/Makefile"), a trailing dot, and a dotfile with
+        // no stem extension all fall back to plain text.
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+        if let Some((stem, ext)) = name.rsplit_once('.')
+            && !stem.is_empty()
+            && !ext.is_empty()
+            && ext.len() <= 12
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            return ext.to_ascii_lowercase();
+        }
     }
     "text".to_string()
 }

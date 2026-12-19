@@ -490,4 +490,18 @@ mod tests {
         assert!(find.current_needs_older_page(Some(10)));
         assert!(!find.current_needs_older_page(Some(1)));
     }
+
+    #[test]
+    fn first_index_and_loaded_range_edges() {
+        let mut find = FindState::new();
+        assert_eq!(find.first_index_from(None), None);
+        assert_eq!(find.first_index_from(Some((1, 0))), None);
+        find.hits = vec![hit(2, 3), hit(2, 7), hit(4, 0)];
+        assert_eq!(find.first_index_from(None), Some(0));
+        // Exact reading position lands on that hit, not the next.
+        assert_eq!(find.first_index_from(Some((2, 7))), Some(1));
+        assert_eq!(find.first_index_from(Some((2, 8))), Some(2));
+        assert_eq!(find.first_index_from(Some((-5, 0))), Some(0));
+        assert_eq!(loaded_seq_range(&[]), None);
+    }
 }

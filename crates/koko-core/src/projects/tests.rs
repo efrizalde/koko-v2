@@ -1203,3 +1203,55 @@ fn state_folds_upsert_purge_and_attention() {
     });
     assert_eq!(state.tasks.len(), 0);
 }
+
+#[test]
+fn root_draft_absolute_paths_and_duplicate_conflict_target() {
+    let draft = |path: &str, alias: &str| RootDraft {
+        id: None,
+        path: path.to_string(),
+        alias: Some(alias.to_string()),
+        access: RootAccess::ReadOnly,
+    };
+    let kinds = |drafts: &[RootDraft]| -> Vec<RootProblemKind> {
+        root_draft_problems(drafts)
+            .into_iter()
+            .map(|(_, p)| p.kind)
+            .collect()
+    };
+    // Windows drive roots (either separator) and UNC shares are
+    // absolute; a drive pattern buried mid-path is not.
+    assert!(kinds(&[draft("C:\\work\\repo", "a")]).is_empty());
+    assert!(kinds(&[draft("d:/work/repo", "a")]).is_empty());
+    assert!(kinds(&[draft("\\\\server\\share\\repo", "a")]).is_empty());
+    assert_eq!(
+        kinds(&[draft("relative/C:\\repo", "a")]),
+        [RootProblemKind::NotAbsolute]
+    );
+    assert_eq!(
+        kinds(&[draft("C:repo", "a")]),
+        [RootProblemKind::NotAbsolute],
+        "drive-relative is not absolute"
+    );
+    // Third duplicate still conflicts with the first folder.
+    let drafts = vec![
+        draft("/first", "Docs"),
+        draft("/second", "docs"),
+        draft("/third", "DOCS"),
+    ];
+    let problems = root_draft_problems(&drafts);
+    assert_eq!(problems.len(), 2);
+    assert!(
+        problems
+            .iter()
+            .all(|(_, p)| p.conflict_path.as_deref() == Some("/first"))
+    );
+    // Trimmed aliases compare equal; invalid aliases are flagged
+    // once and never claim the name.
+    let drafts = vec![draft("/a", " docs "), draft("/b", "docs")];
+    assert_eq!(kinds(&drafts), [RootProblemKind::AliasTaken]);
+    let drafts = vec![draft("/a", "a/b"), draft("/b", "a/b")];
+    assert_eq!(
+        kinds(&drafts),
+        [RootProblemKind::AliasInvalid, RootProblemKind::AliasInvalid]
+    );
+}

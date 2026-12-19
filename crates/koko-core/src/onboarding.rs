@@ -449,7 +449,8 @@ impl ProjectsScene {
             .iter()
             .filter(|candidate| candidate.checked && !candidate.hidden)
             .map(|candidate| candidate.chats_to_import(self.mode))
-            .sum()
+            // Saturate: corrupt scan counts must not overflow.
+            .fold(0u32, u32::saturating_add)
     }
 
     /// Total label beside the mode control.
@@ -750,5 +751,91 @@ mod tests {
         assert!(prefs_permission_warning(PermissionMode::FullAccess).is_some());
         assert!(prefs_permission_warning(PermissionMode::Supervised).is_none());
         assert_eq!(prefs_permission_copy(PermissionMode::Auto).0, "Auto");
+    }
+
+    #[test]
+    fn scene_names_progress_and_flow_clamps() {
+        assert_eq!(
+            OnboardingScene::from_name("hero"),
+            Some(OnboardingScene::Hero)
+        );
+        assert_eq!(
+            OnboardingScene::from_name("prefs"),
+            Some(OnboardingScene::Prefs)
+        );
+        assert_eq!(OnboardingScene::from_name("Hero"), None);
+        assert_eq!(OnboardingScene::from_name(""), None);
+        assert_eq!(OnboardingScene::Hero.progress_index(), None);
+        assert_eq!(OnboardingScene::Agents.progress_index(), Some(0));
+        assert_eq!(OnboardingScene::Prefs.progress_index(), Some(2));
+        let mut flow = OnboardingFlow::open(OnboardingScene::Hero);
+        flow.go_back();
+        assert_eq!(flow.scene, OnboardingScene::Hero, "clamped at hero");
+        flow.advance();
+        flow.advance();
+        flow.advance();
+        assert_eq!(flow.scene, OnboardingScene::Prefs);
+        flow.advance();
+        assert_eq!(flow.scene, OnboardingScene::Prefs, "clamped at prefs");
+        flow.go_back();
+        assert_eq!(flow.scene, OnboardingScene::Projects);
+    }
+
+    #[test]
+    fn import_modes_and_handoff_toast_copy() {
+        assert_eq!(ImportMode::Latest50.import_limit(), Some(50));
+        assert_eq!(ImportMode::AllChats.import_limit(), None);
+        assert_eq!(ImportMode::DontImport.import_limit(), Some(0));
+        assert_eq!(
+            import_handoff_toast(1, 0),
+            (
+                "Imported 1 project".to_string(),
+                "Your past work is in the sidebar.".to_string()
+            )
+        );
+        assert_eq!(import_handoff_toast(3, 2).0, "Imported 3 projects");
+        assert_eq!(
+            import_handoff_toast(3, 2).1,
+            "Skipped 2 chats that were already here."
+        );
+        assert_eq!(
+            ImportRowState::Imported { count: 1 }.line(),
+            "Imported 1 chat"
+        );
+        assert_eq!(
+            ImportRowState::Skipped { count: 0 }.line(),
+            "Skipped 0 chats"
+        );
+    }
+
+    #[test]
+    fn import_totals_saturate_and_hide_hidden_candidates() {
+        let candidate = |id: &str, sessions: u32, hidden: bool| ProjectCandidate {
+            id: id.to_string(),
+            name: id.to_string(),
+            path: format!("/{id}"),
+            session_count: sessions,
+            imported_count: 0,
+            suggested: true,
+            checked: true,
+            hidden,
+            import_state: ImportRowState::Waiting,
+        };
+        let scene = ProjectsScene {
+            mode: ImportMode::AllChats,
+            candidates: vec![
+                candidate("a", u32::MAX, false),
+                candidate("b", u32::MAX, false),
+                candidate("c", 5, true),
+            ],
+            ..ProjectsScene::default()
+        };
+        // Corrupt counts saturate instead of overflowing; the
+        // hidden candidate contributes nothing.
+        assert_eq!(scene.chats_to_import(), u32::MAX);
+        assert_eq!(scene.picked_count(), 2);
+        assert_eq!(scene.visible_candidates().len(), 2);
+        assert_eq!(scene.import_progress_line(), None);
+        assert_eq!(scene.empty_title(), None);
     }
 }

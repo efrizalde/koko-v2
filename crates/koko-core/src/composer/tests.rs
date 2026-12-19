@@ -1310,3 +1310,44 @@ fn secret_match_replacement_and_redaction() {
         "\u{1f600} $API_KEY !"
     );
 }
+
+#[test]
+fn utf16_offsets_clamp_and_round_trip() {
+    // "a" + emoji (2 UTF-16 units, 4 bytes) + "b".
+    let text = "a\u{1f600}b";
+    assert_eq!(utf16_len(text), 4);
+    assert_eq!(byte_to_utf16(text, 0), 0);
+    assert_eq!(byte_to_utf16(text, 1), 1);
+    assert_eq!(byte_to_utf16(text, 5), 3);
+    assert_eq!(byte_to_utf16(text, 6), 4);
+    // Past the end clamps to the full length.
+    assert_eq!(byte_to_utf16(text, 999), 4);
+    assert_eq!(utf16_to_byte(text, 0), 0);
+    assert_eq!(utf16_to_byte(text, 1), 1);
+    assert_eq!(utf16_to_byte(text, 3), 5);
+    assert_eq!(utf16_to_byte(text, 999), text.len());
+    for byte in [0, 1, 5, 6] {
+        assert_eq!(utf16_to_byte(text, byte_to_utf16(text, byte)), byte);
+    }
+    assert_eq!(byte_to_utf16("", 5), 0);
+    assert_eq!(utf16_to_byte("", 5), 0);
+}
+
+#[test]
+fn token_ranges_utf16_after_emoji_and_stash_feedback() {
+    let skills = vec![skill("review", "/skills/review")];
+    let text = "\u{1f600} $review now";
+    let ranges = token_ranges_utf16(
+        text,
+        &ComposerDraft::default(),
+        &DraftRefs::default(),
+        &skills,
+    );
+    // Emoji (2 units) + space puts the token at unit 3.
+    assert_eq!(ranges.len(), 1);
+    assert_eq!((ranges[0].0, ranges[0].1), (3, 10));
+    assert_eq!(
+        stash_empty_feedback("Ctrl+S"),
+        "No stashed prompts yet \u{2014} Ctrl+S stashes the current draft"
+    );
+}
