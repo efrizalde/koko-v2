@@ -18,6 +18,8 @@ use koko_protocol::composer::{
 use koko_protocol::model::ProviderInstance;
 use koko_protocol::transcript::{ContentPart, UserMessage};
 
+use crate::find::CaseSensitivity;
+
 /// Formats a UUID v7 (time-ordered) from a millisecond timestamp
 /// and 10 random bytes. Client thread ids are v7 so the daemon
 /// can order them like its own.
@@ -499,7 +501,8 @@ fn boundary_after(text: &str, end: usize) -> bool {
 
 /// Finds every boundary-valid occurrence of `needle` (exact or
 /// case-insensitive) in `text`.
-fn find_token(text: &str, needle: &str, case_insensitive: bool) -> Vec<(usize, usize)> {
+fn find_token(text: &str, needle: &str, case: CaseSensitivity) -> Vec<(usize, usize)> {
+    let case_insensitive = case == CaseSensitivity::Insensitive;
     let mut out = Vec::new();
     if needle.is_empty() || needle.len() > text.len() {
         return out;
@@ -572,7 +575,11 @@ pub fn structured_tokens(
         if attachment.asset_id.is_none() {
             continue;
         }
-        for (start, end) in find_token(text, &format!("@{}", attachment.label), false) {
+        for (start, end) in find_token(
+            text,
+            &format!("@{}", attachment.label),
+            CaseSensitivity::Sensitive,
+        ) {
             tokens.push(StructuredToken {
                 start,
                 end,
@@ -614,7 +621,7 @@ pub fn structured_tokens(
         let Some((_, kind, part)) = reference else {
             continue;
         };
-        for (start, end) in find_token(text, token, false) {
+        for (start, end) in find_token(text, token, CaseSensitivity::Sensitive) {
             tokens.push(StructuredToken {
                 start,
                 end,
@@ -627,7 +634,7 @@ pub fn structured_tokens(
     let mut paths: Vec<&String> = refs.file_paths.iter().collect();
     paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
     for path in paths {
-        for (start, end) in find_token(text, &format!("@{path}"), false) {
+        for (start, end) in find_token(text, &format!("@{path}"), CaseSensitivity::Sensitive) {
             tokens.push(StructuredToken {
                 start,
                 end,
@@ -657,7 +664,7 @@ pub fn structured_tokens(
     }
     plugin_names.sort_by_key(|(alias, _)| std::cmp::Reverse(alias.len()));
     for (alias, item) in plugin_names {
-        for (start, end) in find_token(text, &format!("@{alias}"), true) {
+        for (start, end) in find_token(text, &format!("@{alias}"), CaseSensitivity::Insensitive) {
             tokens.push(StructuredToken {
                 start,
                 end,
@@ -673,7 +680,11 @@ pub fn structured_tokens(
     let mut ordered_skills: Vec<&SkillInfo> = skill_map.values().copied().collect();
     ordered_skills.sort_by_key(|s| std::cmp::Reverse(s.name.len()));
     for item in ordered_skills {
-        for (start, end) in find_token(text, &format!("${}", item.name), true) {
+        for (start, end) in find_token(
+            text,
+            &format!("${}", item.name),
+            CaseSensitivity::Insensitive,
+        ) {
             tokens.push(StructuredToken {
                 start,
                 end,
@@ -1152,7 +1163,10 @@ pub fn insert_token(
 /// Removes one token occurrence (attached-group toggle).
 #[must_use]
 pub fn remove_token(text: &str, token: &str) -> String {
-    if let Some((start, end)) = find_token(text, token, false).into_iter().next() {
+    if let Some((start, end)) = find_token(text, token, CaseSensitivity::Sensitive)
+        .into_iter()
+        .next()
+    {
         let mut out = String::with_capacity(text.len());
         out.push_str(&text[..start]);
         let rest = &text[end..];
@@ -1841,14 +1855,21 @@ pub struct CommandContext {
     pub can_clear: bool,
 }
 
-fn local_row(query: &str, free_chat: bool, cmd: LocalCommand) -> Option<(i64, CompletionItem)> {
+/// Whether completion runs in a free chat or a project thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChatScope {
+    Free,
+    Project,
+}
+
+fn local_row(query: &str, scope: ChatScope, cmd: LocalCommand) -> Option<(i64, CompletionItem)> {
     fuzzy_score(query, cmd.name()).map(|score| {
         (
             score,
             CompletionItem {
                 section: "Commands".to_string(),
                 title: cmd.label().to_string(),
-                detail: cmd.hint(free_chat).to_string(),
+                detail: cmd.hint(scope == ChatScope::Free).to_string(),
                 trailing: format!("/{}", cmd.name()),
                 icon: local_command_icon(cmd),
                 action: CompletionAction::LocalCommand(cmd),
@@ -1897,7 +1918,15 @@ pub fn command_items(
             v
         };
         for cmd in locals {
-            if let Some(row) = local_row(query, ctx.free_chat, cmd) {
+            if let Some(row) = local_row(
+                query,
+                if ctx.free_chat {
+                    ChatScope::Free
+                } else {
+                    ChatScope::Project
+                },
+                cmd,
+            ) {
                 command_rows.push(row);
             }
         }
@@ -1933,7 +1962,15 @@ pub fn command_items(
                 LocalCommand::Attach,
                 LocalCommand::Terminal,
             ] {
-                if let Some(row) = local_row(query, ctx.free_chat, cmd) {
+                if let Some(row) = local_row(
+                    query,
+                    if ctx.free_chat {
+                        ChatScope::Free
+                    } else {
+                        ChatScope::Project
+                    },
+                    cmd,
+                ) {
                     command_rows.push(row);
                 }
             }
@@ -1944,7 +1981,15 @@ pub fn command_items(
                     LocalCommand::Environment,
                     LocalCommand::PullRequest,
                 ] {
-                    if let Some(row) = local_row(query, ctx.free_chat, cmd) {
+                    if let Some(row) = local_row(
+                        query,
+                        if ctx.free_chat {
+                            ChatScope::Free
+                        } else {
+                            ChatScope::Project
+                        },
+                        cmd,
+                    ) {
                         command_rows.push(row);
                     }
                 }
@@ -1954,7 +1999,15 @@ pub fn command_items(
                 LocalCommand::Settings,
                 LocalCommand::Usage,
             ] {
-                if let Some(row) = local_row(query, ctx.free_chat, cmd) {
+                if let Some(row) = local_row(
+                    query,
+                    if ctx.free_chat {
+                        ChatScope::Free
+                    } else {
+                        ChatScope::Project
+                    },
+                    cmd,
+                ) {
                     command_rows.push(row);
                 }
             }
@@ -2030,7 +2083,7 @@ pub fn mention_items(
     // Attached group: items already in the draft lead.
     for attachment in &draft.attachments {
         let token = format!("@{}", attachment.label);
-        let in_text = !find_token(&draft.text, &token, false).is_empty();
+        let in_text = !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty();
         if in_text {
             out.push(CompletionItem {
                 section: "Attached".to_string(),
@@ -2048,7 +2101,7 @@ pub fn mention_items(
         }
     }
     for r in &refs.thread_refs {
-        if !find_token(&draft.text, &r.token, false).is_empty() {
+        if !find_token(&draft.text, &r.token, CaseSensitivity::Sensitive).is_empty() {
             out.push(CompletionItem {
                 section: "Attached".to_string(),
                 title: r.title.clone(),
@@ -2064,7 +2117,7 @@ pub fn mention_items(
     }
     for path in &refs.file_paths {
         let token = format!("@{path}");
-        if !find_token(&draft.text, &token, false).is_empty() {
+        if !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty() {
             out.push(CompletionItem {
                 section: "Attached".to_string(),
                 title: path.clone(),
@@ -2116,7 +2169,7 @@ pub fn mention_items(
         // Draft attachments are @-addressable too.
         for attachment in &draft.attachments {
             let token = format!("@{}", attachment.label);
-            if find_token(&draft.text, &token, false).is_empty()
+            if find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty()
                 && fuzzy_score(query, &attachment.label).is_some()
             {
                 out.push(CompletionItem {

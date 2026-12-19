@@ -616,7 +616,7 @@ impl TranscriptState {
                 delta,
             } => {
                 if origin.is_root() {
-                    self.append_text(&turn, seq, at, message_id, delta, false);
+                    self.append_text(&turn, seq, at, message_id, delta, SegmentKind::Text);
                 }
             }
             TranscriptEvent::AssistantThinkingDelta {
@@ -625,7 +625,7 @@ impl TranscriptState {
                 delta,
             } => {
                 if origin.is_root() {
-                    self.append_text(&turn, seq, at, message_id, delta, true);
+                    self.append_text(&turn, seq, at, message_id, delta, SegmentKind::Thinking);
                 }
             }
             TranscriptEvent::AssistantThinkingCompleted { message_id, origin } => {
@@ -952,7 +952,7 @@ impl TranscriptState {
         at: &str,
         message_id: &str,
         delta: &str,
-        thinking: bool,
+        kind: SegmentKind,
     ) {
         let open_idx = self.blocks.iter().rposition(|b| match b {
             Block::Assistant { id, complete, .. } => id == message_id && !complete,
@@ -971,7 +971,7 @@ impl TranscriptState {
                     ..
                 } = &mut self.blocks[idx]
                 {
-                    if thinking {
+                    if kind == SegmentKind::Thinking {
                         think.get_or_insert_with(String::new).push_str(delta);
                     } else {
                         text.push_str(delta);
@@ -994,12 +994,12 @@ impl TranscriptState {
                     turn_id: turn.to_string(),
                     seq,
                     at: at.to_string(),
-                    text: if thinking {
+                    text: if kind == SegmentKind::Thinking {
                         String::new()
                     } else {
                         delta.to_string()
                     },
-                    thinking: if thinking {
+                    thinking: if kind == SegmentKind::Thinking {
                         Some(delta.to_string())
                     } else {
                         None
@@ -1857,6 +1857,72 @@ pub fn looks_like_patch(text: &str) -> bool {
 // Tool activity lines
 // ---------------------------------------------------------------------------
 
+/// Whether a tool call has finished (verb tense for its row).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolCompletion {
+    Complete,
+    Running,
+}
+
+impl ToolCompletion {
+    fn is_complete(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
+/// Whether the turn owning a work block is still running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnActivity {
+    Running,
+    Settled,
+}
+
+impl TurnActivity {
+    fn is_running(self) -> bool {
+        matches!(self, Self::Running)
+    }
+}
+
+/// A folded run's activity: settled, running with live work, or
+/// running and waiting on the next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunActivity {
+    Settled,
+    Running,
+    Waiting,
+}
+
+impl RunActivity {
+    fn is_running(self) -> bool {
+        matches!(self, Self::Running | Self::Waiting)
+    }
+
+    fn is_waiting(self) -> bool {
+        matches!(self, Self::Waiting)
+    }
+}
+
+/// Whether a thinking row is live or settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThinkingState {
+    Live,
+    Settled,
+}
+
+/// Which segment of an assistant message a delta extends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SegmentKind {
+    Text,
+    Thinking,
+}
+
+/// How a tool result was delivered (truncated and/or failed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ToolResultFlags {
+    omitted: bool,
+    is_error: bool,
+}
+
 /// A tool row's verb + detail.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolLine {
@@ -1870,37 +1936,37 @@ pub struct ToolLine {
     pub mono: bool,
 }
 
-fn verb(kind: &str, complete: bool) -> &'static str {
-    match (kind, complete) {
-        ("command", true) => "Ran",
-        ("command", false) => "Running",
-        ("read", true) => "Read",
-        ("read", false) => "Reading",
-        ("search", true) => "Searched",
-        ("search", false) => "Searching",
-        ("list", true) => "Listed",
-        ("list", false) => "Listing",
-        ("write", true) => "Wrote",
-        ("write", false) => "Writing",
-        ("edit", true) => "Edited",
-        ("edit", false) => "Editing",
-        ("fetch", true) => "Fetched",
-        ("fetch", false) => "Fetching",
-        ("delegate", true) => "Delegated",
-        ("delegate", false) => "Delegating",
-        ("plan", true) => "Updated the plan",
-        ("plan", false) => "Updating the plan",
-        ("image", true) => "Viewed",
-        ("image", false) => "Viewing",
-        (_, true) => "Used",
-        (_, false) => "Using",
+fn verb(kind: &str, completion: ToolCompletion) -> &'static str {
+    match (kind, completion) {
+        ("command", ToolCompletion::Complete) => "Ran",
+        ("command", ToolCompletion::Running) => "Running",
+        ("read", ToolCompletion::Complete) => "Read",
+        ("read", ToolCompletion::Running) => "Reading",
+        ("search", ToolCompletion::Complete) => "Searched",
+        ("search", ToolCompletion::Running) => "Searching",
+        ("list", ToolCompletion::Complete) => "Listed",
+        ("list", ToolCompletion::Running) => "Listing",
+        ("write", ToolCompletion::Complete) => "Wrote",
+        ("write", ToolCompletion::Running) => "Writing",
+        ("edit", ToolCompletion::Complete) => "Edited",
+        ("edit", ToolCompletion::Running) => "Editing",
+        ("fetch", ToolCompletion::Complete) => "Fetched",
+        ("fetch", ToolCompletion::Running) => "Fetching",
+        ("delegate", ToolCompletion::Complete) => "Delegated",
+        ("delegate", ToolCompletion::Running) => "Delegating",
+        ("plan", ToolCompletion::Complete) => "Updated the plan",
+        ("plan", ToolCompletion::Running) => "Updating the plan",
+        ("image", ToolCompletion::Complete) => "Viewed",
+        ("image", ToolCompletion::Running) => "Viewing",
+        (_, ToolCompletion::Complete) => "Used",
+        (_, ToolCompletion::Running) => "Using",
     }
 }
 
-fn line(kind: &'static str, detail: String, complete: bool) -> ToolLine {
+fn line(kind: &'static str, detail: String, completion: ToolCompletion) -> ToolLine {
     ToolLine {
         kind,
-        verb: verb(kind, complete).to_string(),
+        verb: verb(kind, completion).to_string(),
         detail,
         mono: true,
     }
@@ -1970,7 +2036,7 @@ fn changed_paths(input: &Value) -> Vec<String> {
 #[must_use]
 /// A titled call ("Read tests/checkout.rs", ACP-style) as a line:
 /// the leading verb names the kind, the rest is the detail.
-fn title_line(title: Option<String>, complete: bool) -> Option<ToolLine> {
+fn title_line(title: Option<String>, completion: ToolCompletion) -> Option<ToolLine> {
     let title = title?;
     let (word, rest) = title.split_once(char::is_whitespace)?;
     let kind = match word.to_lowercase().as_str() {
@@ -1985,12 +2051,13 @@ fn title_line(title: Option<String>, complete: bool) -> Option<ToolLine> {
         "viewing" | "viewed" => "image",
         _ => return None,
     };
-    Some(line(kind, rest.trim().to_string(), complete))
+    Some(line(kind, rest.trim().to_string(), completion))
 }
 
 /// Provider-agnostic, tense-aware activity for a tool call.
 #[must_use]
 pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
+    let completion = [ToolCompletion::Running, ToolCompletion::Complete][usize::from(complete)];
     let name = &call.name;
     let leaf = leaf_name(name);
     let input = &call.input;
@@ -2008,9 +2075,9 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
     ]) || leaf.contains("bash")
     {
         if let Some(command) = input_string(input, &["command", "cmd"]) {
-            return line("command", command, complete);
+            return line("command", command, completion);
         }
-        if let Some(titled) = title_line(input_string(input, &["title"]), complete) {
+        if let Some(titled) = title_line(input_string(input, &["title"]), completion) {
             return titled;
         }
         let target = input_string(input, &["title"]).map(|t| {
@@ -2031,7 +2098,7 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
             target
                 .filter(|t| normalized(t) != "terminal")
                 .unwrap_or_default(),
-            complete,
+            completion,
         );
     }
     if is(&[
@@ -2041,18 +2108,18 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         let path = input_string(input, &["file_path", "filePath", "path"]);
         let detail = compact_path(path);
         if !detail.is_empty() {
-            return line("read", detail, complete);
+            return line("read", detail, completion);
         }
-        let titled = title_line(input_string(input, &["title"]), complete);
+        let titled = title_line(input_string(input, &["title"]), completion);
         return line(
             "read",
             titled.map_or_else(String::new, |t| t.detail),
-            complete,
+            completion,
         );
     }
     if is(&["write", "writefile", "createfile", "create"]) {
         let path = input_string(input, &["file_path", "filePath", "path"]);
-        return line("write", compact_path(path), complete);
+        return line("write", compact_path(path), completion);
     }
     if is(&[
         "edit",
@@ -2067,7 +2134,7 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         let detail = if paths.is_empty() {
             let direct = compact_path(input_string(input, &["file_path", "filePath", "path"]));
             if direct.is_empty() {
-                title_line(input_string(input, &["title"]), complete)
+                title_line(input_string(input, &["title"]), completion)
                     .map_or_else(String::new, |t| t.detail)
             } else {
                 direct
@@ -2075,13 +2142,13 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
         } else {
             paths.join(", ")
         };
-        return line("edit", detail, complete);
+        return line("edit", detail, completion);
     }
-    if let Some(found) = search_tool_line(&leaf, input, complete) {
+    if let Some(found) = search_tool_line(&leaf, input, completion) {
         return found;
     }
     if let Some(command) = input_string(input, &["command", "cmd"]) {
-        return line("command", command, complete);
+        return line("command", command, completion);
     }
     let detail = input_string(input, &["title", "query", "path", "file_path", "filePath"])
         .unwrap_or_default();
@@ -2089,12 +2156,12 @@ pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
     line(
         "other",
         if detail.is_empty() { label } else { detail },
-        complete,
+        completion,
     )
 }
 
 /// Search/list/web/delegate/plan/image tool lines.
-fn search_tool_line(leaf: &str, input: &Value, complete: bool) -> Option<ToolLine> {
+fn search_tool_line(leaf: &str, input: &Value, completion: ToolCompletion) -> Option<ToolLine> {
     let is = |set: &[&str]| set.contains(&leaf);
     if is(&["grep", "search", "find", "glob", "ripgrep", "codesearch"])
         || leaf.starts_with("search")
@@ -2116,7 +2183,7 @@ fn search_tool_line(leaf: &str, input: &Value, complete: bool) -> Option<ToolLin
                     .map_or_else(|| t.clone(), |(_, rest)| rest.trim().to_string())
             }),
         };
-        return Some(line("search", detail, complete));
+        return Some(line("search", detail, completion));
     }
     if is(&["ls", "list", "listfiles", "listdir"]) || leaf.starts_with("list") {
         let path = compact_path(input_string(input, &["path", "directory", "cwd"]));
@@ -2127,7 +2194,7 @@ fn search_tool_line(leaf: &str, input: &Value, complete: bool) -> Option<ToolLin
             } else {
                 path
             },
-            complete,
+            completion,
         ));
     }
     if is(&["websearch", "searchweb"]) {
@@ -2135,32 +2202,32 @@ fn search_tool_line(leaf: &str, input: &Value, complete: bool) -> Option<ToolLin
         return Some(line(
             "search",
             query.map_or_else(|| "the web".to_string(), |q| format!("the web for {q}")),
-            complete,
+            completion,
         ));
     }
     if is(&["webfetch", "fetch", "fetchurl", "httpget"]) {
         return Some(line(
             "fetch",
             input_string(input, &["url", "uri", "query"]).unwrap_or_default(),
-            complete,
+            completion,
         ));
     }
     if is(&["task", "delegate", "spawnagent", "subagent", "agent"]) {
         return Some(line(
             "delegate",
             input_string(input, &["description", "prompt", "title"]).unwrap_or_default(),
-            complete,
+            completion,
         ));
     }
     if is(&["todowrite", "plan", "updateplan", "todoread"]) {
-        return Some(line("plan", String::new(), complete));
+        return Some(line("plan", String::new(), completion));
     }
     if is(&["viewimage", "image", "imagegen", "generateimage"]) {
         return Some(line(
             "image",
             input_string(input, &["path", "file_path", "filePath", "title"])
                 .unwrap_or_else(|| "an image".to_string()),
-            complete,
+            completion,
         ));
     }
     None
@@ -2866,7 +2933,7 @@ fn build_turn_rows(
         r.expanded = expanded;
         rows.push(r);
         if expanded {
-            emit_work_chunks(state, ctx, group, false, rows);
+            emit_work_chunks(state, ctx, group, TurnActivity::Settled, rows);
         }
     }
     // Answer.
@@ -2937,7 +3004,7 @@ fn running_rows(
         t.live = true;
         rows.push(t);
     }
-    emit_work_chunks(state, ctx, group, true, rows);
+    emit_work_chunks(state, ctx, group, TurnActivity::Running, rows);
 }
 
 /// Renders the turn prompt (or its system row), its subagent
@@ -3228,8 +3295,9 @@ fn thinking_row(
     state: &TranscriptState,
     message_id: &str,
     thinking: &str,
-    live: bool,
+    thinking_state: ThinkingState,
 ) -> TranscriptRow {
+    let live = thinking_state == ThinkingState::Live;
     let key = format!("thinking:{message_id}");
     let expanded = state.disclosure(&key, false);
     let mut r = row("thinking", key.clone());
@@ -3250,9 +3318,10 @@ fn thinking_row(
 fn work_block_rows(
     state: &TranscriptState,
     idx: usize,
-    running: bool,
+    activity: TurnActivity,
     rows: &mut Vec<TranscriptRow>,
 ) {
+    let running = activity.is_running();
     let block = &state.blocks[idx];
     match block {
         Block::Assistant {
@@ -3270,7 +3339,11 @@ fn work_block_rows(
                     state,
                     id,
                     thinking,
-                    running && !thinking_complete && text.is_empty(),
+                    if running && !thinking_complete && text.is_empty() {
+                        ThinkingState::Live
+                    } else {
+                        ThinkingState::Settled
+                    },
                 ));
             }
             if !text.is_empty() {
@@ -3754,8 +3827,10 @@ fn launch_member_rows(
                     call,
                     output.as_ref(),
                     stream,
-                    *output_omitted || *stream_omitted,
-                    *is_error,
+                    ToolResultFlags {
+                        omitted: *output_omitted || *stream_omitted,
+                        is_error: *is_error,
+                    },
                     &mut result_rows,
                 );
             }
@@ -3773,11 +3848,12 @@ fn emit_member(
     state: &TranscriptState,
     group: &TurnGroup,
     member: WorkMember,
-    running: bool,
+    activity: TurnActivity,
     rows: &mut Vec<TranscriptRow>,
 ) {
+    let running = activity.is_running();
     match member {
-        WorkMember::Block(idx) => work_block_rows(state, idx, running, rows),
+        WorkMember::Block(idx) => work_block_rows(state, idx, activity, rows),
         WorkMember::AssistantThinking(idx) => {
             if let Block::Assistant {
                 id,
@@ -3793,7 +3869,11 @@ fn emit_member(
                     state,
                     id,
                     thinking,
-                    running && !thinking_complete && text.is_empty(),
+                    if running && !thinking_complete && text.is_empty() {
+                        ThinkingState::Live
+                    } else {
+                        ThinkingState::Settled
+                    },
                 ));
             }
         }
@@ -3812,7 +3892,12 @@ fn emit_member(
             if let Some(answer) = &group.answer
                 && let Some(thinking) = &answer.thinking
             {
-                rows.push(thinking_row(state, &answer.message_id, thinking, false));
+                rows.push(thinking_row(
+                    state,
+                    &answer.message_id,
+                    thinking,
+                    ThinkingState::Settled,
+                ));
             }
         }
     }
@@ -3825,17 +3910,24 @@ fn emit_work_chunks(
     state: &TranscriptState,
     ctx: &RowContext,
     group: &TurnGroup,
-    running: bool,
+    activity: TurnActivity,
     rows: &mut Vec<TranscriptRow>,
 ) {
+    let running = activity.is_running();
     let chunks = chunk_members(state, work_members(state, group));
     let last = chunks.len().saturating_sub(1);
     for (i, chunk) in chunks.into_iter().enumerate() {
         match chunk {
-            WorkChunk::Single(member) => emit_member(state, group, member, running, rows),
+            WorkChunk::Single(member) => emit_member(state, group, member, activity, rows),
             WorkChunk::Run(members) => {
-                let waiting = running && i == last;
-                let (label, live, failed) = run_summary(state, &members, running, waiting);
+                let run_activity = if running && i == last {
+                    RunActivity::Waiting
+                } else if running {
+                    RunActivity::Running
+                } else {
+                    RunActivity::Settled
+                };
+                let (label, live, failed) = run_summary(state, &members, run_activity);
                 let key = format!("group:{}", member_id(state, group, members[0]));
                 let expanded = state.disclosure(&key, false);
                 let mut r = row("run", key.clone());
@@ -3849,7 +3941,7 @@ fn emit_work_chunks(
                 if expanded {
                     let start = rows.len();
                     for member in members {
-                        emit_member(state, group, member, running, rows);
+                        emit_member(state, group, member, activity, rows);
                     }
                     for r in &mut rows[start..] {
                         r.indent = true;
@@ -3863,7 +3955,7 @@ fn emit_work_chunks(
                 leading,
             } => {
                 for member in leading {
-                    emit_member(state, group, member, running, rows);
+                    emit_member(state, group, member, activity, rows);
                 }
                 let (segments, working, failed) = launch_status_segments(state, &launches);
                 let key = format!(
@@ -3940,8 +4032,8 @@ fn summary_file_keys(call: &ToolCall, detail: &str) -> Vec<String> {
 
 /// "Read reserve.ts", "Ran bun test", "Searched for chunkWork": a
 /// call's action with its target, or `None` when it names none.
-fn action_string(call: &ToolCall, complete: bool) -> Option<String> {
-    let tl = tool_line(call, complete);
+fn action_string(call: &ToolCall, completion: ToolCompletion) -> Option<String> {
+    let tl = tool_line(call, completion.is_complete());
     match tl.kind {
         "read" | "edit" | "write" => {
             let keys = summary_file_keys(call, &tl.detail);
@@ -3965,7 +4057,7 @@ fn action_string(call: &ToolCall, complete: bool) -> Option<String> {
 }
 
 fn live_action(call: &ToolCall) -> String {
-    if let Some(named) = action_string(call, false) {
+    if let Some(named) = action_string(call, ToolCompletion::Running) {
         return named;
     }
     let tl = tool_line(call, false);
@@ -4086,9 +4178,10 @@ fn upper_first(text: &str) -> String {
 fn run_live_tail(
     state: &TranscriptState,
     members: &[WorkMember],
-    running: bool,
-    waiting: bool,
+    activity: RunActivity,
 ) -> Option<String> {
+    let running = activity.is_running();
+    let waiting = activity.is_waiting();
     for member in members.iter().rev() {
         match member {
             WorkMember::Block(idx) => match &state.blocks[*idx] {
@@ -4134,8 +4227,7 @@ fn run_live_tail(
 fn run_summary(
     state: &TranscriptState,
     members: &[WorkMember],
-    running: bool,
-    waiting: bool,
+    activity: RunActivity,
 ) -> (String, String, String) {
     let mut settled: Vec<&ToolCall> = Vec::new();
     let mut failed = 0usize;
@@ -4168,16 +4260,16 @@ fn run_summary(
             WorkMember::AssistantText(_) => {}
         }
     }
-    let live = run_live_tail(state, members, running, waiting);
+    let live = run_live_tail(state, members, activity);
     let sole = if settled.is_empty() {
         None
     } else {
-        let first = action_string(settled[0], true);
+        let first = action_string(settled[0], ToolCompletion::Complete);
         match first {
             Some(action)
-                if settled
-                    .iter()
-                    .all(|c| action_string(c, true).as_deref() == Some(action.as_str())) =>
+                if settled.iter().all(|c| {
+                    action_string(c, ToolCompletion::Complete).as_deref() == Some(action.as_str())
+                }) =>
             {
                 Some(action)
             }
@@ -4295,8 +4387,10 @@ fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRo
             call,
             output.as_ref(),
             stream,
-            *output_omitted || *stream_omitted,
-            *is_error,
+            ToolResultFlags {
+                omitted: *output_omitted || *stream_omitted,
+                is_error: *is_error,
+            },
             rows,
         );
     }
@@ -4306,13 +4400,12 @@ fn tool_result_rows(
     call: &ToolCall,
     output: Option<&Value>,
     stream: &str,
-    omitted: bool,
-    is_error: bool,
+    flags: ToolResultFlags,
     rows: &mut Vec<TranscriptRow>,
 ) {
     let mut r = row("result", format!("result:{}", call.id));
-    r.error = is_error;
-    if omitted && output.is_none() && stream.is_empty() {
+    r.error = flags.is_error;
+    if flags.omitted && output.is_none() && stream.is_empty() {
         r.text = "Loading the saved result.".to_string();
         r.live = true;
         rows.push(r);

@@ -850,7 +850,14 @@ pub struct RailUsageEntry {
     pub reset_redeemable: bool,
 }
 
-fn rail_entry(entry: &ProviderLimits, refreshing: bool) -> RailUsageEntry {
+/// Whether a live usage read for a provider is in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshState {
+    Refreshing,
+    Idle,
+}
+
+fn rail_entry(entry: &ProviderLimits, refresh: RefreshState) -> RailUsageEntry {
     let mut windows: Vec<RailWindow> = entry
         .limits
         .iter()
@@ -877,7 +884,7 @@ fn rail_entry(entry: &ProviderLimits, refreshing: bool) -> RailUsageEntry {
         tightest_remaining: windows.first().map(|w| w.remaining_percent),
         windows,
         caption: stale_caption(entry.stale),
-        refreshing,
+        refreshing: refresh == RefreshState::Refreshing,
         reset_credits: entry.reset_credits.map_or(0, |c| c.available),
         reset_redeemable: entry.reset_credits.is_some_and(|c| c.redeemable),
     }
@@ -897,7 +904,16 @@ pub fn rail_usage(result: &UsageLimitsResult, untracked: &BTreeSet<String>) -> V
     let mut entries: Vec<RailUsageEntry> = source
         .iter()
         .filter(|entry| !untracked.contains(&entry.provider))
-        .map(|entry| rail_entry(entry, result.refreshing.contains(&entry.provider)))
+        .map(|entry| {
+            rail_entry(
+                entry,
+                if result.refreshing.contains(&entry.provider) {
+                    RefreshState::Refreshing
+                } else {
+                    RefreshState::Idle
+                },
+            )
+        })
         .collect();
     entries.sort_by(|a, b| match (a.tightest_remaining, b.tightest_remaining) {
         (Some(x), Some(y)) => x.total_cmp(&y),
