@@ -129,7 +129,8 @@ impl Koko {
     }
 
     /// Pauses/resumes a deadline countdown (hover/focus/typing).
-    pub fn requests_deadline_pause(&mut self, store: &Store, paused: bool) -> Vec<String> {
+    pub fn requests_deadline_pause(&mut self, store: &Store, state: DeadlineState) -> Vec<String> {
+        let paused = state == DeadlineState::Paused;
         if self.requests.deadline_paused == paused {
             return Vec::new();
         }

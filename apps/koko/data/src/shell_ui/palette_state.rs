@@ -4,6 +4,15 @@
 
 use super::*;
 
+/// The person's decision on a coordinator proposal card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProposalDecision {
+    /// Accept the proposal.
+    Accept,
+    /// Decline the proposal.
+    Reject,
+}
+
 /// One command-palette row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteRow {

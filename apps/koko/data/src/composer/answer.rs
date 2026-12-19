@@ -91,8 +91,12 @@ impl Koko {
                 ok()
             }
             "composerSend" => {
-                let steer = matches!(args.first(), Some(Value::Bool(true)));
-                let frames = self.composer_send(store, steer);
+                let mode = if matches!(args.first(), Some(Value::Bool(true))) {
+                    SendMode::Steer
+                } else {
+                    SendMode::Normal
+                };
+                let frames = self.composer_send(store, mode);
                 self.send_frames(store, &frames);
                 ok()
             }
@@ -106,11 +110,11 @@ impl Koko {
                 ok()
             }
             "recallPrev" => {
-                self.recall(true);
+                self.recall(RecallDirection::Older);
                 ok()
             }
             "recallNext" => {
-                self.recall(false);
+                self.recall(RecallDirection::Newer);
                 ok()
             }
             "addAttachment" => {

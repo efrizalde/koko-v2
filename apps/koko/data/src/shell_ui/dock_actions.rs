@@ -144,7 +144,7 @@ impl Koko {
             .surface_call(
                 "dock.diff",
                 methods::threads::DIFF,
-                changes_diff_params(&thread_id, source, false, None),
+                changes_diff_params(&thread_id, source, PatchInclusion::Omit, None),
             )
             .send
     }
@@ -165,7 +165,7 @@ impl Koko {
             .surface_call(
                 "dock.patch",
                 methods::threads::DIFF,
-                changes_diff_params(&thread_id, source, true, Some(path)),
+                changes_diff_params(&thread_id, source, PatchInclusion::Include, Some(path)),
             )
             .send
     }

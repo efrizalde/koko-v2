@@ -17,6 +17,33 @@ use koko_protocol::projects::{
 };
 use serde_json::Value;
 
+/// A schedule's run state on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleState {
+    /// The schedule fires on its cadence.
+    Enabled,
+    /// The schedule is paused.
+    Disabled,
+}
+
+/// A note's pin state on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotePin {
+    /// Pinned above the rest.
+    Pinned,
+    /// Ordinary ordering.
+    Unpinned,
+}
+
+/// Whether a members retry also copies over-size repositories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LargeCopy {
+    /// Copy over-size repositories too (confirm-gated).
+    Copy,
+    /// Plain retry, no large copies.
+    Skip,
+}
+
 /// One RPC for the shell to issue.
 pub struct Request {
     /// Wire method name.
@@ -132,12 +159,12 @@ pub fn schedules_update(id: &str, draft: ScheduleDraft) -> Option<Request> {
 
 /// `schedules.set_enabled` (pause/resume).
 #[must_use]
-pub fn schedules_set_enabled(id: &str, enabled: bool) -> Option<Request> {
+pub fn schedules_set_enabled(id: &str, state: ScheduleState) -> Option<Request> {
     req!(
         methods::SCHEDULES_SET_ENABLED,
         &SchedulesSetEnabledParams {
             id: id.to_string(),
-            enabled,
+            enabled: state == ScheduleState::Enabled,
         },
     )
 }
@@ -209,12 +236,12 @@ pub fn notes_update(params: &NotesUpdateParams) -> Option<Request> {
 
 /// `notes.pin`.
 #[must_use]
-pub fn notes_pin(id: &str, pinned: bool) -> Option<Request> {
+pub fn notes_pin(id: &str, pin: NotePin) -> Option<Request> {
     req!(
         methods::NOTES_PIN,
         &NotesPinParams {
             id: id.to_string(),
-            pinned,
+            pinned: pin == NotePin::Pinned,
         },
     )
 }
@@ -368,12 +395,12 @@ pub fn projects_members_status(project_id: &str) -> Option<Request> {
 /// `copy_large` also copies over-size repositories from another
 /// machine; callers gate it behind an explicit confirm.
 #[must_use]
-pub fn projects_members_retry(project_id: &str, copy_large: bool) -> Option<Request> {
+pub fn projects_members_retry(project_id: &str, large: LargeCopy) -> Option<Request> {
     req!(
         methods::PROJECTS_MEMBERS_RETRY,
         &ProjectsMembersRetryParams {
             project_id: project_id.to_string(),
-            copy_large,
+            copy_large: large == LargeCopy::Copy,
         },
     )
 }
@@ -477,10 +504,10 @@ mod tests {
             projects_members_status("p1").unwrap().method,
             "projects.members.status"
         );
-        let retry = projects_members_retry("p1", false).unwrap();
+        let retry = projects_members_retry("p1", LargeCopy::Skip).unwrap();
         assert_eq!(retry.method, "projects.members.retry");
         assert!(retry.params.get("copy_large").is_none());
-        let retry_large = projects_members_retry("p1", true).unwrap();
+        let retry_large = projects_members_retry("p1", LargeCopy::Copy).unwrap();
         assert_eq!(retry_large.params["copy_large"], true);
         let members = projects_update_members("p1", vec!["api".into(), "web".into()]).unwrap();
         assert_eq!(members.method, "projects.update");

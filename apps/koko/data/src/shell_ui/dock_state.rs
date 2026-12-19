@@ -653,14 +653,14 @@ pub fn changes_empty_text(scope: ChangesScope, caption: &str) -> String {
 pub fn changes_diff_params(
     thread_id: &str,
     source: DiffSource,
-    include_patch: bool,
+    patch: PatchInclusion,
     path: Option<&str>,
 ) -> Json {
     let params = ThreadsDiffParams {
         thread_id: thread_id.to_string(),
         turn_id: None,
         source: Some(source),
-        include_patch: Some(include_patch),
+        include_patch: Some(patch == PatchInclusion::Include),
         path: path.map(str::to_string),
     };
     serde_json::to_value(&params).unwrap_or(Json::Null)

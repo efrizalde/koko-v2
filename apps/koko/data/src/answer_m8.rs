@@ -215,7 +215,11 @@ impl Koko {
             "scheduleSetEnabled" => {
                 let req = projects::schedules_set_enabled(
                     &arg_str(args, 0),
-                    matches!(args.get(1), Some(Value::Bool(true))),
+                    if matches!(args.get(1), Some(Value::Bool(true))) {
+                        projects::ScheduleState::Enabled
+                    } else {
+                        projects::ScheduleState::Disabled
+                    },
                 );
                 self.send_m8(store, req);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -290,7 +294,11 @@ impl Koko {
             "notePin" => {
                 let req = projects::notes_pin(
                     &arg_str(args, 0),
-                    matches!(args.get(1), Some(Value::Bool(true))),
+                    if matches!(args.get(1), Some(Value::Bool(true))) {
+                        projects::NotePin::Pinned
+                    } else {
+                        projects::NotePin::Unpinned
+                    },
                 );
                 self.send_m8(store, req);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))

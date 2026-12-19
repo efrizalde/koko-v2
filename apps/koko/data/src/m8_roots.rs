@@ -385,11 +385,16 @@ impl Koko {
     }
 
     /// Retry request; copy-large only after the confirm step.
-    pub(crate) fn members_retry_request(&mut self, copy_large: bool) -> Option<projects::Request> {
-        if !self.detail_can_retry() || (copy_large && !self.m8_retry_confirm) {
+    pub(crate) fn members_retry_request(
+        &mut self,
+        large: projects::LargeCopy,
+    ) -> Option<projects::Request> {
+        if !self.detail_can_retry()
+            || (large == projects::LargeCopy::Copy && !self.m8_retry_confirm)
+        {
             return None;
         }
         self.m8_retry_confirm = false;
-        projects::projects_members_retry(&self.m8_detail_project, copy_large)
+        projects::projects_members_retry(&self.m8_detail_project, large)
     }
 }

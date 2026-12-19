@@ -10,7 +10,7 @@ impl Koko {
         match event {
             LinkEvent::ThreadCreated { thread, org } => {
                 self.m8.fold_thread_org((**org).clone());
-                frames.extend(self.upsert_thread((**thread).clone(), false));
+                frames.extend(self.upsert_thread((**thread).clone(), ThreadSource::Snapshot));
                 if let Some(create) = self.composer.create_pending.take()
                     && create.thread_id == thread.id
                 {
@@ -108,7 +108,7 @@ impl Koko {
             }
             LinkEvent::ThreadUpdated { thread, org } => {
                 self.m8.fold_thread_org((**org).clone());
-                frames.extend(self.upsert_thread((**thread).clone(), false));
+                frames.extend(self.upsert_thread((**thread).clone(), ThreadSource::Snapshot));
                 if self.selected_id.as_deref() == Some(thread.id.as_str()) {
                     self.composer.target.mode = thread.permission_mode;
                 }

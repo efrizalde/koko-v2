@@ -515,7 +515,12 @@ impl Koko {
             ToastAction::UndoSpaceMove {
                 project_id,
                 space_id,
-            } => self.shell_move_project_space(store, &project_id, space_id, false),
+            } => self.shell_move_project_space(
+                store,
+                &project_id,
+                space_id,
+                MoveAnnouncement::Silent,
+            ),
         }
     }
 }

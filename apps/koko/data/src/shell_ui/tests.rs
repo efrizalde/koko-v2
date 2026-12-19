@@ -384,14 +384,30 @@ fn worktree_remove_gating() {
         ..WorktreeInspection::default()
     };
     assert!(inspection.unsafe_to_remove());
-    assert!(!worktree_remove_enabled(Some(&inspection), false, false));
-    assert!(worktree_remove_enabled(Some(&inspection), true, false));
+    assert!(!worktree_remove_enabled(
+        Some(&inspection),
+        RemovalForce::Guarded,
+        WorktreeBusy::Idle
+    ));
+    assert!(worktree_remove_enabled(
+        Some(&inspection),
+        RemovalForce::Force,
+        WorktreeBusy::Idle
+    ));
     let blocked = WorktreeInspection {
         blockers: vec!["in use".to_string()],
         ..inspection.clone()
     };
-    assert!(!worktree_remove_enabled(Some(&blocked), true, false));
-    assert!(!worktree_remove_enabled(None, true, false));
+    assert!(!worktree_remove_enabled(
+        Some(&blocked),
+        RemovalForce::Force,
+        WorktreeBusy::Idle
+    ));
+    assert!(!worktree_remove_enabled(
+        None,
+        RemovalForce::Force,
+        WorktreeBusy::Idle
+    ));
 }
 
 #[test]
@@ -519,7 +535,7 @@ fn changes_sources_and_params() {
         DiffSource::Commit {
             commit: "abc123".to_string(),
         },
-        true,
+        PatchInclusion::Include,
         Some("src/lib.rs"),
     );
     assert_eq!(
@@ -531,7 +547,12 @@ fn changes_sources_and_params() {
             "path": "src/lib.rs",
         })
     );
-    let list_params = changes_diff_params("thread-1", DiffSource::Uncommitted, false, None);
+    let list_params = changes_diff_params(
+        "thread-1",
+        DiffSource::Uncommitted,
+        PatchInclusion::Omit,
+        None,
+    );
     assert_eq!(list_params["source"], json!({"kind": "uncommitted"}));
     assert!(list_params.get("path").is_none());
     assert!(list_params.get("turn_id").is_none());

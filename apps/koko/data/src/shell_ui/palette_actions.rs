@@ -254,19 +254,12 @@ impl Koko {
         &mut self,
         store: &Store,
         text: &str,
-        image_only: bool,
+        content: DraftContent,
     ) -> Result<Vec<String>, String> {
         let mut frames = Vec::new();
         self.shell
             .draft
-            .validate_send(
-                text,
-                if image_only {
-                    DraftContent::ImageOnly
-                } else {
-                    DraftContent::Text
-                },
-            )
+            .validate_send(text, content)
             .map_err(str::to_string)?;
         let project_id = self
             .shell
@@ -518,9 +511,9 @@ impl Koko {
     pub fn shell_proposal_respond_params(
         approval_id: &str,
         card: &ProposalCard,
-        accept: bool,
+        decision: ProposalDecision,
     ) -> ApprovalsRespondParams {
-        let decision = if !accept {
+        let decision = if decision == ProposalDecision::Reject {
             ApprovalDecision::Deny { reason: None }
         } else {
             match card.kind {
@@ -544,9 +537,9 @@ impl Koko {
         &mut self,
         approval_id: &str,
         card: &ProposalCard,
-        accept: bool,
+        decision: ProposalDecision,
     ) -> Vec<String> {
-        let params = Self::shell_proposal_respond_params(approval_id, card, accept);
+        let params = Self::shell_proposal_respond_params(approval_id, card, decision);
         self.link.approval_respond(&params).send
     }
 

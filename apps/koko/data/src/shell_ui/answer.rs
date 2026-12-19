@@ -571,8 +571,16 @@ impl Koko {
                 if let Some(worktree) = &mut self.shell.worktree
                     && worktree_remove_enabled(
                         worktree.inspection.as_ref(),
-                        worktree.force,
-                        worktree.busy,
+                        if worktree.force {
+                            RemovalForce::Force
+                        } else {
+                            RemovalForce::Guarded
+                        },
+                        if worktree.busy {
+                            WorktreeBusy::Busy
+                        } else {
+                            WorktreeBusy::Idle
+                        },
                     )
                 {
                     worktree.busy = true;

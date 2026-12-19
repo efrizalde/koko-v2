@@ -2,6 +2,24 @@
 
 use crate::*;
 
+/// Whether a thread list replaces or merges into the known list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListUpdate {
+    /// Merge a `since_seq` refresh into the known list.
+    Incremental,
+    /// Replace the known list wholesale.
+    Full,
+}
+
+/// Where an upserted thread payload came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ThreadSource {
+    /// A live thread event payload.
+    Event,
+    /// A list or surface-result snapshot.
+    Snapshot,
+}
+
 impl Koko {
     pub(crate) fn link_value(&self) -> Value {
         let connection = match self.connection {
@@ -104,10 +122,10 @@ impl Koko {
         self.native.changed(TOPIC);
     }
 
-    pub(crate) fn apply_list(&mut self, list: &ThreadsListResult, incremental: bool) {
-        if incremental {
+    pub(crate) fn apply_list(&mut self, list: &ThreadsListResult, update: ListUpdate) {
+        if update == ListUpdate::Incremental {
             for t in &list.threads {
-                self.upsert_thread(t.clone(), false);
+                self.upsert_thread(t.clone(), ThreadSource::Snapshot);
             }
             // Activity: replace for returned threads, clear when absent.
             let returned: HashSet<&str> = list.threads.iter().map(|t| t.id.as_str()).collect();
@@ -152,7 +170,7 @@ impl Koko {
     pub(crate) fn upsert_thread(
         &mut self,
         mut thread: ThreadSummary,
-        from_event: bool,
+        source: ThreadSource,
     ) -> Vec<String> {
         let mut frames = Vec::new();
         if thread.status == ThreadStatus::Archived {
@@ -169,7 +187,7 @@ impl Koko {
             }
             let now_settled = matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed);
             *existing = thread.clone();
-            if from_event
+            if source == ThreadSource::Event
                 && was_busy
                 && now_settled
                 && self.selected_id.as_deref() != Some(thread.id.as_str())

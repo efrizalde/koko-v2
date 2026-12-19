@@ -372,19 +372,46 @@ impl WorktreeInspection {
     }
 }
 
+/// Whether a project-space move announces itself with a toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveAnnouncement {
+    /// Show the moved-to toast with Undo.
+    Announce,
+    /// Move silently (undo/restore paths).
+    Silent,
+}
+
+/// Whether worktree removal overrides the unsafe-to-remove guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalForce {
+    /// Remove even when unclean or unmerged.
+    Force,
+    /// Respect the unsafe-to-remove guard.
+    Guarded,
+}
+
+/// Whether a worktree removal is already in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeBusy {
+    /// A removal is running; the button disables.
+    Busy,
+    /// No removal in flight.
+    Idle,
+}
+
 /// Whether the worktree dialog's remove button is enabled.
 #[must_use]
 pub fn worktree_remove_enabled(
     inspection: Option<&WorktreeInspection>,
-    force: bool,
-    busy: bool,
+    force: RemovalForce,
+    busy: WorktreeBusy,
 ) -> bool {
     match inspection {
         Some(found) => {
-            !busy
+            busy == WorktreeBusy::Idle
                 && found.exists
                 && found.blockers.is_empty()
-                && (!found.unsafe_to_remove() || force)
+                && (!found.unsafe_to_remove() || force == RemovalForce::Force)
         }
         None => false,
     }

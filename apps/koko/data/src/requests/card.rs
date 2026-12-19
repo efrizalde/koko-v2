@@ -96,7 +96,11 @@ fn base_card(item: &StackItem, ui: &RequestsUi, provider_kind: &str) -> RequestC
         footnote: String::new(),
         visual_hint: String::new(),
         visual_draft: ui.visual_draft.clone(),
-        hint_line: hint_line(ui.sending(item.id())),
+        hint_line: hint_line(if ui.sending(item.id()) {
+            SendState::Sending
+        } else {
+            SendState::Idle
+        }),
     }
 }
 
@@ -137,7 +141,12 @@ fn phase_word(phase: RequestPhase) -> &'static str {
     }
 }
 
-fn approval_options(card: &ApprovalCard, ui: &RequestsUi, sending: bool) -> Vec<RequestOptionView> {
+fn approval_options(
+    card: &ApprovalCard,
+    ui: &RequestsUi,
+    send: SendState,
+) -> Vec<RequestOptionView> {
+    let sending = send == SendState::Sending;
     card.options
         .iter()
         .enumerate()
@@ -162,8 +171,9 @@ fn question_options(
     question: &UserInputQuestion,
     state: &QuestionState,
     step: usize,
-    sending: bool,
+    send: SendState,
 ) -> Vec<RequestOptionView> {
+    let sending = send == SendState::Sending;
     let picked = state.picked.get(step).cloned().unwrap_or_default();
     let mut rows: Vec<RequestOptionView> = question
         .options
@@ -409,7 +419,16 @@ fn approval_card_view(
         | CardKind::Select
         | CardKind::TextForm
         | CardKind::Elicitation => {
-            question_card_view(card, ui, request, sending);
+            question_card_view(
+                card,
+                ui,
+                request,
+                if sending {
+                    SendState::Sending
+                } else {
+                    SendState::Idle
+                },
+            );
         }
         CardKind::Login => {
             card.title = "Sign in".to_string();
@@ -473,7 +492,14 @@ fn approval_card_view(
             card.title.clone_from(&built.title);
             card.meta.clone_from(&built.meta);
             card.chip.clone_from(&built.chip);
-            let (lines, label) = clamped_well(&built.well, ui.well_open);
+            let (lines, label) = clamped_well(
+                &built.well,
+                if ui.well_open {
+                    WellState::Open
+                } else {
+                    WellState::Closed
+                },
+            );
             // A well with no visible lines (e.g. an ACP edit that
             // carries only a path) renders nothing, like the
             // reference card.
@@ -487,7 +513,15 @@ fn approval_card_view(
                 card.well_added = built.well.added as f64;
                 card.well_removed = built.well.removed as f64;
             }
-            card.options = approval_options(&built, ui, sending);
+            card.options = approval_options(
+                &built,
+                ui,
+                if sending {
+                    SendState::Sending
+                } else {
+                    SendState::Idle
+                },
+            );
             if ui.decline_open {
                 card.decline_hint = if built.reason_forwards {
                     "to send your note".to_string()
@@ -505,8 +539,9 @@ fn question_card_view(
     card: &mut RequestCardView,
     ui: &RequestsUi,
     request: &ApprovalRequest,
-    sending: bool,
+    send: SendState,
 ) {
+    let sending = send == SendState::Sending;
     let questions = form_questions(request);
     let state = ui
         .question
@@ -566,7 +601,16 @@ fn question_card_view(
     } else {
         String::new()
     };
-    card.options = question_options(question, &state, state.step, sending);
+    card.options = question_options(
+        question,
+        &state,
+        state.step,
+        if sending {
+            SendState::Sending
+        } else {
+            SendState::Idle
+        },
+    );
     card.custom_open = state.custom_open;
     card.custom_text = state.custom.get(state.step).cloned().unwrap_or_default();
     card.primary_label = state.primary_label(&questions).to_string();

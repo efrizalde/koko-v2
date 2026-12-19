@@ -146,7 +146,7 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "sendDraft" => {
-                let frames = self.composer_send(store, false);
+                let frames = self.composer_send(store, SendMode::Normal);
                 self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }

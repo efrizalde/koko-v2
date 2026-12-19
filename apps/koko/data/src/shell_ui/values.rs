@@ -296,7 +296,19 @@ impl Koko {
             } else {
                 "Remove worktree".to_string()
             },
-            remove_enabled: worktree_remove_enabled(inspection, worktree.force, worktree.busy),
+            remove_enabled: worktree_remove_enabled(
+                inspection,
+                if worktree.force {
+                    RemovalForce::Force
+                } else {
+                    RemovalForce::Guarded
+                },
+                if worktree.busy {
+                    WorktreeBusy::Busy
+                } else {
+                    WorktreeBusy::Idle
+                },
+            ),
             removed,
             busy: worktree.busy,
         }

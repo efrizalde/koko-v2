@@ -506,14 +506,18 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 
 /// Clamps a well to its row budget, returning (lines, expand label).
 #[must_use]
-pub fn clamped_well(well: &CardWell, open: bool) -> (Vec<RequestWellLine>, String) {
+pub fn clamped_well(well: &CardWell, state: WellState) -> (Vec<RequestWellLine>, String) {
     let clamp = if well.kind == "diff" {
         DIFF_CLAMP
     } else {
         COMMAND_CLAMP
     };
     let total = well.lines.len();
-    let shown = if open || total <= clamp { total } else { clamp };
+    let shown = if state == WellState::Open || total <= clamp {
+        total
+    } else {
+        clamp
+    };
     let lines = well
         .lines
         .iter()
@@ -530,7 +534,7 @@ pub fn clamped_well(well: &CardWell, open: bool) -> (Vec<RequestWellLine>, Strin
         .collect();
     let label = if total <= clamp {
         String::new()
-    } else if open {
+    } else if state == WellState::Open {
         "Show less".to_string()
     } else {
         format!("Show all {total} lines")
@@ -615,8 +619,8 @@ pub(super) fn panel_test_id(kind: &str) -> &'static str {
     }
 }
 
-pub(super) fn hint_line(sending: bool) -> String {
-    if sending {
+pub(super) fn hint_line(send: SendState) -> String {
+    if send == SendState::Sending {
         "Sending your choice…".to_string()
     } else {
         "↑ ↓ to move · 1–9 or ↵ to choose".to_string()

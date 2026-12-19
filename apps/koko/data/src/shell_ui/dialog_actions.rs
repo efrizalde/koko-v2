@@ -77,7 +77,7 @@ impl Koko {
         store: &Store,
         project_id: &str,
         space_id: Option<String>,
-        announce: bool,
+        announce: MoveAnnouncement,
     ) -> Vec<String> {
         let mut frames = Vec::new();
         let previous = self
@@ -100,7 +100,7 @@ impl Koko {
             space_id: space_id.clone(),
             coordinator: None,
         }));
-        if announce {
+        if announce == MoveAnnouncement::Announce {
             let space_name = space_id
                 .as_deref()
                 .and_then(|id| self.shell.spaces.iter().find(|space| space.id == id))
