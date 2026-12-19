@@ -24,6 +24,24 @@ mod responses;
 
 pub use event::*;
 
+/// Whether a provider list load bypasses the daemon cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderRefresh {
+    /// Force a fresh provider probe.
+    Forced,
+    /// Serve the cached provider list.
+    Cached,
+}
+
+/// Whether a turn diff carries the patch text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchInclusion {
+    /// Include the patch text.
+    Include,
+    /// File list only, no patch text.
+    Omit,
+}
+
 /// Frames to send plus events to fold, produced by one link step.
 #[derive(Debug, Default)]
 pub struct LinkOutput {

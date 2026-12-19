@@ -26,8 +26,8 @@
 use std::collections::BTreeSet;
 
 use koko_core::settings::{
-    IconSelection, PREDOWNLOADED_PACKS, PrivacyMask, account_rows, rail_usage, search_settings,
-    usage_row_caption,
+    IconSelection, MaskState, PREDOWNLOADED_PACKS, PrefsReadability, PrivacyMask, account_rows,
+    rail_usage, search_settings, usage_row_caption,
 };
 use koko_protocol::settings::{
     AccountsListResult, UsageLimitsParams, UsageLimitsResult, UsageSummaryParams,
@@ -275,13 +275,13 @@ impl SettingsUi {
                 Ok(v) => {
                     self.privacy = PrivacyMask::from_saved(
                         v.get("privacyMask").and_then(Value::as_bool),
-                        true,
+                        PrefsReadability::Readable,
                     );
                     let saved = v.get("iconSet").and_then(Value::as_str);
                     self.icons = IconSelection::resolve(saved, BTreeSet::new());
                 }
                 Err(_) => {
-                    self.privacy = PrivacyMask::from_saved(None, false);
+                    self.privacy = PrivacyMask::from_saved(None, PrefsReadability::Unreadable);
                 }
             },
         }
@@ -588,7 +588,11 @@ impl Koko {
             }
             "setPrivacyMask" => {
                 let next = matches!(args.first(), Some(ExactValue::Bool(true)));
-                if self.settings_panel.privacy.set(next) {
+                if self.settings_panel.privacy.set(if next {
+                    MaskState::Masked
+                } else {
+                    MaskState::Unmasked
+                }) {
                     return Ok(self.settings_panel.persist_prefs());
                 }
                 reply()

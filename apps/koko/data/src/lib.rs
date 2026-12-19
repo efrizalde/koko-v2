@@ -36,7 +36,7 @@ use exact_data_seam::{
 use koko_client::backoff::Backoff;
 use koko_client::connection::ConnectionState;
 use koko_client::discovery::{Endpoint, resolve};
-use koko_client::link::{Link, LinkEvent};
+use koko_client::link::{Link, LinkEvent, PatchInclusion};
 use koko_core::shell::{Banner, ShellInputs, ShellPhase, banner, phase};
 use koko_core::sidebar::{
     GlyphState, SidebarFilter, SidebarInput, SidebarRow, SidebarSignals, ThreadFilterKind,
@@ -3556,7 +3556,9 @@ impl Koko {
             if !entry.requested {
                 entry.requested = true;
                 requested += 1;
-                let out = self.link.turn_diff(&thread_id, &turn_id, false);
+                let out = self
+                    .link
+                    .turn_diff(&thread_id, &turn_id, PatchInclusion::Omit);
                 frames.extend(out.send);
             }
         }
@@ -4538,7 +4540,9 @@ impl DataSource for Koko {
                     }
                 }
                 if let Some((thread_id, turn_id)) = fetch_patch {
-                    let out = self.link.turn_diff(&thread_id, &turn_id, true);
+                    let out = self
+                        .link
+                        .turn_diff(&thread_id, &turn_id, PatchInclusion::Include);
                     self.send_frames(store, &out.send);
                 }
                 if let Some((thread_id, tool_id)) = fetch_tool {

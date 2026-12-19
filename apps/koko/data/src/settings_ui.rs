@@ -21,14 +21,15 @@ use koko_core::coordinator::{CoordinatorRole, RoleDefault};
 use koko_core::settings::PrivacyMask;
 use koko_core::settings_model::{
     ASK_DEADLINE_CHOICES, BackgroundField, CoordinatorAutonomy, CoordinatorWorkspace,
-    GlobalNotesHome, LocalPrefs, MaterialKind, MaterialPlatform, NetworkField, NetworkFieldValue,
-    OLDER_CHOICES, READ_FAILED_LINE, READ_RETRY_LABEL, ROTATION_BUDGET_CHOICES, SEARCH_PLACEHOLDER,
-    SETTINGS_TABS, SettingsStore, SettingsTab, ThemePreference, TranscriptDensity, VariantMaterial,
-    WindowChoice, ZOOM_FIT_LINE, ZOOM_STEPS, is_shared_field, mixed_mark, mixed_use_items,
-    nearest_zoom_index, no_match_text, older_after_label, permission_mode_name, search_enter_pick,
-    search_settings, settings_value_at, validate_ask_deadline_max, validate_background_value,
-    validate_compaction_threshold, validate_delegation_depth, validate_max_children,
-    validate_rotation_budget, zoom_label, zoom_step_fits,
+    GlobalNotesHome, LocalPrefs, MaterialKind, MaterialPlatform, MaterialVariant, McpAccess,
+    NetworkField, NetworkFieldValue, OLDER_CHOICES, ProviderAccess, READ_FAILED_LINE,
+    READ_RETRY_LABEL, ROTATION_BUDGET_CHOICES, SEARCH_PLACEHOLDER, SETTINGS_TABS, SettingsStore,
+    SettingsTab, SystemTheme, ThemePreference, TranscriptDensity, TranslucencyScope,
+    VariantMaterial, WindowChoice, ZOOM_FIT_LINE, ZOOM_STEPS, is_shared_field, mixed_mark,
+    mixed_use_items, nearest_zoom_index, no_match_text, older_after_label, permission_mode_name,
+    search_enter_pick, search_settings, settings_value_at, validate_ask_deadline_max,
+    validate_background_value, validate_compaction_threshold, validate_delegation_depth,
+    validate_max_children, validate_rotation_budget, zoom_label, zoom_step_fits,
 };
 use koko_protocol::composer::{AccountSummary, PermissionMode, ProviderStatus};
 use koko_protocol::methods;
@@ -2836,7 +2837,11 @@ impl SettingsUi {
             SettingsSection::new("size", "Size", size_rows),
             SettingsSection::new("transcript", "Transcript", vec![density_row]),
         ];
-        let active_dark = prefs.theme.is_dark(self.system_dark);
+        let active_dark = prefs.theme.is_dark(if self.system_dark {
+            SystemTheme::Dark
+        } else {
+            SystemTheme::Light
+        });
         let order = if active_dark {
             ["dark", "light"]
         } else {
@@ -2855,7 +2860,14 @@ impl SettingsUi {
         } else {
             prefs.light_material
         };
-        let defaults = VariantMaterial::defaults(variant == "dark", self.platform);
+        let defaults = VariantMaterial::defaults(
+            if variant == "dark" {
+                MaterialVariant::Dark
+            } else {
+                MaterialVariant::Light
+            },
+            self.platform,
+        );
         let in_use = (variant == "dark") == active_dark;
         let title = if variant == "dark" {
             "Dark theme"
@@ -2912,7 +2924,14 @@ impl SettingsUi {
             "Advanced",
             "button",
         )
-        .desc(&material.summary(variant == "dark", self.platform))
+        .desc(&material.summary(
+            if variant == "dark" {
+                MaterialVariant::Dark
+            } else {
+                MaterialVariant::Light
+            },
+            self.platform,
+        ))
         .fires("settingsLocal", "advancedToggle");
         advanced.action_arg = format!("advancedToggle:{variant}");
         advanced.value = if open { "Hide" } else { "Show" }.to_string();
@@ -6241,11 +6260,16 @@ impl Koko {
     fn settings_edit_typed(&mut self, store: &mut Store, path: &str, value: Json) {
         if let Some(kind) = path.strip_prefix("disabled_providers.") {
             let enabled = value.as_bool().unwrap_or(true);
-            let params = self
-                .settings_page
-                .store
-                .as_mut()
-                .and_then(|s| s.set_provider_disabled(kind, !enabled));
+            let params = self.settings_page.store.as_mut().and_then(|s| {
+                s.set_provider_disabled(
+                    kind,
+                    if enabled {
+                        ProviderAccess::Enabled
+                    } else {
+                        ProviderAccess::Disabled
+                    },
+                )
+            });
             self.queue_settings_write(store, params);
             self.announce();
             return;
@@ -6254,11 +6278,17 @@ impl Koko {
             && let Some((kind, server)) = rest.split_once('.')
         {
             let on = value.as_bool().unwrap_or(false);
-            let params = self
-                .settings_page
-                .store
-                .as_mut()
-                .and_then(|s| s.set_coordinator_mcp(kind, server, on));
+            let params = self.settings_page.store.as_mut().and_then(|s| {
+                s.set_coordinator_mcp(
+                    kind,
+                    server,
+                    if on {
+                        McpAccess::Allowed
+                    } else {
+                        McpAccess::Denied
+                    },
+                )
+            });
             self.queue_settings_write(store, params);
             self.announce();
             return;
@@ -6408,8 +6438,14 @@ impl Koko {
                 } else {
                     self.settings_page.prefs.light_material
                 };
-                let defaults =
-                    VariantMaterial::defaults(variant == "dark", self.settings_page.platform);
+                let defaults = VariantMaterial::defaults(
+                    if variant == "dark" {
+                        MaterialVariant::Dark
+                    } else {
+                        MaterialVariant::Light
+                    },
+                    self.settings_page.platform,
+                );
                 let open = self
                     .settings_page
                     .advanced_open(variant, &material, &defaults);
@@ -6422,10 +6458,14 @@ impl Koko {
             "windowChoice" => {
                 let choice = window_from_wire(text);
                 let platform = self.settings_page.platform;
-                choice.apply(&mut self.settings_page.prefs.dark_material, true, platform);
+                choice.apply(
+                    &mut self.settings_page.prefs.dark_material,
+                    MaterialVariant::Dark,
+                    platform,
+                );
                 choice.apply(
                     &mut self.settings_page.prefs.light_material,
-                    false,
+                    MaterialVariant::Light,
                     platform,
                 );
                 self.settings_page.dirty.appearance = true;
@@ -6459,7 +6499,11 @@ impl Koko {
                     material.content_opacity = material.last_content_opacity;
                 }
             }
-            "sidebarOnly" => material.set_sidebar_only(flag),
+            "sidebarOnly" => material.set_sidebar_only(if flag {
+                TranslucencyScope::SidebarOnly
+            } else {
+                TranslucencyScope::WholeWindow
+            }),
             "sidebarOpacity" => material.sidebar_opacity = number.round().clamp(0.0, 100.0) as u8,
             "contentOpacity" => {
                 material.content_opacity = number.round().clamp(0.0, 100.0) as u8;
@@ -6477,7 +6521,14 @@ impl Koko {
                     self.settings_page.backdrop_light = text.to_string();
                 }
             }
-            "resetAdvanced" => material.reset_advanced(dark, platform),
+            "resetAdvanced" => material.reset_advanced(
+                if dark {
+                    MaterialVariant::Dark
+                } else {
+                    MaterialVariant::Light
+                },
+                platform,
+            ),
             _ => {}
         }
         self.settings_page.dirty.appearance = true;
@@ -7535,7 +7586,14 @@ pub fn material_json(material: &VariantMaterial) -> Json {
 /// Variant material from its stored form.
 #[must_use]
 pub fn material_from_json(value: &Json, platform: MaterialPlatform, dark: bool) -> VariantMaterial {
-    let defaults = VariantMaterial::defaults(dark, platform);
+    let defaults = VariantMaterial::defaults(
+        if dark {
+            MaterialVariant::Dark
+        } else {
+            MaterialVariant::Light
+        },
+        platform,
+    );
     let get_u8 = |key: &str, fallback: u8| -> u8 {
         value
             .get(key)
@@ -7797,6 +7855,7 @@ impl Koko {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koko_core::settings::MaskState;
     use koko_core::settings_model::SETTINGS_TABS;
 
     fn ctx() -> SettingsCtx {
@@ -8005,7 +8064,7 @@ mod tests {
             ..Default::default()
         };
         let mut masked = ctx();
-        masked.privacy.set(true);
+        masked.privacy.set(MaskState::Masked);
         let sections = ui.accounts_sections(&masked);
         let desc = &sections[0]
             .rows
@@ -8031,7 +8090,7 @@ mod tests {
         ui.pairing.code = "123 456".to_string();
         ui.add_account.user_code = "WXYZ-9876".to_string();
         let mut masked = ctx();
-        masked.privacy.set(true);
+        masked.privacy.set(MaskState::Masked);
         let view = ui.state_view(&masked);
         assert!(!view.pairing_code.contains("123"), "{}", view.pairing_code);
         assert!(!view.add_account_user_code.contains("WXYZ"));

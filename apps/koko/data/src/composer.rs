@@ -1487,7 +1487,10 @@ impl Koko {
         }
         frames.extend(
             self.link
-                .providers_list(self.composer_project().as_deref(), false)
+                .providers_list(
+                    self.composer_project().as_deref(),
+                    koko_client::link::ProviderRefresh::Cached,
+                )
                 .send,
         );
         frames.extend(self.refresh_completion());
@@ -2321,7 +2324,10 @@ impl Koko {
             LinkEvent::Live { .. } => {
                 frames.extend(
                     self.link
-                        .providers_list(self.composer_project().as_deref(), false)
+                        .providers_list(
+                            self.composer_project().as_deref(),
+                            koko_client::link::ProviderRefresh::Cached,
+                        )
                         .send,
                 );
                 frames.extend(self.link.accounts_list().send);

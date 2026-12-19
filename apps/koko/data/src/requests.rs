@@ -18,8 +18,8 @@ use exact_data_seam::{Store, Value};
 use koko_core::composer::utf16_len;
 use koko_core::composer::{SecretCatch, SecretCatchPhase, SecretTargetCheck};
 use koko_core::coordinator::{
-    GitAction, ProposalCard, ProposalChange, ProposalKind, brief_card, git_card, notes_card,
-    proposal_kind_for_tool, settings_card,
+    BriefSave, GitAction, ProposalCard, ProposalChange, ProposalKind, brief_card, git_card,
+    notes_card, proposal_kind_for_tool, settings_card,
 };
 use koko_core::requests::{
     ApprovalCard, AsyncState, CardKind, CardWell, QuestionState, agent_name,
@@ -394,7 +394,14 @@ pub fn build_proposal(request: &ApprovalRequest) -> Option<ProposalCard> {
                 .get("replaces")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            Some(brief_card(text, replaces))
+            Some(brief_card(
+                text,
+                if replaces {
+                    BriefSave::ReplaceExisting
+                } else {
+                    BriefSave::SaveNew
+                },
+            ))
         }
         ProposalKind::Settings | ProposalKind::Notes => {
             let changes = input

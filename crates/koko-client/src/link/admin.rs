@@ -1,4 +1,4 @@
-use super::{Link, LinkOutput, Pending, Stage};
+use super::{Link, LinkOutput, Pending, ProviderRefresh, Stage};
 use koko_protocol::methods;
 use serde_json::json;
 
@@ -78,12 +78,16 @@ impl Link {
     }
 
     /// Loads provider statuses + catalogs.
-    pub fn providers_list(&mut self, project_id: Option<&str>, force_refresh: bool) -> LinkOutput {
+    pub fn providers_list(
+        &mut self,
+        project_id: Option<&str>,
+        refresh: ProviderRefresh,
+    ) -> LinkOutput {
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live {
             let params = koko_protocol::composer::ProvidersListParams {
                 project_id: project_id.map(str::to_string),
-                force_refresh,
+                force_refresh: refresh == ProviderRefresh::Forced,
             };
             if let Ok(value) = serde_json::to_value(params) {
                 self.call(

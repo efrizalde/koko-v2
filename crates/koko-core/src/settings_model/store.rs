@@ -25,6 +25,24 @@ impl SwitchState {
     }
 }
 
+/// Whether a provider may take new work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderAccess {
+    /// The provider is enabled for new work.
+    Enabled,
+    /// The provider is disabled for new work.
+    Disabled,
+}
+
+/// Whether one MCP server is allowed for the Coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpAccess {
+    /// The server is on the Coordinator allowlist.
+    Allowed,
+    /// The server is not on the Coordinator allowlist.
+    Denied,
+}
+
 /// The optimistic settings store: one confirmed document, one
 /// current (possibly optimistic) document, and at most one
 /// write in flight. Edits made while a write flies mark the
@@ -232,11 +250,11 @@ impl SettingsStore {
     pub fn set_provider_disabled(
         &mut self,
         kind: &str,
-        disabled: bool,
+        access: ProviderAccess,
     ) -> Option<SettingsUpdateParams> {
         self.apply(|settings| {
             settings.disabled_providers.retain(|entry| entry != kind);
-            if disabled {
+            if access == ProviderAccess::Disabled {
                 settings.disabled_providers.push(kind.to_string());
             }
         })
@@ -267,7 +285,7 @@ impl SettingsStore {
         &mut self,
         kind: &str,
         server: &str,
-        allowed: bool,
+        access: McpAccess,
     ) -> Option<SettingsUpdateParams> {
         self.apply(|settings| {
             let entry = settings
@@ -275,7 +293,7 @@ impl SettingsStore {
                 .entry(kind.to_string())
                 .or_default();
             entry.retain(|name| name != server);
-            if allowed {
+            if access == McpAccess::Allowed {
                 entry.push(server.to_string());
             }
         })

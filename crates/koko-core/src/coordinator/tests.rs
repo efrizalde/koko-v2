@@ -27,13 +27,16 @@ fn draft_keys_and_validation() {
         CoordinatorDraft::coordinator(Some("p1".to_string()), Some("Alpha".to_string()));
     assert_eq!(draft.draft_key(), "coordinator:p1");
     assert_eq!(draft.eyebrow(), DRAFT_EYEBROW);
-    assert_eq!(draft.validate_send("ship it", false), Ok(()));
-    assert_eq!(draft.validate_send("", true), Err(IMAGE_ONLY_REASON));
+    assert_eq!(draft.validate_send("ship it", DraftContent::Text), Ok(()));
+    assert_eq!(
+        draft.validate_send("", DraftContent::ImageOnly),
+        Err(IMAGE_ONLY_REASON)
+    );
     draft.pick_project("p2".to_string(), "Beta".to_string());
     assert_eq!(draft.purpose, DraftPurpose::Coordinator);
     let no_project = CoordinatorDraft::coordinator(None, None);
     assert_eq!(
-        no_project.validate_send("hi", false),
+        no_project.validate_send("hi", DraftContent::Text),
         Err(NO_PROJECT_REASON)
     );
 }
@@ -131,10 +134,17 @@ fn chrome_deltas() {
     );
     assert!(edits_not_blocked_chip("claude-code").is_none());
     assert_eq!(
-        harness_switch_block(true, false, false),
+        harness_switch_block(
+            TurnActivity::Running,
+            ContextRefresh::Idle,
+            BackgroundTasks::Inactive
+        ),
         Some(SwitchBlock::Running)
     );
-    assert!(!refresh_context_available(false, true));
+    assert!(!refresh_context_available(
+        TurnActivity::Idle,
+        ContextRefresh::Rotating
+    ));
     assert_eq!(
         thread_placeholder("Alpha"),
         "What should we work on in Alpha?"
@@ -158,7 +168,7 @@ fn overrides_clean_and_effective() {
 
 #[test]
 fn proposal_cards_copy_and_labels() {
-    let brief = brief_card("Ship the thing.", false);
+    let brief = brief_card("Ship the thing.", BriefSave::SaveNew);
     assert_eq!(brief.title, "Save this as the project brief?");
     assert_eq!(brief.accept_label, "Save brief");
     assert!(brief.accept_enabled());

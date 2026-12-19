@@ -30,11 +30,12 @@ use koko_core::composer::{
     provider_label,
 };
 use koko_core::coordinator::{
-    CoordinatorDraft, CoordinatorOverrides, CoordinatorRole, CoordinatorSendDecision,
-    CoordinatorTarget, DraftPurpose, ProposalCard, ProposalKind, RoleDefault, build_open_params,
-    decide_after_open, decide_before_send, edits_not_blocked_chip, effective_settings,
-    harness_switch_block, is_coordinator_thread, refresh_context_available, role_chip,
-    thread_placeholder, validate_target,
+    BackgroundTasks, ContextRefresh, CoordinatorDraft, CoordinatorOverrides, CoordinatorRole,
+    CoordinatorSendDecision, CoordinatorTarget, DraftContent, DraftPurpose, ProposalCard,
+    ProposalKind, RoleDefault, TurnActivity, build_open_params, decide_after_open,
+    decide_before_send, edits_not_blocked_chip, effective_settings, harness_switch_block,
+    is_coordinator_thread, refresh_context_available, role_chip, thread_placeholder,
+    validate_target,
 };
 use koko_core::find::{FindState, loaded_seq_range, needs_older_page};
 use koko_core::handoff::{handoff_seed_for_thread, validate_handoff_target};
@@ -4834,7 +4835,10 @@ impl Koko {
                 self.shell.agents_checking = true;
                 frames.extend(
                     self.link
-                        .providers_list(self.composer_project().as_deref(), true)
+                        .providers_list(
+                            self.composer_project().as_deref(),
+                            koko_client::link::ProviderRefresh::Forced,
+                        )
                         .send,
                 );
             }
@@ -5509,7 +5513,14 @@ impl Koko {
         let mut frames = Vec::new();
         self.shell
             .draft
-            .validate_send(text, image_only)
+            .validate_send(
+                text,
+                if image_only {
+                    DraftContent::ImageOnly
+                } else {
+                    DraftContent::Text
+                },
+            )
             .map_err(str::to_string)?;
         let project_id = self
             .shell
@@ -5594,8 +5605,23 @@ impl Koko {
             .activity
             .get(&thread.id)
             .is_some_and(|activity| activity.active_processes > 0 || activity.active_monitors > 0);
-        if let Some(block) = harness_switch_block(running, self.shell.coord_refreshing, background)
-        {
+        if let Some(block) = harness_switch_block(
+            if running {
+                TurnActivity::Running
+            } else {
+                TurnActivity::Idle
+            },
+            if self.shell.coord_refreshing {
+                ContextRefresh::Rotating
+            } else {
+                ContextRefresh::Idle
+            },
+            if background {
+                BackgroundTasks::Active
+            } else {
+                BackgroundTasks::Inactive
+            },
+        ) {
             self.shell.coord_error = block.message().to_string();
             return frames;
         }
@@ -5635,7 +5661,18 @@ impl Koko {
             thread.status,
             ThreadStatus::Running | ThreadStatus::AwaitingApproval
         );
-        if !refresh_context_available(running, self.shell.coord_refreshing) {
+        if !refresh_context_available(
+            if running {
+                TurnActivity::Running
+            } else {
+                TurnActivity::Idle
+            },
+            if self.shell.coord_refreshing {
+                ContextRefresh::Rotating
+            } else {
+                ContextRefresh::Idle
+            },
+        ) {
             return frames;
         }
         self.shell.coord_refreshing = true;
@@ -8462,7 +8499,7 @@ impl Koko {
                 .unwrap_or_default();
             self.shell
                 .draft
-                .validate_send(&text, false)
+                .validate_send(&text, DraftContent::Text)
                 .err()
                 .unwrap_or_default()
                 .to_string()
@@ -8505,7 +8542,18 @@ impl Koko {
                 String::new()
             },
             refresh_enabled: is_coordinator
-                && refresh_context_available(running, self.shell.coord_refreshing),
+                && refresh_context_available(
+                    if running {
+                        TurnActivity::Running
+                    } else {
+                        TurnActivity::Idle
+                    },
+                    if self.shell.coord_refreshing {
+                        ContextRefresh::Rotating
+                    } else {
+                        ContextRefresh::Idle
+                    },
+                ),
             busy: self.shell.coord_pending.is_some() || self.shell.coord_refreshing,
             error: self.shell.coord_error.clone(),
         }
