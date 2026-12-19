@@ -431,7 +431,7 @@ pub fn in_older(
 pub fn glyph_state(
     thread: &ThreadSummary,
     activity: Option<&ThreadActivitySummary>,
-    unread: bool,
+    read: ReadState,
 ) -> GlyphState {
     let pending = thread.status == ThreadStatus::AwaitingApproval
         || activity
@@ -450,7 +450,7 @@ pub fn glyph_state(
     if activity.is_some_and(|a| a.state.as_deref() == Some("monitoring")) {
         return GlyphState::Monitoring;
     }
-    if unread {
+    if read.is_unread() {
         return GlyphState::Unread;
     }
     if thread.pinned {
@@ -1751,7 +1751,15 @@ fn thread_row(
             t.title.clone()
         },
         provider_kind: t.provider.kind.clone(),
-        glyph: glyph_state(t, activity, attention.unread),
+        glyph: glyph_state(
+            t,
+            activity,
+            if attention.unread {
+                ReadState::Unread
+            } else {
+                ReadState::Read
+            },
+        ),
         badge: attention.badge,
         selected: input.selected_id == Some(t.id.as_str()),
         pinned: t.pinned,
@@ -1840,7 +1848,7 @@ fn project_glyph(
 ) -> GlyphState {
     let mut monitoring = false;
     for t in threads {
-        match glyph_state(t, activity.get(&t.id), false) {
+        match glyph_state(t, activity.get(&t.id), ReadState::Read) {
             GlyphState::Pending => return GlyphState::Pending,
             GlyphState::Working => return GlyphState::Working,
             GlyphState::Monitoring => monitoring = true,
@@ -2221,14 +2229,20 @@ mod tests {
         let mut t = thread("t1", "p1", "Work", "2026-12-09T00:00:00Z");
         t.status = ThreadStatus::Running;
         t.pinned = true;
-        assert_eq!(glyph_state(&t, None, true), GlyphState::Working);
+        assert_eq!(
+            glyph_state(&t, None, ReadState::Unread),
+            GlyphState::Working
+        );
         t.status = ThreadStatus::AwaitingApproval;
-        assert_eq!(glyph_state(&t, None, true), GlyphState::Pending);
+        assert_eq!(
+            glyph_state(&t, None, ReadState::Unread),
+            GlyphState::Pending
+        );
         t.status = ThreadStatus::Failed;
-        assert_eq!(glyph_state(&t, None, true), GlyphState::Failed);
+        assert_eq!(glyph_state(&t, None, ReadState::Unread), GlyphState::Failed);
         t.status = ThreadStatus::Idle;
-        assert_eq!(glyph_state(&t, None, true), GlyphState::Unread);
-        assert_eq!(glyph_state(&t, None, false), GlyphState::Pinned);
+        assert_eq!(glyph_state(&t, None, ReadState::Unread), GlyphState::Unread);
+        assert_eq!(glyph_state(&t, None, ReadState::Read), GlyphState::Pinned);
 
         let working = SidebarFilter {
             threads: ThreadFilterKind::Working,

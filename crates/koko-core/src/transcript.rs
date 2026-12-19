@@ -18,6 +18,8 @@ use koko_protocol::transcript::{
 };
 use serde_json::Value;
 
+use crate::requests::ApprovalOrigin;
+
 /// One transcript block (UI-shaped projection of an entry or event).
 #[derive(Debug, Clone)]
 pub enum Block {
@@ -1859,15 +1861,11 @@ pub fn looks_like_patch(text: &str) -> bool {
 
 /// Whether a tool call has finished (verb tense for its row).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolCompletion {
+pub enum ToolCompletion {
+    /// The call settled; past tense.
     Complete,
+    /// The call is still in flight; present tense.
     Running,
-}
-
-impl ToolCompletion {
-    fn is_complete(self) -> bool {
-        matches!(self, Self::Complete)
-    }
 }
 
 /// Whether the turn owning a work block is still running.
@@ -2056,8 +2054,7 @@ fn title_line(title: Option<String>, completion: ToolCompletion) -> Option<ToolL
 
 /// Provider-agnostic, tense-aware activity for a tool call.
 #[must_use]
-pub fn tool_line(call: &ToolCall, complete: bool) -> ToolLine {
-    let completion = [ToolCompletion::Running, ToolCompletion::Complete][usize::from(complete)];
+pub fn tool_line(call: &ToolCall, completion: ToolCompletion) -> ToolLine {
     let name = &call.name;
     let leaf = leaf_name(name);
     let input = &call.input;
@@ -3386,7 +3383,11 @@ fn work_block_rows(
             r.text = crate::requests::record_text(
                 approval,
                 decision.as_ref(),
-                *auto,
+                if *auto {
+                    ApprovalOrigin::FullAccess
+                } else {
+                    ApprovalOrigin::Manual
+                },
                 answered_by.as_ref(),
             );
             r.live = decision.is_none();
@@ -3515,7 +3516,18 @@ fn member_stands_alone(state: &TranscriptState, member: WorkMember) -> bool {
         WorkMember::AssistantText(_) => true,
         WorkMember::AssistantThinking(_) | WorkMember::AnswerThinking => false,
         WorkMember::Block(idx) => match &state.blocks[idx] {
-            Block::Tool { call, complete, .. } => tool_line(call, *complete).kind == "delegate",
+            Block::Tool { call, complete, .. } => {
+                tool_line(
+                    call,
+                    if *complete {
+                        ToolCompletion::Complete
+                    } else {
+                        ToolCompletion::Running
+                    },
+                )
+                .kind
+                    == "delegate"
+            }
             Block::RuntimeTask { .. } => false,
             Block::Assistant { text, .. } => !text.is_empty(),
             _ => true,
@@ -3535,7 +3547,17 @@ fn launch_kind(state: &TranscriptState, member: WorkMember) -> Option<LaunchKind
             if leaf == "kokoagentdelegate" || normalized(&call.name).contains("kokoagentdelegate") {
                 return Some(LaunchKind::Delegations);
             }
-            if tool_line(call, *complete).kind == "delegate" {
+            if tool_line(
+                call,
+                if *complete {
+                    ToolCompletion::Complete
+                } else {
+                    ToolCompletion::Running
+                },
+            )
+            .kind
+                == "delegate"
+            {
                 return Some(LaunchKind::Subagents);
             }
             None
@@ -3704,7 +3726,15 @@ fn launch_member_info(
     };
     match &state.blocks[idx] {
         Block::Tool { call, complete, .. } => {
-            let detail = tool_line(call, *complete).detail;
+            let detail = tool_line(
+                call,
+                if *complete {
+                    ToolCompletion::Complete
+                } else {
+                    ToolCompletion::Running
+                },
+            )
+            .detail;
             let title = input_string(&call.input, &["description", "prompt", "title", "task"])
                 .filter(|t| !t.trim().is_empty())
                 .unwrap_or_else(|| {
@@ -4033,7 +4063,7 @@ fn summary_file_keys(call: &ToolCall, detail: &str) -> Vec<String> {
 /// "Read reserve.ts", "Ran bun test", "Searched for chunkWork": a
 /// call's action with its target, or `None` when it names none.
 fn action_string(call: &ToolCall, completion: ToolCompletion) -> Option<String> {
-    let tl = tool_line(call, completion.is_complete());
+    let tl = tool_line(call, completion);
     match tl.kind {
         "read" | "edit" | "write" => {
             let keys = summary_file_keys(call, &tl.detail);
@@ -4060,7 +4090,7 @@ fn live_action(call: &ToolCall) -> String {
     if let Some(named) = action_string(call, ToolCompletion::Running) {
         return named;
     }
-    let tl = tool_line(call, false);
+    let tl = tool_line(call, ToolCompletion::Running);
     if tl.detail.is_empty() {
         tl.verb
     } else {
@@ -4104,7 +4134,7 @@ fn summary_phrases(settled: &[&ToolCall]) -> Vec<String> {
     let mut counts: Vec<(&str, usize)> = Vec::new();
     let mut file_keys: Vec<(&str, Vec<String>)> = Vec::new();
     for call in settled {
-        let tl = tool_line(call, true);
+        let tl = tool_line(call, ToolCompletion::Complete);
         let category = summary_category(tl.kind);
         if category == "read" || category == "edit" {
             let keys = summary_file_keys(call, &tl.detail);
@@ -4358,7 +4388,14 @@ fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRo
     else {
         return;
     };
-    let tl = tool_line(call, *complete);
+    let tl = tool_line(
+        call,
+        if *complete {
+            ToolCompletion::Complete
+        } else {
+            ToolCompletion::Running
+        },
+    );
     let key = format!("tool:{}", call.id);
     let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
     let expanded = state.disclosure(&key, false);
@@ -4726,9 +4763,20 @@ pub struct VisualPresentation {
     pub can_open_browser: bool,
 }
 
+/// Whether the shell can render a visual live, or only as a
+/// static preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualSupport {
+    /// Live rendering is available.
+    Live,
+    /// Static preview only.
+    StaticOnly,
+}
+
 /// Presentation data for one visual.
 #[must_use]
-pub fn visual_presentation(visual: &HtmlVisual, live_supported: bool) -> VisualPresentation {
+pub fn visual_presentation(visual: &HtmlVisual, support: VisualSupport) -> VisualPresentation {
+    let live_supported = support == VisualSupport::Live;
     VisualPresentation {
         title: if visual.title.trim().is_empty() {
             "Visual".to_string()
@@ -4747,7 +4795,7 @@ pub fn visual_presentation(visual: &HtmlVisual, live_supported: bool) -> VisualP
 }
 
 fn visual_row(block: &Block, visual: &HtmlVisual) -> TranscriptRow {
-    let presentation = visual_presentation(visual, false);
+    let presentation = visual_presentation(visual, VisualSupport::StaticOnly);
     let mut r = row("visual", block.id());
     r.text = presentation.title;
     r.detail = presentation.status;
@@ -4995,7 +5043,7 @@ pub fn approval_row_text(
                 input: approval.input.clone(),
                 parent_id: None,
             },
-            true,
+            ToolCompletion::Complete,
         )
         .detail
     } else {
@@ -5343,7 +5391,7 @@ mod tests {
             input: json!({"file_path": "/home/x/src/main.rs"}),
             parent_id: None,
         };
-        let tl = tool_line(&read, true);
+        let tl = tool_line(&read, ToolCompletion::Complete);
         assert_eq!(tl.verb, "Read");
         assert_eq!(tl.detail, "…/src/main.rs");
         let grep = ToolCall {
@@ -5352,7 +5400,10 @@ mod tests {
             input: json!({"pattern": "todo", "path": "src"}),
             parent_id: None,
         };
-        assert_eq!(tool_line(&grep, false).detail, "for todo in src");
+        assert_eq!(
+            tool_line(&grep, ToolCompletion::Running).detail,
+            "for todo in src"
+        );
 
         let problem: Problem = serde_json::from_value(json!({
             "kind": "tool_missing", "subject": "claude", "detail": "spawn claude ENOENT"
@@ -5563,7 +5614,7 @@ mod tests {
             title: String::new(),
             height: 320,
         };
-        let vp = visual_presentation(&visual, false);
+        let vp = visual_presentation(&visual, VisualSupport::StaticOnly);
         assert_eq!(vp.title, "Visual");
         assert_eq!(vp.status, "Static preview");
         assert_eq!(vp.mode, "static");

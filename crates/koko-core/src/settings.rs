@@ -671,30 +671,58 @@ pub struct IconPack {
     pub tintable: bool,
 }
 
-const fn pack(
+/// Whether a pack's glyphs follow the caller's tint
+/// (`currentColor` ink) or carry fixed colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PackTint {
+    Tintable,
+    Fixed,
+}
+
+/// One predownloaded catalogue entry (ships in the app).
+const fn predownloaded_pack(
     id: &'static str,
     name: &'static str,
     subtitle: &'static str,
-    predownloaded: bool,
-    tintable: bool,
+    tint: PackTint,
 ) -> IconPack {
     IconPack {
         id,
         name,
         subtitle,
-        predownloaded,
-        tintable,
+        predownloaded: true,
+        tintable: matches!(tint, PackTint::Tintable),
     }
 }
 
 /// The six predownloaded sets, in picker order (main's catalogue head).
 pub const PREDOWNLOADED_PACKS: &[IconPack] = &[
-    pack("anime", "Anime", "Cel colour, ink outlines", true, false),
-    pack("kawaii", "Kawaii", "Pastel shapes, tiny faces", true, false),
-    pack("kubai", "Kubai", "Layered blue, soft depth", true, false),
-    pack("current", "Current", "Duotone silhouettes", true, true),
-    pack("line", "Line", "Tint-following outline", true, true),
-    pack("clay", "Clay", "Soft faux-3D clay", true, false),
+    predownloaded_pack(
+        "anime",
+        "Anime",
+        "Cel colour, ink outlines",
+        PackTint::Fixed,
+    ),
+    predownloaded_pack(
+        "kawaii",
+        "Kawaii",
+        "Pastel shapes, tiny faces",
+        PackTint::Fixed,
+    ),
+    predownloaded_pack(
+        "kubai",
+        "Kubai",
+        "Layered blue, soft depth",
+        PackTint::Fixed,
+    ),
+    predownloaded_pack(
+        "current",
+        "Current",
+        "Duotone silhouettes",
+        PackTint::Tintable,
+    ),
+    predownloaded_pack("line", "Line", "Tint-following outline", PackTint::Tintable),
+    predownloaded_pack("clay", "Clay", "Soft faux-3D clay", PackTint::Fixed),
 ];
 
 /// Default icon set id.

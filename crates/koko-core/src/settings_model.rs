@@ -782,6 +782,15 @@ impl MaterialPlatform {
     }
 }
 
+/// Which theme variant a [`VariantMaterial`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaterialVariant {
+    /// The dark variant.
+    Dark,
+    /// The light variant.
+    Light,
+}
+
 /// Material settings for one theme variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VariantMaterial {
@@ -826,11 +835,15 @@ impl VariantMaterial {
 
     /// Effective surface opacity (variant default applied).
     #[must_use]
-    pub fn effective_surface_opacity(&self, dark: bool, platform: MaterialPlatform) -> u8 {
+    pub fn effective_surface_opacity(
+        &self,
+        variant: MaterialVariant,
+        platform: MaterialPlatform,
+    ) -> u8 {
         self.surface_opacity
             .unwrap_or(if matches!(platform, MaterialPlatform::LinuxSharp) {
                 95
-            } else if dark {
+            } else if variant == MaterialVariant::Dark {
                 55
             } else {
                 70
@@ -863,7 +876,14 @@ impl VariantMaterial {
             "Sidebar {}% \u{b7} Content {}% \u{b7} Surface {}%",
             self.sidebar_opacity,
             self.content_opacity,
-            self.effective_surface_opacity(dark, platform)
+            self.effective_surface_opacity(
+                if dark {
+                    MaterialVariant::Dark
+                } else {
+                    MaterialVariant::Light
+                },
+                platform,
+            )
         );
         if let (Some(label), Some(blur)) = (platform.backdrop_label(), self.blur) {
             use std::fmt::Write as _;
