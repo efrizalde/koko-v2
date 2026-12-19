@@ -1084,3 +1084,229 @@ fn draft_emptiness_labels_and_bytes() {
     assert!(draft.taken_labels().contains("image1"));
     assert!(draft.taken_labels().contains("file1"));
 }
+
+#[test]
+fn fuzzy_score_survives_lowercase_expansion() {
+    // 'İ' lowercases to two chars ('i' + combining dot); the
+    // expanded lowercase form is longer than the candidate, so
+    // indexing the original by lowercase position must not panic
+    // or misread neighbouring characters.
+    assert!(fuzzy_score("i\u{307}", "İ").is_some());
+    assert!(fuzzy_score("i\u{307}st", "İstanbul").is_some());
+    assert!(fuzzy_score("i", "İstanbul").is_some());
+    assert!(fuzzy_score("xyz", "İstanbul").is_none());
+    // Scoring for plain ASCII is unchanged: exact case beats
+    // folded case, word-boundary hits beat mid-word hits.
+    let exact = fuzzy_score("che", "checkout.rs").unwrap();
+    let folded = fuzzy_score("che", "Checkout.rs").unwrap();
+    assert!(exact > folded);
+    let boundary = fuzzy_score("che", "x/checkout").unwrap();
+    let mid_word = fuzzy_score("che", "xcheckout").unwrap();
+    assert!(boundary > mid_word);
+    assert_eq!(fuzzy_score("", "anything"), Some(0));
+    assert!(fuzzy_score("longerquery", "short").is_none());
+}
+
+#[test]
+fn skill_token_with_lowercase_expansion_stays_in_bounds() {
+    // A skill whose name lowercases to more bytes than it
+    // occupies ('İ' -> 'i' + combining dot) must still tokenize
+    // at its real byte range; a range past the end of the text
+    // would panic assembly when slicing the remainder.
+    let skills = vec![skill("İstanbul", "/skills/istanbul/SKILL.md")];
+    let draft = ComposerDraft {
+        text: "$İstanbul".to_string(),
+        ..Default::default()
+    };
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &skills);
+    assert_eq!(parts.len(), 1);
+    assert!(matches!(&parts[0], ContentPart::Skill { name, .. } if name == "İstanbul"));
+
+    let draft = ComposerDraft {
+        text: "run $İstanbul now".to_string(),
+        ..Default::default()
+    };
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &skills);
+    assert_eq!(parts.len(), 3);
+    assert!(matches!(&parts[0], ContentPart::Text { text } if text == "run "));
+    assert!(matches!(&parts[1], ContentPart::Skill { .. }));
+    assert!(matches!(&parts[2], ContentPart::Text { text } if text == " now"));
+
+    // Case-insensitive matching still applies to plain names,
+    // and a disabled skill never tokenizes.
+    let mut disabled = skill("review", "/skills/review/SKILL.md");
+    disabled.enabled = false;
+    let draft = ComposerDraft {
+        text: "run $REVIEW and $review".to_string(),
+        ..Default::default()
+    };
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &[disabled]);
+    assert_eq!(parts.len(), 1);
+    assert!(matches!(&parts[0], ContentPart::Text { .. }));
+    let parts = assemble_parts(
+        &draft,
+        &DraftRefs::default(),
+        &[skill("review", "/skills/review/SKILL.md")],
+    );
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|p| matches!(p, ContentPart::Skill { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn plugin_aliases_trim_and_dedupe() {
+    let mut plugin = skill("acme", "/plugins/acme");
+    plugin.scope = SkillScope::Plugin;
+    plugin.display_name = Some("  Acme Tools  ".to_string());
+    assert_eq!(plugin_aliases(&plugin), ["Acme Tools", "acme"]);
+    plugin.display_name = Some("acme".to_string());
+    assert_eq!(plugin_aliases(&plugin), ["acme"]);
+    plugin.display_name = Some("   ".to_string());
+    assert_eq!(plugin_aliases(&plugin), ["acme"]);
+    plugin.display_name = None;
+    plugin.name = "  ".to_string();
+    assert_eq!(plugin_aliases(&plugin), Vec::<String>::new());
+}
+
+#[test]
+fn trigger_and_token_edits_handle_utf16_and_boundaries() {
+    // Emoji before the trigger: offsets are UTF-16 units.
+    let text = "\u{1f600} @src/che";
+    let trigger = detect_trigger(text, 11).unwrap();
+    assert_eq!(trigger.kind, TriggerKind::Mention);
+    assert_eq!(trigger.start_utf16, 3);
+    assert_eq!(trigger.query, "src/che");
+    let (edited, caret) = insert_token(text, &trigger, 11, "@src/checkout.rs");
+    assert_eq!(edited, "\u{1f600} @src/checkout.rs ");
+    assert_eq!(caret, 3 + 16 + 1);
+
+    // Filter prefixes for every mention kind.
+    let t = detect_trigger("@thread:plan", 12).unwrap();
+    assert_eq!(t.at_filter, Some(AtFilter::Threads));
+    assert_eq!(t.query, "plan");
+    let t = detect_trigger("@plugins:acme", 13).unwrap();
+    assert_eq!(t.at_filter, Some(AtFilter::Plugins));
+    assert_eq!(t.query, "acme");
+    // An unknown prefix stays part of the query.
+    let t = detect_trigger("@note:plan", 10).unwrap();
+    assert_eq!(t.at_filter, None);
+    assert_eq!(t.query, "note:plan");
+
+    // Skill triggers reject queries that cannot be skill names.
+    assert!(detect_trigger("$9lives", 7).is_none());
+    assert!(detect_trigger("$a/b", 4).is_none());
+    let t = detect_trigger("$my-skill:v2", 12).unwrap();
+    assert_eq!(t.query, "my-skill:v2");
+    // Caret before the trigger character sees no trigger.
+    assert!(detect_trigger("fix @che", 4).is_none());
+    assert!(detect_trigger("", 0).is_none());
+
+    // remove_token only removes a boundary-valid first hit.
+    assert_eq!(
+        remove_token("fix @src/x.rs, then", "@src/x.rs"),
+        "fix , then"
+    );
+    assert_eq!(
+        remove_token("fix @src/x.rs @src/x.rs", "@src/x.rs"),
+        "fix @src/x.rs"
+    );
+    assert_eq!(
+        remove_token("mail a@src/x.rs", "@src/x.rs"),
+        "mail a@src/x.rs"
+    );
+    assert_eq!(remove_token("nothing here", "@src/x.rs"), "nothing here");
+}
+
+#[test]
+fn secret_name_and_entropy_helpers() {
+    assert_eq!(to_env_name("apiKey").as_deref(), Some("API_KEY"));
+    assert_eq!(to_env_name("my api-key").as_deref(), Some("MY_API_KEY"));
+    assert_eq!(to_env_name("123abc").as_deref(), Some("_123ABC"));
+    assert_eq!(
+        to_env_name("  spaced  name ").as_deref(),
+        Some("SPACED_NAME")
+    );
+    assert_eq!(to_env_name(""), None);
+    assert_eq!(to_env_name("!!!"), None);
+    assert_eq!(to_env_name(&"a".repeat(129)), None);
+    assert!(valid_env_name("API_KEY"));
+    assert!(valid_env_name("_PRIVATE1"));
+    assert!(!valid_env_name("api_key"));
+    assert!(!valid_env_name("1KEY"));
+    assert!(!valid_env_name(""));
+    assert!(!valid_env_name(&"A".repeat(129)));
+
+    assert_eq!(secret_entropy(""), 0.0);
+    assert_eq!(secret_entropy("aaaa"), 0.0);
+    assert!((secret_entropy("ab") - 1.0).abs() < f64::EPSILON);
+    assert!((secret_entropy("abcd") - 2.0).abs() < f64::EPSILON);
+
+    // Random-looking values pass; structured lookalikes do not.
+    assert!(secret_looks_random("aB3xY9qW7zK2mN5pR8tV4wX6"));
+    assert!(secret_looks_random("0123456789abcdef0123456789abcdef"));
+    assert!(!secret_looks_random(
+        "0123456789abcdef0123456789abcdef01234567"
+    )); // 40-hex SHA
+    assert!(!secret_looks_random("550e8400-e29b-41d4-a716-446655440000")); // UUID
+    assert!(!secret_looks_random("https://example.com/some/path"));
+    assert!(!secret_looks_random("/home/user/some/long/path/here"));
+    assert!(!secret_looks_random("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+    // Built by concatenation so push protection does not flag
+    // the test fixture as a real Stripe test key.
+    let stripe_test = ["sk", "test", "abcdefghijklmnopqrstuvwx"].join("_");
+    assert!(!secret_looks_random(&stripe_test));
+}
+
+#[test]
+fn secret_match_replacement_and_redaction() {
+    let secret = SecretMatch {
+        start: 4,
+        end: 15,
+        value_start: 4,
+        value_end: 15,
+        value: "supersecret".to_string(),
+        provider: "a key",
+        name: "API_KEY".to_string(),
+    };
+    // Debug never carries the value.
+    let debug = format!("{secret:?}");
+    assert!(!debug.contains("supersecret"));
+    assert!(debug.contains("<redacted>"));
+    assert_eq!(
+        secret.detected_line(WorkspacePresence::Present),
+        "A key, pasted just now"
+    );
+    assert_eq!(
+        secret.detected_line(WorkspacePresence::Absent),
+        SECRET_NO_WORKSPACE_LINE
+    );
+    // Neighbours that are not whitespace get padding; the
+    // stored token replaces exactly the caught range.
+    assert_eq!(
+        secret.replace_with_stored("use supersecretnow", "API_KEY"),
+        "use $API_KEY now"
+    );
+    let at_start = SecretMatch {
+        start: 0,
+        end: 11,
+        ..secret.clone()
+    };
+    assert_eq!(
+        at_start.replace_with_stored("supersecret rest", "API_KEY"),
+        "$API_KEY rest"
+    );
+    // UTF-16 ranges after an emoji (2 units) + space.
+    let after_emoji = SecretMatch {
+        start: 3,
+        end: 14,
+        ..secret
+    };
+    assert_eq!(
+        after_emoji.replace_with_stored("\u{1f600} supersecret!", "API_KEY"),
+        "\u{1f600} $API_KEY !"
+    );
+}

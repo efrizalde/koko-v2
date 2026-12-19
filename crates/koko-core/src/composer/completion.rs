@@ -17,25 +17,34 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
     }
     let q: Vec<char> = query.to_lowercase().chars().collect();
     let c: Vec<char> = candidate.chars().collect();
-    let cl: Vec<char> = candidate.to_lowercase().chars().collect();
+    // Lowercase form paired with its source character:
+    // lowercasing can expand one character into several ('İ'
+    // -> 'i' + combining dot), so positions in the lowercase
+    // form do not index the original.
+    let cl: Vec<(char, usize)> = c
+        .iter()
+        .enumerate()
+        .flat_map(|(index, ch)| ch.to_lowercase().map(move |lower| (lower, index)))
+        .collect();
     let mut qi = 0;
     let mut score: i64 = 0;
     let mut prev_match: Option<usize> = None;
-    for (ci, ch) in cl.iter().enumerate() {
+    for (ci, (ch, source)) in cl.iter().enumerate() {
         if qi >= q.len() {
             break;
         }
         if *ch == q[qi] {
             let mut add = 10;
-            if ci == 0 {
+            let first_of_source = ci == 0 || cl[ci - 1].1 != *source;
+            if *source == 0 && first_of_source {
                 add += 30;
-            } else if !c[ci - 1].is_alphanumeric() {
+            } else if first_of_source && !c[source - 1].is_alphanumeric() {
                 add += 20;
             }
             if prev_match == Some(ci.wrapping_sub(1)) {
                 add += 15;
             }
-            if c[ci] == q[qi] {
+            if c[*source] == q[qi] {
                 add += 2;
             }
             score += add;
