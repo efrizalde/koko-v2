@@ -3,6 +3,19 @@
 use crate::*;
 
 impl Koko {
+    /// Opens the members detail panel for one project and
+    /// returns the status request to issue (the caller sends it
+    /// through `send_m8`). Shared by the projects-page Members
+    /// button and the sidebar Repositories menu action.
+    pub(crate) fn begin_project_members(&mut self, id: &str) -> Option<projects::Request> {
+        self.m8_retry_confirm = false;
+        self.m8_detail_kind = "members".to_string();
+        self.m8_detail_project = id.to_string();
+        self.m8_members_project = id.to_string();
+        self.m8_members = None;
+        projects::projects_members_status(id)
+    }
+
     pub(crate) fn member_rows(&self) -> Vec<shapes::MemberRow> {
         use koko_protocol::projects::MemberStatus;
         if self.m8_detail_kind != "members" || self.m8_members_project != self.m8_detail_project {

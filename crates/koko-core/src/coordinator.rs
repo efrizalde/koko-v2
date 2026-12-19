@@ -152,12 +152,6 @@ impl CoordinatorDraft {
     }
 }
 
-/// Title for a coordinator thread.
-#[must_use]
-pub fn coordinator_title(project_name: &str) -> String {
-    format!("{project_name} coordinator")
-}
-
 /// The harness/model/effort/permission a coordinator opens with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoordinatorTarget {

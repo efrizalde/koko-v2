@@ -12,6 +12,13 @@ impl Koko {
         match panel {
             ShellPanel::Agents | ShellPanel::Activity | ShellPanel::Tasks => {
                 frames.extend(self.shell_tasks_fetch());
+                if panel == ShellPanel::Activity {
+                    // Existing terminals (other clients, earlier
+                    // sessions) only enter `shell.terminals`
+                    // through this list; creation alone misses
+                    // them.
+                    frames.extend(self.shell_terminals_list());
+                }
             }
             ShellPanel::Explorer => {
                 frames.extend(self.shell_explorer_search(String::new()));

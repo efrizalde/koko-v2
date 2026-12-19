@@ -462,44 +462,6 @@ impl EnvironmentView {
     }
 }
 
-/// Proposed Contract shape `AddProjectState`.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct AddProjectView {
-    /// The browser is open.
-    pub open: bool,
-    /// Folder being listed.
-    pub path: String,
-    /// Parent folder (empty at the root).
-    pub parent: String,
-    /// Folder names (parallel to `paths`).
-    pub names: Vec<String>,
-    /// Folder paths.
-    pub paths: Vec<String>,
-    /// More folders exist.
-    pub has_more: bool,
-    /// A call is in flight.
-    pub loading: bool,
-    /// Failure line.
-    pub error: String,
-}
-
-impl AddProjectView {
-    /// The Contract record.
-    #[must_use]
-    pub fn to_value(&self) -> Value {
-        Value::record(vec![
-            flag(self.open),
-            text(&self.path),
-            text(&self.parent),
-            Value::list(self.names.iter().map(|name| text(name)).collect()),
-            Value::list(self.paths.iter().map(|path| text(path)).collect()),
-            flag(self.has_more),
-            flag(self.loading),
-            text(&self.error),
-        ])
-    }
-}
-
 /// Proposed Contract shape `ForkState`.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[allow(
