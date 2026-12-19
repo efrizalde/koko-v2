@@ -1431,7 +1431,7 @@ impl Koko {
         frames
     }
 
-    fn set_draft_text(&mut self, key: &str, text: String, caret_utf16: usize) {
+    pub(crate) fn set_draft_text(&mut self, key: &str, text: String, caret_utf16: usize) {
         self.composer
             .drafts
             .entry(key.to_string())

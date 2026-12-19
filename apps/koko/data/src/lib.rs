@@ -1355,9 +1355,43 @@ impl Koko {
         }
         let mut frames = Vec::new();
         for effect in &effects {
+            if let koko_core::dock::DockEffect::SendDiffCommentsToComposer(comments) = effect {
+                self.append_diff_comments(comments);
+                continue;
+            }
             frames.extend(dock::dispatch_effect(&mut self.link, effect, &self.dock, &ctx).send);
         }
         frames
+    }
+
+    /// Queued diff comments land in the active composer draft,
+    /// below whatever is already typed; the editor restores to
+    /// the end so the user can keep writing.
+    fn append_diff_comments(&mut self, comments: &[koko_core::dock::DiffComment]) {
+        if comments.is_empty() {
+            return;
+        }
+        let key = self.composer_key();
+        let mut text = self
+            .composer
+            .drafts
+            .get(&key)
+            .map(|draft| draft.text.clone())
+            .unwrap_or_default();
+        for comment in comments {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&comment.composer_text());
+            text.push('\n');
+        }
+        let caret = koko_core::composer::utf16_len(&text);
+        self.set_draft_text(&key, text, caret);
+        self.composer.persist_dirty = true;
+        self.announce();
     }
 
     fn export_value(&self) -> Value {
@@ -4077,4 +4111,36 @@ fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod diff_comment_tests {
+    use super::*;
+
+    #[test]
+    fn diff_comments_append_below_existing_draft() {
+        let mut koko = Koko::default();
+        let key = koko.composer_key();
+        koko.set_draft_text(&key, "look at this".to_string(), 12);
+        koko.append_diff_comments(&[
+            koko_core::dock::DiffComment {
+                path: "src/lib.rs".into(),
+                line: 42,
+                side: "RIGHT".into(),
+                body: "why?".into(),
+            },
+            koko_core::dock::DiffComment {
+                path: "src/main.rs".into(),
+                line: 7,
+                side: "LEFT".into(),
+                body: "removed".into(),
+            },
+        ]);
+        let text = &koko.composer.drafts[&key].text;
+        assert_eq!(
+            text,
+            "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs:7 (LEFT)\nremoved\n"
+        );
+        assert!(koko.composer.persist_dirty);
+    }
 }
