@@ -568,4 +568,162 @@ mod tests {
         );
         assert!(out.send.is_empty());
     }
+
+    #[test]
+    fn effect_calls_name_methods_and_carry_context() {
+        let state = DockState {
+            history_query: "cargo".into(),
+            history_failures_only: true,
+            ..Default::default()
+        };
+        let rooted = DockContext {
+            root_id: Some("root-2".into()),
+            ..ctx()
+        };
+        let c = effect_call(&DockEffect::RefreshGitStatus, &state, &rooted).unwrap();
+        assert_eq!(c.method, "git.status");
+        assert_eq!(c.params["root_id"], "root-2");
+        for (effect, method) in [
+            (DockEffect::Unstage(vec!["a".into()]), "git.unstage"),
+            (DockEffect::Discard(vec!["a".into()]), "git.discard"),
+            (DockEffect::RefreshStashes, "git.stash_list"),
+            (DockEffect::ListPulls, "github.pr.list"),
+            (DockEffect::CommitDraft, "git.commit_draft"),
+            (DockEffect::ListTerminals, "terminals.list"),
+            (DockEffect::ListPreviewServers, "previews.servers.list"),
+        ] {
+            let c = effect_call(&effect, &state, &ctx()).unwrap();
+            assert_eq!(c.method, method, "{effect:?}");
+        }
+        let c = effect_call(&DockEffect::RefreshHistory, &state, &ctx()).unwrap();
+        assert_eq!(c.params["query"], "cargo");
+        assert_eq!(c.params["failures_only"], true);
+        assert_eq!(c.params["limit"], 100);
+        // Empty history query is omitted, not sent as "".
+        let c = effect_call(&DockEffect::RefreshHistory, &DockState::default(), &ctx()).unwrap();
+        assert!(c.params.get("query").is_none(), "{}", c.params);
+        let c = effect_call(
+            &DockEffect::StashAction {
+                index: 2,
+                action: StashAction::Pop,
+            },
+            &state,
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(c.method, "git.stash_pop");
+        assert_eq!(c.params["index"], 2);
+    }
+
+    #[test]
+    fn effect_calls_refuse_unbuildable_params() {
+        let state = DockState::default();
+        // Push with no git status cannot name what it overwrites.
+        assert!(effect_call(&DockEffect::Push { force: true }, &state, &ctx()).is_none());
+        assert!(effect_call(&DockEffect::Push { force: false }, &state, &ctx()).is_none());
+        // Saving a tab that is not open, or is read-only, sends nothing.
+        assert!(
+            effect_call(
+                &DockEffect::SaveEditor {
+                    path: "gone.txt".into()
+                },
+                &state,
+                &ctx()
+            )
+            .is_none()
+        );
+        let mut state = DockState::default();
+        state.editor_tabs.push(EditorTab {
+            path: "ro.txt".into(),
+            read_only: true,
+            ..Default::default()
+        });
+        assert!(
+            effect_call(
+                &DockEffect::SaveEditor {
+                    path: "ro.txt".into()
+                },
+                &state,
+                &ctx()
+            )
+            .is_none()
+        );
+        // Blank commit draft is omitted so the daemon drafts one;
+        // a real draft is sent verbatim (not trimmed).
+        let c = effect_call(
+            &DockEffect::Commit {
+                include_unstaged: false,
+            },
+            &state,
+            &ctx(),
+        )
+        .unwrap();
+        assert!(c.params.get("message").is_none(), "{}", c.params);
+        state.commit_draft = "  fix: thing  ".into();
+        let c = effect_call(
+            &DockEffect::Commit {
+                include_unstaged: true,
+            },
+            &state,
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(c.params["message"], "  fix: thing  ");
+        assert_eq!(c.params["include_unstaged"], true);
+    }
+
+    #[test]
+    fn split_context_round_trips_and_rejects_unkeyed() {
+        let key = ctx().key();
+        let (split_key, caller) = split_context(Some(&format!("{key}\u{1f}src/a.rs")));
+        assert_eq!(split_key, key);
+        assert_eq!(caller.as_deref(), Some("src/a.rs"));
+        // Caller paths may themselves contain the separator; only
+        // the first three fields are the key.
+        let (_, caller) = split_context(Some(&format!("{key}\u{1f}a\u{1f}b")));
+        assert_eq!(caller.as_deref(), Some("a\u{1f}b"));
+        // Empty caller reads as no caller; unkeyed contexts keep
+        // the whole string as caller with an empty (unmatchable) key.
+        assert_eq!(split_context(Some(&format!("{key}\u{1f}"))).1, None);
+        assert_eq!(
+            split_context(Some("plain")),
+            (String::new(), Some("plain".to_string()))
+        );
+        assert_eq!(
+            split_context(Some("")),
+            (String::new(), Some(String::new()))
+        );
+        assert_eq!(split_context(None), (String::new(), None));
+        // Rooted and unrooted docks key differently.
+        let rooted = DockContext {
+            root_id: Some("r".into()),
+            ..ctx()
+        };
+        assert_ne!(rooted.key(), key);
+    }
+
+    #[test]
+    fn follow_up_effects_only_for_mutation_acks() {
+        let dock = |method: &'static str, result: DockResult| LinkEvent::Dock {
+            method,
+            context: Some(format!("{}\u{1f}", ctx().key())),
+            result: Box::new(result),
+        };
+        assert_eq!(
+            follow_up_effect(&dock("git.push", DockResult::GitPush(Box::default()))),
+            Some((ctx().key(), DockEffect::RefreshGitStatus))
+        );
+        assert_eq!(
+            follow_up_effect(&dock(
+                "git.stash_create",
+                DockResult::GitStatus(Box::default())
+            )),
+            Some((ctx().key(), DockEffect::RefreshStashes))
+        );
+        // A plain status refresh does not re-list stashes.
+        assert!(
+            follow_up_effect(&dock("git.status", DockResult::GitStatus(Box::default()))).is_none()
+        );
+        assert!(follow_up_effect(&LinkEvent::Lagged).is_none());
+    }
 }

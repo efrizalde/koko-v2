@@ -75,6 +75,7 @@ pub fn account_login_mode(kind: &str, locality: DaemonLocality) -> &'static str 
 /// this client has no local-daemon link to catch it with.
 #[must_use]
 pub fn account_login_remote_note(port: u64, machine_name: &str) -> String {
+    let machine_name = machine_name.trim();
     let machine = if machine_name.is_empty() || machine_name == "This computer" {
         "the other machine"
     } else {
@@ -130,5 +131,29 @@ mod tests {
         assert!(note.contains("localhost:4317"), "{note}");
         assert!(note.contains("desk"), "{note}");
         assert!(account_login_remote_note(4317, "").contains("the other machine"));
+    }
+
+    #[test]
+    fn remote_note_blank_or_local_name_reads_as_other_machine() {
+        for name in ["", "   ", "This computer", "  This computer  "] {
+            let note = account_login_remote_note(9, name);
+            assert!(note.contains("on the other machine"), "{name:?}: {note}");
+            assert!(note.contains("localhost:9"), "{note}");
+        }
+        // A real name is trimmed, not padded into the sentence.
+        let note = account_login_remote_note(9, "  desk  ");
+        assert!(note.contains("on desk,"), "{note}");
+    }
+
+    #[test]
+    fn handoff_kind_and_mode_are_exact_spellings() {
+        for kind in ["Claude-Code", "claude_code", "codex ", " codex", ""] {
+            assert!(!account_login_handoff_kind(kind), "{kind:?}");
+            assert_eq!(
+                account_login_mode(kind, DaemonLocality::Remote),
+                "browser",
+                "{kind:?}"
+            );
+        }
     }
 }

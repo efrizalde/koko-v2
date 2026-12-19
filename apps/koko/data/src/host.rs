@@ -67,4 +67,33 @@ mod tests {
             assert!(err.starts_with("storage reply:"), "{err}");
         }
     }
+
+    #[test]
+    fn storage_response_rejects_non_storage_outcomes() {
+        let closed = Outcome::Closed {
+            code: 1006,
+            reason: "gone".to_string(),
+            was_clean: false,
+        };
+        let err = storage_response(closed).expect_err("closed is not a storage reply");
+        assert!(!err.is_empty());
+        assert!(!err.starts_with("storage reply:"), "{err}");
+    }
+
+    #[test]
+    fn storage_response_scalar_replies_parse_as_values() {
+        // Callers probe fields with `get`, so a scalar reply is a
+        // value with no fields, not a parse failure.
+        for (bytes, expected) in [
+            (b"42".as_slice(), json!(42)),
+            (b"null".as_slice(), json!(null)),
+            (br#""text""#.as_slice(), json!("text")),
+            (b"[]".as_slice(), json!([])),
+        ] {
+            let value = storage_response(Outcome::Storage(bytes.to_vec()))
+                .expect("scalar storage reply parses");
+            assert_eq!(value, expected);
+            assert!(value.get("base64").is_none());
+        }
+    }
 }
