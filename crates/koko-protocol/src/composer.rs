@@ -18,7 +18,7 @@ use crate::model::ProviderInstance;
 use crate::transcript::UserMessage;
 
 /// How much a provider may do without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionMode {
     /// Every mutating/executing tool call asks for approval.
@@ -56,6 +56,14 @@ impl PermissionMode {
             "full-access" => Self::FullAccess,
             _ => Self::Supervised,
         }
+    }
+}
+
+impl Serialize for PermissionMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // `Unknown` is treated as supervised, so it must never go back
+        // on the wire as the literal "unknown" a derive would emit.
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -784,4 +792,185 @@ pub struct GitBranchesResult {
     /// Branches, most recently committed first.
     #[serde(default)]
     pub branches: Vec<BranchInfo>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn permission_mode_parse_and_as_str_round_trip() {
+        for (wire, mode) in [
+            ("supervised", PermissionMode::Supervised),
+            ("accept-edits", PermissionMode::AcceptEdits),
+            ("auto", PermissionMode::Auto),
+            ("full-access", PermissionMode::FullAccess),
+        ] {
+            assert_eq!(PermissionMode::parse(wire), mode);
+            assert_eq!(mode.as_str(), wire);
+        }
+        // Anything unrecognized falls back to the safest mode,
+        // including case variants and the empty string.
+        for wire in ["", "Auto", "full_access", "yolo"] {
+            assert_eq!(PermissionMode::parse(wire), PermissionMode::Supervised);
+        }
+        assert_eq!(PermissionMode::default(), PermissionMode::Supervised);
+    }
+
+    #[test]
+    fn permission_mode_serde_kebab_unknown_is_supervised() {
+        let future: PermissionMode = serde_json::from_value(json!("delegated")).unwrap();
+        assert_eq!(future, PermissionMode::Unknown);
+        assert_eq!(future.as_str(), "supervised");
+        // Serializing a future mode back must send the supervised
+        // wire name, never a literal "unknown" the daemon rejects.
+        assert_eq!(serde_json::to_value(future).unwrap(), json!("supervised"));
+        assert_eq!(
+            serde_json::to_value(PermissionMode::AcceptEdits).unwrap(),
+            json!("accept-edits")
+        );
+        let parsed: PermissionMode = serde_json::from_value(json!("full-access")).unwrap();
+        assert_eq!(parsed, PermissionMode::FullAccess);
+    }
+
+    #[test]
+    fn threads_create_params_omit_unset_and_false_flags() {
+        let value = serde_json::to_value(ThreadsCreateParams::default()).unwrap();
+        assert_eq!(value, json!({"provider": {"kind": "", "instance": ""}}));
+
+        let params = ThreadsCreateParams {
+            pin_account: true,
+            project_id: Some("p1".to_string()),
+            permission_mode: Some(PermissionMode::Unknown),
+            use_worktree: Some(false),
+            members: Some(vec!["a".to_string(), "b".to_string()]),
+            ..ThreadsCreateParams::default()
+        };
+        let value = serde_json::to_value(params).unwrap();
+        assert_eq!(value["pin_account"], json!(true));
+        assert_eq!(value["project_id"], json!("p1"));
+        assert_eq!(value["permission_mode"], json!("supervised"));
+        // An explicit false worktree choice is sent; only absence omits.
+        assert_eq!(value["use_worktree"], json!(false));
+        assert_eq!(value["members"], json!(["a", "b"]));
+        assert!(value.get("title").is_none());
+        assert!(value.get("base_branches").is_none());
+    }
+
+    #[test]
+    fn threads_update_and_target_params_omit_defaults() {
+        let update = serde_json::to_value(ThreadsUpdateParams {
+            thread_id: "t1".to_string(),
+            pinned: Some(false),
+            ..ThreadsUpdateParams::default()
+        })
+        .unwrap();
+        assert_eq!(update, json!({"thread_id": "t1", "pinned": false}));
+
+        let target = serde_json::to_value(ThreadTargetParams {
+            thread_id: "t1".to_string(),
+            target: SessionTarget::default(),
+            inherit_account: false,
+        })
+        .unwrap();
+        assert_eq!(
+            target,
+            json!({"thread_id": "t1", "target": {"provider": {"kind": "", "instance": ""}}})
+        );
+    }
+
+    #[test]
+    fn thread_target_state_decodes_defaults_and_pending_mode() {
+        let empty: ThreadTargetState = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty.effective_permission_mode, PermissionMode::Supervised);
+        assert!(empty.pending_permission_mode.is_none());
+        assert!(!empty.account_override && !empty.quota_limited);
+
+        let state: ThreadTargetState = serde_json::from_value(json!({
+            "effective_permission_mode": "auto",
+            "pending_permission_mode": "future-mode",
+            "quota_limited": true,
+            "suggested_account": "work",
+            "unknown_future_field": {"nested": 1}
+        }))
+        .unwrap();
+        assert_eq!(state.effective_permission_mode, PermissionMode::Auto);
+        assert_eq!(state.pending_permission_mode, Some(PermissionMode::Unknown));
+        assert!(state.quota_limited);
+        assert_eq!(state.suggested_account.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn skill_info_enabled_defaults_true_and_scope_tolerates_unknown() {
+        let skill: SkillInfo = serde_json::from_value(json!({"name": "review"})).unwrap();
+        assert!(skill.enabled);
+        assert_eq!(skill.scope, SkillScope::Other);
+
+        let disabled: SkillInfo = serde_json::from_value(json!({
+            "name": "review", "scope": "plugin", "enabled": false
+        }))
+        .unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.scope, SkillScope::Plugin);
+
+        let future: SkillInfo = serde_json::from_value(json!({"scope": "marketplace"})).unwrap();
+        assert_eq!(future.scope, SkillScope::Other);
+        assert!(future.enabled);
+    }
+
+    #[test]
+    fn provider_status_and_account_decode_nested_defaults() {
+        let status: ProviderStatus = serde_json::from_value(json!({
+            "kind": "codex",
+            "supported_permission_modes": ["supervised", "delegated"],
+            "models": [{"id": "m1", "variants": [{"id": "m1-fast"}]}]
+        }))
+        .unwrap();
+        assert_eq!(
+            status.supported_permission_modes,
+            vec![PermissionMode::Supervised, PermissionMode::Unknown]
+        );
+        assert_eq!(status.models[0].variants[0].id, "m1-fast");
+        assert_eq!(status.models[0].efforts, Vec::<String>::new());
+        assert!(!status.available && !status.supports_fork);
+
+        let account: AccountSummary =
+            serde_json::from_value(json!({"name": "work", "status": "signed_in"})).unwrap();
+        assert_eq!(account.status, AccountStatus::SignedIn);
+        let future: AccountSummary =
+            serde_json::from_value(json!({"status": "reauthenticating"})).unwrap();
+        assert_eq!(future.status, AccountStatus::Unknown);
+        let missing: AccountSummary = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(missing.status, AccountStatus::Unknown);
+    }
+
+    #[test]
+    fn queue_and_catalog_params_encode_omissions() {
+        assert_eq!(
+            serde_json::to_value(QueueListParams::default()).unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            serde_json::to_value(ProvidersListParams::default()).unwrap(),
+            json!({})
+        );
+        assert_eq!(
+            serde_json::to_value(AccountsListParams {
+                kind: Some("codex".to_string()),
+                refresh: true,
+            })
+            .unwrap(),
+            json!({"kind": "codex", "refresh": true})
+        );
+        let queued: QueuedMessage = serde_json::from_value(json!({
+            "id": "m1", "thread_id": "t1",
+            "message": {"parts": [{"type": "text", "text": "hi"}]}
+        }))
+        .unwrap();
+        let value = serde_json::to_value(&queued).unwrap();
+        assert_eq!(value["message"]["parts"][0]["text"], json!("hi"));
+        let empty: QueueListResult = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty.messages.len(), 0);
+    }
 }

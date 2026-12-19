@@ -178,3 +178,118 @@ async fn resolve(pending: &Pending, resp: Response) {
     // Caller may have hung up; the result has nowhere to go then.
     drop(tx.send(result));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koko_protocol::envelope::RpcError;
+    use serde_json::json;
+
+    fn pending_with(id: i64) -> (Pending, oneshot::Receiver<Result<Value, ClientError>>) {
+        let (tx, rx) = oneshot::channel();
+        let pending: Pending = Arc::new(Mutex::new(HashMap::from([(id, tx)])));
+        (pending, rx)
+    }
+
+    fn response(id: RequestId, result: Option<Value>, error: Option<RpcError>) -> Response {
+        Response { id, result, error }
+    }
+
+    #[tokio::test]
+    async fn resolve_delivers_result_and_clears_pending() {
+        let (pending, rx) = pending_with(7);
+        resolve(
+            &pending,
+            response(RequestId::Number(7), Some(json!({"ok": true})), None),
+        )
+        .await;
+        assert_eq!(rx.await.unwrap().unwrap(), json!({"ok": true}));
+        assert_eq!(pending.lock().await.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn resolve_maps_error_to_rpc_with_code_and_message() {
+        let (pending, rx) = pending_with(3);
+        resolve(
+            &pending,
+            response(
+                RequestId::Number(3),
+                None,
+                Some(RpcError {
+                    code: -32001,
+                    message: "thread busy".to_string(),
+                    data: Some(json!({"retry_after_ms": 250})),
+                }),
+            ),
+        )
+        .await;
+        assert!(matches!(
+            rx.await.unwrap(),
+            Err(ClientError::Rpc { code: -32001, message }) if message == "thread busy"
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_result_wins_over_error_and_empty_is_null() {
+        let (pending, rx) = pending_with(1);
+        resolve(
+            &pending,
+            response(
+                RequestId::Number(1),
+                Some(json!(42)),
+                Some(RpcError {
+                    code: -1,
+                    message: "both present".to_string(),
+                    data: None,
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(rx.await.unwrap().unwrap(), json!(42));
+
+        let (pending, rx) = pending_with(2);
+        resolve(&pending, response(RequestId::Number(2), None, None)).await;
+        assert_eq!(rx.await.unwrap().unwrap(), Value::Null);
+    }
+
+    #[tokio::test]
+    async fn resolve_ignores_string_and_unknown_ids() {
+        let (pending, mut rx) = pending_with(5);
+        // Our ids are numeric; a string id can never correlate and
+        // must not consume the pending entry.
+        resolve(
+            &pending,
+            response(RequestId::Text("5".to_string()), Some(json!(1)), None),
+        )
+        .await;
+        resolve(
+            &pending,
+            response(RequestId::Number(99), Some(json!(2)), None),
+        )
+        .await;
+        assert_eq!(pending.lock().await.len(), 1);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        // The real response still lands afterwards.
+        resolve(
+            &pending,
+            response(RequestId::Number(5), Some(json!(3)), None),
+        )
+        .await;
+        assert_eq!(rx.await.unwrap().unwrap(), json!(3));
+    }
+
+    #[tokio::test]
+    async fn resolve_with_dropped_receiver_still_clears_pending() {
+        let (pending, rx) = pending_with(9);
+        drop(rx);
+        resolve(
+            &pending,
+            response(RequestId::Number(9), Some(json!(true)), None),
+        )
+        .await;
+        assert_eq!(pending.lock().await.len(), 0);
+    }
+}
