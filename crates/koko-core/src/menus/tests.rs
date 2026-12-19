@@ -246,3 +246,149 @@ fn machine_app_handoff() {
     let menu = handoff_menu(&providers, "claude-code");
     assert_eq!(menu.items[0].label, "Hand off to Codex");
 }
+
+#[test]
+fn handoff_empty_and_unknown_current() {
+    // No providers at all: empty rows, empty-state copy present.
+    let model = handoff_model(&[], "codex");
+    assert_eq!(model.items.len(), 0);
+    assert_ne!(model.empty_text, "");
+    assert_eq!(handoff_menu(&[], "codex").items.len(), 0);
+
+    // Only the current provider, or only unavailable ones: still empty.
+    let providers = vec![
+        HandoffProvider {
+            kind: "codex".to_string(),
+            available: true,
+            default_model: None,
+        },
+        HandoffProvider {
+            kind: "cursor".to_string(),
+            available: false,
+            default_model: None,
+        },
+    ];
+    assert_eq!(handoff_model(&providers, "codex").items.len(), 0);
+
+    // Current kind not in the list: every available provider is a
+    // target; unknown kinds label verbatim, missing model = no detail.
+    let providers = vec![HandoffProvider {
+        kind: "new-harness".to_string(),
+        available: true,
+        default_model: None,
+    }];
+    let model = handoff_model(&providers, "codex");
+    assert_eq!(model.items.len(), 1);
+    assert_eq!(model.items[0].label, "new-harness");
+    assert_eq!(model.items[0].detail, "");
+    assert_eq!(
+        model.items[0].action,
+        MenuAction::OpenHandoff {
+            target: Some("new-harness".to_string())
+        }
+    );
+}
+
+#[test]
+fn machine_row_edges() {
+    // Zero machines still reads as the single-machine shortcut.
+    let row = machine_row(&MachineMenuInput {
+        local_name: "This Mac".to_string(),
+        connected: false,
+        ..Default::default()
+    });
+    match row {
+        MachineRowModel::SettingsShortcut {
+            label, connected, ..
+        } => {
+            assert_eq!(label, "This Mac");
+            assert!(!connected);
+        }
+        other @ MachineRowModel::FilterMenu { .. } => {
+            panic!("expected shortcut, got {other:?}")
+        }
+    }
+
+    let machines = vec![
+        MachineChoice {
+            id: "m1".to_string(),
+            name: "Mac".to_string(),
+            local: true,
+            status_detail: "Online".to_string(),
+        },
+        MachineChoice {
+            id: "m2".to_string(),
+            name: "Box".to_string(),
+            local: false,
+            status_detail: "Online".to_string(),
+        },
+    ];
+    // All online: no warn; no selection checks "All machines".
+    let row = machine_row(&MachineMenuInput {
+        machines: machines.clone(),
+        ..Default::default()
+    });
+    match row {
+        MachineRowModel::FilterMenu { label, warn, menu } => {
+            assert_eq!(label, "All machines");
+            assert!(!warn);
+            assert_eq!(item(&menu, "all").checked, Some(true));
+            assert_eq!(item(&menu, "m1").checked, Some(false));
+        }
+        other @ MachineRowModel::SettingsShortcut { .. } => {
+            panic!("expected filter menu, got {other:?}")
+        }
+    }
+
+    // A stale selected id (machine forgotten) falls back to the
+    // "All machines" label and checks nothing.
+    let row = machine_row(&MachineMenuInput {
+        machines: machines.clone(),
+        selected: Some("gone".to_string()),
+        ..Default::default()
+    });
+    match row {
+        MachineRowModel::FilterMenu { label, menu, .. } => {
+            assert_eq!(label, "All machines");
+            assert_eq!(item(&menu, "all").checked, Some(false));
+            assert_eq!(item(&menu, "m1").checked, Some(false));
+            assert_eq!(item(&menu, "m2").checked, Some(false));
+        }
+        other @ MachineRowModel::SettingsShortcut { .. } => {
+            panic!("expected filter menu, got {other:?}")
+        }
+    }
+
+    // Link-down status warns even without the word "Offline".
+    let mut machines = machines;
+    machines[1].status_detail = "link down · retrying".to_string();
+    let row = machine_row(&MachineMenuInput {
+        machines,
+        ..Default::default()
+    });
+    assert!(matches!(
+        row,
+        MachineRowModel::FilterMenu { warn: true, .. }
+    ));
+}
+
+#[test]
+fn app_menu_agent_detail_states() {
+    // Checking wins over a stale ready count.
+    let app = app_menu(&AppMenuInput {
+        agents_checking: true,
+        agents_ready: Some(4),
+        ..Default::default()
+    });
+    assert_eq!(item(&app, "reload-agents").detail, "Checking…");
+    // Zero ready is a real count, not unknown.
+    let app = app_menu(&AppMenuInput {
+        agents_ready: Some(0),
+        ..Default::default()
+    });
+    assert_eq!(item(&app, "reload-agents").detail, "0 ready");
+    // Unknown: no detail; empty version: no About detail.
+    let app = app_menu(&AppMenuInput::default());
+    assert_eq!(item(&app, "reload-agents").detail, "");
+    assert_eq!(item(&app, "about").detail, "");
+}
