@@ -577,6 +577,11 @@ impl Koko {
                     kind: "thread".to_string(),
                     snoozed: snoozed_until.is_some()
                         || self.m8.org.get(&id).is_some_and(|o| o.snoozed_indefinitely),
+                    older: self
+                        .threads
+                        .iter()
+                        .find(|t| t.id == id)
+                        .is_some_and(|t| t.older_at.is_some()),
                     key: id.clone(),
                     id,
                     project_id,
