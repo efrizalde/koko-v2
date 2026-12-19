@@ -1,0 +1,536 @@
+//! Link-event folding into shell state (split from `lib.rs`).
+
+use crate::*;
+
+impl Koko {
+    /// Folds link events; returns extra frames to send (refreshes).
+    pub(crate) fn fold(&mut self, store: &mut Store, events: Vec<LinkEvent>) -> Vec<String> {
+        let mut frames = Vec::new();
+        for event in events {
+            if self.fold_m8_detail(&event) {
+                continue;
+            }
+            frames.extend(self.fold_composer(&event));
+            self.fold_settings(&event);
+            frames.extend(self.fold_dock(store, &event));
+            match event {
+                LinkEvent::Info(info) => {
+                    self.connection = ConnectionState::Authenticating;
+                    self.daemon_version = info.version.clone();
+                    if !info.hostname.is_empty() {
+                        // Loopback keeps the reference "This computer"
+                        // label; remote machines show their hostname.
+                        let local = self.endpoint.as_ref().is_some_and(|ep| {
+                            ep.ws_url.contains("127.0.0.1") || ep.ws_url.contains("localhost")
+                        });
+                        if !local {
+                            self.machine_name = info.hostname.clone();
+                        }
+                    }
+                }
+                LinkEvent::Projects(projects) => {
+                    self.projects = projects;
+                    self.default_draft_target();
+                    self.announce();
+                }
+                LinkEvent::Threads { list, org } => {
+                    self.apply_list(&list, false);
+                    self.m8.org = org.into_iter().map(|o| (o.id.clone(), o)).collect();
+                    self.announce();
+                }
+                LinkEvent::ThreadsRefreshed { list, org } => {
+                    self.refresh_in_flight = false;
+                    self.apply_list(&list, true);
+                    for o in org {
+                        self.m8.fold_thread_org(o);
+                    }
+                    self.announce();
+                }
+                LinkEvent::ProjectDetails(projects) => {
+                    self.m8.fold_projects(projects);
+                    self.announce();
+                }
+                LinkEvent::ProjectsChanged(projects) => {
+                    self.m8.fold_projects(projects);
+                    frames.extend(self.link.refresh_projects().send);
+                    self.announce();
+                }
+                LinkEvent::Schedules(list) => {
+                    self.m8.fold_schedules(list.schedules);
+                    self.m8_error.clear();
+                    self.announce();
+                }
+                LinkEvent::Notes(list) => {
+                    self.m8.fold_notes(list.notes);
+                    self.m8_error.clear();
+                    self.announce();
+                }
+                LinkEvent::Tasks(list) => {
+                    self.m8.fold_tasks(list.tasks);
+                    self.m8_error.clear();
+                    self.announce();
+                }
+                LinkEvent::HistorySearch(page) => {
+                    if self.search_append {
+                        // Cursor page: append, dropping threads that
+                        // moved between pages.
+                        for hit in page.threads {
+                            if !self
+                                .search_results
+                                .iter()
+                                .any(|h| h.thread.id == hit.thread.id)
+                            {
+                                self.search_results.push(hit);
+                            }
+                        }
+                    } else {
+                        self.search_results = page.threads;
+                    }
+                    self.search_append = false;
+                    self.search_cursor = page.next_cursor;
+                    self.announce();
+                }
+                LinkEvent::SchedulesChanged(note) => {
+                    self.m8.fold_schedule_changed(*note);
+                    self.announce();
+                }
+                LinkEvent::NotesChanged(note) => {
+                    self.m8.fold_note_changed(*note);
+                    self.announce();
+                }
+                LinkEvent::TasksChanged(note) => {
+                    self.m8.fold_task_changed(*note);
+                    self.announce();
+                }
+                LinkEvent::SchedulePreview(preview) => {
+                    if self.m8_editor.kind == "schedule" {
+                        self.m8_editor.preview = match &preview.error {
+                            Some(err) => err.clone(),
+                            None if preview.times.is_empty() => "No upcoming runs.".to_string(),
+                            None => format!("Next runs: {}", preview.times.join(", ")),
+                        };
+                    }
+                    self.announce();
+                }
+                LinkEvent::NoteDetail(result) => {
+                    if self.m8_editor.kind == "note"
+                        && let Some(note) = &result.note
+                        && note.summary.id == self.m8_editor.id
+                    {
+                        self.m8_editor.title = note.summary.title.clone();
+                        self.m8_editor.body = note.body.clone();
+                        self.m8_editor.revision = note.summary.revision;
+                        self.m8_editor.loading = false;
+                    }
+                    self.announce();
+                }
+                LinkEvent::ProjectAdded(project) => {
+                    self.fold_project_added(*project);
+                    frames.extend(self.link.refresh_projects().send);
+                }
+                LinkEvent::M8CallDone { method } => {
+                    // A saved editor closes; preview/get answer via
+                    // their own events, never here.
+                    if matches!(
+                        method.as_str(),
+                        "schedules.create"
+                            | "schedules.update"
+                            | "notes.update"
+                            | "tasks.items.update"
+                            | "projects.roots.apply"
+                    ) {
+                        self.m8_editor = M8Editor::default();
+                        self.m8_browse = None;
+                        self.m8_scan = None;
+                        self.m8_scan_selected.clear();
+                    }
+                    if (method == "projects.members.retry" || method == "projects.update")
+                        && self.m8_detail_kind == "members"
+                        && !self.m8_detail_project.is_empty()
+                    {
+                        let id = self.m8_detail_project.clone();
+                        self.m8_members_project = id.clone();
+                        if let Some(req) = projects::projects_members_status(&id) {
+                            frames.extend(self.link.call_m8(req.method, req.params).send);
+                        }
+                    }
+                    if method == koko_protocol::projects::methods::NOTES_TIDY_START {
+                        // Started: the Coordinator thread id is in
+                        // the untyped answer, so claim no more
+                        // than that the tidy was handed over.
+                        self.m8_tidy_offer = None;
+                        self.m8_tidy_note = format!(
+                            "Tidy started for {} \u{2014} the Coordinator has the stale notes.",
+                            self.tidy_project_name()
+                        );
+                    }
+                    if method == "threads.update" && self.m8_editor.kind == "tags" {
+                        self.m8_editor = M8Editor::default();
+                    }
+                    self.m8_error.clear();
+                    // Re-list the mutated surface for exactness.
+                    let list_method = if method.starts_with("schedules.") {
+                        Some(koko_protocol::projects::methods::SCHEDULES_LIST)
+                    } else if method.starts_with("notes.") {
+                        Some(koko_protocol::projects::methods::NOTES_LIST)
+                    } else if method.starts_with("tasks.") {
+                        Some(koko_protocol::projects::methods::TASKS_ITEMS_LIST)
+                    } else if method.starts_with("projects.") {
+                        frames.extend(self.link.refresh_projects().send);
+                        None
+                    } else {
+                        None
+                    };
+                    if let Some(list_method) = list_method {
+                        frames.extend(self.link.call_m8(list_method, json!({})).send);
+                    }
+                    self.announce();
+                }
+                LinkEvent::M8CallFailed { method, message } => {
+                    if method == koko_protocol::projects::methods::GIT_LOG {
+                        // Clear loading; paging keeps has_more
+                        // and its offset, so the footer retries
+                        // the same page.
+                        self.m8.git_log_page_failed();
+                        self.git_graph_loading = false;
+                        self.git_graph_error = message;
+                    } else if method == koko_protocol::projects::methods::THREADS_FIND {
+                        // Stale find failures drop in the link,
+                        // so this is the current search: clear
+                        // loading, keep hits/truncated so the
+                        // load-more affordance retries the page.
+                        self.shell.find.state.fail(message);
+                    } else {
+                        // A failed detail/search/tidy ask must not
+                        // leave a loading line up forever.
+                        match method.as_str() {
+                            m if m == koko_protocol::projects::methods::NOTES_SEARCH => {
+                                self.m8_note_search_pending = false;
+                            }
+                            m if m == koko_protocol::projects::methods::SCHEDULES_GET => {
+                                if self.m8_schedule_runs_for != self.m8_schedule_detail_id {
+                                    self.m8_schedule_detail_id.clear();
+                                }
+                            }
+                            m if m == koko_protocol::projects::methods::NOTES_TIDY_OFFER => {
+                                self.m8_tidy_project.clear();
+                                self.m8_tidy_offer = None;
+                            }
+                            _ => {}
+                        }
+                        self.m8_error = message;
+                    }
+                    self.announce();
+                }
+                LinkEvent::SearchResults(hits) => {
+                    self.search_results = hits;
+                    self.announce();
+                }
+                LinkEvent::ThreadSnapshot {
+                    thread_id,
+                    snapshot,
+                    page,
+                } => {
+                    if self.selected_id.as_deref() == Some(thread_id.as_str()) {
+                        if let Some(state) = &mut self.transcript {
+                            if page {
+                                state.prepend_page(&snapshot);
+                            } else {
+                                state.seed(&snapshot);
+                            }
+                        }
+                        frames.extend(self.request_missing_diffs());
+                        frames.extend(self.request_pr_details());
+                        let toasts = self.requests_sync();
+                        let _ = toasts; // shell event toasts cover arrivals
+                        if page {
+                            frames.extend(self.shell_on_transcript_page());
+                        } else {
+                            frames.extend(self.requests_refresh());
+                        }
+                        self.announce();
+                    }
+                }
+                LinkEvent::ThreadSubscribed {
+                    snapshot: Some(snapshot),
+                    ..
+                } => {
+                    if let Some(state) = &mut self.transcript {
+                        state.seed(&snapshot);
+                    }
+                    frames.extend(self.request_missing_diffs());
+                    let toasts = self.requests_sync();
+                    let _ = toasts; // shell event toasts cover arrivals
+                    frames.extend(self.requests_refresh());
+                    self.announce();
+                }
+                LinkEvent::ToolOutput {
+                    tool_call_id,
+                    result,
+                    ..
+                } => {
+                    if let Some(state) = &mut self.transcript {
+                        state.hydrating.remove(&tool_call_id);
+                        for block in &mut state.blocks {
+                            if let Block::Tool {
+                                call,
+                                output,
+                                stream,
+                                output_omitted,
+                                stream_omitted,
+                                is_error,
+                                ..
+                            } = block
+                                && call.id == tool_call_id
+                            {
+                                *output = Some(result.output.clone());
+                                *output_omitted = false;
+                                *stream_omitted = result.stream_omitted;
+                                *is_error = result.is_error;
+                                if let Some(s) = &result.stream {
+                                    *stream = s.clone();
+                                }
+                            }
+                        }
+                    }
+                    self.announce();
+                }
+                LinkEvent::TurnDiff { turn_id, diff, .. } => {
+                    if let Some(state) = &mut self.transcript {
+                        if !diff.patch.is_empty() {
+                            for (path, text) in split_patch_files(&diff.patch) {
+                                state.patches.insert(
+                                    format!("{turn_id}:{path}"),
+                                    koko_core::transcript::PatchState::Loaded(text),
+                                );
+                            }
+                            for file in &diff.files {
+                                if file.binary {
+                                    state.patches.insert(
+                                        format!("{turn_id}:{}", file.path),
+                                        koko_core::transcript::PatchState::Loaded(
+                                            "Binary file".to_string(),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        let entry = state.diffs.entry(turn_id).or_default();
+                        entry.diff = Some(*diff);
+                    }
+                    self.announce();
+                }
+                LinkEvent::TurnDiffFailed { turn_id, .. } => {
+                    // Silent: no card, no banner (reference behaviour).
+                    // `requested` stays set so the turn is not refetched.
+                    if let Some(state) = &mut self.transcript {
+                        let prefix = format!("{turn_id}:");
+                        for (patch_key, patch_state) in &mut state.patches {
+                            if patch_key.starts_with(&prefix)
+                                && *patch_state == koko_core::transcript::PatchState::Loading
+                            {
+                                *patch_state = koko_core::transcript::PatchState::Failed;
+                            }
+                        }
+                        let entry = state.diffs.entry(turn_id).or_default();
+                        entry.requested = true;
+                        entry.diff = None;
+                    }
+                }
+                LinkEvent::ToolOutputFailed { tool_call_id, .. } => {
+                    if let Some(state) = &mut self.transcript {
+                        state.hydrating.remove(&tool_call_id);
+                    }
+                }
+                LinkEvent::ThreadLoadFailed { page, message, .. } => {
+                    if page {
+                        if let Some(state) = &mut self.transcript
+                            && let Some(cursor) = state.page_in_flight.take()
+                        {
+                            state.note_page_failed(cursor, message.clone());
+                        }
+                        self.announce();
+                    } else {
+                        self.failure = Some(message);
+                    }
+                }
+                LinkEvent::RequestAnswered { approval_id } => {
+                    self.requests_on_answered(&approval_id);
+                    let toasts = self.requests_sync();
+                    let _ = toasts; // shell event toasts cover arrivals
+                    self.announce();
+                }
+                LinkEvent::RequestFailed {
+                    approval_id,
+                    message,
+                } => {
+                    self.requests_on_failed(&approval_id, &message);
+                    self.announce();
+                }
+                LinkEvent::RequestProgress { progress } => {
+                    self.requests_on_progress(*progress);
+                    self.announce();
+                }
+                LinkEvent::ApprovalsListed { approvals } => {
+                    self.requests_on_listed(approvals);
+                    let toasts = self.requests_sync();
+                    let _ = toasts; // shell event toasts cover arrivals
+                    self.announce();
+                }
+                LinkEvent::Surface { tag, result } => {
+                    if let Some(number) = tag
+                        .strip_prefix("pr.detail:")
+                        .and_then(|n| n.parse::<u64>().ok())
+                    {
+                        if let Ok(detail) = serde_json::from_value::<
+                            koko_protocol::surfaces::PullRequestDetail,
+                        >(result.clone())
+                        {
+                            self.pr_details.insert(number, detail);
+                        }
+                        self.announce();
+                    } else if let Some(visual_id) = tag.strip_prefix("visual.frame:") {
+                        if let Ok(frame) = serde_json::from_value::<
+                            koko_protocol::surfaces::VisualFrameResult,
+                        >(result.clone())
+                            && let Ok(endpoint) = self.endpoint()
+                        {
+                            let base = endpoint
+                                .ws_url
+                                .replacen("ws://", "http://", 1)
+                                .replacen("wss://", "https://", 1)
+                                .trim_end_matches("/ws")
+                                .to_string();
+                            let url = if frame.url.starts_with("http") {
+                                frame.url.clone()
+                            } else if !frame.url.is_empty() {
+                                format!("{base}{}", frame.url)
+                            } else {
+                                format!("{base}/visual-frame/{}", frame.ticket)
+                            };
+                            self.visual_urls.insert(visual_id.to_string(), url);
+                        }
+                        self.announce();
+                    } else if tag.starts_with("secrets.") {
+                        self.requests_on_surface(&tag, &result);
+                    } else if tag.starts_with("settings.") {
+                        self.settings_surface_event(store, &tag, &result);
+                    } else if tag.starts_with("onboarding.") {
+                        self.onboarding_surface_event(store, &tag, &result);
+                    } else {
+                        frames.extend(self.shell_on_surface(store, &tag, &result));
+                    }
+                    self.announce();
+                }
+                LinkEvent::SurfaceFailed { tag, message } => {
+                    if tag.starts_with("secrets.") {
+                        self.requests_on_surface_failed(&tag, &message);
+                    } else if tag.starts_with("settings.") {
+                        self.settings_surface_failed(store, &tag, &message);
+                    } else if tag.starts_with("onboarding.") {
+                        self.onboarding_surface_failed(&tag, &message);
+                    } else {
+                        frames.extend(self.shell_on_surface_failed(&tag, &message));
+                    }
+                    self.announce();
+                }
+                LinkEvent::SettingsChanged { settings } => {
+                    self.settings_changed_event(&settings);
+                    self.shell_on_settings_changed(&settings);
+                    self.announce();
+                }
+                LinkEvent::TerminalOutput { terminal_id, text } => {
+                    self.shell_on_terminal_output(&terminal_id, &text);
+                    self.announce();
+                }
+                LinkEvent::Live { .. } => {
+                    self.connection = ConnectionState::Ready;
+                    self.ever_connected = true;
+                    self.failure = None;
+                    self.backoff.reset();
+                    // Reopen the selected thread on a fresh session.
+                    if let Some(id) = self.selected_id.clone() {
+                        if self.transcript.is_none() {
+                            self.transcript = Some(TranscriptState::new(&id));
+                        }
+                        let out = self.link.open_thread(&id);
+                        frames.extend(out.send);
+                    }
+                    frames.extend(self.shell_on_connected());
+                    self.onboarding_refresh_gate(store);
+                    frames.extend(self.link.refresh_m8_lists().send);
+                    self.announce();
+                }
+                LinkEvent::Event(ev) => {
+                    frames.extend(self.fold_event(&ev.event));
+                    frames.extend(self.shell_on_event(store, &ev.event));
+                }
+                LinkEvent::Lagged => {
+                    // Resubscribe by restarting the link on the same
+                    // socket is not possible (subscribe is one-shot per
+                    // link); reconnect for a fresh subscription.
+                    self.reconnect_now = true;
+                }
+                LinkEvent::Failed { message, fatal } => {
+                    self.refresh_in_flight = false;
+                    if let Some(state) = &mut self.transcript {
+                        if let Some(cursor) = state.page_in_flight.take() {
+                            state.note_page_failed(cursor, message.clone());
+                        }
+                        state.hydrating.clear();
+                    }
+                    self.failure = Some(message);
+                    if fatal {
+                        self.fatal = true;
+                        self.connection = ConnectionState::NeedsPairing;
+                    }
+                }
+                LinkEvent::ThreadFind { thread_id, result } => {
+                    // Typed path folds into the same find state the
+                    // surface call uses; stale threads are dropped.
+                    if self.shell.find.thread_id == thread_id
+                        || self.selected_id.as_deref() == Some(thread_id.as_str())
+                    {
+                        let reading = self.shell.find.reading;
+                        let result = find_result_surfaces(&result);
+                        self.shell.find.state.apply_result(result, reading);
+                        frames.extend(self.shell_find_jump());
+                        self.announce();
+                    }
+                }
+                LinkEvent::ThreadFindPage {
+                    thread_id,
+                    offset,
+                    result,
+                } => {
+                    // Append only; the current hit stays put.
+                    if self.fold_thread_find_page_event(&thread_id, offset, &result) {
+                        self.announce();
+                    }
+                }
+                LinkEvent::GitLog { thread_id, result } => {
+                    // Only the selected thread's graph folds; a
+                    // page for a thread the person left is dropped
+                    // rather than shown under the new selection.
+                    if self.selected_id.as_deref() == Some(thread_id.as_str()) {
+                        self.m8.fold_git_log(thread_id, *result);
+                        self.git_graph_loading = false;
+                        self.git_graph_error.clear();
+                        self.announce();
+                    }
+                }
+                LinkEvent::GitLogPage {
+                    thread_id,
+                    offset,
+                    result,
+                } => {
+                    if self.fold_git_log_page_event(thread_id, offset, *result) {
+                        self.announce();
+                    }
+                }
+                _ => {}
+            }
+        }
+        frames
+    }
+}

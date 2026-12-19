@@ -1,0 +1,430 @@
+//! M8 editor/roots/detail answer arms.
+
+use crate::*;
+
+impl Koko {
+    /// Answers the sources this module owns; `None` falls through
+    /// to the next answer module (split from `lib.rs` `answer`).
+    pub(crate) fn answer_m8_editor(
+        &mut self,
+        store: &mut Store,
+        source: &str,
+        args: &[Value],
+    ) -> Option<Result<Answer, DataError>> {
+        let result = match source {
+            "m8EditorOpen" => {
+                let kind = arg_str(args, 0);
+                let id = arg_str(args, 1);
+                self.m8_browse = None;
+                self.m8_scan = None;
+                self.m8_scan_selected.clear();
+                self.m8_editor = M8Editor {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    time: "09:00".to_string(),
+                    ..M8Editor::default()
+                };
+                match kind.as_str() {
+                    "schedule" if !id.is_empty() => {
+                        if let Some(sc) = self.m8.schedules.iter().find(|sc| sc.id == id) {
+                            self.m8_editor.title = sc.name.clone();
+                            self.m8_editor.body = sc.prompt.clone();
+                            self.m8_editor.project_id = sc.project_id.clone();
+                            use koko_protocol::projects::ScheduleTiming as T;
+                            let (kind, value, days) = match &sc.timing {
+                                T::Daily { time } => ("daily", time.clone(), String::new()),
+                                T::Weekly { days, time } => (
+                                    "weekly",
+                                    time.clone(),
+                                    days.iter().map(u8::to_string).collect::<Vec<_>>().join(","),
+                                ),
+                                T::Cron { expr } => ("cron", expr.clone(), String::new()),
+                                T::Once { at } => ("once", at.clone(), String::new()),
+                                T::EveryHours { hours, .. } => {
+                                    ("every_hours", hours.to_string(), String::new())
+                                }
+                                T::AfterFinish { minutes } => {
+                                    ("after_finish", minutes.to_string(), String::new())
+                                }
+                                T::Unknown => ("daily", "09:00".to_string(), String::new()),
+                            };
+                            self.m8_editor.timing_kind = kind.to_string();
+                            self.m8_editor.time = value;
+                            self.m8_editor.days = days;
+                            self.m8_editor.provider_kind = sc.provider.kind.clone();
+                            self.m8_editor.provider_instance = sc.provider.instance.clone();
+                            self.m8_editor.model = sc.model.clone().unwrap_or_default();
+                            self.m8_editor.schedule_base =
+                                Some(koko_protocol::projects::ScheduleDraft {
+                                    name: sc.name.clone(),
+                                    prompt: sc.prompt.clone(),
+                                    pre_run_check: sc.pre_run_check.clone(),
+                                    script: sc.script.clone(),
+                                    project_id: sc.project_id.clone(),
+                                    provider: sc.provider.clone(),
+                                    model: sc.model.clone(),
+                                    effort: sc.effort.clone(),
+                                    permission_mode: sc.permission_mode,
+                                    machine: sc.machine.clone(),
+                                    timing: sc.timing.clone(),
+                                    time_zone: sc.time_zone.clone(),
+                                    thread_policy: sc.thread_policy,
+                                    delivery: sc.delivery,
+                                    missed: sc.missed,
+                                    enabled: sc.enabled,
+                                });
+                        }
+                    }
+                    "schedule" => {
+                        // New schedule defaults to the first project;
+                        // provider/machine stay daemon defaults via
+                        // empty provider + home machine.
+                        self.m8_editor.project_id = self
+                            .m8
+                            .projects
+                            .first()
+                            .map(|p| p.id.clone())
+                            .unwrap_or_default();
+                        self.m8_editor.timing_kind = "daily".to_string();
+                        if let Some(p) = self.composer.providers.iter().find(|p| p.available) {
+                            self.m8_editor.provider_kind = p.kind.clone();
+                            self.m8_editor.provider_instance = p
+                                .instances
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "default".to_string());
+                        }
+                    }
+                    "tags" => {
+                        self.m8_editor.title = self
+                            .m8
+                            .org
+                            .get(&id)
+                            .map(|o| o.tags.join(", "))
+                            .unwrap_or_default();
+                    }
+                    "roots" => {
+                        if let Some(project) = self.m8.projects.iter().find(|p| p.id == id) {
+                            self.m8_editor.roots_revision = project.roots_revision;
+                            self.m8_editor.roots = project
+                                .roots
+                                .iter()
+                                .map(|r| koko_protocol::projects::RootDraft {
+                                    id: Some(r.id.clone()),
+                                    path: r.path.clone(),
+                                    alias: Some(r.alias.clone()),
+                                    access: r.access,
+                                })
+                                .collect();
+                        }
+                    }
+                    "note" => {
+                        if let Some(note) = self.m8.notes.iter().find(|n| n.id == id) {
+                            self.m8_editor.title = note.title.clone();
+                            self.m8_editor.revision = note.revision;
+                        }
+                        self.m8_editor.loading = true;
+                        let req = projects::notes_get(&id);
+                        self.send_m8(store, req);
+                    }
+                    "task" => {
+                        if let Some(task) = self.m8.tasks.iter().find(|t| t.id == id) {
+                            self.m8_editor.title = task.title.clone();
+                            self.m8_editor.body = task.body.clone();
+                            self.m8_editor.revision = task.revision;
+                        }
+                    }
+                    _ => self.m8_editor = M8Editor::default(),
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8EditorEdit" => {
+                let value = arg_str(args, 1);
+                match arg_str(args, 0).as_str() {
+                    "title" => self.m8_editor.title = value,
+                    "body" => self.m8_editor.body = value,
+                    "time" => self.m8_editor.time = value,
+                    "project" => self.m8_editor.project_id = value,
+                    "timing" => {
+                        // Sensible value when switching kinds.
+                        self.m8_editor.time = match value.as_str() {
+                            "cron" => "0 9 * * 1".to_string(),
+                            "every_hours" => "4".to_string(),
+                            "after_finish" => "30".to_string(),
+                            "once" => String::new(),
+                            _ => "09:00".to_string(),
+                        };
+                        if value == "weekly" && self.m8_editor.days.is_empty() {
+                            self.m8_editor.days = "1,2,3,4,5".to_string();
+                        }
+                        self.m8_editor.timing_kind = value;
+                    }
+                    "days" => self.m8_editor.days = value,
+                    "provider" => {
+                        self.m8_editor.provider_kind = value;
+                        self.m8_editor.model.clear();
+                        self.m8_editor.provider_instance = self
+                            .composer
+                            .providers
+                            .iter()
+                            .find(|p| p.kind == self.m8_editor.provider_kind)
+                            .and_then(|p| p.instances.first().cloned())
+                            .unwrap_or_else(|| "default".to_string());
+                    }
+                    "model" => self.m8_editor.model = value,
+                    _ => {}
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8EditorClose" => {
+                self.m8_editor = M8Editor::default();
+                self.m8_browse = None;
+                self.m8_scan = None;
+                self.m8_scan_selected.clear();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8SchedulePreview" => {
+                if let Some(draft) = self.schedule_editor_draft() {
+                    let req = projects::schedules_preview(&draft);
+                    self.send_m8(store, req);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsPreview" => {
+                let path = self.m8_editor.body.trim().to_string();
+                if self.m8_editor.kind == "roots" && !path.is_empty() {
+                    self.m8_editor.preview = "Checking folder\u{2026}".to_string();
+                    let draft = self
+                        .m8_editor
+                        .roots
+                        .iter()
+                        .map(|r| r.path.clone())
+                        .collect();
+                    self.m8_editor.roots_preview_project = self.m8_editor.id.clone();
+                    let req = projects::roots_preview(&self.m8_editor.id.clone(), &path, draft);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsRemove" => {
+                if let Ok(i) = arg_str(args, 0).parse::<usize>()
+                    && i < self.m8_editor.roots.len()
+                {
+                    self.m8_editor.roots.remove(i);
+                    self.m8_editor.roots_problems.clear();
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsToggleAccess" => {
+                if let Ok(i) = arg_str(args, 0).parse::<usize>()
+                    && let Some(root) = self.m8_editor.roots.get_mut(i)
+                {
+                    use koko_protocol::projects::RootAccess;
+                    root.access = match root.access {
+                        RootAccess::ReadWrite => RootAccess::ReadOnly,
+                        _ => RootAccess::ReadWrite,
+                    };
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsBrowse" => {
+                if self.m8_editor.kind == "roots" {
+                    let path = self.m8_editor.body.trim().to_string();
+                    let req = projects::projects_browse((!path.is_empty()).then_some(path));
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsBrowsePick" => {
+                let path = arg_str(args, 0);
+                if self.m8_editor.kind == "roots" && !path.is_empty() {
+                    // Picking a directory both fills the path field
+                    // (Check folder previews it) and lists inside it.
+                    self.m8_editor.body = path.clone();
+                    self.m8_editor.problems.clear();
+                    let req = projects::projects_browse(Some(path));
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsScan" => {
+                if self.m8_editor.kind == "roots" {
+                    let path = self.m8_editor.body.trim().to_string();
+                    if path.is_empty() {
+                        self.m8_editor.problems =
+                            "Type or browse to a folder first, then scan it.".to_string();
+                    } else {
+                        self.m8_editor.problems.clear();
+                        let req = projects::projects_scan_repos(&path);
+                        self.send_m8(store, req);
+                    }
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsScanPick" => {
+                let rel = arg_str(args, 0);
+                if self.m8_editor.kind == "roots"
+                    && let Some(scan) = &self.m8_scan
+                {
+                    self.m8_editor.body = if rel == "." {
+                        scan.path.clone()
+                    } else {
+                        format!("{}/{rel}", scan.path.trim_end_matches('/'))
+                    };
+                    self.m8_editor.problems.clear();
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsScanToggleMember" => {
+                self.toggle_scan_member(&arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsScanApplyMembers" => {
+                let req = self.scan_confirm_request();
+                self.send_m8(store, req);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembers" => {
+                self.m8_retry_confirm = false;
+                let id = arg_str(args, 0);
+                if self.m8_detail_kind == "members" && self.m8_detail_project == id {
+                    self.m8_detail_kind.clear();
+                    self.m8_detail_project.clear();
+                } else if !id.is_empty() {
+                    self.m8_detail_kind = "members".to_string();
+                    self.m8_detail_project = id.clone();
+                    self.m8_members_project = id.clone();
+                    self.m8_members = None;
+                    let req = projects::projects_members_status(&id);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMap" => {
+                self.m8_retry_confirm = false;
+                let id = arg_str(args, 0);
+                if self.m8_detail_kind == "map" && self.m8_detail_project == id {
+                    self.m8_detail_kind.clear();
+                    self.m8_detail_project.clear();
+                } else if !id.is_empty() {
+                    self.m8_detail_kind = "map".to_string();
+                    self.m8_detail_project = id.clone();
+                    let req = projects::projects_map(&id);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembersRetry" => {
+                let req = self.members_retry_request(false);
+                self.send_m8(store, req);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembersRetryLarge" => {
+                if self.detail_can_retry() {
+                    self.m8_retry_confirm = true;
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembersRetryConfirm" => {
+                let req = self.members_retry_request(true);
+                self.send_m8(store, req);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembersRetryCancel" => {
+                self.m8_retry_confirm = false;
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectDetailClose" => {
+                self.m8_retry_confirm = false;
+                self.m8_detail_kind.clear();
+                self.m8_detail_project.clear();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8EditorSave" => {
+                self.save_m8_editor(store);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "loadMoreSearch" => {
+                if self.link.is_live()
+                    && let Some(cursor) = self.search_cursor.clone()
+                {
+                    let mut params =
+                        koko_core::projects::palette_params(self.search_tab, &self.search);
+                    params.cursor = Some(cursor);
+                    if let Ok(value) = serde_json::to_value(&params) {
+                        self.search_append = true;
+                        let out = self
+                            .link
+                            .call_m8(koko_protocol::projects::methods::THREADS_SEARCH, value);
+                        self.send_frames(store, &out.send);
+                    }
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "threadOrgAction" => {
+                use koko_core::projects::OrgAction;
+                let action = match arg_str(args, 1).as_str() {
+                    "reopen" => Some(OrgAction::Reopen),
+                    "wake" => Some(OrgAction::Wake),
+                    "promote" => Some(OrgAction::PromoteSideChat),
+                    "snooze" => Some(OrgAction::SnoozeIndefinitely),
+                    _ => Some(OrgAction::Settle),
+                };
+                if let Some(effect) =
+                    action.and_then(|a| koko_core::projects::org_effect(&arg_str(args, 0), a, None))
+                {
+                    let out = self.link.call_m8(effect.method, effect.params);
+                    self.send_frames(store, &out.send);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "pinThread" => {
+                // args: thread id, pinned ("true"/"false" via bool arg).
+                let id = arg_str(args, 0);
+                let pinned = matches!(args.get(1), Some(Value::Bool(true)));
+                if self.link.is_live() {
+                    // Typed M8 route: the answer folds summary +
+                    // org, failures surface on the M8 surface.
+                    let out = self.link.call_m8(
+                        koko_protocol::projects::methods::THREADS_UPDATE,
+                        json!({ "thread_id": id, "pinned": pinned }),
+                    );
+                    self.send_frames(store, &out.send);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "archiveThread" => {
+                let id = arg_str(args, 0);
+                if self.link.is_live() {
+                    let out = self
+                        .link
+                        .call_raw("threads.archive", json!({ "thread_id": id }));
+                    self.send_frames(store, &out.send);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            _ => return None,
+        };
+        Some(result)
+    }
+}
