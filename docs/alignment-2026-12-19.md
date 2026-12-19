@@ -1,7 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `cae2958`; CI is 10 jobs including `cargo-deny`, and
+> HEAD `1972bf9`; CI is 10 jobs including `cargo-deny`
+> (run 50538881802, all passing), and
 > the Windows carrier preview ships `koko-logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, and routed
 > text fields, but degrade mode is still required for inline
