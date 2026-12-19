@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `370dfdd`, Exact pin
+State at 2026-12-20, integration HEAD `a2cf9ff`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -86,15 +86,16 @@ Framework (upstream or Exact fork, cannot fake in-repo):
 
 1. **Windows**: no `exact build windows` packager in the toolchain.
    The `efrizalde/exact` fork slices for degradation
-   (`EXACT_WINDOWS_DEGRADE=1`, still required for declared
-   plan fetches and the remaining constructs —
-   drop/pan/paste/selectionchange handlers, decorations,
-   row insets, window-policy), the native
+   (`EXACT_WINDOWS_DEGRADE=1`, still required for exactly
+   three constructs — `list.row-percentage-inset`,
+   `list.window-policy`, `prop.decorations`), the native
    module (`koko_logic.dll` ships in the preview artifact and
    answers app-source calls), the HTTP/WebSocket/storage carrier
    (staged daemon work executes; non-socket streams, surface/
-   native/auth, continuations, listeners, and declared plan
-   fetches still refused by name), live daemon-event refresh
+   native/auth, continuations, and listeners still refused by
+   name), declared plan fetches + paste/selection/pan/drop
+   handlers (fork `5f79a9b51d` + `2ef6bd2e5c`), live
+   daemon-event refresh
    (topic announce across the logic ABI), image rendering
    (`data:`/`symbol:` sources, fork `51c82860d2`; http(s) sources
    and symbol tint still empty), and routed text fields (fork

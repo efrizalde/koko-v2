@@ -1,14 +1,15 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `370dfdd`; CI is 10 jobs including `cargo-deny`
-> (run 50543150211, all passing), and
+> HEAD `a2cf9ff`; CI is 10 jobs including `cargo-deny`
+> (run 50546902165, all passing), and
 > the Windows carrier preview ships `koko-logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
-> text fields, and inline Svg + host commands, but degrade
-> mode is still required for declared plan fetches and the
-> remaining constructs (drop/pan/paste/selectionchange
-> handlers, decorations, row insets, window-policy), and it is
+> text fields, inline Svg + host commands, declared plan
+> fetches, and paste/selection/pan/drop handlers, but degrade
+> mode is still required for exactly three constructs
+> (`list.row-percentage-inset`, `list.window-policy`,
+> `prop.decorations`), and it is
 > untested on a real Windows machine — not a usable build):
 > this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and
