@@ -962,6 +962,28 @@ pub fn take_diff_comments(state: &mut DockState) -> Option<DockEffect> {
     }
 }
 
+/// Append queued diff comments below the existing draft text:
+/// each comment lands after a blank line, in queue order, with
+/// a trailing newline so the caret rests on a fresh line. An
+/// empty queue leaves the draft untouched. This is the pure
+/// half of the composer's diff-comment intake; the data layer
+/// owns draft lookup, caret restore, and persistence.
+#[must_use]
+pub fn append_diff_comments_text(existing: &str, comments: &[DiffComment]) -> String {
+    let mut text = existing.to_string();
+    for comment in comments {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&comment.composer_text());
+        text.push('\n');
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,5 +1223,86 @@ mod tests {
         assert_eq!(file_level.composer_text(), "b.rs\nsplit?");
         assert!(take_diff_comments(&mut s).is_some());
         assert_eq!(s.diff_comments.len(), 0);
+    }
+
+    fn comment(path: &str, line: u32, side: &str, body: &str) -> DiffComment {
+        DiffComment {
+            path: path.into(),
+            line,
+            side: side.into(),
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn diff_comment_queue_rejects_blank_and_removes_by_index() {
+        let mut s = DockState::default();
+        // Blank bodies never queue (host submit with empty editor).
+        reduce(
+            &mut s,
+            DockIntent::QueueDiffComment(comment("a.rs", 1, "RIGHT", "  \n")),
+        );
+        assert_eq!(s.diff_comments.len(), 0);
+        for (path, line) in [("a.rs", 1), ("b.rs", 2), ("c.rs", 3)] {
+            reduce(
+                &mut s,
+                DockIntent::QueueDiffComment(comment(path, line, "RIGHT", "note")),
+            );
+        }
+        // Out-of-range removal is a no-op, not a panic.
+        reduce(&mut s, DockIntent::RemoveDiffComment(9));
+        assert_eq!(s.diff_comments.len(), 3);
+        // Removing the middle keeps the rest in queue order.
+        reduce(&mut s, DockIntent::RemoveDiffComment(1));
+        let paths: Vec<&str> = s.diff_comments.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["a.rs", "c.rs"]);
+    }
+
+    #[test]
+    fn diff_comments_drain_exactly_once_in_order() {
+        let mut s = DockState::default();
+        assert!(take_diff_comments(&mut s).is_none());
+        for (path, line) in [("a.rs", 1), ("b.rs", 2)] {
+            reduce(
+                &mut s,
+                DockIntent::QueueDiffComment(comment(path, line, "LEFT", "note")),
+            );
+        }
+        let Some(DockEffect::SendDiffCommentsToComposer(comments)) = take_diff_comments(&mut s)
+        else {
+            panic!("expected composer payload");
+        };
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].path, "a.rs");
+        assert_eq!(comments[1].path, "b.rs");
+        // Single handling: a second drain finds nothing, so the
+        // same comments cannot append to the composer twice.
+        assert!(take_diff_comments(&mut s).is_none());
+    }
+
+    #[test]
+    fn diff_comments_append_below_draft_text() {
+        let comments = [
+            comment("src/lib.rs", 42, "RIGHT", "why?"),
+            comment("src/main.rs", 0, "RIGHT", "split this file"),
+        ];
+        // Empty draft: no leading blank line.
+        assert_eq!(
+            append_diff_comments_text("", &comments),
+            "src/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs\nsplit this file\n"
+        );
+        // Existing text gets a blank-line separator.
+        assert_eq!(
+            append_diff_comments_text("look at this", &comments),
+            "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs\nsplit this file\n"
+        );
+        // Existing trailing newline: still exactly one blank line.
+        assert_eq!(
+            append_diff_comments_text("look at this\n", &comments[..1]),
+            "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n"
+        );
+        // Empty queue leaves the draft byte-identical.
+        assert_eq!(append_diff_comments_text("keep\n", &[]), "keep\n");
+        assert_eq!(append_diff_comments_text("", &[]), "");
     }
 }
