@@ -261,3 +261,31 @@ fn expired_question_needs_restart_deny_and_questions() {
     let plain = approval("Bash", serde_json::json!({}), "");
     assert!(!expired_question(&plain, Some(&restarted)));
 }
+
+#[test]
+fn user_input_tool_names_match_exactly() {
+    for name in USER_INPUT_TOOLS {
+        assert!(is_user_input_tool(name), "{name}");
+    }
+    // Approvals and near-misses stay approvals: matching is
+    // exact and case-sensitive, never prefix/substring.
+    for name in [
+        "Bash",
+        "Edit",
+        "",
+        "askuserquestion",
+        "AskUserQuestion ",
+        " AskUserQuestion",
+        "koko_request_secret_v2",
+        "koko_request",
+        "ui",
+        "mcp_elicitation_form",
+    ] {
+        assert!(!is_user_input_tool(name), "{name}");
+    }
+    // No duplicates in the table.
+    let mut sorted = USER_INPUT_TOOLS.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), USER_INPUT_TOOLS.len());
+}
