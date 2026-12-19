@@ -266,12 +266,14 @@ impl Koko {
                 "Looking through your agents\u{2019} chat history\u{2026}".to_string()
             }
             ScanState::Done => {
-                let chats: u32 = self
+                // u64 sum: corrupt per-candidate counts must
+                // not overflow the lede total.
+                let chats: u64 = self
                     .onboarding
                     .projects
                     .candidates
                     .iter()
-                    .map(|candidate| candidate.session_count)
+                    .map(|candidate| u64::from(candidate.session_count))
                     .sum();
                 let agents = self
                     .onboarding
@@ -477,7 +479,9 @@ impl Koko {
                 title: format!("Connecting to {}", self.machine_name),
                 body: String::new(),
                 env_name: self.machine_name.clone(),
-                show_spinner: connecting_for >= 400.0,
+                // The zero stamp means no attempt yet; the
+                // unix clock must not fire the spinner.
+                show_spinner: self.attempt_started_ms > 0.0 && connecting_for >= 400.0,
                 show_add_project: false,
             },
             "unavailable" => WelcomeView {

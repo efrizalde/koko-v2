@@ -429,7 +429,7 @@ pub fn candidate_from_scan(project: &Json) -> (ProjectCandidate, CandidateExtra)
         .get("project_id")
         .and_then(Json::as_str)
         .map(str::to_string);
-    let imported = json_u64(project, "imported_count") as u32;
+    let imported = json_u32(project, "imported_count");
     let folder_missing = project
         .get("folder_missing")
         .and_then(Json::as_bool)
@@ -442,7 +442,7 @@ pub fn candidate_from_scan(project: &Json) -> (ProjectCandidate, CandidateExtra)
         id: root.clone(),
         name: json_str(project, "name"),
         path: root,
-        session_count: json_u64(project, "session_count") as u32,
+        session_count: json_u32(project, "session_count"),
         imported_count: imported,
         suggested,
         checked: suggested && project_id.is_none() && !folder_missing,
@@ -455,7 +455,7 @@ pub fn candidate_from_scan(project: &Json) -> (ProjectCandidate, CandidateExtra)
     };
     let extra = CandidateExtra {
         providers,
-        recent_count: json_u64(project, "recent_count") as u32,
+        recent_count: json_u32(project, "recent_count"),
         last_activity: json_str(project, "last_activity"),
         project_id,
         hand_added: false,
@@ -479,13 +479,13 @@ pub enum ZeroImportOutcome {
 pub fn import_row_state(entry: &Json, zero: ZeroImportOutcome) -> ImportRowState {
     match json_str(entry, "state").as_str() {
         "running" => ImportRowState::Importing {
-            done: json_u64(entry, "done") as u32,
-            total: json_u64(entry, "total") as u32,
+            done: json_u32(entry, "done"),
+            total: json_u32(entry, "total"),
         },
         "done" => {
-            let imported = json_u64(entry, "imported") as u32;
-            let already = json_u64(entry, "already_imported") as u32;
-            let skipped = json_u64(entry, "skipped_count") as u32;
+            let imported = json_u32(entry, "imported");
+            let already = json_u32(entry, "already_imported");
+            let skipped = json_u32(entry, "skipped_count");
             if imported > 0 {
                 ImportRowState::Imported { count: imported }
             } else if already > 0 {

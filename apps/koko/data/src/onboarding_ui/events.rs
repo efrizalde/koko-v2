@@ -147,7 +147,12 @@ impl Koko {
     }
 
     pub(crate) fn onboarding_apply_scan(&mut self, result: &Json) {
-        self.onboarding.scan_id = json_str(result, "scan_id");
+        // A poll answer without the id keeps the one the tick
+        // polls with (apply_import guards job_id the same way).
+        let scan_id = json_str(result, "scan_id");
+        if !scan_id.is_empty() {
+            self.onboarding.scan_id = scan_id;
+        }
         let state = json_str(result, "state");
         self.onboarding.chips = result
             .get("providers")
@@ -160,7 +165,7 @@ impl Koko {
                             label: koko_core::composer::provider_label(&kind),
                             kind,
                             state: json_str(entry, "state"),
-                            sessions: json_u64(entry, "sessions") as u32,
+                            sessions: json_u32(entry, "sessions"),
                             error: json_str(entry, "error"),
                         }
                     })
@@ -184,6 +189,12 @@ impl Koko {
             let mut candidates = hand_added;
             for project in projects {
                 let (candidate, extra) = candidate_from_scan(project);
+                // A hand-added folder the scan also reports
+                // stays the hand-added row (zero import limit);
+                // never a duplicate id with overwritten extras.
+                if candidates.iter().any(|kept| kept.id == candidate.id) {
+                    continue;
+                }
                 self.onboarding
                     .candidate_extra
                     .insert(candidate.id.clone(), extra);
@@ -215,7 +226,7 @@ impl Koko {
                 if matches!(entry_state.as_str(), "done" | "failed") {
                     done_projects += 1;
                 }
-                skipped_total += json_u64(entry, "skipped_count") as u32;
+                skipped_total = skipped_total.saturating_add(json_u32(entry, "skipped_count"));
                 if let Some(project_id) = entry.get("project_id").and_then(Json::as_str) {
                     self.onboarding
                         .imported_projects
@@ -241,8 +252,8 @@ impl Koko {
                             ZeroImportOutcome::Imported
                         },
                     );
-                    candidate.imported_count = json_u64(entry, "imported") as u32
-                        + json_u64(entry, "already_imported") as u32;
+                    candidate.imported_count = json_u32(entry, "imported")
+                        .saturating_add(json_u32(entry, "already_imported"));
                 }
                 if let Some(skipped) = entry.get("skipped").and_then(Json::as_array) {
                     for chat in skipped {
