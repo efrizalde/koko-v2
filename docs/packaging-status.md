@@ -10,11 +10,13 @@ Release gate, version discipline, and signing decisions:
 
 ## Artifact verification (smoke gate)
 
-Every artifact staged by `mvp-build.yml` passes
-`scripts/verify-mvp-artifact.sh` before upload. (The macOS job
-in `release.yml` does not run the verifier yet: its refusal
-artifact is log + README + `SHA256SUMS.txt`, no manifest, no
-`-REFUSAL-NOT-A-BUILD-` rename — see `docs/release-checklist.md`.)
+Every artifact staged by `mvp-build.yml` and `release.yml`
+passes `scripts/verify-mvp-artifact.sh` before upload,
+including the `release.yml` macOS job (same `macos` kind and
+refusal labelling as the MVP one) and its per-OS workspace
+builds (`release-lib` kind: a non-trivial logic cdylib or other
+library/executable with the right format magic, or the job
+fails and nothing uploads — cargo has no refusal to record).
 Three outcomes only:
 
 - **Real**: expected payload present and non-trivial. Windows
@@ -23,7 +25,8 @@ Three outcomes only:
   (each >=1 MiB with MZ magic; verified host is 8.9 MB),
   `hello.plan`, `windows-plan.log`, `README.txt`. Likewise a
   macOS `.app` zip (>=1 MiB, PK magic), a Tauri `.exe`
-  (>=1 MiB, MZ), or a web `site/` (>=10 KiB with real HTML).
+  (>=1 MiB, MZ), a web `site/` (>=10 KiB with real HTML), or a
+  release workspace library (>=100 KiB, MZ/ELF/Mach-O magic).
   "Real" means the bits exist, not that the app is usable.
 - **Refusal**: the framework refused; only the log (+ README)
   is staged. The artifact is renamed

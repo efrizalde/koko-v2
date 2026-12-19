@@ -7,6 +7,11 @@ name: Release artifacts (unsigned, dev)
 # until the host.macos.store binding lands (docs/packaging-status.md,
 # docs/release-checklist.md). Do not present these as a release.
 # A vX.Y.Z tag must equal the workspace version (check-version.sh).
+# Every staged artifact passes scripts/verify-mvp-artifact.sh before
+# upload (same gate as mvp-build.yml): a stub/empty payload fails the
+# job and nothing uploads; a macOS refusal is renamed
+# *-REFUSAL-NOT-A-BUILD-<sha> and carries NOT-A-BUILD.txt +
+# MANIFEST.txt + SHA256SUMS.txt, mirrored in the job summary.
 
 on:
   workflow_dispatch:
@@ -49,7 +54,7 @@ jobs:
           key: release-${{ matrix.os }}
       - name: Build workspace (release)
         run: cargo build --workspace --release
-      - name: Collect artifacts + checksums
+      - name: Collect artifacts
         shell: bash
         run: |
           mkdir -p dist
@@ -66,16 +71,13 @@ jobs:
           cp CHANGELOG.md dist/
           printf 'Unsigned dev artifacts, not a release.\nNo installer, no signing, no notarization (docs/release-checklist.md).\nVerify downloads against SHA256SUMS.txt.\n' > dist/README.txt
           ls -la dist
-          cd dist
-          if command -v sha256sum >/dev/null; then
-            sha256sum -- * > SHA256SUMS.txt
-          else
-            shasum -a 256 -- * > SHA256SUMS.txt
-          fi
-          cat SHA256SUMS.txt
+      - name: Verify artifact (real library or fail, nothing uploads)
+        id: verify
+        shell: bash
+        run: bash scripts/verify-mvp-artifact.sh release-lib dist "koko-unsigned-dev-v${{ steps.version.outputs.version }}-${{ matrix.os }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-unsigned-dev-v${{ steps.version.outputs.version }}-${{ matrix.os }}-${{ github.sha }}
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: dist/
           if-no-files-found: error
 
@@ -136,9 +138,11 @@ jobs:
             printf 'No macOS .app in this artifact.\nThe Exact macOS build refused; macos-build.log records the refusal verbatim.\nKnown blocker: rust.module binding needs host.macos.store with store.rs (docs/packaging-status.md).\nUnsigned dev artifacts; not a release.\n' > dist/README.txt
           fi
           ls -lh dist
-          shasum -a 256 dist/* > dist/SHA256SUMS.txt; cat dist/SHA256SUMS.txt
+      - name: Verify artifact (real .app zip or labelled refusal)
+        id: verify
+        run: bash scripts/verify-mvp-artifact.sh macos dist koko-mvp-macos-unsigned
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-mvp-macos-unsigned-${{ github.sha }}
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: dist/
           if-no-files-found: error

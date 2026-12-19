@@ -29,15 +29,17 @@ this file is the release gate on top of it.
 - `.github/workflows/release.yml` (dispatch + `v*` tags): builds the
   Rust workspace in release mode on Windows/macOS/Linux, uploads
   the logic cdylib (or any produced library/executable) +
-  `CHANGELOG.md` + unsigned-dev README + `SHA256SUMS.txt`, and
-  fails if the build produced nothing. Its macOS job attempts
+  `CHANGELOG.md` + unsigned-dev README, and fails if the build
+  produced nothing. Its macOS job attempts
   `exact build macos --unsigned` and records the framework refusal
   verbatim until the store binding lands. `contents: read`; it
-  publishes nothing. Note: that macOS artifact does **not** pass
-  through `scripts/verify-mvp-artifact.sh` yet — it is a refusal
-  log + README + `SHA256SUMS.txt` with no `MANIFEST.txt` and no
-  `-REFUSAL-NOT-A-BUILD-` rename, so judge it by its README, not
-  its name. Wiring the verifier into `release.yml` is owed.
+  publishes nothing. Every artifact it stages passes
+  `scripts/verify-mvp-artifact.sh` before upload, same gate as
+  `mvp-build.yml`: the workspace-library artifacts (`release-lib`
+  kind) must hold a non-trivial library/executable with the right
+  format magic or the job fails and nothing uploads, and the
+  macOS refusal is renamed `*-REFUSAL-NOT-A-BUILD-<sha>` with
+  `NOT-A-BUILD.txt`, `MANIFEST.txt`, and `SHA256SUMS.txt`.
 - `.github/workflows/mvp-build.yml`: unsigned dev MVP artifacts for
   device testing. Every staged artifact passes
   `scripts/verify-mvp-artifact.sh` before upload: real payloads

@@ -13,9 +13,9 @@
 #   (status: refusal, *-REFUSAL-NOT-A-BUILD-*) is counted as
 #   NOT A BUILD, never as a platform covered. A directory
 #   without a manifest fails: an unlabelled log or stub must
-#   never pass as a build (the release.yml macOS job does not
-#   run the verifier yet; its artifact fails this check on
-#   purpose until it does).
+#   never pass as a build. Both mvp-build.yml and release.yml
+#   run the verifier before upload, so every artifact they
+#   produce carries the manifest this check requires.
 #
 # Exit status: 0 when every check that ran passed. The known
 # blockers below are reported, not hidden; --strict additionally
