@@ -170,7 +170,9 @@ it replaced, so rendered colours are unchanged in both
 schemes; the preview mock still depicts light and dark UI
 side by side without following the current scheme.
 
-Kept, deliberately:
+Kept, deliberately (CI enforces the ceiling:
+`scripts/check-exact-warnings.sh`, ceiling 1, in the contract
+job):
 
 - 1 `lower-row-lookup`, the last warning (rechecked
   2026-12-19, exact at pin 23ac7cd): "each row of

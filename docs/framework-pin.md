@@ -9,18 +9,26 @@
 - Update policy: Grope 2026-12-19: upgrade all to latest, breathing room over pin
   stability. Exact 3 migration: contract syntax, app.json, and
   the data/logic crates migrated (docs/exact3-data-layer.md);
-  exact check and macOS/web build plans pass. Hostless format-7
+  exact check and macOS/web build plans pass (the web static
+  build itself still refuses — `docs/web-mvp.md`). Hostless format-7
   constructs (paste/drop/decorations/file picker) still owed
   before driver tests pass; Linux is blocked on module calls
   vs the Rust query worker (clipboard writer).
-- App lockfile: `apps/koko/Cargo.lock` is committed (captured with
-  `bun exact.mjs lock`); re-capture it in the same commit whenever app
-  dependencies change.
+- App lockfile: `apps/koko/Cargo.lock` is committed. The old
+  `bun exact.mjs lock` capture is gone — `exact.mjs lock` is now a
+  no-op in the launcher shim, because the data/logic crates pin
+  `exact-data-seam`/`exact-logic-abi` by git rev at the pin above
+  in their `Cargo.toml`s; update those revs and the lockfile in
+  the same commit whenever the pin moves.
 - Toolchain: the framework generates `apps/koko/rust-toolchain.toml`
   (gitignored); the repo root pins 1.100.1 for the workspace crates.
-- Framework-generated files committed as-is: `apps/koko/exact.mjs`
-  (launcher), `apps/koko/package.json` (scripts only, zero
-  dependencies), `apps/koko/AGENTS.md` / `CLAUDE.md` (generated
-  agent notes). These are the only JavaScript-adjacent files in the
-  repo and they are tooling, not app code; CI's no-JS/TS check
-  excepts the launcher by name.
+- `apps/koko/exact.mjs` is no longer the framework-generated
+  launcher: it is a hand-maintained shim that maps the verbs CI
+  and docs still call (`contract build`, `forma check`, `lock`)
+  onto Exact 3 equivalents and passes other verbs to the Rust
+  `exact` binary. `apps/koko/package.json` (scripts only, zero
+  dependencies) and `apps/koko/AGENTS.md` / `CLAUDE.md`
+  (generated agent notes) are committed as-is. These are the
+  only JavaScript-adjacent files in the repo and they are
+  tooling, not app code; CI's no-JS/TS check excepts the
+  launcher by name.

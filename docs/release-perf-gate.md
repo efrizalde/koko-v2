@@ -26,7 +26,8 @@ repetitions after a warm-up:
 | `build_rows` over all blocks (live announce) | 8.33 ms | The data crate rebuilds every transcript row on each announce; this is the per-frame cost the app actually pays while streaming, unlike the window derive. |
 | Prepend a 40-turn page (merge + sort) | 8.33 ms | Paging older turns must not hitch the scroll (perf-m3 page size). |
 
-Run it the way the release workflow does:
+Run it the way CI does (`.github/workflows/ci.yml` perf-gate
+job; `release.yml` does not run it):
 
 ```sh
 cargo run --release -p koko-core --example perf_gate
@@ -68,8 +69,10 @@ This VM is shared and throttled, so treat these as upper
 bounds, not named-hardware absolutes. Painted scroll and
 windowed idle remain unmeasured (below).
 
-Budgets are provisional until the first CI numbers land; M11
-calibrates them from measured medians (tighten to ~2× median,
+The gate runs in CI on every PR and is green at integration
+HEAD `6030b64`; budgets are still provisional — the local
+numbers above predate the Rust 1.100.1 pin — and M11 calibrates
+them from CI medians (tighten to ~2× median,
 never loosen past half a frame without an ADR note). No new
 dependency: std `Instant` only, so the stop-and-ask dependency
 gate is untouched. Criterion can replace the harness later if
@@ -132,6 +135,6 @@ only, plus the 20 s heartbeat.
 Milestone perf docs (`docs/perf-m*.md`) keep the history; the
 release checklist requires the current numbers, from the
 release commit, before a tag is cut. CI gate output is in the
-release workflow run log. Numbers measured on shared CI
+CI workflow run log. Numbers measured on shared CI
 runners are upper bounds — ratios across commits are the
 signal, absolutes belong to named hardware.

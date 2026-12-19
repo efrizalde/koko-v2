@@ -46,8 +46,11 @@ State as of 2026-12-19, framework pin
 ## Verified 2026-12-19
 
 - `cargo check/clippy -D warnings/test -p koko-data -p
-  koko-logic` green (50 data tests).
-- `exact check app.contract` passes.
+  koko-logic` green (50 data tests then; 156 data tests and
+  198 `koko-core` tests at integration HEAD `6030b64`).
+- `exact check app.contract` passes; CI gates it at a warning
+  ceiling of 1 (`scripts/check-exact-warnings.sh`, the bounded
+  row-lookup in `docs/m9-transcript-composer.md`).
 - `exact build macos --plan` and `exact build web --plan`
   pass with `rust.module` declared.
 
@@ -65,6 +68,9 @@ State as of 2026-12-19, framework pin
   in-repo fix that keeps real copy behavior. Linux stays
   blocked upstream; pan/drop gestures do not block. See
   docs/linux-gesture-transfer.md.
-- **Windows**: no Windows packager in this toolchain.
+- **Windows**: no Windows packager in this toolchain. A
+  degrade-mode preview artifact exists in CI
+  (`docs/packaging-status.md`) but is untested on a real
+  Windows machine; inputs/images are inert in it.
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).

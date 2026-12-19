@@ -55,7 +55,8 @@ from it:
 cd apps/koko && exact check app.contract
 ```
 
-Platform app builds (`exact build macos|linux|windows|android`, web)
+Platform app builds (`exact build macos|linux|android`, web;
+there is no `exact build windows` packager, only a preview host)
 currently refuse or are preview-only — see
 `docs/packaging-status.md` before expecting a runnable app. Unsigned
 dev MVP artifacts are produced by the "MVP build" GitHub Actions
