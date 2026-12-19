@@ -3238,7 +3238,7 @@ component Koko
                                 row display="flex" align-items="center" gap=4
                                   image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
                                   if !shellDock.open
-                                    text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="thread-composer-permission-label"
+                                    text composer.permissionLabel line-clamp=1 max-width="140px" font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="thread-composer-permission-label"
                                     text "▾" color="text.tertiary" font-size="11px"
                               column flex=1
                               if composer.hasContext
@@ -3252,12 +3252,12 @@ component Koko
                                     row display="flex" align-items="flex-end" gap=2
                                       for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                         column width="3px" height=`${5 + li * 4}px` border-radius="1px" background-color=(li <= composer.effortIndex ? "accent.control" : "border.hairline")
-                                    text composer.effortLabel color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
+                                    text composer.effortLabel line-clamp=1 max-width="100px" color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
                                   image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
                                   if !shellDock.open
-                                    text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
+                                    text composer.modelLabel line-clamp=1 max-width="160px" font-size="13px" testId="thread-composer-model-label"
                                     text "▾" color="text.tertiary" font-size="11px"
                               if composer.running
                                 button press=toggleSteerMode testId="thread-composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
@@ -3293,12 +3293,12 @@ component Koko
                           button press=toggleCheckout testId="checkout-toggle" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
                             row display="flex" align-items="center" gap=6
                               image "symbol:layers"
-                              text composer.checkoutLabel font-size="13px" testId="checkout-label"
+                              text composer.checkoutLabel line-clamp=1 max-width="200px" font-size="13px" testId="checkout-label"
                               text "▾" color="text.tertiary" font-size="11px"
                           button press=toggleBranch testId="branch-toggle" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"
                             row display="flex" align-items="center" gap=6
                               image "symbol:layers"
-                              text (composer.branchLabel == "" ? "Branch" : composer.branchLabel) font-size="13px" testId="branch-label"
+                              text (composer.branchLabel == "" ? "Branch" : composer.branchLabel) line-clamp=1 max-width="240px" font-size="13px" testId="branch-label"
                               text "▾" color="text.tertiary" font-size="11px"
                         if checkoutOpen
                           column position="absolute" left="24px" top="36px" width="220px" max-width="calc(100% - 24px)" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="checkout-menu"
@@ -3608,7 +3608,7 @@ component Koko
                                 row display="flex" align-items="center" gap=4
                                   image "symbol:person" color=(composer.permissionTone == "full" ? "status.warning" : composer.permissionTone == "auto" ? "accent.controlFg" : "text.secondary")
                                   if !shellDock.open
-                                    text composer.permissionLabel font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="composer-permission-label"
+                                    text composer.permissionLabel line-clamp=1 max-width="140px" font-size="13px" color=(composer.permissionTone == "full" ? "status.warning" : "text.primary") testId="composer-permission-label"
                                     text "▾" color="text.tertiary" font-size="11px"
                               column flex=1
                               if composer.hasContext
@@ -3622,12 +3622,12 @@ component Koko
                                     row display="flex" align-items="flex-end" gap=2
                                       for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                         column width="3px" height=`${5 + li * 4}px` border-radius="1px" background-color=(li <= composer.effortIndex ? "accent.control" : "border.hairline")
-                                    text composer.effortLabel color="text.secondary" font-size="13px" testId="composer-effort-label"
+                                    text composer.effortLabel line-clamp=1 max-width="100px" color="text.secondary" font-size="13px" testId="composer-effort-label"
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
                                   image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
                                   if !shellDock.open
-                                    text composer.modelLabel font-size="13px" testId="composer-model-label"
+                                    text composer.modelLabel line-clamp=1 max-width="160px" font-size="13px" testId="composer-model-label"
                                     text "▾" color="text.tertiary" font-size="11px"
                               if composer.running
                                 button press=toggleSteerMode testId="composer-queue" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"

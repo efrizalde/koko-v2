@@ -19,7 +19,8 @@ touched states; 1,000-message scroll gate.
   koko-core) instead of its synthetic storage name; remove,
   re-attach, stale/failed states and the budget line unchanged.
   Compact composer layout styles (legacy, Attached/Flat outlines)
-  still owed — no layout setting exists yet.
+  still owed — no layout setting exists in this repo's schema
+  yet (see "Compact layout setting gap" below).
 - Icon-pack glyphs (M6) on completion rows that depict a file:
   `@` file/attachment rows classify by name/path, the Files
   command draws the folder glyph; thread/skill/plugin/command
@@ -88,6 +89,16 @@ painted verification):
   stash/model-picker `max-width:100%` pattern; fixing that
   would shrink normal-width content, so it waits for parity
   recapture.
+- Fixed (follow-up): composer toolbar labels in both composer
+  copies (permission 140px, effort 100px, model 160px) and the
+  draft checkout-bar labels (checkout 200px, branch 240px) now
+  truncate (`line-clamp=1` + `max-width`) like the chips above.
+  Permission/model labels already hide while the dock is open,
+  but with the dock closed at narrow widths — and for the
+  always-shown effort label and unbounded branch names — the
+  toolbar row (no `flex-wrap`) could overflow the composer.
+  Caps only bite past the cap, so normal-width layout is
+  unchanged; painted ellipsis still needs a live host.
 - Compact floor (2026-12-19): Exact 3 contract has no width/
   media condition (vocab checked at pin) and no resize event,
   so a true breakpoint cannot be expressed contract-side yet.
@@ -107,6 +118,58 @@ painted verification):
   breakpoint exists; collapse-sidebar-vs-shrink-content parity
   vs v0.3.2 is still owed at recapture, and this revisits if
   Exact gains width conditions.
+
+## Compact layout setting gap (2026-12-19)
+
+Upstream koko shipped "compact composer layouts + legacy style,
+Attached/Flat outlines" (0.3.0 #1067, 0.3.2 #1123, per
+`docs/alignment-2026-12-19.md`). That one line is the only
+evidence in this repo. Checked 2026-12-19, no corresponding
+setting exists anywhere it could live:
+
+- Daemon settings: `Settings` in `crates/koko-protocol`
+  (`settings.rs`) has no composer/layout/appearance field; the
+  flattened `extra` map names access, computer use,
+  orchestration, network, compaction, `accounts_shared`,
+  `thread_cleanup` — no layout key is read anywhere in
+  `apps/koko/data`.
+- Client-local prefs: `LocalPrefs` in `koko-core`
+  (`settings_model/prefs.rs`) carries theme, materials, zoom,
+  transcript density, ask-before-close, file wrap/editor,
+  onboarding, notes home — no composer layout. The prefs files
+  the data layer reads/writes (`appearance.json`, app prefs
+  with `ui.zoom`/`transcript.density`, gpuix-ui, notes-home)
+  have no layout key, and the Appearance settings sections
+  (theme/size/transcript/variants) have no layout row.
+- Contract: `ComposerState` has no layout field; both composer
+  copies render one fixed style (20px radius, 0.6px hairline
+  border, `12px 16px 13px` padding, 28px toolbar buttons).
+
+So there is no real setting to wire end-to-end. Inventing a
+prefs key, option values, settings copy, and Attached/Flat
+outline metrics would be a fake setting with guessed parity —
+the same placebo-control problem as the UltraCode toggle
+above. What is missing to do this honestly, in order:
+
+1. Upstream schema: the actual storage (daemon settings key
+   vs client-local prefs file + key name), the value set
+   (is it legacy/compact, Attached/Flat as a separate outline
+   choice, or one combined enum?), and the default.
+2. Settings copy: row title/description/option labels as
+   shipped upstream, and which Appearance section it sits in.
+3. Painted metrics per style (radius, border, padding,
+   toolbar arrangement) from v0.3.2 captures — the parity
+   recapture already owed — since "Attached" vs "Flat"
+   outlines cannot be derived from the alignment line.
+
+Once (1) exists in `koko-protocol`/`LocalPrefs`, wiring is
+mechanical and mirrors transcript density: settings row
+firing `settingsLocal`, prefs load/persist, a `ComposerState`
+layout field, and conditional composer-box styles in both
+contract copies. Until then the reachable compact work is
+the narrow-width behaviour in the audit above (chip/label
+truncation, popover guards, compact floor), which is done;
+the layout-style choice itself stays owed, not faked.
 
 ## Driver-test format-7 equivalents (2026-12-19)
 
