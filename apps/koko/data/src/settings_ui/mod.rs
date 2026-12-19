@@ -141,10 +141,16 @@ mod wire;
 pub use accounts::*;
 // Re-exported to preserve `settings_ui::` paths; the parent module is
 // crate-private, so an unused glob here is not dead code.
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "glob re-export preserves settings_ui:: paths; parent is crate-private"
+)]
 pub use acp::*;
 pub use appearance::*;
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "glob re-export preserves settings_ui:: paths; parent is crate-private"
+)]
 pub use prefs::*;
 pub use sections::*;
 pub use state::*;
