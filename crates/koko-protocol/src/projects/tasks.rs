@@ -86,6 +86,32 @@ impl TaskRunState {
     }
 }
 
+/// Serde skip for an optional status: `Unknown` is not
+/// user-settable, so copying a future status into create/update
+/// params omits it (daemon default / leave unchanged) instead
+/// of sending the literal `"unknown"` it would refuse.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::ref_option,
+    reason = "serde skip_serializing_if signature"
+)]
+fn status_absent_or_unknown(status: &Option<TaskStatus>) -> bool {
+    matches!(status, None | Some(TaskStatus::Unknown))
+}
+
+/// Serde skip for an optional scope: a future scope copied
+/// into update params omits it (leave unchanged) instead of
+/// sending the literal `"unknown"` the daemon would refuse;
+/// widening it to a known scope would be worse.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::ref_option,
+    reason = "serde skip_serializing_if signature"
+)]
+fn scope_absent_or_unknown(scope: &Option<TaskScope>) -> bool {
+    matches!(scope, None | Some(TaskScope::Unknown))
+}
+
 /// Diff size of a task run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRunDiff {
@@ -246,7 +272,7 @@ pub struct TaskItemsCreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// Initial status (user-settable only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "status_absent_or_unknown")]
     pub status: Option<TaskStatus>,
     /// Priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -274,13 +300,13 @@ pub struct TaskItemsUpdateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// New status (user-settable only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "status_absent_or_unknown")]
     pub status: Option<TaskStatus>,
     /// New priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<u8>,
     /// New scope.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "scope_absent_or_unknown")]
     pub scope: Option<TaskScope>,
     /// New project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,7 +378,7 @@ pub struct TaskItemsSendResult {
 }
 
 /// How a batch send groups tasks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskBatchMode {
     /// One thread per task.
@@ -363,6 +389,25 @@ pub enum TaskBatchMode {
     /// A mode this client predates.
     #[serde(other)]
     Unknown,
+}
+
+impl TaskBatchMode {
+    /// Wire string. `Unknown` reads as the separate default, so
+    /// it must never go back on the wire as the literal
+    /// `"unknown"` a derive would emit (batch params are sent).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Combined => "combined",
+            Self::Separate | Self::Unknown => "separate",
+        }
+    }
+}
+
+impl Serialize for TaskBatchMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// Params of `tasks.items.send_batch`.

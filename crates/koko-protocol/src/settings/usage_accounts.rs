@@ -14,7 +14,7 @@ use crate::transcript::Usage;
 // ---- usage summary ----
 
 /// How `usage.summary` groups recorded turns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UsageGroup {
     /// By provider kind.
@@ -35,6 +35,30 @@ pub enum UsageGroup {
     /// A grouping this client does not know.
     #[serde(other)]
     Unknown,
+}
+
+impl UsageGroup {
+    /// Wire string. `Unknown` reads as the provider default, so
+    /// it must never go back on the wire as the literal
+    /// `"unknown"` a derive would emit (params are re-sent).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Day => "day",
+            Self::Thread => "thread",
+            Self::Project => "project",
+            Self::Hour => "hour",
+            Self::DayHour => "day_hour",
+            Self::Provider | Self::Unknown => "provider",
+        }
+    }
+}
+
+impl Serialize for UsageGroup {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// Params of `usage.summary`. All fields optional on the wire.

@@ -231,7 +231,11 @@ pub fn normalize_thread_tags(tags: &[String]) -> Vec<String> {
             .take(MAX_THREAD_TAG_CHARS)
             .collect();
         let cleaned = cleaned.trim_end().to_string();
-        if cleaned.is_empty() || out.iter().any(|kept| kept.eq_ignore_ascii_case(&cleaned)) {
+        if cleaned.is_empty()
+            || out
+                .iter()
+                .any(|kept| kept.to_lowercase() == cleaned.to_lowercase())
+        {
             continue;
         }
         out.push(cleaned);

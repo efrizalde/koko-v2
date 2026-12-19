@@ -808,4 +808,78 @@ mod tests {
         let decoded: SettingsUpdateParams = serde_json::from_value(wire).expect("decode");
         assert_eq!(decoded.base, None);
     }
+
+    #[test]
+    fn usage_group_unknown_serializes_as_provider() {
+        for (group, wire) in [
+            (UsageGroup::Provider, "provider"),
+            (UsageGroup::Model, "model"),
+            (UsageGroup::Day, "day"),
+            (UsageGroup::Thread, "thread"),
+            (UsageGroup::Project, "project"),
+            (UsageGroup::Hour, "hour"),
+            (UsageGroup::DayHour, "day_hour"),
+            // A future grouping reads as the provider default;
+            // it must never go back as literal "unknown".
+            (UsageGroup::Unknown, "provider"),
+        ] {
+            assert_eq!(group.as_str(), wire);
+            assert_eq!(serde_json::to_value(group).unwrap(), json!(wire));
+            if group != UsageGroup::Unknown {
+                let back: UsageGroup = serde_json::from_value(json!(wire)).unwrap();
+                assert_eq!(back, group);
+            }
+        }
+        let future: UsageGroup = serde_json::from_value(json!("machine")).unwrap();
+        assert_eq!(future, UsageGroup::Unknown);
+        let params = UsageSummaryParams {
+            group_by: future,
+            ..UsageSummaryParams::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            json!({"group_by": "provider"})
+        );
+    }
+
+    #[test]
+    fn usage_summary_params_omit_false_and_absent() {
+        let params = UsageSummaryParams::default();
+        assert_eq!(
+            serde_json::to_value(&params).unwrap(),
+            json!({"group_by": "provider"})
+        );
+        let decoded: UsageSummaryParams = serde_json::from_value(json!({
+            "since": "2026-12-01T00:00:00Z",
+            "group_by": "day_hour",
+            "split_by_provider": true,
+            "utc_offset_minutes": 540
+        }))
+        .unwrap();
+        assert_eq!(decoded.group_by, UsageGroup::DayHour);
+        assert!(decoded.split_by_provider && !decoded.pooled);
+        assert_eq!(decoded.utc_offset_minutes, Some(540));
+    }
+
+    #[test]
+    fn quota_source_input_bearer_absent_vs_empty() {
+        // Absent bearer keeps the stored token; an empty
+        // string clears it. The two must stay distinct on
+        // the wire (full-replacement set params).
+        let keep = QuotaSourceInput {
+            name: "quota".to_string(),
+            url: "https://example.com/q".to_string(),
+            provider: "codex".to_string(),
+            ..QuotaSourceInput::default()
+        };
+        let wire = serde_json::to_value(&keep).unwrap();
+        assert!(wire.get("bearer").is_none(), "{wire}");
+        assert!(wire.get("id").is_none(), "{wire}");
+        let clear = QuotaSourceInput {
+            bearer: Some(String::new()),
+            ..keep
+        };
+        let wire = serde_json::to_value(&clear).unwrap();
+        assert_eq!(wire["bearer"], "");
+    }
 }

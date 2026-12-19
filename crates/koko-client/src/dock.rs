@@ -330,4 +330,37 @@ mod tests {
         assert!(err.to_string().contains("git.status"));
         assert!(decode_dock_result("threads.archive", json!({})).is_err());
     }
+
+    #[test]
+    fn decode_unknown_method_is_an_error_naming_it() {
+        let err = decode_dock_result("threads.archive", json!({})).unwrap_err();
+        assert_eq!(err.method, "threads.archive");
+        assert_eq!(
+            err.to_string(),
+            "unexpected threads.archive reply: not a dock method"
+        );
+        // A near-miss spelling is not silently canonicalized.
+        assert!(decode_dock_result("git.status ", json!({})).is_err());
+        assert!(dock_method("git.status ").is_none());
+        assert!(dock_method("GIT.STATUS").is_none());
+    }
+
+    #[test]
+    fn ack_methods_pass_payload_through_verbatim() {
+        // Empty-result and raw-page methods keep the payload
+        // as-is, including fields this client does not model.
+        let payload = json!({"future": [1, 2], "ok": true});
+        for method in [
+            terminals::INPUT,
+            terminals::CLOSE,
+            previews::CLOSE,
+            github_pr::PAGE,
+            github_pr::ACTION,
+        ] {
+            match decode_dock_result(method, payload.clone()).unwrap() {
+                DockResult::Ack(value) => assert_eq!(value, payload),
+                other => panic!("{method} decoded as {other:?}"),
+            }
+        }
+    }
 }
