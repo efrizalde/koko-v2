@@ -1,0 +1,343 @@
+use super::*;
+use koko_protocol::dock::{GitFileStatus, PrMergeQueue, TerminalActivityKind};
+
+fn status() -> GitStatus {
+    GitStatus {
+        is_git: true,
+        branch: Some("feat/x".into()),
+        dirty_files: 2,
+        files: vec![
+            GitFileStatus {
+                path: "b.rs".into(),
+                unstaged: true,
+                ..Default::default()
+            },
+            GitFileStatus {
+                path: "a.rs".into(),
+                staged: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn per_file_and_bulk_stage_and_discard_confirm() {
+    let mut s = DockState::default();
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(status())));
+    assert_eq!(
+        reduce(&mut s, DockIntent::Stage(Some("b.rs".into()))),
+        vec![DockEffect::Stage(vec!["b.rs".into()])]
+    );
+    reduce(&mut s, DockIntent::ToggleChecked("a.rs".into()));
+    reduce(&mut s, DockIntent::ToggleChecked("b.rs".into()));
+    assert_eq!(
+        reduce(&mut s, DockIntent::Unstage(None)),
+        vec![DockEffect::Unstage(vec!["a.rs".into(), "b.rs".into()])]
+    );
+    // Discard never fires without confirmation naming the files.
+    assert_eq!(
+        reduce(&mut s, DockIntent::RequestDiscard(None)),
+        Vec::<DockEffect>::new()
+    );
+    assert_eq!(
+        s.discard_confirm.as_deref(),
+        Some(&["a.rs".to_string(), "b.rs".into()][..])
+    );
+    assert_eq!(
+        reduce(&mut s, DockIntent::ConfirmDiscard),
+        vec![DockEffect::Discard(vec!["a.rs".into(), "b.rs".into()])]
+    );
+}
+
+#[test]
+fn writes_pause_during_operation() {
+    let mut s = DockState::default();
+    let mut st = status();
+    st.operation = Some("rebase".into());
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(st)));
+    assert_eq!(
+        reduce(&mut s, DockIntent::Stage(Some("b.rs".into()))),
+        Vec::<DockEffect>::new()
+    );
+    assert_eq!(
+        reduce(
+            &mut s,
+            DockIntent::Commit {
+                include_unstaged: true
+            }
+        ),
+        Vec::<DockEffect>::new()
+    );
+}
+
+#[test]
+fn autosave_debounce_and_conflict() {
+    let mut s = DockState::default();
+    reduce(
+        &mut s,
+        DockIntent::EditorOpened(EditorTab {
+            path: "a.rs".into(),
+            content: "x".into(),
+            version: Some("v1".into()),
+            encoding: Some("Shift_JIS".into()),
+            ..Default::default()
+        }),
+    );
+    reduce(&mut s, DockIntent::EditorEdited("y".into()));
+    assert_eq!(
+        reduce(&mut s, DockIntent::EditorTick),
+        Vec::<DockEffect>::new()
+    );
+    assert_eq!(
+        reduce(&mut s, DockIntent::EditorTick),
+        vec![DockEffect::SaveEditor {
+            path: "a.rs".into()
+        }]
+    );
+    reduce(
+        &mut s,
+        DockIntent::EditorConflict {
+            path: "a.rs".into(),
+        },
+    );
+    assert_eq!(s.editor_tabs[0].save, SaveState::Conflict);
+    assert_eq!(s.editor_tabs[0].encoding.as_deref(), Some("Shift_JIS"));
+}
+
+#[test]
+fn terminal_badge_only_when_unfocused_and_history_mask() {
+    let mut s = DockState::default();
+    reduce(
+        &mut s,
+        DockIntent::TerminalsLoaded(vec![TerminalInfo {
+            id: "t1".into(),
+            alive: true,
+            ..Default::default()
+        }]),
+    );
+    let note = TerminalActivityNotification {
+        terminal_id: "t1".into(),
+        title: "zsh".into(),
+        kind: TerminalActivityKind::CommandFinished,
+        exit_code: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        reduce(&mut s, DockIntent::TerminalActivity(note.clone())),
+        vec![DockEffect::NotifyTerminal {
+            terminal_id: "t1".into(),
+            badge: TerminalBadge::Failed
+        }]
+    );
+    s.open = true;
+    s.tab = DockTab::Terminal;
+    assert_eq!(
+        reduce(&mut s, DockIntent::TerminalActivity(note)),
+        Vec::<DockEffect>::new()
+    );
+    s.history = vec![CommandHistoryEntry {
+        command: "export K=secret".into(),
+        display_command: "export K=***".into(),
+        secret_like: true,
+        exit_code: Some(1),
+        ..Default::default()
+    }];
+    s.history_query = "secret".into();
+    assert!(
+        s.history_rows().is_empty(),
+        "masked rows must not match the secret"
+    );
+    s.history_query = "export".into();
+    s.history_failures_only = true;
+    assert_eq!(s.history_rows().len(), 1);
+}
+
+#[test]
+fn pulls_sort_queue_and_merge_method() {
+    let mut s = DockState::default();
+    let pr = |n, draft, mss: &str| PullRequest {
+        number: n,
+        is_draft: draft,
+        merge_state_status: Some(mss.into()),
+        ..Default::default()
+    };
+    let mut queued = pr(3, false, "BLOCKED");
+    queued.merge_queue = Some(PrMergeQueue {
+        position: 2,
+        state: "QUEUED".into(),
+        ..Default::default()
+    });
+    reduce(
+        &mut s,
+        DockIntent::PullsLoaded(vec![pr(1, true, "DRAFT"), pr(2, false, "CLEAN"), queued]),
+    );
+    let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, vec![3, 2, 1]);
+    assert_eq!(
+        DockState::queue_label(&s.pulls[2]).as_deref(),
+        Some("Queued #2 (queued)")
+    );
+    reduce(&mut s, DockIntent::SetMergeMethod("rebase".into()));
+    reduce(&mut s, DockIntent::SetMergeMethod("bogus".into()));
+    assert_eq!(
+        reduce(
+            &mut s,
+            DockIntent::PullAction {
+                number: 2,
+                action: PrActionKind::Merge
+            }
+        ),
+        vec![DockEffect::PullAction {
+            number: 2,
+            action: PrActionKind::Merge,
+            merge_method: Some("rebase".into())
+        }]
+    );
+}
+
+#[test]
+fn preview_zoom_and_find_wrap() {
+    let mut s = DockState::default();
+    reduce(&mut s, DockIntent::PreviewZoom(true));
+    assert_eq!(s.preview.zoom_percent, 125);
+    reduce(
+        &mut s,
+        DockIntent::PreviewFind {
+            query: "x".into(),
+            total: 2,
+        },
+    );
+    reduce(&mut s, DockIntent::PreviewFindStep(false));
+    assert_eq!(s.preview.find_index, 1);
+}
+
+#[test]
+fn patch_lines_carry_real_line_numbers() {
+    let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,3 +20,3 @@ fn x\n ctx\n-old\n+new\n tail\n@@ -30 +40 @@\n+added";
+    let lines = parse_patch_lines(patch);
+    let coords: Vec<(u32, &str, &str)> = lines
+        .iter()
+        .map(|l| (l.line, l.side.as_str(), l.kind.as_str()))
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            (0, "", "header"),
+            (0, "", "header"),
+            (0, "", "header"),
+            (0, "", "hunk"),
+            (20, "RIGHT", "context"),
+            (11, "LEFT", "removed"),
+            (21, "RIGHT", "added"),
+            (22, "RIGHT", "context"),
+            (0, "", "hunk"),
+            (40, "RIGHT", "added"),
+        ]
+    );
+}
+
+#[test]
+fn diff_comments_queue_to_composer() {
+    let mut s = DockState::default();
+    reduce(
+        &mut s,
+        DockIntent::QueueDiffComment(DiffComment {
+            path: "a.rs".into(),
+            line: 4,
+            side: "RIGHT".into(),
+            body: "why?".into(),
+        }),
+    );
+    assert_eq!(s.diff_comments[0].composer_text(), "a.rs:4 (RIGHT)\nwhy?");
+    let file_level = DiffComment {
+        path: "b.rs".into(),
+        line: 0,
+        side: "RIGHT".into(),
+        body: "split?".into(),
+    };
+    assert_eq!(file_level.composer_text(), "b.rs\nsplit?");
+    assert!(take_diff_comments(&mut s).is_some());
+    assert_eq!(s.diff_comments.len(), 0);
+}
+
+fn comment(path: &str, line: u32, side: &str, body: &str) -> DiffComment {
+    DiffComment {
+        path: path.into(),
+        line,
+        side: side.into(),
+        body: body.into(),
+    }
+}
+
+#[test]
+fn diff_comment_queue_rejects_blank_and_removes_by_index() {
+    let mut s = DockState::default();
+    // Blank bodies never queue (host submit with empty editor).
+    reduce(
+        &mut s,
+        DockIntent::QueueDiffComment(comment("a.rs", 1, "RIGHT", "  \n")),
+    );
+    assert_eq!(s.diff_comments.len(), 0);
+    for (path, line) in [("a.rs", 1), ("b.rs", 2), ("c.rs", 3)] {
+        reduce(
+            &mut s,
+            DockIntent::QueueDiffComment(comment(path, line, "RIGHT", "note")),
+        );
+    }
+    // Out-of-range removal is a no-op, not a panic.
+    reduce(&mut s, DockIntent::RemoveDiffComment(9));
+    assert_eq!(s.diff_comments.len(), 3);
+    // Removing the middle keeps the rest in queue order.
+    reduce(&mut s, DockIntent::RemoveDiffComment(1));
+    let paths: Vec<&str> = s.diff_comments.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths, ["a.rs", "c.rs"]);
+}
+
+#[test]
+fn diff_comments_drain_exactly_once_in_order() {
+    let mut s = DockState::default();
+    assert!(take_diff_comments(&mut s).is_none());
+    for (path, line) in [("a.rs", 1), ("b.rs", 2)] {
+        reduce(
+            &mut s,
+            DockIntent::QueueDiffComment(comment(path, line, "LEFT", "note")),
+        );
+    }
+    let Some(DockEffect::SendDiffCommentsToComposer(comments)) = take_diff_comments(&mut s) else {
+        panic!("expected composer payload");
+    };
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0].path, "a.rs");
+    assert_eq!(comments[1].path, "b.rs");
+    // Single handling: a second drain finds nothing, so the
+    // same comments cannot append to the composer twice.
+    assert!(take_diff_comments(&mut s).is_none());
+}
+
+#[test]
+fn diff_comments_append_below_draft_text() {
+    let comments = [
+        comment("src/lib.rs", 42, "RIGHT", "why?"),
+        comment("src/main.rs", 0, "RIGHT", "split this file"),
+    ];
+    // Empty draft: no leading blank line.
+    assert_eq!(
+        append_diff_comments_text("", &comments),
+        "src/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs\nsplit this file\n"
+    );
+    // Existing text gets a blank-line separator.
+    assert_eq!(
+        append_diff_comments_text("look at this", &comments),
+        "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n\nsrc/main.rs\nsplit this file\n"
+    );
+    // Existing trailing newline: still exactly one blank line.
+    assert_eq!(
+        append_diff_comments_text("look at this\n", &comments[..1]),
+        "look at this\n\nsrc/lib.rs:42 (RIGHT)\nwhy?\n"
+    );
+    // Empty queue leaves the draft byte-identical.
+    assert_eq!(append_diff_comments_text("keep\n", &[]), "keep\n");
+    assert_eq!(append_diff_comments_text("", &[]), "");
+}
