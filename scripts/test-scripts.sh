@@ -682,7 +682,7 @@ mkdir -p "$TMP/collect12/build" "$TMP/fakebin"
 make_file "$TMP/collect12/build/koko.exe" 5000 MZ
 for tool in /usr/bin/* /bin/*; do
   case "$(basename "$tool")" in
-    sha256sum) ;;
+    sha256sum|certutil) ;;
     *) ln -sf "$tool" "$TMP/fakebin/" 2>/dev/null ;;
   esac
 done
