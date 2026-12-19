@@ -133,7 +133,7 @@ type DockContentRow = { id: string, testId: string, title: string, detail: strin
 
 type ExportState = { markdown: string }
 
-type M7DockState = { branch: string, operation: string, writesAllowed: bool, loaded: bool, commitDraft: string, checkedCount: number, discardConfirm: string, error: string, folder: string, historyQuery: string, historyFailuresOnly: bool, mergeMethod: string, previewTarget: string }
+type M7DockState = { branch: string, operation: string, writesAllowed: bool, loaded: bool, commitDraft: string, checkedCount: number, discardConfirm: string, error: string, folder: string, historyQuery: string, historyFailuresOnly: bool, mergeMethod: string, previewTarget: string, commentPath: string, commentDraft: string, diffCommentCount: number, gitLogLoaded: bool }
 
 type M7ChangeRow = { key: string, path: string, oldPath: string, staged: bool, unstaged: bool, untracked: bool, conflicted: bool, checked: bool, canStage: bool, canUnstage: bool }
 
@@ -150,6 +150,8 @@ type M7HistoryRow = { key: string, command: string, cwd: string, exitCode: numbe
 type M7PullRow = { key: string, number: number, title: string, url: string, isDraft: bool, head: string, base: string, queueLabel: string, checksLabel: string }
 
 type M7PreviewRow = { key: string, url: string, port: number, title: string, framework: string }
+type M7DiffCommentRow = { key: string, index: number, label: string, body: string }
+type M7GitLogRow = { key: string, hash: string, subject: string, author: string, date: string, refs: string, isHead: bool, isMerge: bool }
 
 type ChangesState = { scope: string, caption: string, emptyText: string, loading: bool, error: string, projectName: string, runningIn: string, branch: string, branchDetail: string, commitCount: number, commitEnabled: bool, isGit: bool, issue: string, prLabel: string, prNumber: number, turnId: string, commit: string, expandedPath: string, patchText: string, patchState: string, patchTruncated: bool, fileCount: number, commitBusy: bool, prBusy: bool }
 
@@ -320,6 +322,8 @@ component Koko
   resource m7History = m7HistoryRows() as shape M7HistoryRow[]
   resource m7Pulls = m7PullRows() as shape M7PullRow[]
   resource m7Previews = m7PreviewRows() as shape M7PreviewRow[]
+  resource m7DiffComments = m7DiffCommentRows() as shape M7DiffCommentRow[]
+  resource m7GitLog = m7GitLogRows() as shape M7GitLogRow[]
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
@@ -365,7 +369,7 @@ component Koko
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits
-  mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, shellDockRows, shellChanges
+  mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, composer
   state draftText = ""
   state caretPos = 0
   state appliedRestoreRev = 0
@@ -760,6 +764,18 @@ component Koko
     send m7DockChanged = dockM7MergeMethod(method)
   action m7PreviewOpen(url: string)
     send m7DockChanged = dockM7PreviewOpen(url)
+  action m7CommentOpen(path: string)
+    send m7DockChanged = dockM7CommentOpen(path)
+  action m7CommentDraft(v: string)
+    send m7DockChanged = dockM7CommentDraft(v)
+  action m7CommentQueue
+    send m7DockChanged = dockM7CommentQueue()
+  action m7CommentRemove(index: number)
+    send m7DockChanged = dockM7CommentRemove(index)
+  action m7CommentSend
+    send m7DockChanged = dockM7CommentSend()
+  action m7GitLogRefresh
+    send m7DockChanged = dockM7GitLog()
   action dockAddToggle
     dockAddOpen = !dockAddOpen
   action dockPanelClose(panel: string)
@@ -3486,6 +3502,8 @@ component Koko
                                   if f.canUnstage
                                     button press=m7Unstage(f.path) testId=`m7-unstage-${f.path}` disabled=!m7Dock.writesAllowed height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
                                       text "Unstage" font-size="11px"
+                                  button press=m7CommentOpen(f.path) testId=`m7-comment-${f.path}` height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
+                                    text "Comment" font-size="11px"
                                   button press=m7Discard(f.path) testId=`m7-discard-${f.path}` disabled=!m7Dock.writesAllowed height="24px" border-radius="7px" background-color="transparent" border="none" padding="0 8px"
                                     text "Discard" font-size="11px" color="status.red"
                               if m7Dock.discardConfirm != ""
@@ -3526,6 +3544,43 @@ component Koko
                                       text "Pop" font-size="11px"
                                     button press=m7StashAction(stash.index, "drop") testId=`m7-stash-drop-${stash.index}` disabled=!m7Dock.writesAllowed height="24px" border-radius="7px" background-color="transparent" border="none" padding="0 8px"
                                       text "Drop" font-size="11px" color="status.red"
+                              if m7Dock.commentPath != ""
+                                column gap=6 padding="8px" background-color="surface.popover" border-radius="10px" border="0.6px solid" border-color="border.hairline" testId="m7-comment-editor"
+                                  text `Comment on ${m7Dock.commentPath}` font-size="12px" font-weight=600
+                                  input value=m7Dock.commentDraft input=m7CommentDraft placeholder="Comment for the agent" aria-label="Diff comment" testId="m7-comment-draft" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                                  row display="flex" justify-content="flex-end" gap=8
+                                    button press=m7CommentOpen("") testId="m7-comment-cancel" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                      text "Cancel" font-size="12px"
+                                    button press=m7CommentQueue testId="m7-comment-queue" disabled=m7Dock.commentDraft == "" height="26px" border-radius="8px" background-color="accent.control" border="none" padding="0 10px"
+                                      text "Queue comment" font-size="12px" color="accent.controlText"
+                              if m7Dock.diffCommentCount > 0
+                                text "Queued comments" font-size="13px" font-weight=600 testId="m7-queued-title"
+                                for c in m7DiffComments key=c.key
+                                  row display="flex" align-items="center" gap=6 min-height="28px" padding="0 6px" testId=`m7-queued-${c.index}`
+                                    column flex=1 min-width=0
+                                      text c.label line-clamp=1 font-size="12px"
+                                      text c.body line-clamp=1 color="text.secondary" font-size="12px"
+                                    button press=m7CommentRemove(c.index) testId=`m7-queued-remove-${c.index}` height="24px" border-radius="7px" background-color="transparent" border="none" padding="0 8px"
+                                      text "Remove" font-size="11px" color="status.red"
+                                button press=m7CommentSend testId="m7-comment-send" height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                                  text "Send to composer" font-size="12px" color="accent.controlText"
+                              row display="flex" align-items="center" gap=8
+                                text "Git history" font-size="13px" font-weight=600 testId="m7-gitlog-title"
+                                column flex=1
+                                button press=m7GitLogRefresh testId="m7-gitlog-refresh" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                  text "Refresh" font-size="12px"
+                              if !m7Dock.gitLogLoaded
+                                text "No commits loaded yet." color="text.tertiary" font-size="12px" testId="m7-gitlog-empty"
+                              for g in m7GitLog key=g.key
+                                row display="flex" align-items="center" gap=6 min-height="28px" padding="0 6px" testId=`m7-gitlog-${g.hash}`
+                                  text g.hash color="text.tertiary" font-size="11px" font-family="family.mono"
+                                  column flex=1 min-width=0
+                                    text g.subject line-clamp=1 font-size="12px"
+                                    text (g.refs != "" ? `${g.author} · ${g.date} · ${g.refs}` : `${g.author} · ${g.date}`) line-clamp=1 color="text.tertiary" font-size="11px"
+                                  if g.isHead
+                                    text "HEAD" color="accent.controlFg" font-size="11px"
+                                  if g.isMerge
+                                    text "merge" color="text.tertiary" font-size="11px"
                               text "Pull requests" font-size="13px" font-weight=600 testId="m7-pulls-title"
                               if m7Pulls.length == 0
                                 text "No open pull requests." color="text.tertiary" font-size="12px" testId="m7-pulls-empty"

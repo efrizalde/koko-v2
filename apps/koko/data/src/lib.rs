@@ -211,6 +211,10 @@ pub struct Koko {
     settings_panel: settings::SettingsUi,
     /// Dock state (M7): folded from typed dock link events.
     dock: koko_core::dock::DockState,
+    /// File a diff comment is being written for ("" = closed).
+    comment_path: String,
+    /// Diff comment draft text.
+    comment_draft: String,
     /// Last unix-ms reading (for folds without a store).
     last_now_ms: i64,
 }
@@ -290,6 +294,8 @@ impl Default for Koko {
             visual_urls: std::collections::HashMap::new(),
             settings_panel: settings::SettingsUi::default(),
             dock: koko_core::dock::DockState::default(),
+            comment_path: String::new(),
+            comment_draft: String::new(),
             last_now_ms: 0,
         }
     }
@@ -1793,6 +1799,10 @@ impl Koko {
                 self.dock.merge_method.clone()
             },
             preview_target: self.dock.preview_target.clone().unwrap_or_default(),
+            comment_path: self.comment_path.clone(),
+            comment_draft: self.comment_draft.clone(),
+            diff_comment_count: self.dock.diff_comments.len() as f64,
+            git_log_loaded: self.m8.git_log.is_some(),
         }
         .to_value()
     }
@@ -1964,6 +1974,67 @@ impl Koko {
                 })
                 .collect(),
         )
+    }
+
+    fn m7_diff_comment_rows_value(&self) -> Value {
+        Value::list(
+            self.dock
+                .diff_comments
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    shapes::M7DiffCommentRow {
+                        key: format!("diff-comment-{i}"),
+                        index: i as f64,
+                        label: if c.line == 0 {
+                            c.path.clone()
+                        } else {
+                            format!("{}:{} ({})", c.path, c.line, c.side)
+                        },
+                        body: c.body.clone(),
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    fn m7_git_log_rows_value(&self) -> Value {
+        let Some((_, result)) = &self.m8.git_log else {
+            return Value::list(Vec::new());
+        };
+        Value::list(
+            koko_core::projects::graph_rows(&result.commits)
+                .into_iter()
+                .zip(&result.commits)
+                .map(|(row, entry)| {
+                    shapes::M7GitLogRow {
+                        key: entry.hash.clone(),
+                        hash: row.short_hash,
+                        subject: row.subject,
+                        author: row.author,
+                        date: entry.date.clone(),
+                        refs: row.refs.join(", "),
+                        is_head: row.is_head,
+                        is_merge: row.is_merge,
+                    }
+                    .to_value()
+                })
+                .collect(),
+        )
+    }
+
+    /// Issues `git.log` for the selected thread (changes panel
+    /// open / history refresh). No thread, no call.
+    fn request_git_log(&mut self, store: &mut Store) {
+        let Some(thread_id) = self.selected_id.clone() else {
+            return;
+        };
+        let out = self.link.call_m8(
+            koko_protocol::projects::methods::GIT_LOG,
+            json!({ "thread_id": thread_id, "limit": 50 }),
+        );
+        self.send_frames(store, &out.send);
     }
 
     /// Folds one link event into dock state (M7): typed dock
@@ -4197,6 +4268,14 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.m7_preview_rows_value()))
             }
+            "m7DiffCommentRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_diff_comment_rows_value()))
+            }
+            "m7GitLogRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.m7_git_log_rows_value()))
+            }
             "dockM7Panel"
             | "dockM7Refresh"
             | "dockM7ToggleChecked"
@@ -4218,10 +4297,69 @@ impl DataSource for Koko {
             | "dockM7PullAction"
             | "dockM7MergeMethod"
             | "dockM7PreviewOpen"
+            | "dockM7CommentOpen"
+            | "dockM7CommentDraft"
+            | "dockM7CommentQueue"
+            | "dockM7CommentRemove"
+            | "dockM7CommentSend"
+            | "dockM7GitLog"
             | "dockM7Draft" => {
                 use koko_core::dock::{DockIntent, DockTab, StashAction};
                 let path = arg_str(args, 0);
                 let some_path = (!path.is_empty()).then_some(path.clone());
+                match source {
+                    "dockM7CommentOpen" => {
+                        self.comment_path = path;
+                        self.comment_draft.clear();
+                        self.announce();
+                        return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                    }
+                    "dockM7CommentDraft" => {
+                        self.comment_draft = path;
+                        self.announce();
+                        return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                    }
+                    "dockM7CommentQueue" => {
+                        if !self.comment_path.is_empty() && !self.comment_draft.trim().is_empty() {
+                            let comment = koko_core::dock::DiffComment {
+                                path: std::mem::take(&mut self.comment_path),
+                                line: 0,
+                                side: "RIGHT".to_string(),
+                                body: std::mem::take(&mut self.comment_draft),
+                            };
+                            let frames = self
+                                .apply_dock_intent(store, DockIntent::QueueDiffComment(comment));
+                            self.send_frames(store, &frames);
+                        }
+                        return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                    }
+                    "dockM7CommentRemove" => {
+                        let frames = self.apply_dock_intent(
+                            store,
+                            DockIntent::RemoveDiffComment(arg_f64(args, 0) as usize),
+                        );
+                        self.send_frames(store, &frames);
+                        return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                    }
+                    "dockM7CommentSend" => {
+                        if let Some(effect) = koko_core::dock::take_diff_comments(&mut self.dock)
+                            && let koko_core::dock::DockEffect::SendDiffCommentsToComposer(comments) =
+                                effect
+                        {
+                            self.append_diff_comments(&comments);
+                        }
+                        self.announce();
+                        return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                    }
+                    "dockM7GitLog" => {
+                        self.request_git_log(store);
+                        return Ok(Answer::Now(Reply { ok: true }.to_value()));
+                    }
+                    "dockM7Panel" if path == "changes" => {
+                        self.request_git_log(store);
+                    }
+                    _ => {}
+                }
                 let intent = match source {
                     "dockM7Panel" => match path.as_str() {
                         "changes" => DockIntent::SelectTab(DockTab::Changes),

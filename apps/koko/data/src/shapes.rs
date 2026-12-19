@@ -2329,6 +2329,53 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for M7ChangeRow {
     }
 }
 
+/// Contract `shape M7DiffCommentRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct M7DiffCommentRow {
+    pub key: ::std::string::String,
+    pub index: ::core::primitive::f64,
+    pub label: ::std::string::String,
+    pub body: ::std::string::String,
+}
+impl ContractValue for M7DiffCommentRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.index.to_value(),
+                self.label.to_value(),
+                self.body.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 4 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            index: ContractValue::from_value(&fields[1])?,
+            label: ContractValue::from_value(&fields[2])?,
+            body: ContractValue::from_value(&fields[3])?,
+        })
+    }
+}
+impl ::core::convert::From<&M7DiffCommentRow> for ::exact_data_seam::Value {
+    fn from(v: &M7DiffCommentRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for M7DiffCommentRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a M7DiffCommentRow")
+    }
+}
+
 /// Contract `shape M7DockState`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct M7DockState {
@@ -2345,6 +2392,10 @@ pub struct M7DockState {
     pub history_failures_only: ::core::primitive::bool,
     pub merge_method: ::std::string::String,
     pub preview_target: ::std::string::String,
+    pub comment_path: ::std::string::String,
+    pub comment_draft: ::std::string::String,
+    pub diff_comment_count: ::core::primitive::f64,
+    pub git_log_loaded: ::core::primitive::bool,
 }
 impl ContractValue for M7DockState {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -2363,6 +2414,10 @@ impl ContractValue for M7DockState {
                 self.history_failures_only.to_value(),
                 self.merge_method.to_value(),
                 self.preview_target.to_value(),
+                self.comment_path.to_value(),
+                self.comment_draft.to_value(),
+                self.diff_comment_count.to_value(),
+                self.git_log_loaded.to_value(),
             ]
             .into(),
         )
@@ -2371,7 +2426,7 @@ impl ContractValue for M7DockState {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 13 {
+        if fields.len() != 17 {
             return None;
         }
         Some(Self {
@@ -2388,6 +2443,10 @@ impl ContractValue for M7DockState {
             history_failures_only: ContractValue::from_value(&fields[10])?,
             merge_method: ContractValue::from_value(&fields[11])?,
             preview_target: ContractValue::from_value(&fields[12])?,
+            comment_path: ContractValue::from_value(&fields[13])?,
+            comment_draft: ContractValue::from_value(&fields[14])?,
+            diff_comment_count: ContractValue::from_value(&fields[15])?,
+            git_log_loaded: ContractValue::from_value(&fields[16])?,
         })
     }
 }
@@ -2538,6 +2597,65 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for M7FileRow {
     type Error = &'static ::core::primitive::str;
     fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
         Self::from_value(v).ok_or("not a M7FileRow")
+    }
+}
+
+/// Contract `shape M7GitLogRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct M7GitLogRow {
+    pub key: ::std::string::String,
+    pub hash: ::std::string::String,
+    pub subject: ::std::string::String,
+    pub author: ::std::string::String,
+    pub date: ::std::string::String,
+    pub refs: ::std::string::String,
+    pub is_head: ::core::primitive::bool,
+    pub is_merge: ::core::primitive::bool,
+}
+impl ContractValue for M7GitLogRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.hash.to_value(),
+                self.subject.to_value(),
+                self.author.to_value(),
+                self.date.to_value(),
+                self.refs.to_value(),
+                self.is_head.to_value(),
+                self.is_merge.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 8 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            hash: ContractValue::from_value(&fields[1])?,
+            subject: ContractValue::from_value(&fields[2])?,
+            author: ContractValue::from_value(&fields[3])?,
+            date: ContractValue::from_value(&fields[4])?,
+            refs: ContractValue::from_value(&fields[5])?,
+            is_head: ContractValue::from_value(&fields[6])?,
+            is_merge: ContractValue::from_value(&fields[7])?,
+        })
+    }
+}
+impl ::core::convert::From<&M7GitLogRow> for ::exact_data_seam::Value {
+    fn from(v: &M7GitLogRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for M7GitLogRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a M7GitLogRow")
     }
 }
 
