@@ -530,4 +530,185 @@ mod tests {
         assert_eq!(map.method, "projects.map");
         assert_eq!(map.params["project_id"], "p1");
     }
+
+    fn schedule_draft() -> ScheduleDraft {
+        serde_json::from_value(serde_json::json!({
+            "name": "nightly",
+            "prompt": "tidy up",
+            "project_id": "p1",
+            "provider": {"kind": "codex", "instance": "work"},
+            "machine": {"kind": "home"},
+            "timing": {"kind": "daily", "time": "09:30"},
+            "time_zone": "Asia/Tokyo"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn schedule_builders_carry_state_and_keep_sessions_on_delete() {
+        let enabled = schedules_set_enabled("s1", ScheduleState::Enabled).unwrap();
+        assert_eq!(enabled.method, "schedules.set_enabled");
+        assert_eq!(enabled.params["id"], "s1");
+        assert_eq!(enabled.params["enabled"], true);
+        let disabled = schedules_set_enabled("s1", ScheduleState::Disabled).unwrap();
+        assert_eq!(disabled.params["enabled"], false);
+
+        let run = schedules_run("s1").unwrap();
+        assert_eq!(run.method, "schedules.run");
+        assert_eq!(run.params["id"], "s1");
+
+        // Deleting a schedule keeps its run threads by default.
+        let delete = schedules_delete("s1").unwrap();
+        assert_eq!(delete.method, "schedules.delete");
+        assert_eq!(delete.params["sessions"], "keep");
+
+        let list = schedules_list(Some("p1".to_string())).unwrap();
+        assert_eq!(list.params["project_id"], "p1");
+        assert!(
+            schedules_list(None)
+                .unwrap()
+                .params
+                .get("project_id")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn schedule_create_update_and_preview_params() {
+        let draft = schedule_draft();
+        let create = schedules_create(&draft).unwrap();
+        assert_eq!(create.method, "schedules.create");
+        assert_eq!(create.params["name"], "nightly");
+        assert_eq!(create.params["project_id"], "p1");
+        assert_eq!(create.params["timing"]["kind"], "daily");
+        assert!(create.params.get("model").is_none());
+
+        let update = schedules_update("s1", draft.clone()).unwrap();
+        assert_eq!(update.method, "schedules.update");
+        assert_eq!(update.params["id"], "s1");
+        assert_eq!(update.params["draft"]["name"], "nightly");
+
+        // Preview asks only about timing, five occurrences.
+        let preview = schedules_preview(&draft).unwrap();
+        assert_eq!(preview.method, "schedules.preview");
+        assert_eq!(preview.params["count"], 5);
+        assert_eq!(preview.params["time_zone"], "Asia/Tokyo");
+        assert_eq!(preview.params["timing"]["time"], "09:30");
+        assert!(preview.params.get("prompt").is_none());
+        assert!(preview.params.get("name").is_none());
+    }
+
+    #[test]
+    fn notes_and_tasks_builders_name_methods_and_omit_absent_fields() {
+        let pinned = notes_pin("n1", NotePin::Pinned).unwrap();
+        assert_eq!(pinned.method, "notes.pin");
+        assert_eq!(pinned.params["pinned"], true);
+        let unpinned = notes_pin("n1", NotePin::Unpinned).unwrap();
+        assert_eq!(unpinned.params["pinned"], false);
+
+        let get = notes_get("n1").unwrap();
+        assert_eq!(get.params["id"], "n1");
+        assert!(get.params.get("thread_id").is_none());
+
+        let create: NotesCreateParams = serde_json::from_value(serde_json::json!({
+            "scope": "project", "project_id": "p1", "title": "hi"
+        }))
+        .unwrap();
+        let created = notes_create(&create).unwrap();
+        assert_eq!(created.method, "notes.create");
+        assert_eq!(created.params["scope"], "project");
+        assert!(created.params.get("body").is_none());
+
+        let update: NotesUpdateParams = serde_json::from_value(serde_json::json!({
+            "id": "n1", "expected_revision": 7, "body": "new"
+        }))
+        .unwrap();
+        let updated = notes_update(&update).unwrap();
+        assert_eq!(updated.method, "notes.update");
+        assert_eq!(updated.params["expected_revision"], 7);
+
+        assert_eq!(notes_delete("n1").unwrap().method, "notes.delete");
+        assert!(notes_list(None).unwrap().params.get("machine").is_none());
+
+        let task: TaskItemsCreateParams = serde_json::from_value(serde_json::json!({
+            "scope": "global", "title": "ship it"
+        }))
+        .unwrap();
+        let created = tasks_create(&task).unwrap();
+        assert_eq!(created.method, "tasks.items.create");
+        assert_eq!(created.params["title"], "ship it");
+        assert!(created.params.get("project_id").is_none());
+
+        let task_update: TaskItemsUpdateParams = serde_json::from_value(serde_json::json!({
+            "id": "k1", "expected_revision": 3
+        }))
+        .unwrap();
+        let updated = tasks_update(&task_update).unwrap();
+        assert_eq!(updated.method, "tasks.items.update");
+        assert_eq!(updated.params["expected_revision"], 3);
+        assert!(tasks_list(None).unwrap().params.get("machine").is_none());
+    }
+
+    #[test]
+    fn roots_preview_and_apply_carry_revision_and_draft() {
+        let preview = roots_preview("p1", "/home/u/lib", vec!["/home/u/lib".into()]).unwrap();
+        assert_eq!(preview.method, "projects.roots.preview");
+        assert_eq!(preview.params["project_id"], "p1");
+        assert_eq!(preview.params["paths"], serde_json::json!(["/home/u/lib"]));
+        assert_eq!(preview.params["draft"], serde_json::json!(["/home/u/lib"]));
+
+        let roots: Vec<RootDraft> = serde_json::from_value(serde_json::json!([
+            {"path": "/home/u/lib"},
+            {"id": "r1", "path": "/home/u/docs", "alias": "docs"}
+        ]))
+        .unwrap();
+        let apply = roots_apply("p1", 12, roots).unwrap();
+        assert_eq!(apply.method, "projects.roots.apply");
+        assert_eq!(apply.params["expected_revision"], 12);
+        assert_eq!(apply.params["roots"][0]["path"], "/home/u/lib");
+        assert!(apply.params["roots"][0].get("id").is_none());
+        assert!(apply.params["roots"][0].get("alias").is_none());
+        assert_eq!(apply.params["roots"][1]["alias"], "docs");
+    }
+
+    #[test]
+    fn group_members_clear_and_add_group_refusals() {
+        // Clearing members must send an empty list, not omit the
+        // field (omission means "leave unchanged" on the wire).
+        let cleared = projects_update_members("p1", Vec::new()).unwrap();
+        assert_eq!(cleared.params["members"], serde_json::json!([]));
+
+        let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+            "path": "/home/u/group", "name": "group", "is_git": false,
+            "candidates": [{"path": "api", "name": "api"}, {"path": "web", "name": "web"}]
+        }))
+        .unwrap();
+        // Duplicate and unknown selections do not inflate the
+        // member count past the two-member floor.
+        assert!(projects_add_group(&scan, &["api".into(), "api".into()]).is_none());
+        assert!(projects_add_group(&scan, &["api".into(), "nope".into()]).is_none());
+        assert!(projects_add_group(&scan, &[]).is_none());
+
+        // An already-project folder cannot become a group.
+        let existing: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+            "path": "/home/u/group", "name": "group", "is_git": false,
+            "existing_project_id": "p9",
+            "candidates": [{"path": "api", "name": "api"}, {"path": "web", "name": "web"}]
+        }))
+        .unwrap();
+        assert!(projects_add_group(&existing, &["api".into(), "web".into()]).is_none());
+    }
+
+    #[test]
+    fn history_search_passes_params_through() {
+        let params: HistorySearchParams = serde_json::from_value(serde_json::json!({
+            "query": "login", "all_projects": true
+        }))
+        .unwrap();
+        let search = history_search(&params).unwrap();
+        assert_eq!(search.method, "threads.search");
+        assert_eq!(search.params["query"], "login");
+        assert_eq!(search.params["all_projects"], true);
+        assert!(search.params.get("project_id").is_none());
+    }
 }

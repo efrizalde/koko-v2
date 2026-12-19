@@ -206,8 +206,10 @@ pub struct ComposerUi {
     pub create_pending: Option<CreatePending>,
     /// Recall cursor (index into history from the end).
     pub recall_index: Option<usize>,
-    /// Draft text saved when recall began.
-    pub recall_saved: String,
+    /// Draft + refs saved when recall began, restored whole
+    /// (attachments/quotes included) when recall steps back
+    /// past the newest history entry.
+    pub recall_saved: Option<(ComposerDraft, DraftRefs)>,
     /// Worktree seeding progress line.
     pub workspace_line: String,
     /// Stashed prompts (persisted).

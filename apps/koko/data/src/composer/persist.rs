@@ -105,6 +105,7 @@ impl Koko {
                             asset_id: a
                                 .get("assetId")
                                 .and_then(|x| x.as_str())
+                                .filter(|s| !s.is_empty())
                                 .map(str::to_string),
                             name: str_field(a, "name"),
                             media_type: str_field(a, "mediaType"),
@@ -112,7 +113,11 @@ impl Koko {
                                 .get("size")
                                 .and_then(serde_json::Value::as_u64)
                                 .unwrap_or(0),
-                            state: if a.get("assetId").and_then(|x| x.as_str()).is_some() {
+                            state: if a
+                                .get("assetId")
+                                .and_then(|x| x.as_str())
+                                .is_some_and(|s| !s.is_empty())
+                            {
                                 koko_core::composer::AttachmentState::Ready
                             } else {
                                 koko_core::composer::AttachmentState::Stale
@@ -167,6 +172,7 @@ impl Koko {
                             asset_id: a
                                 .get("assetId")
                                 .and_then(|x| x.as_str())
+                                .filter(|s| !s.is_empty())
                                 .map(str::to_string),
                             name: str_field(a, "name"),
                             media_type: str_field(a, "mediaType"),
@@ -174,7 +180,11 @@ impl Koko {
                                 .get("size")
                                 .and_then(serde_json::Value::as_u64)
                                 .unwrap_or(0),
-                            state: if a.get("assetId").and_then(|x| x.as_str()).is_some() {
+                            state: if a
+                                .get("assetId")
+                                .and_then(|x| x.as_str())
+                                .is_some_and(|s| !s.is_empty())
+                            {
                                 koko_core::composer::AttachmentState::Ready
                             } else {
                                 koko_core::composer::AttachmentState::Stale
@@ -233,10 +243,12 @@ impl Koko {
                 model: target
                     .get("model")
                     .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
                     .map(str::to_string),
                 effort: target
                     .get("effort")
                     .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
                     .map(str::to_string),
                 mode: target
                     .get("mode")
