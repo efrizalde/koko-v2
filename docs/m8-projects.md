@@ -54,9 +54,19 @@ is still not possible and is not faked: `projects.update`
 replaces members for groups only and has no kind field, and
 `projects.add` is idempotent per path, so scanning an existing
 single project's folder keeps selection off and the editor
-says why. The add-project picker's group mode remains
-title-only (no scan step there); group creation lives on the
-folders-editor scan. The slice notes below are history.
+says why. The add-project picker now has the same group scan
+step: a Single/Group mode toggle on the browse step (shell
+adds only; onboarding still picks an import candidate),
+"Scan this folder" issues `projects.scan_repos`, candidates
+toggle as members (submodules/rejected listed, not
+selectable, at least 2, scan order primary first), and
+confirming issues `projects.add {path, kind: group, members}`
+through the surface call; the answer closes the picker,
+refreshes projects, and drafts into the new group, failures
+surface in the dialog, and Back drops the scan (a late scan
+answer after Back/close never folds). An already-project
+folder shows the conversion note and cannot confirm. The
+slice notes below are history.
 
 Paging beyond the first page now exists at core+client level
 for all three paged reads. `git.log` and `threads.find` page

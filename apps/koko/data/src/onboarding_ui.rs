@@ -27,6 +27,7 @@ use koko_core::settings_model::WindowChoice;
 use koko_protocol::composer::{AccountSummary, ProviderStatus};
 use koko_protocol::methods;
 use koko_protocol::model::is_free_chat_project;
+use koko_protocol::projects::{ProjectsScanReposParams, ProjectsScanReposResult};
 use koko_protocol::surfaces::{ProjectsAddParams, ProjectsBrowseParams, ProjectsBrowseResult};
 use serde_json::{Value as Json, json};
 
@@ -654,7 +655,7 @@ impl BrowseEntryView {
 }
 
 /// The add-project picker state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AddProjectView {
     /// The picker is open.
     pub open: bool,
@@ -678,6 +679,17 @@ pub struct AddProjectView {
     pub can_add: bool,
     /// Subfolders.
     pub entries: Vec<BrowseEntryView>,
+    /// Group mode (scan step after choosing the folder).
+    pub group: bool,
+    /// The group scan step is showing.
+    pub scan_step: bool,
+    /// Scan-step note (selection count or why no group).
+    pub scan_note: String,
+    /// Scan candidate rows (scan step only).
+    pub scan_rows: Vec<shapes::ScanRow>,
+    /// The single/group mode toggle shows (shell adds only;
+    /// onboarding picks an import candidate).
+    pub can_group: bool,
 }
 
 impl AddProjectView {
@@ -696,6 +708,11 @@ impl AddProjectView {
             text(&self.primary_label),
             flag(self.can_add),
             Value::list(self.entries.iter().map(BrowseEntryView::to_value).collect()),
+            flag(self.group),
+            flag(self.scan_step),
+            text(&self.scan_note),
+            self.scan_rows.to_value(),
+            flag(self.can_group),
         ])
     }
 }
@@ -729,8 +746,137 @@ pub struct AddProjectState {
     pub has_more: bool,
     /// Why it is open.
     pub purpose: AddProjectPurpose,
-    /// Group-folder pick (title change only).
+    /// Group mode: choosing the folder scans it for member
+    /// candidates instead of adding it as a single project.
     pub group: bool,
+    /// The group scan step is showing.
+    pub step_scan: bool,
+    /// A `projects.scan_repos` call is in flight; its answer
+    /// only folds while this is set, so a late answer after
+    /// Back/close never lands.
+    pub scan_loading: bool,
+    /// Folder the in-flight/last scan was asked for.
+    pub scan_requested: String,
+    /// Last scan result (scan step).
+    pub scan: Option<ProjectsScanReposResult>,
+    /// Member paths selected from the scan (relative).
+    pub scan_selected: Vec<String>,
+}
+
+/// Scan candidate rows for the picker's group step.
+/// Submodules and rejected folders are listed, not selectable.
+#[must_use]
+pub fn picker_scan_rows(
+    scan: &ProjectsScanReposResult,
+    selected: &[String],
+) -> Vec<shapes::ScanRow> {
+    let mut rows: Vec<shapes::ScanRow> = scan
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let mut detail = c.path.clone();
+            if let Some(branch) = &c.branch {
+                detail.push_str(&format!(
+                    " \u{b7} {branch}{}",
+                    if c.detached { " (detached)" } else { "" }
+                ));
+            }
+            let badge = if let Some(parent) = &c.submodule_of {
+                format!("submodule of {parent}")
+            } else if c.project_id.is_some() {
+                "already a project".to_string()
+            } else if c.added {
+                "added".to_string()
+            } else {
+                String::new()
+            };
+            shapes::ScanRow {
+                key: i.to_string(),
+                name: c.name.clone(),
+                path: c.path.clone(),
+                detail,
+                badge,
+                pickable: c.submodule_of.is_none(),
+                selected: selected.iter().any(|p| p == &c.path),
+            }
+        })
+        .collect();
+    rows.extend(
+        scan.rejected
+            .iter()
+            .enumerate()
+            .map(|(i, r)| shapes::ScanRow {
+                key: format!("rejected-{i}"),
+                name: r.path.clone(),
+                path: r.path.clone(),
+                detail: r.reason.clone(),
+                badge: "rejected".to_string(),
+                pickable: false,
+                selected: false,
+            }),
+    );
+    rows
+}
+
+/// Whether the picker scan can create the group project:
+/// core's checks (not already a project, at least 2 selected
+/// members) plus the locally known project paths, mirroring
+/// the folders editor. Single-to-group conversion has no wire
+/// call, so an existing project's folder never qualifies.
+#[must_use]
+pub fn picker_can_create_group(
+    scan: &ProjectsScanReposResult,
+    selected: &[String],
+    known_paths: &[String],
+) -> bool {
+    let known = known_paths
+        .iter()
+        .any(|path| path.trim_end_matches('/') == scan.path.trim_end_matches('/'));
+    !known && koko_core::projects::group_add_params(scan, selected).is_some()
+}
+
+/// Scan-step note: selection progress, or why this folder
+/// cannot become a group project.
+#[must_use]
+pub fn picker_scan_note(
+    scan: &ProjectsScanReposResult,
+    selected: &[String],
+    known_paths: &[String],
+) -> String {
+    let known = known_paths
+        .iter()
+        .any(|path| path.trim_end_matches('/') == scan.path.trim_end_matches('/'));
+    let truncated = if scan.truncated {
+        " Scan truncated."
+    } else {
+        ""
+    };
+    if known || scan.existing_project_id.is_some() {
+        return format!(
+            "This folder is already a project; converting a single \
+             project to a group is not supported by the daemon \
+             protocol. Go back and choose another folder.{truncated}"
+        );
+    }
+    if !koko_core::projects::scan_can_create_group(scan) {
+        return format!(
+            "Fewer than 2 member candidates here, so no group \
+             project can be created from this scan. Go back and \
+             choose another folder.{truncated}"
+        );
+    }
+    let count = koko_core::projects::scan_group_members(scan, selected).len();
+    let need = if count < 2 {
+        " Select at least 2 members."
+    } else {
+        ""
+    };
+    format!(
+        "{count} selected \u{b7} confirming creates a new group \
+         project at {} with these members.{need}{truncated}",
+        scan.path
+    )
 }
 
 /// A terminal sheet (types a command; never runs it).
@@ -1426,26 +1572,62 @@ impl Koko {
     #[must_use]
     pub fn add_project_view(&self) -> AddProjectView {
         let state = &self.onboarding.add_project;
+        let known: Vec<String> = self
+            .m8
+            .projects
+            .iter()
+            .map(|project| project.path.clone())
+            .collect();
+        let scan = state.scan.as_ref().filter(|_| state.step_scan);
         AddProjectView {
             open: state.open,
-            title: if state.group {
+            title: if state.step_scan {
+                "Choose group members".to_string()
+            } else if state.group {
                 "Choose the group folder".to_string()
             } else {
                 "Add project".to_string()
             },
-            description: format!("Choose a folder on {}.", self.machine_name),
+            description: if state.step_scan {
+                format!(
+                    "Repositories under {} become the group members.",
+                    state.scan_requested
+                )
+            } else {
+                format!("Choose a folder on {}.", self.machine_name)
+            },
             path: state.path.clone(),
             parent: state.parent.clone(),
-            loading: state.loading,
+            loading: state.loading || state.scan_loading,
             problem: state.problem.clone(),
             has_more: state.has_more,
-            primary_label: if state.group {
-                "Choose this folder".to_string()
+            primary_label: if state.step_scan {
+                "Create group project".to_string()
+            } else if state.group {
+                "Scan this folder".to_string()
             } else {
                 "Add this folder".to_string()
             },
-            can_add: state.open && !state.path.is_empty() && !state.loading,
+            can_add: state.open
+                && !state.loading
+                && !state.scan_loading
+                && if state.step_scan {
+                    scan.is_some_and(|scan| {
+                        picker_can_create_group(scan, &state.scan_selected, &known)
+                    })
+                } else {
+                    !state.path.is_empty()
+                },
             entries: state.entries.clone(),
+            group: state.group,
+            scan_step: state.step_scan,
+            scan_note: scan
+                .map(|scan| picker_scan_note(scan, &state.scan_selected, &known))
+                .unwrap_or_default(),
+            scan_rows: scan
+                .map(|scan| picker_scan_rows(scan, &state.scan_selected))
+                .unwrap_or_default(),
+            can_group: state.purpose == AddProjectPurpose::Shell,
         }
     }
 
@@ -1720,6 +1902,48 @@ impl Koko {
             }
             "addProjectClose" => {
                 self.onboarding.add_project.open = false;
+                self.onboarding.add_project.scan_loading = false;
+                self.announce();
+            }
+            "addProjectGroup" => {
+                // Mode toggle on the browse step; switching
+                // drops any scan so stale members never apply.
+                let state = &mut self.onboarding.add_project;
+                if state.purpose == AddProjectPurpose::Shell {
+                    state.group = arg_bool(args, 0);
+                }
+                state.step_scan = false;
+                state.scan_loading = false;
+                state.scan = None;
+                state.scan_selected.clear();
+                state.problem.clear();
+                self.announce();
+            }
+            "addProjectBack" => {
+                let state = &mut self.onboarding.add_project;
+                state.step_scan = false;
+                state.scan_loading = false;
+                state.scan = None;
+                state.scan_selected.clear();
+                state.problem.clear();
+                self.announce();
+            }
+            "addProjectToggleMember" => {
+                let path = arg_str(args, 0);
+                let state = &mut self.onboarding.add_project;
+                if state.step_scan
+                    && let Some(scan) = &state.scan
+                    && scan
+                        .candidates
+                        .iter()
+                        .any(|c| c.path == path && c.submodule_of.is_none())
+                {
+                    if let Some(i) = state.scan_selected.iter().position(|p| p == &path) {
+                        state.scan_selected.remove(i);
+                    } else {
+                        state.scan_selected.push(path);
+                    }
+                }
                 self.announce();
             }
             "addProjectPath" => {
@@ -1896,6 +2120,68 @@ impl Koko {
         if path.is_empty() {
             return;
         }
+        // Group mode, browse step: scan the chosen folder for
+        // member candidates instead of adding it as a single
+        // project.
+        if self.onboarding.add_project.group
+            && self.onboarding.add_project.purpose == AddProjectPurpose::Shell
+            && !self.onboarding.add_project.step_scan
+        {
+            let state = &mut self.onboarding.add_project;
+            state.step_scan = true;
+            state.scan_loading = true;
+            state.scan_requested = path.clone();
+            state.scan = None;
+            state.scan_selected.clear();
+            state.problem.clear();
+            let params = ProjectsScanReposParams {
+                path,
+                include: Vec::new(),
+                depth: None,
+            };
+            self.surface_call(
+                store,
+                "onboarding.scan_repos",
+                koko_protocol::projects::methods::PROJECTS_SCAN_REPOS,
+                serde_json::to_value(params).unwrap_or_else(|_| json!({})),
+            );
+            self.announce();
+            return;
+        }
+        // Group mode, scan step: create the group project from
+        // the member selection (`projects.add {kind: group,
+        // members}`; core owns the eligibility checks, and a
+        // locally known project path blocks like the folders
+        // editor, since conversion has no wire call).
+        if self.onboarding.add_project.step_scan {
+            let known: Vec<String> = self
+                .m8
+                .projects
+                .iter()
+                .map(|project| project.path.clone())
+                .collect();
+            let params = self.onboarding.add_project.scan.as_ref().and_then(|scan| {
+                picker_can_create_group(scan, &self.onboarding.add_project.scan_selected, &known)
+                    .then(|| {
+                        koko_core::projects::group_add_params(
+                            scan,
+                            &self.onboarding.add_project.scan_selected,
+                        )
+                    })
+                    .flatten()
+            });
+            if let Some(params) = params {
+                self.onboarding.add_project.problem.clear();
+                self.surface_call(
+                    store,
+                    "onboarding.projects.add",
+                    methods::projects::ADD,
+                    serde_json::to_value(params).unwrap_or_else(|_| json!({})),
+                );
+                self.announce();
+            }
+            return;
+        }
         match self.onboarding.add_project.purpose {
             AddProjectPurpose::Shell => {
                 let params = ProjectsAddParams {
@@ -2001,8 +2287,30 @@ impl Koko {
                     }
                 }
             }
+            "onboarding.scan_repos" => {
+                // Only the in-flight scan folds; a late answer
+                // after Back/close (scan_loading cleared) drops.
+                if self.onboarding.add_project.scan_loading {
+                    self.onboarding.add_project.scan_loading = false;
+                    match serde_json::from_value::<ProjectsScanReposResult>(result.clone()) {
+                        Ok(scan) => {
+                            self.onboarding.add_project.scan_requested = scan.path.clone();
+                            self.onboarding.add_project.scan = Some(scan);
+                            self.onboarding.add_project.scan_selected.clear();
+                        }
+                        Err(_) => {
+                            self.onboarding.add_project.step_scan = false;
+                            self.onboarding.add_project.problem =
+                                "Koko couldn\u{2019}t scan that folder.".to_string();
+                        }
+                    }
+                }
+            }
             "onboarding.projects.add" => {
                 self.onboarding.add_project.open = false;
+                self.onboarding.add_project.step_scan = false;
+                self.onboarding.add_project.scan = None;
+                self.onboarding.add_project.scan_selected.clear();
                 let out = self.link.refresh_projects();
                 self.send_frames(store, &out.send);
                 let id = json_str(result, "id");
@@ -2032,6 +2340,14 @@ impl Koko {
                 self.onboarding.add_project.loading = false;
                 self.onboarding.add_project.problem =
                     "Koko couldn\u{2019}t open that folder.".to_string();
+            }
+            "onboarding.scan_repos" => {
+                if self.onboarding.add_project.scan_loading {
+                    self.onboarding.add_project.scan_loading = false;
+                    self.onboarding.add_project.step_scan = false;
+                    self.onboarding.add_project.problem =
+                        "Koko couldn\u{2019}t scan that folder.".to_string();
+                }
             }
             "onboarding.projects.add" => {
                 self.onboarding.add_project.problem =
@@ -2338,6 +2654,56 @@ mod tests {
         );
         assert!(install_command("cursor", false).is_none());
         assert_eq!(sign_in_command("claude-code"), Some("claude auth login"));
+    }
+
+    fn picker_scan() -> ProjectsScanReposResult {
+        serde_json::from_value(json!({
+            "path": "/home/u/group", "name": "group", "is_git": false,
+            "candidates": [
+                {"path": "web", "name": "web", "branch": "main"},
+                {"path": "api", "name": "api"},
+                {"path": "api/vendor", "name": "vendor",
+                 "submodule_of": "api"}
+            ],
+            "rejected": [{"path": "docs", "reason": "not a repo"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn picker_scan_rows_mark_selection_and_unpickable() {
+        let rows = picker_scan_rows(&picker_scan(), &["api".to_string()]);
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].pickable && !rows[0].selected);
+        assert!(rows[0].detail.contains("main"));
+        assert!(rows[1].pickable && rows[1].selected);
+        assert!(!rows[2].pickable && rows[2].badge.contains("submodule"));
+        assert!(!rows[3].pickable && rows[3].badge == "rejected");
+    }
+
+    #[test]
+    fn picker_group_creation_gates() {
+        let scan = picker_scan();
+        let two = vec!["api".to_string(), "web".to_string()];
+        assert!(picker_can_create_group(&scan, &two, &[]));
+        // Fewer than 2, and submodules never count.
+        assert!(!picker_can_create_group(&scan, &two[..1], &[]));
+        assert!(!picker_can_create_group(
+            &scan,
+            &["api".to_string(), "api/vendor".to_string()],
+            &[]
+        ));
+        // Locally known project path blocks (no conversion wire
+        // call), trailing slash or not.
+        assert!(!picker_can_create_group(
+            &scan,
+            &two,
+            &["/home/u/group/".to_string()]
+        ));
+        let note = picker_scan_note(&scan, &two[..1], &[]);
+        assert!(note.contains("1 selected") && note.contains("at least 2"));
+        let note = picker_scan_note(&scan, &two, &["/home/u/group".to_string()]);
+        assert!(note.contains("already a project"));
     }
 
     #[test]
