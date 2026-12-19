@@ -54,6 +54,14 @@ exit 0. `build_rows` is now the closest to its budget
 (~3.8x headroom) and the number to watch; the window derive
 was never the live path.
 
+Shape/Value conversion (2026-12-19, same VM, release,
+`cargo run --release -p koko-data --example value_gate`):
+`TranscriptRow::to_value` x1,500 rows median 0.572 ms and
+0.556 ms across two runs (~0.38 us/row), well inside the
+8.33 ms half-frame budget. Conversion is not the bottleneck;
+`build_rows` (2.201 ms) remains the number to watch. Painted
+scroll and windowed idle CPU remain unmeasured (below).
+
 All PASS, exit 0. Prepend is the closest to its budget
 (~2.5–3× headroom); fold/group/scroll have >20× headroom.
 This VM is shared and throttled, so treat these as upper
