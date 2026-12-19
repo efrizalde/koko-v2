@@ -85,21 +85,22 @@ Framework (upstream or Exact fork, cannot fake in-repo):
 
 1. **Windows**: no `exact build windows` packager in the toolchain.
    The `efrizalde/exact` fork slices for degradation
-   (`EXACT_WINDOWS_DEGRADE=1`, text inputs inert), the native
+   (`EXACT_WINDOWS_DEGRADE=1`, still required for inline Svg,
+   declared plan fetches, and host commands), the native
    module (`koko_logic.dll` ships in the preview artifact and
    answers app-source calls), the HTTP/WebSocket/storage carrier
    (staged daemon work executes; non-socket streams, surface/
    native/auth, continuations, listeners, and declared plan
-   fetches still refused by name), and live daemon-event refresh
-   (topic announce across the logic ABI), and image rendering
+   fetches still refused by name), live daemon-event refresh
+   (topic announce across the logic ABI), image rendering
    (`data:`/`symbol:` sources, fork `51c82860d2`; http(s) sources
-   and symbol tint still empty) have all landed — but no
-   run on a real Windows machine has confirmed the preview opens
-   Koko's UI yet, so even the degrade claim is unverified on
-   device. A usable Windows app needs the remaining fork slice
-   (text fields, in flight on `feat/windows-fields-mvp`,
-   `docs/exact-fork-plan.md`) or an
-   upstream packager. The preview host is built from the fork's
+   and symbol tint still empty), and routed text fields (fork
+   `0c4f4db4cc`; caret-at-end, single-line paint, no IME) have
+   all landed — but no run on a real Windows machine has
+   confirmed the preview opens Koko's UI yet, so the preview
+   claim is unverified on device. A usable Windows app needs
+   the degrade remainder above cleared (`docs/exact-fork-plan.md`)
+   or an upstream packager. The preview host is built from the fork's
    floating `koko-windows-host` branch: CI records its HEAD in
    the artifact (`FORK.txt`) and keys the host cache on it, but
    the branch itself is not pinned to a SHA; the data/logic
