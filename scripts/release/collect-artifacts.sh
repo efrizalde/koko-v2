@@ -35,11 +35,22 @@ esac
 # past a prefix check on the spelling the caller happened to use.
 canon() { # <path> -> absolute, ./.. resolved, symlinks resolved
   # for the part that exists (the leaf may not exist yet).
-  local path=$1 dir base
+  local path=$1 dir base target hops=0
   case "$path" in
     /*) ;;
     *) path="$PWD/$path" ;;
   esac
+  # Resolve a leaf symlink too: an artifact link outside the
+  # staging dir pointing into it would pass a spelling check,
+  # then the staging wipe deletes its target before the copy.
+  while [ -L "$path" ] && [ "$hops" -lt 40 ]; do
+    target=$(readlink "$path") || break
+    case "$target" in
+      /*) path=$target ;;
+      *) path="$(dirname "$path")/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
   if [ -d "$path" ]; then
     (cd "$path" && pwd -P)
     return
@@ -76,8 +87,8 @@ done
 # listing (and the duplicate-name check below); refuse outright,
 # as verify-mvp-artifact.sh does for staged artifacts.
 case "$(basename "$artifact")" in
-  *$'\n'*|*\\*)
-    echo "error: artifact name has newline/backslash: $artifact" >&2
+  *$'\n'*|*$'\r'*|*\\*)
+    echo "error: artifact name has newline/CR/backslash: $artifact" >&2
     exit 2 ;;
 esac
 if [ -z "$artifact" ] && [ ! -d "$root" ]; then
@@ -114,7 +125,35 @@ if [ -n "$artifact" ]; then
   # artifact; a lone .exe without them may not run.
   dir=$(dirname "$artifact")
   for sidecar in "$dir"/*.dll "$dir"/assets "$dir"/deck "$dir"/shaders; do
+    # A broken symlink sidecar fails [ -e ] and used to be
+    # skipped silently: the artifact then ships without the
+    # runtime file it was staged with. Same for an empty dll
+    # or an empty assets/deck/shaders tree -- present in name,
+    # absent in substance, and invisible in the checksums.
+    if [ -L "$sidecar" ] && [ ! -e "$sidecar" ]; then
+      echo "error: sidecar is a broken symlink: $sidecar" >&2
+      exit 1
+    fi
     if [ -e "$sidecar" ]; then
+      if [ -f "$sidecar" ] && [ ! -s "$sidecar" ]; then
+        echo "error: sidecar is empty: $sidecar" >&2
+        exit 1
+      fi
+      if [ -d "$sidecar" ] &&
+         [ -z "$(find "$sidecar" -type f -print -quit 2>/dev/null)" ]; then
+        echo "error: sidecar directory has no files: $sidecar" >&2
+        exit 1
+      fi
+      # Names anywhere in a sidecar tree land in SHA256SUMS;
+      # newline/CR/backslash corrupts or escapes that listing
+      # exactly as it would for the artifact itself.
+      while IFS= read -r -d '' entry; do
+        case "${entry#"$dir"/}" in
+          *$'\n'*|*$'\r'*|*\\*)
+            echo "error: sidecar name has newline/CR/backslash: $sidecar" >&2
+            exit 1 ;;
+        esac
+      done < <(find "$sidecar" -print0 2>/dev/null)
       cp -R "$sidecar" "$out/"
       echo "collected sidecar: $sidecar"
     fi
@@ -129,15 +168,19 @@ if [ -z "$artifact" ]; then
   trap 'rm -f "$list"' EXIT
   for pattern in "${patterns[@]}"; do
     # Exclude the framework checkout: its own binaries are not the app.
+    # -iname: a KOKO.EXE the explicit path accepts (it lowercases
+    # before matching) must not be invisible to the search.
     find "$root" -path '*/.exact/checkout' -prune -o \
-      -type f -name "$pattern" -print0 >> "$list" || {
+      -type f -iname "$pattern" -print0 >> "$list" || {
       echo "error: search under $root failed" >&2
       exit 1
     }
   done
   seen=""
   while IFS= read -r -d '' file; do
-    name=$(basename "$file")
+    # Case-insensitive: Koko.exe and koko.exe are distinct here
+    # but overwrite each other on a Windows extraction.
+    name=$(basename "$file" | tr 'A-Z' 'a-z')
     case $'\n'"$seen"$'\n' in
       *$'\n'"$name"$'\n'*)
         echo "error: duplicate artifact name $name under $root" >&2
@@ -156,8 +199,8 @@ if [ -z "$artifact" ]; then
       exit 1
     }
     case "$(basename "$file")" in
-      *$'\n'*|*\\*)
-        echo "error: artifact name has newline/backslash: $file" >&2
+      *$'\n'*|*$'\r'*|*\\*)
+        echo "error: artifact name has newline/CR/backslash: $file" >&2
         exit 1 ;;
     esac
     cp "$file" "$out/"
@@ -187,6 +230,18 @@ fi
       # printf, not sed "s|$|  $f|": a filename containing & or |
       # would corrupt (or inject into) the checksum line.
       hash=$(certutil -hashfile "$f" SHA256 | sed -n '2p' | tr -d ' \r')
+      # A failed/localised certutil run yields an empty or
+      # non-hex second line; writing it anyway would ship a
+      # SHA256SUMS that verifies nothing, with exit 0.
+      case "$hash" in
+        *[!0-9a-fA-F]*|'')
+          echo "error: certutil gave no SHA-256 for $f" >&2
+          exit 1 ;;
+      esac
+      if [ "${#hash}" -ne 64 ]; then
+        echo "error: certutil gave no SHA-256 for $f" >&2
+        exit 1
+      fi
       printf '%s  %s\n' "$hash" "$f"
     done > SHA256SUMS.txt
   fi

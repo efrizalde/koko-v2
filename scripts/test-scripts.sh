@@ -393,6 +393,30 @@ make_file "$d/site/stub.html" 100 "<html>"
 make_file "$d/site/index.html" 20000 "<html>"
 verify web "$d"
 expect_status "web stub+real html real" 0
+# CR in a filename: sha256sum escapes it, the hash parse recorded
+# the file unreadable and omitted it from SHA256SUMS while the
+# status stayed refusal -- unchecksummed payload, exit 0.
+d=$TMP/mac-cr-name
+make_text "$d/macos-build.log" "refused"
+make_text "$d/$(printf 'evil\rstatus: real')" "x"
+verify macos "$d"
+expect_status "CR filename invalid" 1
+expect_contains "invalid names CR filename" "bad-filename"
+# Attempt: an empty sibling log must not fail a real attempt by
+# find order; any non-empty *-build.log proves it ran.
+d=$TMP/attempt-two-logs
+mkdir -p "$d"
+: > "$d/aaa-build.log"
+make_text "$d/zzz-build.log" "built"
+make_file "$d/output/koko" 1100000
+verify attempt "$d"
+expect_status "attempt empty+real logs real" 0
+# Web: uppercase .HTML is still the site's page.
+d=$TMP/web-upper-html
+make_text "$d/web-build.log" "built"
+make_file "$d/site/INDEX.HTML" 20000 "<html>"
+verify web "$d"
+expect_status "web uppercase html real" 0
 
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
@@ -412,9 +436,9 @@ VFIX="$TMP/version-fixture"
 mkdir -p "$VFIX/scripts/release" "$VFIX/crates/x" "$VFIX/apps/koko/data" \
   "$VFIX/apps/koko/logic" "$VFIX/mvp/tauri/src-tauri"
 cp "$ROOT/scripts/release/check-version.sh" "$VFIX/scripts/release/"
-printf '[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
 for f in crates/x/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.toml; do
-  printf 'version.workspace = true\n' > "$VFIX/$f"
+  printf '[package]\nname = "x"\nversion.workspace = true\n' > "$VFIX/$f"
 done
 printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
   > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
@@ -445,10 +469,30 @@ expect_contains "check-version missing version named" \
   "no workspace.package version"
 # Valid TOML reformatting (no spaces, single quotes, trailing
 # comment, spaced table header) must not read as missing/drifted.
-printf '[ workspace.package ]\nversion=%s # pinned\n' "'0.1.0'" > "$VFIX/Cargo.toml"
-printf 'version.workspace=true\n' > "$VFIX/crates/x/Cargo.toml"
+printf '[workspace]\nmembers = [%s, "apps/koko/data", "apps/koko/logic"]\n\n[ workspace.package ]\nversion=%s # pinned\n' "'crates/x'" "'0.1.0'" > "$VFIX/Cargo.toml"
+printf '[package]\nversion.workspace=true\n' > "$VFIX/crates/x/Cargo.toml"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version TOML whitespace variants" 0
+# Nested build.version carrying the workspace string must not
+# stand in for a drifted top-level app version.
+printf '{"build": {"version": "0.1.0"}, "version": "9.9.9"}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version nested json version ignored" 1
+printf '{"version": "0.1.0", "version": "9.9.9"}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version duplicate json version ambiguous" 1
+printf '{"version": "0.1.0"}\n' > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+# A workspace member outside the old hard-coded globs is checked
+# too, and inheritance counts only inside [package].
+mkdir -p "$VFIX/elsewhere/y"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic", "elsewhere/y"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+printf '[package]\nname = "y"\nversion = "9.9.9"\n\n[dependencies]\nversion.workspace = true\n' \
+  > "$VFIX/elsewhere/y/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version member outside globs, wrong table" 1
+expect_contains "check-version member named" "elsewhere/y/Cargo.toml"
 
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
@@ -492,6 +536,24 @@ printf '\033[33mwarning[a]: one\033[0m\n\033[33mwarning[b]: two\033[0m\n' \
   > "$TMP/log-ansi"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-ansi"
 expect_status "ANSI-coloured warnings counted" 1
+# Empty output proves nothing ran: truncated log, or EXACT_BIN
+# pointing at a no-op, must not pass with zero warnings.
+: > "$TMP/log-empty"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-empty"
+expect_status "empty exact log rejected" 1
+EXACT_BIN=/bin/true run bash "$ROOT/scripts/check-exact-warnings.sh"
+expect_status "no-op EXACT_BIN rejected" 1
+# Diagnostic format drift (warning: / indented / BOM) must keep
+# counting instead of silently counting zero of a new spelling.
+printf 'warning: one\nwarning: two\n' > "$TMP/log-colon"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-colon"
+expect_status "warning-colon format counted" 1
+printf '  warning[a]: one\n  warning[b]: two\n' > "$TMP/log-indent"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-indent"
+expect_status "indented warnings counted" 1
+printf '\357\273\277warning[a]: one\nwarning[b]: two\n' > "$TMP/log-bom"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-bom"
+expect_status "BOM-prefixed warning counted" 1
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -573,6 +635,71 @@ mkdir -p "$TMP/collect7/src"
 make_file "$TMP/collect7/src/$(printf 'evil\nname.exe')" 5000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect7" "$ROOT"
 expect_status "collect newline artifact name" 1
+# Uppercase extension: the explicit path accepts KOKO.EXE, the
+# search must not be blind to it.
+mkdir -p "$TMP/collect8/src"
+make_file "$TMP/collect8/src/KOKO.EXE" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect8" "$ROOT"
+expect_status "collect uppercase extension search" 0
+expect_file "collect copied uppercase exe" "$TMP/collect8/dist/windows/KOKO.EXE"
+# Case-only duplicate names overwrite each other on Windows.
+mkdir -p "$TMP/collect9/a" "$TMP/collect9/b"
+make_file "$TMP/collect9/a/Koko.exe" 5000 MZ
+make_file "$TMP/collect9/b/koko.exe" 6000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect9" "$ROOT"
+expect_status "collect case-only duplicate basename" 1
+# Broken-symlink / empty / bad-named sidecars used to be skipped
+# or checksummed corrupt while the artifact shipped incomplete.
+mkdir -p "$TMP/collect10/build"
+make_file "$TMP/collect10/build/koko.exe" 5000 MZ
+ln -s /nonexistent.dll "$TMP/collect10/build/runtime.dll"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect10" "$ROOT"
+expect_status "collect broken sidecar symlink" 1
+expect_contains "collect broken sidecar named" "broken symlink"
+rm "$TMP/collect10/build/runtime.dll"
+: > "$TMP/collect10/build/empty.dll"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect10" "$ROOT"
+expect_status "collect empty sidecar dll" 1
+rm "$TMP/collect10/build/empty.dll"
+mkdir -p "$TMP/collect10/build/assets"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect10" "$ROOT"
+expect_status "collect empty sidecar assets dir" 1
+make_text "$TMP/collect10/build/assets/$(printf 'a\nb.txt')" "x"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect10" "$ROOT"
+expect_status "collect newline name inside sidecar" 1
+# Artifact symlink outside staging pointing into it: the wipe
+# must not delete the target before the copy.
+mkdir -p "$TMP/collect11/dist/windows"
+make_file "$TMP/collect11/dist/windows/koko.exe" 5000 MZ
+ln -s dist/windows/koko.exe "$TMP/collect11/link.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused link.exe' _ "$TMP/collect11" "$ROOT"
+expect_status "collect artifact symlink into staging" 2
+expect_file "staging target survives symlink spelling" \
+  "$TMP/collect11/dist/windows/koko.exe"
+# Certutil fallback (no sha256sum on PATH): a garbage hash line
+# must fail, not ship a SHA256SUMS that verifies nothing.
+mkdir -p "$TMP/collect12/build" "$TMP/fakebin"
+make_file "$TMP/collect12/build/koko.exe" 5000 MZ
+for tool in /usr/bin/* /bin/*; do
+  case "$(basename "$tool")" in
+    sha256sum) ;;
+    *) ln -sf "$tool" "$TMP/fakebin/" 2>/dev/null ;;
+  esac
+done
+printf '#!/bin/sh\necho "SHA256 hash of file:"\necho "not-a-hash"\n' \
+  > "$TMP/fakebin/certutil"
+chmod +x "$TMP/fakebin/certutil"
+run bash -c 'cd "$1" && PATH="$2" /bin/bash "$3/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect12" "$TMP/fakebin" "$ROOT"
+expect_status "collect certutil garbage hash" 1
+expect_contains "collect certutil failure named" "certutil gave no SHA-256"
+real_hash=$(sha256sum "$TMP/collect12/build/koko.exe" | awk '{print $1}')
+printf '#!/bin/sh\necho "SHA256 hash of file:"\necho "%s"\n' "$real_hash" \
+  > "$TMP/fakebin/certutil"
+chmod +x "$TMP/fakebin/certutil"
+run bash -c 'cd "$1" && PATH="$2" /bin/bash "$3/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect12" "$TMP/fakebin" "$ROOT"
+expect_status "collect certutil valid hash" 0
+expect_contains "collect certutil hash recorded" "$real_hash" \
+  "$(cat "$TMP/collect12/dist/windows/SHA256SUMS.txt")"
 
 echo "== measure-idle =="
 sleep 5 &
@@ -689,6 +816,24 @@ write_stat 100 555 I
 run env KOKO_PROC_ROOT="$procfix" \
   bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
 expect_status "idle kernel thread refused" 1
+# D state (uninterruptible sleep) burns no CPU by construction;
+# a hung-on-I/O app must not pass as idle.
+write_stat 100 555 D
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "D-state process refused" 1
+expect_contains "D state named" "uninterruptible"
+# Elapsed window comes from monotonic /proc/uptime when present,
+# not the wall clock (an NTP step forward would dilute the %).
+printf '1000.00 900.00\n' > "$procfix/uptime"
+write_stat 100 555 S
+( sleep 0.3; printf '1002.00 900.00\n' > "$procfix/uptime" ) &
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 50
+expect_status "monotonic uptime window measures" 0
+expect_contains "elapsed from uptime" "over 2.00s"
+wait
+rm -f "$procfix/uptime"
 # Stopping mid-window is refused at the end sample too.
 write_stat 100 555 S
 ( sleep 0.3; write_stat 100 555 T ) &
@@ -776,6 +921,16 @@ run bash "$ROOT/scripts/release/check-perf-medians.sh" "$perf_log" extra
 expect_status "perf medians extra argument rejected" 2
 run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP"
 expect_status "perf medians directory input rejected" 2
+# All-zero medians pass every ceiling by construction; at the
+# printed precision that is a broken timer/fixture, not speed.
+sed -E 's/median [0-9.]+/median 0.000/' "$perf_log" > "$TMP/perf-zero.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-zero.log"
+expect_status "zero medians rejected" 1
+expect_contains "zero median named" "median is zero"
+# A CRLF log (saved on Windows) still parses.
+sed 's/$/\r/' "$perf_log" > "$TMP/perf-crlf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-crlf.log"
+expect_status "CRLF perf log passes" 0
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -867,6 +1022,26 @@ run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored" 0
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix" extra
 expect_status "perf coverage extra argument rejected" 2
+# Commenting out the CI step keeps the command text; it must not
+# count as CI running the gate.
+sed -i 's|run: cargo run --release -p koko-core --example perf_gate|run: # cargo run --release -p koko-core --example perf_gate|' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "commented-out CI perf step caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# A false if: at step level disables the gate with step text intact.
+sed -i '/check-perf-medians/i\        if: ${{ false }}' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "step-level if false caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# Commenting out a budget constant keeps its text in the file.
+sed -i 's|.*Duration::from_micros(8_333).*|// Duration::from_micros(8_333)|' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "commented-out budget constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -942,6 +1117,30 @@ printf 'status: refusal\n' >> "$TMP/two-status/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/two-status"
 expect_status "dry-run duplicate status lines" 1
 expect_contains "dry-run duplicate status named" "status lines"
+# The same artifact twice must not count as two platforms.
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/win-real" "$TMP/win-real"
+expect_status "dry-run duplicate artifact dir" 1
+expect_contains "dry-run duplicate dir named" "same artifact directory"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/win-real" "$TMP/./win-real"
+expect_status "dry-run duplicate dir other spelling" 1
+# A hand-written manifest with only 'status: real' is not
+# verifier output and must not count as a build.
+mkdir -p "$TMP/minimal-manifest"
+make_text "$TMP/minimal-manifest/app.bin" "payload"
+(cd "$TMP/minimal-manifest" && sha256sum app.bin > SHA256SUMS.txt)
+printf 'status: real\n' > "$TMP/minimal-manifest/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/minimal-manifest"
+expect_status "dry-run minimal forged manifest" 1
+expect_contains "dry-run manifest shape named" "kind lines"
+# A nested MANIFEST.txt is checksummed payload, not the top-level
+# pair; excluding it by basename failed genuine artifacts.
+cp -R "$TMP/mac-refusal" "$TMP/nested-manifest"
+mkdir -p "$TMP/nested-manifest/sub"
+make_text "$TMP/nested-manifest/sub/MANIFEST.txt" "inner"
+verify macos "$TMP/nested-manifest"
+expect_status "verify nested manifest payload" 0
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/nested-manifest"
+expect_status "dry-run nested manifest payload" 0
 
 # Changelog/tag states, on a fixture repo: dry-run + check-version
 # copied in (they cd relative to themselves), minimal files for
@@ -951,9 +1150,9 @@ mkdir -p "$FIX/scripts/release" "$FIX/crates/x" "$FIX/apps/koko/data" \
   "$FIX/apps/koko/logic" "$FIX/mvp/tauri/src-tauri" "$FIX/docs"
 cp "$ROOT/scripts/release/dry-run.sh" "$ROOT/scripts/release/check-version.sh" \
   "$FIX/scripts/release/"
-printf '[workspace.package]\nversion = "0.1.0"\n' > "$FIX/Cargo.toml"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$FIX/Cargo.toml"
 for f in crates/x/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.toml; do
-  printf 'version.workspace = true\n' > "$FIX/$f"
+  printf '[package]\nname = "x"\nversion.workspace = true\n' > "$FIX/$f"
 done
 printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
   > "$FIX/mvp/tauri/src-tauri/Cargo.toml"
@@ -1120,6 +1319,14 @@ while IFS= read -r s; do
   if [ -x "$ROOT/$s" ]; then ok; else bad "$s not executable"; fi
 done <<EOF
 $(cd "$ROOT" && find scripts -name '*.sh' -type f | LC_ALL=C sort)
+EOF
+# Python scripts get the same syntax gate (compile in-memory so
+# no __pycache__ lands in the tree).
+while IFS= read -r s; do
+  run python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$ROOT/$s"
+  expect_status "python syntax $s" 0
+done <<EOF
+$(cd "$ROOT" && find scripts -name '*.py' -type f | LC_ALL=C sort)
 EOF
 
 echo

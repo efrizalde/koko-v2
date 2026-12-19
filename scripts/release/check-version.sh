@@ -42,9 +42,47 @@ ws=$(toml_version Cargo.toml workspace.package)
 echo "workspace version: $ws"
 
 bad=0
-for f in crates/*/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.toml; do
-  grep -qE '^[ \t]*version\.workspace[ \t]*=[ \t]*true[ \t]*(#.*)?$' "$f" || {
-    echo "error: $f does not inherit the workspace version" >&2; bad=1; }
+# Workspace members come from the root Cargo.toml, not a hard-coded
+# glob list: a member added outside crates/*/ (or a glob matching
+# nothing) would otherwise escape the inheritance check entirely
+# while carrying its own drifting version.
+members=$(awk '
+  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+          gsub(/[ \t]/, "", line); f = (line == "[workspace]") }
+  f && /^[ \t]*members[ \t]*=/ { in_members = 1 }
+  in_members {
+    rest = $0
+    while (match(rest, /"[^"]*"|'\''[^'\'']*'\''/)) {
+      print substr(rest, RSTART + 1, RLENGTH - 2)
+      rest = substr(rest, RSTART + RLENGTH)
+    }
+    if ($0 ~ /\]/) in_members = 0
+  }
+' Cargo.toml)
+if [ -z "$members" ]; then
+  echo "error: no [workspace] members in Cargo.toml" >&2
+  exit 1
+fi
+for member in $members; do
+  case "$member" in
+    /*|*..*)
+      echo "error: workspace member '$member' escapes the repo" >&2
+      bad=1
+      continue
+      ;;
+  esac
+  f="$member/Cargo.toml"
+  # Inheritance counts only inside [package]: the same line under
+  # [dependencies] or in a comment is not this crate inheriting.
+  if ! awk '
+    /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+            gsub(/[ \t]/, "", line); f = (line == "[package]") }
+    f && /^[ \t]*version\.workspace[ \t]*=[ \t]*true[ \t]*(#.*)?$/ { found = 1 }
+    END { exit !found }
+  ' "$f" 2>/dev/null; then
+    echo "error: $f does not inherit the workspace version" >&2
+    bad=1
+  fi
 done
 
 tauri_cargo=mvp/tauri/src-tauri/Cargo.toml
@@ -54,20 +92,55 @@ if [ "$tauri_version" != "$ws" ]; then
   echo "does not match workspace $ws" >&2
   bad=1
 fi
-# First "version" value in tauri.conf.json (the top-level one; the
-# file carries no nested version key). Matching any occurrence of
-# the workspace string anywhere in the file would pass on an
-# unrelated field while the app version drifted.
+# Top-level "version" value in tauri.conf.json only. Matching the
+# first occurrence anywhere would pass on a nested build.version
+# (or a string mentioning the workspace version) while the app
+# version drifted; duplicate top-level keys are ambiguous, so
+# they read as missing rather than first-wins. The awk scanner
+# tracks brace depth and string/escape state, no JSON parser
+# dependency for one field.
 tauri_json=mvp/tauri/src-tauri/tauri.conf.json
-json_version=$(awk '{
-  if (match($0, /"version"[ \t]*:[ \t]*"[^"]*"/)) {
-    s = substr($0, RSTART, RLENGTH)
-    sub(/.*"version"[ \t]*:[ \t]*"/, "", s)
-    sub(/"$/, "", s)
-    print s
-    exit
+json_version=$(awk '
+  { buf = buf $0 "\n" }
+  END {
+    n = length(buf); depth = 0; i = 1; count = 0; value = ""
+    while (i <= n) {
+      c = substr(buf, i, 1)
+      if (c == "\"") {
+        # Parse one string token.
+        j = i + 1; token = ""
+        while (j <= n) {
+          d = substr(buf, j, 1)
+          if (d == "\\") { token = token substr(buf, j, 2); j += 2; continue }
+          if (d == "\"") break
+          token = token d; j++
+        }
+        if (depth == 1 && token == "version") {
+          # Expect : "value" after the key.
+          k = j + 1
+          while (k <= n && substr(buf, k, 1) ~ /[ \t\r\n]/) k++
+          if (substr(buf, k, 1) == ":") {
+            k++
+            while (k <= n && substr(buf, k, 1) ~ /[ \t\r\n]/) k++
+            if (substr(buf, k, 1) == "\"") {
+              m = k + 1; v = ""
+              while (m <= n && substr(buf, m, 1) != "\"") {
+                if (substr(buf, m, 1) == "\\") m++
+                v = v substr(buf, m, 1); m++
+              }
+              count++; value = v; i = m + 1; continue
+            }
+          }
+        }
+        i = j + 1; continue
+      }
+      if (c == "{" || c == "[") depth++
+      else if (c == "}" || c == "]") depth--
+      i++
+    }
+    if (count == 1) print value
   }
-}' "$tauri_json")
+' "$tauri_json")
 if [ "$json_version" != "$ws" ]; then
   echo "error: $tauri_json version '${json_version:-missing}'" >&2
   echo "does not match workspace $ws" >&2

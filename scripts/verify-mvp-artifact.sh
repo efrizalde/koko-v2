@@ -68,6 +68,15 @@ case "$dir" in
   *) dir=${dir%/} ;;
 esac
 
+# Without a SHA-256 tool every file would record 'unreadable'
+# in the manifest and ride along unchecksummed under a real or
+# refusal label; that is an I/O error, not an artifact verdict.
+if ! command -v sha256sum >/dev/null 2>&1 &&
+   ! command -v shasum >/dev/null 2>&1; then
+  echo "error: neither sha256sum nor shasum on PATH" >&2
+  exit 2
+fi
+
 MIN_EXE=1048576    # 1 MiB: real preview/Tauri exes are several MB
 MIN_PLAN=102400    # 100 KiB: verified app.plan is 537 KB
 MIN_HELLO=128      # hello.plan sanity plan; real build is 257B (run 50496857731)
@@ -149,8 +158,12 @@ find "$dir" -mindepth 1 ! -type d -print0 > "$scan" || {
 while IFS= read -r -d '' entry; do
   rel=${entry#"$dir"/}
   case "$rel" in
-    *$'\n'*|*\\*)
-      problems="$problems bad-filename:(newline-or-backslash)"
+    *$'\n'*|*$'\r'*|*\\*)
+      # CR too: sha256sum escapes such names with a leading
+      # backslash, the hash parse below then records the file
+      # 'unreadable' and omits it from SHA256SUMS while the
+      # status stays real/refusal -- unchecksummed payload.
+      problems="$problems bad-filename:(newline-cr-or-backslash)"
       continue
       ;;
   esac
@@ -235,7 +248,7 @@ case "$kind" in
           ''|*[!0-9]*) ;;
           *) [ "$html_size" -ge "$MIN_HTML" ] && html_ok=1 ;;
         esac
-      done < <(find "$dir/site" -name '*.html' -type f -print0 2>/dev/null)
+      done < <(find "$dir/site" -iname '*.html' -type f -print0 2>/dev/null)
       if [ "$html_seen" -eq 0 ]; then
         problems="$problems missing:site-html"
       elif [ "$html_ok" -eq 0 ]; then
@@ -266,11 +279,19 @@ case "$kind" in
     fi
     ;;
   attempt)
-    log=$(find "$dir" -maxdepth 1 -name '*-build.log' -type f 2>/dev/null | head -1)
-    if [ -z "$log" ]; then
+    # Any non-empty *-build.log proves the attempt ran; picking
+    # one by find order would let an empty sibling log fail a
+    # real attempt (or hide behind a non-empty one).
+    log_seen=0
+    log_ok=0
+    while IFS= read -r -d '' log; do
+      log_seen=1
+      [ -s "$log" ] && log_ok=1
+    done < <(find "$dir" -maxdepth 1 -name '*-build.log' -type f -print0 2>/dev/null)
+    if [ "$log_seen" -eq 0 ]; then
       problems="$problems missing:build-log"
-    else
-      require_file "$log" 1 build-log
+    elif [ "$log_ok" -eq 0 ]; then
+      problems="$problems trivial:build-log(0B<1B)"
     fi
     big=""
     if [ -d "$dir/output" ]; then
@@ -386,7 +407,7 @@ while IFS= read -r -d '' rel; do
   rel=${rel#./}
   case "$rel" in
     MANIFEST.txt|SHA256SUMS.txt) continue ;;
-    *$'\n'*|*\\*) continue ;;
+    *$'\n'*|*$'\r'*|*\\*) continue ;;
   esac
   hash=$(sha_of "$dir/$rel" 2>/dev/null)
   size=$(size_of "$dir/$rel")
@@ -444,7 +465,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
       rel=${rel#./}
       case "$rel" in
         MANIFEST.txt|SHA256SUMS.txt) continue ;;
-        *$'\n'*|*\\*) continue ;;
+        *$'\n'*|*$'\r'*|*\\*) continue ;;
       esac
       esc=$(printf '%s' "$rel" | sed 's/|/\\|/g; s/`/\\`/g')
       echo "| $esc | $(size_of "$dir/$rel") | \`$(sha_of "$dir/$rel")\` |"
