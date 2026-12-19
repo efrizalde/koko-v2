@@ -1,8 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `a2cf9ff`; CI is 10 jobs including `cargo-deny`
-> (run 50546902165, all passing), and
+> HEAD `83cd52c`; CI is 10 jobs including `cargo-deny`
+> (run 50552572313, all passing), and
 > the Windows carrier preview ships `koko-logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -11,7 +11,9 @@
 > lists, percentage row insets, and decorations, and
 > `--check-plan` admission is required with only
 > `EXACT_WINDOWS_MODULE` set), and it is still
-> untested on a real Windows machine — not a usable build):
+> untested on a real Windows machine, drag-over state does
+> not light up, and attachment `body_from` cannot cross the
+> module seam — not a usable build):
 > this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and
 > stand. The forward-looking sections below — Protocol drift

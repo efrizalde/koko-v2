@@ -4,8 +4,9 @@ Audit 2026-12-19 against `feat/integration-m5-m11` at `cf81bee`;
 re-audited same day at `6030b64` and `a12fd75`, again
 2026-12-20 at `ed66d54`, at `cae2958`, and again at
 `1972bf9`, at `a34cfb1`, at `370dfdd`, and again at
-`a2cf9ff` (rounds 34–35: tests/scripts plus the Windows
-fetches/handlers fork slice, no new surfaces) — capture counts below
+`a2cf9ff`, and again at `83cd52c` (rounds 34–37:
+tests/scripts/docs plus the Windows fetches/handlers and
+no-degrade fork slices, no new surfaces) — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
 re-captured since. Reference:
@@ -73,10 +74,12 @@ daemon, clock pinned to capture moment (per existing LOG method).
   daemon. Blocked today: hostless driver session lacks
   format-7 constructs (paste/drop/decorations/file picker/
   selection/pan), and Linux plan refuses module calls +
-  clipboard writer. Recapture needs either framework support
-  for those constructs or a macOS/Windows host running the
-  built app. Until then parity percentages stay at their
-  M1–M4 values and must not be quoted as current.
+  clipboard writer. The Windows preview now admits the real
+  plan with no degrade flag (MVP run 50550362680), but it is
+  still device-untested, so it is not yet a proven capture
+  host. Recapture needs either framework support for those
+  constructs or a macOS/Windows host running the built app.
+  Until then parity percentages stay at their M1–M4 values and must not be quoted as current.
 
 ## Tooling (landed 2026-12-19, no captures taken)
 

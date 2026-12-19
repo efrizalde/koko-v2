@@ -121,9 +121,12 @@ resources, 367 actions. Later runs stage both host exes +
 workflow step requiring the dll beside a real plan)
 hard-requires them, so a green job means the bits exist. Whether
 the host opens Koko's UI is still the open question: the Windows
-preview is untested by Grope on a real Windows machine (a
-degrade-mode zip was handed over earlier; result pending), and
-the carrier slice has only CI/headless evidence behind it.
+preview is untested by Grope on a real Windows machine (the
+earlier degrade-mode zip is superseded; the current artifact
+is the no-degrade one from MVP run 50550362680,
+windows-exact-preview 17.9MB real, plan admitted with only
+`EXACT_WINDOWS_MODULE` set), and the carrier slice has only
+CI/headless evidence behind it.
 
 Honest limits: preview runs views/text/scroll/lists/buttons/routes
 with a bitmap font. Text fields type in the routed host (fork
@@ -135,7 +138,9 @@ topic announce. No degrade flag is needed or exists (fork
 348a723a19): declared fetches, drop/pan/paste/selectionchange
 handlers, decorations, row insets, and window-policy all work.
 So this is not yet a usable-complete Windows app
-even with a daemon attached: device-untested, parity unproven.
+even with a daemon attached: device-untested, parity
+unproven, drag-over state does not light up, and attachment
+`body_from` cannot cross the module seam.
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native
 text fields for form-shaped plans only. Tauri wrapper around the

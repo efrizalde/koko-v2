@@ -22,7 +22,7 @@ Refs: #123
   crates at once), `shell`, `sidebar`, `transcript`, `composer`,
   `settings`, `dock`, `projects`, `requests`, `contract`,
   `parity`, `packaging`, `release`, `scripts`, `status`, `mvp`,
-  `linux`, `audit`, `tests`, `ci`, `deps`. CI accepts any
+  `linux`, `windows`, `audit`, `tests`, `ci`, `deps`. CI accepts any
   lowercase hyphenated scope; prefer an existing one over
   coining a near-duplicate.
 - One surface or fix per commit. Small commits; no force-push to shared

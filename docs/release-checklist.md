@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `a2cf9ff`, Exact pin
+State at 2026-12-20, integration HEAD `83cd52c`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -101,7 +101,9 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    and symbol tint still empty), and routed text fields (fork
    `0c4f4db4cc`; caret-at-end, single-line paint, no IME), and
    inline Svg + host commands (fork `4515e5c130`) have
-   all landed — but no run on a real Windows machine has
+   all landed, and MVP run 50550362680 produced a real
+   17.9MB windows-exact-preview artifact admitted with no
+   degrade flag — but no run on a real Windows machine has
    confirmed the preview opens Koko's UI yet, so the preview
    claim is unverified on device. A usable Windows app needs
    that device verification (drag-over state and attachment

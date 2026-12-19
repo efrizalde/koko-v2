@@ -8,9 +8,10 @@ routed text fields, inline Svg + host commands, declared
 plan fetches, and paste/selection/pan/drop handlers —
 `docs/exact-fork-plan.md` — and degrade mode there is now
 gone (fork `348a723a19` landed end lists, percentage row
-insets, and decorations), but it is still untested
-on a real Windows machine, so a web build would still
-help. The refusal chain below is unchanged.)
+insets, and decorations; MVP run 50550362680, 17.9MB
+real artifact), but it is still untested on a real Windows
+machine and drag-over/`body_from` remain, so a web build
+would still help. The refusal chain below is unchanged.)
 
 ## Restructure landed
 
