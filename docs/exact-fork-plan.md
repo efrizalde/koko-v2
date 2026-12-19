@@ -90,12 +90,14 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    (AdmissionHost::Windows) so these constructs admit without
    degrade at admit and at boot. Proven by
    commands_tests::svg_and_host_commands_run_without_degrade.
-   Still degrade-gated on the real koko plan: declared plan
-   fetches (no declared-fetch HTTP executor; module carrier
-   HTTP is separate), drop/pan/paste/selectionchange handlers,
+   Still degrade-gated on the real koko plan, measured by
+   --check-plan in MVP run 50537049526 (no-degrade refuses on
+   the HTTP carrier; degrade admits): declared plan fetches (no
+   declared-fetch HTTP executor; module carrier HTTP is
+   separate), drop-target/pan/paste/selectionchange handlers,
    prop.decorations, list row-percentage insets and
-   window-policy. Measured by --check-plan in the MVP workflow
-   log each run.
+   window-policy. Svg and the three commands no longer appear
+   in the missing-constructs list.
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.
