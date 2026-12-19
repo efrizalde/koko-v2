@@ -25,15 +25,12 @@ pub fn material_json(material: &VariantMaterial) -> Json {
 
 /// Variant material from its stored form.
 #[must_use]
-pub fn material_from_json(value: &Json, platform: MaterialPlatform, dark: bool) -> VariantMaterial {
-    let defaults = VariantMaterial::defaults(
-        if dark {
-            MaterialVariant::Dark
-        } else {
-            MaterialVariant::Light
-        },
-        platform,
-    );
+pub fn material_from_json(
+    value: &Json,
+    platform: MaterialPlatform,
+    variant: MaterialVariant,
+) -> VariantMaterial {
+    let defaults = VariantMaterial::defaults(variant, platform);
     let get_u8 = |key: &str, fallback: u8| -> u8 {
         value
             .get(key)
@@ -140,11 +137,12 @@ impl Koko {
             .map_or(ThemePreference::System, theme_from_wire);
         if let Some(window) = parsed.get("window") {
             if let Some(dark) = window.get("dark") {
-                self.settings_page.prefs.dark_material = material_from_json(dark, platform, true);
+                self.settings_page.prefs.dark_material =
+                    material_from_json(dark, platform, MaterialVariant::Dark);
             }
             if let Some(light) = window.get("light") {
                 self.settings_page.prefs.light_material =
-                    material_from_json(light, platform, false);
+                    material_from_json(light, platform, MaterialVariant::Light);
             }
         }
         self.settings_page.backdrop_dark = json_str(parsed, "backdropDark");

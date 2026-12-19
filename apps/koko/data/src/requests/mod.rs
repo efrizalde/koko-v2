@@ -66,3 +66,31 @@ pub(crate) use stack::*;
 pub(crate) use view::*;
 
 use view::{hint_line, panel_test_id};
+
+/// Whether a request card's pick is in flight to the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SendState {
+    /// The pick was sent; options disable until it settles.
+    Sending,
+    /// No pick in flight.
+    Idle,
+}
+
+/// Whether a card well renders expanded past its clamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WellState {
+    /// Expanded: every line shows.
+    Open,
+    /// Clamped to the row budget.
+    Closed,
+}
+
+/// A deadline countdown's pause state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineState {
+    /// Paused (hover/focus/typing holds it).
+    Paused,
+    /// Counting down.
+    #[allow(dead_code, reason = "resume arm; pause surface not yet wired")]
+    Running,
+}

@@ -329,7 +329,7 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMembersRetry" => {
-                let req = self.members_retry_request(false);
+                let req = self.members_retry_request(projects::LargeCopy::Skip);
                 self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -342,7 +342,7 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMembersRetryConfirm" => {
-                let req = self.members_retry_request(true);
+                let req = self.members_retry_request(projects::LargeCopy::Copy);
                 self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))

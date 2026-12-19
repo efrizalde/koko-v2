@@ -19,6 +19,7 @@ use koko_core::composer::{
     permission_mode_label, permission_pick, preserved_effort, recall_history, remove_token,
     send_gate, skill_items, thread_token, token_ranges_utf16, utf16_len,
 };
+use koko_core::coordinator::DraftContent;
 use koko_protocol::composer::{
     BranchInfo, PermissionMode, ProviderCommand, ProviderStatus, QueuedMessage, SkillInfo,
     ThreadTargetParams, ThreadsCreateParams, ThreadsUpdateParams,
@@ -28,12 +29,30 @@ use koko_protocol::transcript::{ContentPart, UserMessage};
 use serde_json::json;
 
 use crate::shapes::{self, ContractValue};
-use crate::{Koko, arg_f64, arg_str};
+use crate::{Koko, ThreadSource, arg_f64, arg_str};
 
 /// App-storage file holding persisted drafts + picker memory.
 pub const COMPOSER_STATE_PATH: &str = "app:/data/composer.json";
 /// Cap on persisted drafts (reference store cap).
 const MAX_DRAFTS: usize = 100;
+
+/// Whether a composer send steers the running turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendMode {
+    /// Steer the running turn with this draft.
+    Steer,
+    /// Plain send/queue delivery.
+    Normal,
+}
+
+/// Direction of prompt recall through sent history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecallDirection {
+    /// Step to an older sent prompt (up arrow).
+    Older,
+    /// Step back toward the live draft (down arrow).
+    Newer,
+}
 
 /// One in-flight attachment pipeline step.
 #[derive(Debug, Clone)]

@@ -35,6 +35,15 @@ use koko_protocol::settings::{
 };
 use serde_json::{Value, json};
 
+/// Whether a settings read bypasses the daemon cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshMode {
+    /// Re-read live, bypassing cached values.
+    Forced,
+    /// Cached-first read.
+    Cached,
+}
+
 /// One RPC the data layer should send: method + params.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcCall {
@@ -48,11 +57,11 @@ pub struct RpcCall {
 /// providers arrive via `usage.limits.changed`), all accounts, pooled
 /// across machines, untracked providers excluded — main's rail read.
 #[must_use]
-pub fn rail_limits_call(untracked: &BTreeSet<String>, refresh: bool) -> RpcCall {
+pub fn rail_limits_call(untracked: &BTreeSet<String>, mode: RefreshMode) -> RpcCall {
     let params = UsageLimitsParams {
         untracked_providers: untracked.clone(),
-        cached: !refresh,
-        refresh,
+        cached: mode == RefreshMode::Cached,
+        refresh: mode == RefreshMode::Forced,
         all_accounts: true,
         pooled: true,
         ..Default::default()
@@ -80,10 +89,10 @@ pub fn usage_summary_call(utc_offset_minutes: i32) -> RpcCall {
 
 /// `providers.accounts.list` (identity cache bypassed on refresh).
 #[must_use]
-pub fn accounts_list_call(refresh: bool) -> RpcCall {
+pub fn accounts_list_call(mode: RefreshMode) -> RpcCall {
     RpcCall {
         method: methods::ACCOUNTS_LIST,
-        params: json!({ "refresh": refresh }),
+        params: json!({ "refresh": mode == RefreshMode::Forced }),
     }
 }
 
@@ -200,7 +209,7 @@ mod tests {
 
     #[test]
     fn rail_call_matches_main_read_shape() {
-        let call = rail_limits_call(&BTreeSet::from(["pi".to_string()]), false);
+        let call = rail_limits_call(&BTreeSet::from(["pi".to_string()]), RefreshMode::Cached);
         assert_eq!(call.method, "usage.limits");
         assert_eq!(call.params["cached"], true);
         assert_eq!(call.params["all_accounts"], true);
@@ -309,7 +318,7 @@ impl Koko {
 
     /// Panel reads: rail limits, usage summary,
     /// accounts. Cached-first limits; `refresh` re-reads live.
-    fn settings_panel_open(&mut self, refresh: bool) -> Vec<String> {
+    fn settings_panel_open(&mut self, mode: RefreshMode) -> Vec<String> {
         if !self.link.is_live() {
             self.settings_panel.error = "Not connected to the daemon yet.".to_string();
             return Vec::new();
@@ -319,9 +328,9 @@ impl Koko {
         let untracked = self.untracked_providers();
         let offset = i32::try_from(self.utc_offset_min).unwrap_or(0);
         let calls = [
-            rail_limits_call(&untracked, refresh),
+            rail_limits_call(&untracked, mode),
             usage_summary_call(offset),
-            accounts_list_call(refresh),
+            accounts_list_call(mode),
         ];
         let mut frames = Vec::new();
         for call in calls {
@@ -573,12 +582,12 @@ impl Koko {
                 Ok(Answer::Now(self.icon_pack_value()))
             }
             "settingsPanelOpen" => {
-                let frames = self.settings_panel_open(false);
+                let frames = self.settings_panel_open(RefreshMode::Cached);
                 self.send_frames(store, &frames);
                 reply()
             }
             "settingsRefresh" => {
-                let frames = self.settings_panel_open(true);
+                let frames = self.settings_panel_open(RefreshMode::Forced);
                 self.send_frames(store, &frames);
                 reply()
             }

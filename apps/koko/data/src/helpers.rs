@@ -1,6 +1,8 @@
 //! Free helpers for the data source: find highlighting, sidebar
 //! row shapes, arg decoding, and text encodings (split from `lib.rs`).
 
+use koko_core::find::CaseSensitivity;
+
 use crate::*;
 
 /// Wraps find matches in `text` as `find:`/`findcur:` atom links
@@ -49,11 +51,11 @@ pub(crate) fn find_result_surfaces(
 pub(crate) fn find_segments(
     text: &str,
     query: &str,
-    case_sensitive: bool,
+    case: CaseSensitivity,
     current_offset: Option<usize>,
     base_offset: usize,
 ) -> Vec<SegRow> {
-    let ranges = koko_core::find::highlight_ranges(text, query, case_sensitive.into());
+    let ranges = koko_core::find::highlight_ranges(text, query, case);
     if ranges.is_empty() {
         return Vec::new();
     }

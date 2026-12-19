@@ -172,7 +172,7 @@ impl Koko {
     }
 
     /// The send path (draft create / send / steer / queue).
-    pub fn composer_send(&mut self, store: &Store, steer: bool) -> Vec<String> {
+    pub fn composer_send(&mut self, store: &Store, mode: SendMode) -> Vec<String> {
         let mut frames = Vec::new();
         let gate = self.gate();
         if !gate.enabled {
@@ -183,8 +183,12 @@ impl Koko {
         let key = self.composer_key();
         let draft = self.draft().cloned().unwrap_or_default();
         if self.shell_coordinator_draft_key().is_some() {
-            let image_only = draft.text.trim().is_empty() && !draft.attachments.is_empty();
-            match self.shell_coordinator_send(store, &draft.text, image_only) {
+            let content = if draft.text.trim().is_empty() && !draft.attachments.is_empty() {
+                DraftContent::ImageOnly
+            } else {
+                DraftContent::Text
+            };
+            match self.shell_coordinator_send(store, &draft.text, content) {
                 Ok(frames) => return frames,
                 Err(reason) => {
                     self.composer.feedback = reason;
@@ -259,7 +263,11 @@ impl Koko {
             return frames;
         };
         let target = self.composer.target.clone();
-        let delivery = delivery_for(self.composer_running(), steer, &target.provider.kind);
+        let delivery = delivery_for(
+            self.composer_running(),
+            mode == SendMode::Steer,
+            &target.provider.kind,
+        );
         let message_id = self.next_id(store);
         match delivery {
             Delivery::Send => {
@@ -357,7 +365,8 @@ impl Koko {
     }
 
     /// Prompt recall (↑ older / ↓ newer).
-    pub fn recall(&mut self, older: bool) {
+    pub fn recall(&mut self, direction: RecallDirection) {
+        let older = direction == RecallDirection::Older;
         let sent: Vec<UserMessage> = self
             .transcript
             .as_ref()

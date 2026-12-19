@@ -93,10 +93,12 @@ mod m8_state;
 mod shell_rows;
 mod source;
 mod transcript_rows;
+pub(crate) use composer::SendMode;
 pub(crate) use helpers::{
     arg_f64, arg_str, base64_decode, base64_encode, find_result_surfaces, find_segments,
     glyph_name, image_media_type, row_shape, row_shape_default, split_patch_files, url_encode,
 };
+pub(crate) use link_state::{ListUpdate, ThreadSource};
 #[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]

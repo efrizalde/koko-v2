@@ -23,7 +23,7 @@ impl Koko {
             "threads.unarchive" => {
                 if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
                     let id = thread.id.clone();
-                    frames.extend(self.upsert_thread(thread, false));
+                    frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     if self.selected_id.as_deref() == Some(id.as_str()) {
                         frames.extend(self.shell_select_thread(&id));
                     }
@@ -98,7 +98,8 @@ impl Koko {
                         .as_ref()
                         .map(|pending| pending.optimistic_id.clone())
                         .unwrap_or_default();
-                    frames.extend(self.upsert_thread(opened.thread.clone(), false));
+                    frames
+                        .extend(self.upsert_thread(opened.thread.clone(), ThreadSource::Snapshot));
                     match decide_after_open(&optimistic, &opened) {
                         CoordinatorSendDecision::Opened { thread_id, .. } => {
                             frames.extend(self.shell_select_thread(&thread_id));
@@ -126,7 +127,7 @@ impl Koko {
             "coordinator.switch" | "coordinator.setup" => {
                 if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
                     let id = thread.id.clone();
-                    frames.extend(self.upsert_thread(thread, false));
+                    frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     if tag == "coordinator.setup" {
                         frames.extend(self.shell_select_thread(&id));
                     }
@@ -151,7 +152,7 @@ impl Koko {
                     });
                 if let Some(thread) = thread {
                     let id = thread.id.clone();
-                    frames.extend(self.upsert_thread(thread, false));
+                    frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     self.shell.sessions.open = false;
                     frames.extend(self.shell_select_thread(&id));
                 }
@@ -206,7 +207,7 @@ impl Koko {
                             store,
                             &entry.project_id,
                             Some(space.id),
-                            true,
+                            MoveAnnouncement::Announce,
                         ));
                     }
                 }
@@ -235,7 +236,7 @@ impl Koko {
             }
             "delegations.worktree_remove" => {
                 if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
-                    frames.extend(self.upsert_thread(thread, false));
+                    frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                 }
             }
             "terminals.create" => {
@@ -542,7 +543,7 @@ impl Koko {
                 }
                 if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
                     let id = thread.id.clone();
-                    frames.extend(self.upsert_thread(thread, false));
+                    frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     self.shell.fork = None;
                     frames.extend(self.shell_select_thread(&id));
                 }

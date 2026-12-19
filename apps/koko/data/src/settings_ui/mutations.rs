@@ -400,7 +400,17 @@ impl Koko {
             }
             "window" | "sidebarOnly" | "sidebarOpacity" | "contentOpacity" | "surfaceOpacity"
             | "blur" | "blurAuto" | "backdrop" | "resetAdvanced" => {
-                self.settings_local_material(name, variant, text, number, flag);
+                self.settings_local_material(
+                    name,
+                    variant,
+                    text,
+                    number,
+                    if flag {
+                        TranslucencyScope::SidebarOnly
+                    } else {
+                        TranslucencyScope::WholeWindow
+                    },
+                );
             }
             "ompOverrides" => {
                 self.settings_page.omp_overrides_open = !self.settings_page.omp_overrides_open;
@@ -454,7 +464,7 @@ impl Koko {
         variant: &str,
         text: &str,
         number: f64,
-        flag: bool,
+        scope: TranslucencyScope,
     ) {
         let platform = self.settings_page.platform;
         let dark = variant == "dark";
@@ -472,11 +482,7 @@ impl Koko {
                     material.content_opacity = material.last_content_opacity;
                 }
             }
-            "sidebarOnly" => material.set_sidebar_only(if flag {
-                TranslucencyScope::SidebarOnly
-            } else {
-                TranslucencyScope::WholeWindow
-            }),
+            "sidebarOnly" => material.set_sidebar_only(scope),
             "sidebarOpacity" => material.sidebar_opacity = number.round().clamp(0.0, 100.0) as u8,
             "contentOpacity" => {
                 material.content_opacity = number.round().clamp(0.0, 100.0) as u8;

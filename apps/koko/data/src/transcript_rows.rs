@@ -45,7 +45,7 @@ impl Koko {
                     self.m8.fold_thread_org(org);
                 }
                 if let Some(thread) = event.thread_payload() {
-                    frames.extend(self.upsert_thread(thread, true));
+                    frames.extend(self.upsert_thread(thread, ThreadSource::Event));
                 }
                 self.announce();
                 frames
@@ -265,7 +265,7 @@ impl Koko {
                             let segs = find_segments(
                                 &r.text,
                                 &find_query,
-                                find_case,
+                                find_case.into(),
                                 current_offset,
                                 base,
                             );

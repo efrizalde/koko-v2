@@ -34,13 +34,13 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::Threads { list, org } => {
-                    self.apply_list(&list, false);
+                    self.apply_list(&list, ListUpdate::Full);
                     self.m8.org = org.into_iter().map(|o| (o.id.clone(), o)).collect();
                     self.announce();
                 }
                 LinkEvent::ThreadsRefreshed { list, org } => {
                     self.refresh_in_flight = false;
-                    self.apply_list(&list, true);
+                    self.apply_list(&list, ListUpdate::Incremental);
                     for o in org {
                         self.m8.fold_thread_org(o);
                     }

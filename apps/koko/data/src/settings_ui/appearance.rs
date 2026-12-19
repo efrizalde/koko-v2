@@ -93,12 +93,23 @@ impl SettingsUi {
             ["light", "dark"]
         };
         for variant in order {
-            sections.push(self.variant_section(variant, active_dark));
+            sections.push(self.variant_section(
+                variant,
+                if active_dark {
+                    MaterialVariant::Dark
+                } else {
+                    MaterialVariant::Light
+                },
+            ));
         }
         sections
     }
 
-    pub(super) fn variant_section(&self, variant: &str, active_dark: bool) -> SettingsSection {
+    pub(super) fn variant_section(
+        &self,
+        variant: &str,
+        active: MaterialVariant,
+    ) -> SettingsSection {
         let prefs = &self.prefs;
         let material = if variant == "dark" {
             prefs.dark_material
@@ -113,7 +124,7 @@ impl SettingsUi {
             },
             self.platform,
         );
-        let in_use = (variant == "dark") == active_dark;
+        let in_use = (variant == "dark") == (active == MaterialVariant::Dark);
         let title = if variant == "dark" {
             "Dark theme"
         } else {

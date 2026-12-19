@@ -446,17 +446,27 @@ fn members_retry_copy_large_needs_confirm() {
     assert!(koko.fold_m8_detail(&LinkEvent::MembersStatus(Box::new(members))));
     assert!(koko.detail_can_retry());
     // Copy-large without the confirm step sends nothing.
-    assert!(koko.members_retry_request(true).is_none());
+    assert!(
+        koko.members_retry_request(projects::LargeCopy::Copy)
+            .is_none()
+    );
     // Plain retry omits copy_large and clears any confirm.
     koko.m8_retry_confirm = true;
-    let req = koko.members_retry_request(false).unwrap();
+    let req = koko
+        .members_retry_request(projects::LargeCopy::Skip)
+        .unwrap();
     assert_eq!(req.method, "projects.members.retry");
     assert!(req.params.get("copy_large").is_none());
     assert!(!koko.m8_retry_confirm);
     // Confirm step, then copy-large goes out once.
     koko.m8_retry_confirm = true;
-    let req = koko.members_retry_request(true).unwrap();
+    let req = koko
+        .members_retry_request(projects::LargeCopy::Copy)
+        .unwrap();
     assert_eq!(req.params["copy_large"], true);
     assert!(!koko.m8_retry_confirm);
-    assert!(koko.members_retry_request(true).is_none());
+    assert!(
+        koko.members_retry_request(projects::LargeCopy::Copy)
+            .is_none()
+    );
 }

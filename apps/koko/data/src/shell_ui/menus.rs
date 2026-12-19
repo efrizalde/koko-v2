@@ -467,7 +467,7 @@ impl Koko {
                                 store,
                                 &id,
                                 Some(space),
-                                true,
+                                MoveAnnouncement::Announce,
                             ));
                         }
                         None => {
