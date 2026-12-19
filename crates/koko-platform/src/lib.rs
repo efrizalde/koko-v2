@@ -6,6 +6,8 @@
 //! `koko-ui` depend on the traits, never on OS APIs, so material parity
 //! differences are implemented and documented in exactly one place.
 
+pub mod interaction;
+
 /// Window backdrop materials the shell can request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Material {
