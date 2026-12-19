@@ -63,8 +63,14 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    resources admit without degrade for sources/inputs. Proven by
    fields_tests::typed_text_reaches_the_module_and_renders
    (click focus, type, paste, backspace; module mutation receives
-   the draft, echo resource re-renders). Still degrade-gated:
-   declared plan fetches, host commands, other node kinds.
+   the draft, echo resource re-renders). Still degrade-gated,
+   measured on the real koko plan by --check-plan in MVP run
+   50529507509 (no-degrade refuses on Svg; degrade admits):
+   inline Svg/SvgPath/SvgCircle nodes, declared plan fetches,
+   host commands (setSelectionRange; missing constructs
+   copyText, showOpenFilePicker, drop/pan/paste/selectionchange
+   handlers, decorations, list insets). Inputs, resources, and
+   app sources no longer need degrade.
    Limits: caret stays at text end (no mid-text editing or
    selection), field paint is single-line (long composer text
    scrolls left), no IME composition, paste fires the input
