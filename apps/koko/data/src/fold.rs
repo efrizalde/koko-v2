@@ -599,7 +599,15 @@ fn endpoint_is_loopback(ws_url: &str) -> bool {
     } else {
         authority.split(':').next().unwrap_or_default()
     };
-    if host == "localhost" || host == "::1" {
+    // Hostnames are case-insensitive and may carry the root
+    // dot; an IP literal in any spelling (`::1` expanded,
+    // `127.0.0.1`) is loopback exactly when the address is.
+    if host.eq_ignore_ascii_case("localhost")
+        || host.eq_ignore_ascii_case("localhost.")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
         return true;
     }
     // The whole 127/8 block is loopback, not just 127.0.0.1.

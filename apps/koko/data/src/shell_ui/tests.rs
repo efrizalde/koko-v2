@@ -668,3 +668,90 @@ fn relative_time_label_boundaries_and_offset() {
         "already the 10th locally"
     );
 }
+
+#[test]
+fn sessions_scope_covers_filter_combinations() {
+    let mut ui = SessionsUi::default();
+    assert_eq!(ui.scope(), SessionScope::AllAgents);
+    ui.agent = Some("codex".to_string());
+    assert_eq!(ui.scope(), SessionScope::Provider("codex".to_string()));
+    ui.project = Some("p1".to_string());
+    assert_eq!(
+        ui.scope(),
+        SessionScope::ProviderInProject {
+            provider: "codex".to_string(),
+            project_id: "p1".to_string(),
+        }
+    );
+    ui.agent = None;
+    assert_eq!(
+        ui.scope(),
+        SessionScope::Project {
+            project_id: "p1".to_string()
+        }
+    );
+}
+
+#[test]
+fn sessions_page_to_slices_and_clamps_offset() {
+    let session = |i: usize| SavedSession {
+        provider: "codex".to_string(),
+        id: format!("s{i}"),
+        title: format!("Session {i}"),
+        cwd: "/alpha".to_string(),
+        updated_at: "2026-12-09T00:00:00Z".to_string(),
+        model: None,
+        thread_id: None,
+    };
+    let total = SESSIONS_PAGE_SIZE * 2 + 1;
+    let mut ui = SessionsUi {
+        all: (0..total).map(session).collect(),
+        ..SessionsUi::default()
+    };
+    ui.page_to(0);
+    assert_eq!(ui.dialog.rows.len(), SESSIONS_PAGE_SIZE);
+    assert_eq!(ui.dialog.rows[0].id, "s0");
+    assert_eq!(
+        ui.dialog.next_cursor.as_deref(),
+        Some(SESSIONS_PAGE_SIZE.to_string().as_str())
+    );
+    ui.page_to(SESSIONS_PAGE_SIZE * 2);
+    assert_eq!(ui.dialog.rows.len(), 1);
+    assert_eq!(ui.dialog.rows[0].id, format!("s{}", total - 1));
+    assert!(ui.dialog.next_cursor.is_none());
+    // An offset past the end clamps to an empty last page
+    // instead of panicking or wrapping to the first page.
+    ui.page_to(total + 500);
+    assert_eq!(ui.page_offset, total);
+    assert!(ui.dialog.rows.is_empty());
+    assert!(ui.dialog.next_cursor.is_none());
+    // Exactly one full page has no next cursor.
+    ui.all.truncate(SESSIONS_PAGE_SIZE);
+    ui.page_to(0);
+    assert_eq!(ui.dialog.rows.len(), SESSIONS_PAGE_SIZE);
+    assert!(ui.dialog.next_cursor.is_none());
+}
+
+#[test]
+fn thread_title_and_project_name_fallbacks() {
+    let thread = |title: &str| -> ThreadSummary {
+        serde_json::from_value(json!({ "id": "t1", "title": title })).expect("thread")
+    };
+    assert_eq!(thread_title(&thread("  Fix login  ")), "Fix login");
+    assert_eq!(thread_title(&thread("")), "Thread");
+    assert_eq!(thread_title(&thread("   ")), "Thread");
+
+    let projects: Vec<ProjectSummary> = serde_json::from_value(json!([
+        { "id": "p1", "name": "Alpha" },
+        { "id": "p2", "name": "Beta" },
+    ]))
+    .expect("projects");
+    assert_eq!(project_name_of(&projects, "p2"), "Beta");
+    assert_eq!(project_name_of(&projects, "missing"), "");
+    assert_eq!(project_name_of(&[], "p1"), "");
+    // Free chats name themselves even with no project row.
+    assert_eq!(
+        project_name_of(&projects, "00000000-0000-0000-0000-000000000001"),
+        "Free chat"
+    );
+}

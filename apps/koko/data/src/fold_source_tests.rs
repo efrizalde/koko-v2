@@ -90,15 +90,24 @@ fn info_loopback_hosts_read_as_local() {
     // Exact-host comparison: lookalike hosts are remote, IPv6
     // loopback and the 127/8 block are local, and no endpoint
     // yet reads as local (machine label included).
-    let cases: [(Option<&str>, bool); 8] = [
+    let cases: [(Option<&str>, bool); 14] = [
         (Some("ws://127.0.0.1:4173/ws"), false),
         (Some("ws://127.0.0.2:4173/ws"), false),
         (Some("ws://localhost:4173/ws"), false),
         (Some("ws://[::1]:4173/ws"), false),
+        // Hostnames are case-insensitive, may carry the root
+        // dot, and IPv6 loopback has expanded spellings.
+        (Some("ws://LOCALHOST:4173/ws"), false),
+        (Some("ws://localhost.:4173/ws"), false),
+        (Some("ws://[0:0:0:0:0:0:0:1]:4173/ws"), false),
+        // Userinfo does not hide the host, in either direction.
+        (Some("ws://user:secret@127.0.0.1:4173/ws"), false),
+        (Some("ws://localhost@daemon.example/ws"), true),
         (None, false),
         (Some("ws://127.0.0.1.example.com/ws"), true),
         (Some("ws://localhost.example.com/ws"), true),
         (Some("ws://192.168.1.9:4173/ws"), true),
+        (Some("ws://[::2]:4173/ws"), true),
     ];
     for (ws_url, remote) in cases {
         let mut koko = Koko {

@@ -548,37 +548,14 @@ pub fn wait_text(ms: i64) -> String {
     }
 }
 
-/// Minimal RFC 3339 → unix-ms parser (UTC `Z` and `±hh:mm` offsets).
+/// RFC 3339 → unix-ms, via the core parser: this copy used
+/// to roll impossible dates (`2026-02-31`, hour 99) into a
+/// neighbouring instant and drop fractional seconds, so a
+/// malformed `ends_at` produced a confident wrong countdown
+/// instead of no label.
 #[must_use]
 pub fn parse_rfc3339_ms(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() < 20 {
-        return None;
-    }
-    let num = |from: usize, to: usize| -> Option<i64> { text.get(from..to)?.parse().ok() };
-    let year = num(0, 4)?;
-    let month = num(5, 7)?;
-    let day = num(8, 10)?;
-    let hour = num(11, 13)?;
-    let minute = num(14, 16)?;
-    let second = num(17, 19)?;
-    let mut offset_min = 0i64;
-    if bytes[19] == b'+' || bytes[19] == b'-' {
-        let sign = if bytes[19] == b'-' { -1 } else { 1 };
-        offset_min = sign * (num(20, 22)? * 60 + num(23, 25)?);
-    }
-    let days = days_from_civil(year, month, day);
-    Some(((days * 24 + hour) * 60 + minute - offset_min) * 60_000 + second * 1000)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    koko_core::sidebar::parse_rfc3339_ms(text)
 }
 
 /// Clamps a well to its row budget, returning (lines, expand label).
