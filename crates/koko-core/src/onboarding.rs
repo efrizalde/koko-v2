@@ -838,4 +838,118 @@ mod tests {
         assert_eq!(scene.import_progress_line(), None);
         assert_eq!(scene.empty_title(), None);
     }
+
+    #[test]
+    fn tile_state_priority_order() {
+        let ready_status = status("codex", true, 1);
+        let signed_in = [account("codex", AccountStatus::SignedIn)];
+        let enabled = ProviderAvailability::Enabled;
+        let idle = AgentTransient::default();
+        // Checking wins over everything, including disabled.
+        let checking = AgentTransient {
+            checking: true,
+            ..idle
+        };
+        assert_eq!(
+            agent_tile_state(
+                "codex",
+                Some(&ready_status),
+                &signed_in,
+                ProviderAvailability::Disabled,
+                checking,
+            ),
+            AgentTileState::Checking
+        );
+        // No status yet is still checking, not not-installed.
+        assert_eq!(
+            agent_tile_state("codex", None, &[], enabled, idle),
+            AgentTileState::Checking
+        );
+        // Disabled wins over install/sign-in transients.
+        let busy = AgentTransient {
+            installing: true,
+            signing_in: true,
+            ..idle
+        };
+        assert_eq!(
+            agent_tile_state(
+                "codex",
+                Some(&ready_status),
+                &signed_in,
+                ProviderAvailability::Disabled,
+                busy,
+            ),
+            AgentTileState::Disabled
+        );
+        // Installing wins over waiting-for-browser.
+        assert_eq!(
+            agent_tile_state("codex", Some(&ready_status), &signed_in, enabled, busy),
+            AgentTileState::Installing
+        );
+        let signing_in = AgentTransient {
+            signing_in: true,
+            ..idle
+        };
+        assert_eq!(
+            agent_tile_state(
+                "codex",
+                Some(&ready_status),
+                &signed_in,
+                enabled,
+                signing_in
+            ),
+            AgentTileState::WaitingForBrowser
+        );
+        // Unavailable splits on needs_update.
+        let missing = status("codex", false, 0);
+        assert_eq!(
+            agent_tile_state("codex", Some(&missing), &[], enabled, idle),
+            AgentTileState::NotInstalled
+        );
+        let outdated = AgentTransient {
+            needs_update: true,
+            ..idle
+        };
+        assert_eq!(
+            agent_tile_state("codex", Some(&missing), &[], enabled, outdated),
+            AgentTileState::NeedsUpdate
+        );
+    }
+
+    #[test]
+    fn tile_state_models_and_sign_in_fallbacks() {
+        let enabled = ProviderAvailability::Enabled;
+        let idle = AgentTransient::default();
+        // Model-required harness signed in but reporting only
+        // Apple models: no countable models.
+        let mut apple_only = status("pi", true, 1);
+        apple_only.models[0].id = "apple-foundation".to_string();
+        let signed_in = [account("pi", AccountStatus::SignedIn)];
+        assert_eq!(
+            agent_tile_state("pi", Some(&apple_only), &signed_in, enabled, idle),
+            AgentTileState::NoModels
+        );
+        // The same harness with a real model is ready without
+        // any account (local catalog).
+        let with_model = status("pi", true, 1);
+        assert_eq!(
+            agent_tile_state("pi", Some(&with_model), &[], enabled, idle),
+            AgentTileState::Ready
+        );
+        // Accounts of other providers do not count.
+        let other = [account("codex", AccountStatus::SignedIn)];
+        let codex = status("codex", true, 1);
+        assert_eq!(
+            agent_tile_state("claude-code", Some(&codex), &other, enabled, idle),
+            AgentTileState::CheckSignIn
+        );
+        let signed_out = [account("codex", AccountStatus::SignedOut)];
+        assert_eq!(
+            agent_tile_state("codex", Some(&codex), &signed_out, enabled, idle),
+            AgentTileState::SignIn
+        );
+        assert!(AgentTileState::SignIn.wants_sign_in());
+        assert!(AgentTileState::CheckSignIn.wants_sign_in());
+        assert!(!AgentTileState::Ready.wants_sign_in());
+    }
 }

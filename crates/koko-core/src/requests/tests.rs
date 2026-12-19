@@ -385,3 +385,119 @@ fn question_state_answered_edges() {
     assert!(state.can_advance(&questions));
     assert_eq!(state.primary_label(&questions), "Send");
 }
+
+#[test]
+fn command_segments_splits_on_operators_only() {
+    assert_eq!(
+        command_segments("git status && git diff | head -5; echo done || echo failed"),
+        vec![
+            "git status",
+            "git diff",
+            "head -5",
+            "echo done",
+            "echo failed"
+        ]
+    );
+    // A lone `&` (background / redirect) is not a separator.
+    assert_eq!(command_segments("make 2>&1 &"), vec!["make 2>&1 &"]);
+    assert_eq!(command_segments(""), Vec::<String>::new());
+    assert_eq!(command_segments("  ; ; "), Vec::<String>::new());
+    assert_eq!(command_segments("ls"), vec!["ls"]);
+}
+
+#[test]
+fn command_segments_keeps_quoted_operators_together() {
+    // The approval card shows these segments; splitting inside
+    // quotes misrepresents the command being approved.
+    assert_eq!(
+        command_segments("echo \"a; b\" && grep 'x|y' file"),
+        vec!["echo \"a; b\"", "grep 'x|y' file"]
+    );
+    assert_eq!(
+        command_segments("echo \"a && b\"; echo 'c || d'"),
+        vec!["echo \"a && b\"", "echo 'c || d'"]
+    );
+    // Escaped separators and quotes do not split or toggle.
+    assert_eq!(
+        command_segments("echo a\\;b && echo \"say \\\"hi; there\\\"\""),
+        vec!["echo a\\;b", "echo \"say \\\"hi; there\\\"\""]
+    );
+    // Inside single quotes a backslash is literal, so the
+    // closing quote still closes.
+    assert_eq!(command_segments("echo 'a\\'; ls"), vec!["echo 'a\\'", "ls"]);
+}
+
+#[test]
+fn command_segments_keeps_subshells_and_substitutions_together() {
+    assert_eq!(
+        command_segments("(cd sub; make) && echo $(git rev-parse HEAD; date)"),
+        vec!["(cd sub; make)", "echo $(git rev-parse HEAD; date)"]
+    );
+    assert_eq!(
+        command_segments("echo `a; b` | wc -l"),
+        vec!["echo `a; b`", "wc -l"]
+    );
+    // An unterminated quote keeps the rest as one segment
+    // rather than splitting it into invented commands.
+    assert_eq!(
+        command_segments("echo \"open; still open"),
+        vec!["echo \"open; still open"]
+    );
+}
+
+#[test]
+fn card_kind_precedence_and_blocking_set() {
+    // Named tools win over input-shape heuristics.
+    assert_eq!(
+        card_kind(&request("Bash", serde_json::json!({"content": "x"}))),
+        CardKind::Command
+    );
+    assert_eq!(
+        card_kind(&request("mystery", serde_json::json!({"cmd": "ls"}))),
+        CardKind::Command
+    );
+    assert_eq!(
+        card_kind(&request("mystery", serde_json::json!({"permissions": {}}))),
+        CardKind::Grant
+    );
+    assert_eq!(
+        card_kind(&request("mystery", serde_json::json!({"patch": "p"}))),
+        CardKind::Edit
+    );
+    assert_eq!(
+        card_kind(&request("mystery", serde_json::json!({}))),
+        CardKind::Tool
+    );
+    // Login/permission cards do not replace the composer.
+    assert!(!is_blocking(CardKind::Login));
+    assert!(!is_blocking(CardKind::Permission));
+    assert!(is_blocking(CardKind::Question));
+    assert!(is_blocking(CardKind::Pick));
+    assert_eq!(agent_name("omp"), "Pi");
+    assert_eq!(agent_name("unknown-kind"), "the agent");
+}
+
+#[test]
+fn pending_copy_follows_card_kind() {
+    let question = request("ui_confirm", serde_json::json!({}));
+    assert_eq!(pending_placeholder(&question), "Answer the questions above");
+    assert_eq!(
+        typing_hint(&question, "claude-code"),
+        "Claude has a question · it opens when you pause"
+    );
+    let secret = request("koko_request_secret", serde_json::json!({}));
+    assert_eq!(pending_placeholder(&secret), "Choose above to continue");
+    assert_eq!(
+        typing_hint(&secret, "codex"),
+        "Codex needs a key · it opens when you pause"
+    );
+    let other = request("mystery", serde_json::json!({}));
+    assert_eq!(
+        pending_placeholder(&other),
+        "Resolve this approval request to continue"
+    );
+    assert_eq!(
+        typing_hint(&other, "unknown-kind"),
+        "The agent needs your input · it opens when you pause"
+    );
+}

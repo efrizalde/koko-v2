@@ -287,4 +287,40 @@ mod tests {
             1600.0
         );
     }
+
+    #[test]
+    fn empty_shell_and_local_package_without_module_do_not_block() {
+        let empty = LinuxPlanInputs::from_interactions(
+            ModuleDeclarations {
+                rust_module: true,
+                local_package: false,
+            },
+            &[],
+        );
+        assert!(!empty.clipboard_writer_required);
+        assert_eq!(empty.blocker(), None);
+        // A local package needs the worker, but without a Rust
+        // module there is nothing to conflict with.
+        let local_only = LinuxPlanInputs::from_interactions(
+            ModuleDeclarations {
+                rust_module: false,
+                local_package: true,
+            },
+            SHELL,
+        );
+        assert!(local_only.clipboard_writer_required);
+        assert_eq!(local_only.blocker(), None);
+    }
+
+    #[test]
+    fn pan_at_exact_bounds_is_identity() {
+        for target in [ResizeTarget::Sidebar, ResizeTarget::Dock] {
+            let (min, max) = target.width_bounds();
+            assert_eq!(target.panned_width(min, 0.0), min);
+            assert_eq!(target.panned_width(max, 0.0), max);
+            // Out-of-range starting widths clamp even with no pan.
+            assert_eq!(target.panned_width(min - 50.0, 0.0), min);
+            assert_eq!(target.panned_width(max + 50.0, 0.0), max);
+        }
+    }
 }

@@ -1391,3 +1391,131 @@ fn env_name_never_exceeds_the_valid_length() {
     assert_eq!(name.len(), 128);
     assert!(valid_env_name(&name));
 }
+
+#[test]
+fn skill_items_groups_own_before_other_agents() {
+    let mut other = skill("alpha", "/other/alpha");
+    other.home = Some(serde_json::json!("/home/other"));
+    let mut disabled = skill("alpine", "/skills/alpine");
+    disabled.enabled = false;
+    let mut plugin = skill("alps", "/skills/alps");
+    plugin.scope = SkillScope::Plugin;
+    let own = skill("alphabet", "/skills/alphabet");
+    let synthetic = skill("altruist", "/synthetic/altruist");
+    let items = skill_items(
+        "al",
+        &[other, disabled, plugin, own],
+        std::slice::from_ref(&synthetic),
+    );
+    let titles: Vec<(&str, &str)> = items
+        .iter()
+        .map(|item| (item.section.as_str(), item.title.as_str()))
+        .collect();
+    // Disabled and plugin-scope skills never appear; the own
+    // group (synthetic merged in) precedes other agents even
+    // when an other-agent name matches better.
+    assert_eq!(
+        titles,
+        vec![
+            ("Skills", "alphabet"),
+            ("Skills", "altruist"),
+            ("Other agents", "alpha"),
+        ]
+    );
+    assert_eq!(skill_items("zzzz", &[skill("alpha", "/a")], &[]).len(), 0);
+}
+
+#[test]
+fn skill_items_description_match_ranks_below_name_match() {
+    let mut by_description = skill("zzz", "/skills/zzz");
+    by_description.description = Some("deploy helper".to_string());
+    let by_name = skill("deploy", "/skills/deploy");
+    let items = skill_items("deploy", &[by_description, by_name], &[]);
+    let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+    assert_eq!(titles, vec!["deploy", "zzz"]);
+}
+
+#[test]
+fn mention_items_caps_kinds_under_all_and_uncaps_filtered() {
+    let files: Vec<String> = (0..5).map(|i| format!("src/file{i}.rs")).collect();
+    let threads: Vec<ThreadCandidate> = (0..5)
+        .map(|i| ThreadCandidate {
+            thread_id: format!("t{i}"),
+            title: format!("Thread {i}"),
+            snippet: String::new(),
+            project_id: None,
+            project_name: "Koko".to_string(),
+        })
+        .collect();
+    let draft = ComposerDraft::default();
+    let refs = DraftRefs::default();
+    let all = mention_items("", AtFilter::All, &files, &threads, &[], &draft, &refs);
+    assert_eq!(all.iter().filter(|i| i.section == "Files").count(), 3);
+    assert_eq!(all.iter().filter(|i| i.section == "Threads").count(), 3);
+    let only_files = mention_items("", AtFilter::Files, &files, &threads, &[], &draft, &refs);
+    assert_eq!(only_files.len(), 5);
+    assert!(only_files.iter().all(|i| i.section == "Files"));
+}
+
+#[test]
+fn mention_items_attached_group_leads_and_toggles_off() {
+    let draft = ComposerDraft {
+        text: "see @image1 and @src/main.rs".to_string(),
+        attachments: vec![attachment("image1", "asset-1")],
+        quotes: Vec::new(),
+    };
+    let mut refs = DraftRefs::default();
+    refs.file_paths.insert("src/main.rs".to_string());
+    let items = mention_items(
+        "",
+        AtFilter::All,
+        &["src/main.rs".to_string()],
+        &[],
+        &[],
+        &draft,
+        &refs,
+    );
+    let attached: Vec<&CompletionItem> = items.iter().filter(|i| i.attached).collect();
+    assert_eq!(attached.len(), 2);
+    assert!(attached.iter().all(|i| i.section == "Attached"));
+    assert!(matches!(
+        &attached[0].action,
+        CompletionAction::RemoveToken { token } if token == "@image1"
+    ));
+    assert_eq!(attached[0].icon, "image");
+    // The attachment is not offered again as a Files row while
+    // its token is in the text.
+    assert!(
+        !items
+            .iter()
+            .any(|i| matches!(&i.action, CompletionAction::Attachment { .. }))
+    );
+}
+
+#[test]
+fn mention_items_plugins_rank_and_skip_disabled() {
+    let mut beta = skill("beta", "/plugins/beta");
+    beta.scope = SkillScope::Plugin;
+    let mut alpha = skill("alpha", "/plugins/alpha");
+    alpha.scope = SkillScope::Plugin;
+    let mut disabled = skill("alphabet", "/plugins/alphabet");
+    disabled.scope = SkillScope::Plugin;
+    disabled.enabled = false;
+    let draft = ComposerDraft::default();
+    let refs = DraftRefs::default();
+    let items = mention_items(
+        "alph",
+        AtFilter::Plugins,
+        &[],
+        &[],
+        &[beta, alpha, disabled],
+        &draft,
+        &refs,
+    );
+    let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+    assert_eq!(titles, vec!["alpha"]);
+    assert!(matches!(
+        &items[0].action,
+        CompletionAction::Plugin { name, .. } if name == "alpha"
+    ));
+}

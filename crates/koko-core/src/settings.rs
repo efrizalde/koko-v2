@@ -800,4 +800,24 @@ mod tests {
         assert_eq!(mask.display_secret(""), "");
         assert_eq!(PrivacyMask::default().display_secret("123 456"), "123 456");
     }
+
+    #[test]
+    fn stale_caption_covers_known_reasons_only() {
+        assert_eq!(stale_caption(None), None);
+        assert_eq!(stale_caption(Some(LimitsStale::Unknown)), None);
+        for stale in [
+            LimitsStale::LoginRefresh,
+            LimitsStale::Throttled,
+            LimitsStale::Unavailable,
+            LimitsStale::SignedOut,
+            LimitsStale::FromLastRun,
+        ] {
+            let caption = stale_caption(Some(stale)).expect("known reason has a caption");
+            assert_ne!(caption, "");
+        }
+        assert_eq!(
+            stale_caption(Some(LimitsStale::Throttled)),
+            Some("Usage reads are throttled")
+        );
+    }
 }

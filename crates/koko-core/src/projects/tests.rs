@@ -1453,3 +1453,22 @@ fn palette_params_and_find_count_label_edges() {
     find.total = Some(9);
     assert_eq!(find.count_label(), "3 of 9", "a known total wins");
 }
+
+#[test]
+fn checklist_label_clamps_malformed_counts() {
+    let note = |done: u32, total: u32| -> NoteSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": "n1",
+            "scope": "project",
+            "title": "Note",
+            "checklist": {"done": done, "total": total},
+        }))
+        .unwrap()
+    };
+    assert_eq!(checklist_label(&note(0, 0)), "");
+    assert_eq!(checklist_label(&note(2, 5)), "2/5");
+    assert_eq!(checklist_label(&note(5, 5)), "5/5");
+    // A malformed daemon count never renders done > total.
+    assert_eq!(checklist_label(&note(7, 5)), "5/5");
+    assert_eq!(checklist_label(&note(3, 0)), "");
+}
