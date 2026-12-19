@@ -431,6 +431,38 @@ make_file "$d/site/INDEX.HTML" 20000 "<html>"
 verify web "$d"
 expect_status "web uppercase html real" 0
 
+# Uppercase payload extensions are still payload: a .DLL stub
+# beside a real .so must be size/magic checked, not ride along
+# checksummed; a .ZIP/.EXE real payload must not be labelled a
+# refusal (exit 0) by case-sensitive matching.
+d=$TMP/lib-upper-stub
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF')"
+make_text "$d/evil.DLL" "stub"
+verify release-lib "$d"
+expect_status "release-lib uppercase dll stub invalid" 1
+d=$TMP/mac-upper-zip
+make_text "$d/macos-build.log" "built"
+make_file "$d/Koko-macos-unsigned-abc.ZIP" 1100000 PK
+verify macos "$d"
+expect_status "macos uppercase zip real" 0
+expect_contains "macos uppercase zip status" "status=real"
+d=$TMP/tauri-upper-exe
+make_file "$d/Koko-MVP-windows-unsigned-abc.EXE" 1100000 MZ
+verify windows-tauri "$d"
+expect_status "windows-tauri uppercase exe real" 0
+# A broken sha256sum printing a short hex hash must not write a
+# SHA256SUMS that verifies nothing under a refusal label.
+mkdir -p "$TMP/fakehash"
+printf '#!/bin/sh\necho "abc123  $1"\n' > "$TMP/fakehash/sha256sum"
+chmod +x "$TMP/fakehash/sha256sum"
+d=$TMP/mac-short-hash
+make_text "$d/macos-build.log" "refused"
+PATH="$TMP/fakehash:$PATH" \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$d"
+expect_status "short hash from sha256sum rejected" 2
+expect_contains "short hash named" "cannot hash readable file"
+
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
 run bash "$ROOT/scripts/release/check-version.sh"
@@ -528,6 +560,36 @@ expect_status "check-version app.json non-string version" 1
 rm "$VFIX/apps/koko/package.json" "$VFIX/apps/koko/app.json"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version fixture restored" 0
+# An escaped JSON key is still the version key: "vers\u0069on"
+# drift in package.json must not read as absent.
+printf '{"vers\\u0069on": "9.9.9"}\n' > "$VFIX/apps/koko/package.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped json key drift" 1
+printf '{"vers\\u0069on": "0.1.\\u0030"}\n' > "$VFIX/apps/koko/package.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped json key/value match" 0
+rm "$VFIX/apps/koko/package.json"
+# Consistency is not a version: banana everywhere + vbanana tag
+# used to pass.
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "banana"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh" vbanana
+expect_status "check-version non-semver workspace version" 1
+expect_contains "check-version non-semver named" "not semver"
+# Duplicate version key in [workspace.package]: first-wins
+# parsing must not hide the second value.
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\nversion = "9.9.9"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version duplicate workspace version key" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+# Explicit [package] version beside inheritance is a second
+# drifting carrier, not inheritance.
+printf '[package]\nversion.workspace = true\nversion = "9.9.9"\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version explicit version beside inheritance" 1
+printf '[package]\nversion.workspace = true\n' > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored after round" 0
 
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
@@ -600,6 +662,17 @@ expect_contains "exact error named" "reported 1 error"
 printf 'warning[a]: one\nerror[b]: two\n' > "$TMP/log-warn-error"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-warn-error"
 expect_status "warning+error exact log rejected" 1
+# Bracketed / space-before-colon spellings are the same
+# diagnostic under format drift; counting zero passes any ceiling.
+printf '[warning] one\n[warning] two\n' > "$TMP/log-bracket"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-bracket"
+expect_status "bracketed warnings counted" 1
+printf 'warning : one\nwarning : two\n' > "$TMP/log-space-colon"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-space-colon"
+expect_status "space-colon warnings counted" 1
+printf '[error] broken\n' > "$TMP/log-bracket-error"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-bracket-error"
+expect_status "bracketed error rejected" 1
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -792,6 +865,26 @@ mkfifo "$TMP/collect15/build/assets/pipe"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect15" "$ROOT"
 expect_status "collect fifo inside sidecar" 1
 expect_contains "collect fifo sidecar named" "special file"
+# Uppercase sidecars: RUNTIME.DLL / Assets beside the exe must
+# be collected, not invisible to a case-sensitive glob.
+mkdir -p "$TMP/collect16/build/Assets"
+make_file "$TMP/collect16/build/KOKO.EXE" 5000 MZ
+make_file "$TMP/collect16/build/RUNTIME.DLL" 5000 MZ
+make_text "$TMP/collect16/build/Assets/app.txt" "asset"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/KOKO.EXE' _ "$TMP/collect16" "$ROOT"
+expect_status "collect uppercase sidecars" 0
+expect_file "collect uppercase dll sidecar" \
+  "$TMP/collect16/dist/windows/RUNTIME.DLL"
+expect_file "collect uppercase assets sidecar" \
+  "$TMP/collect16/dist/windows/Assets/app.txt"
+# Case-only duplicate sidecars overwrite each other on Windows.
+mkdir -p "$TMP/collect17/build"
+make_file "$TMP/collect17/build/koko.exe" 5000 MZ
+make_file "$TMP/collect17/build/runtime.dll" 100
+make_file "$TMP/collect17/build/RUNTIME.DLL" 200
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect17" "$ROOT"
+expect_status "collect case-only duplicate sidecar" 1
+expect_contains "collect case duplicate sidecar named" "duplicate sidecar"
 
 echo "== measure-idle =="
 sleep 5 &
@@ -1189,6 +1282,24 @@ expect_status "if zero perf job caught" 1
 cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored after round" 0
+# Expression neutralizations with no false/true literal to grep:
+# if: !true disables the job, continue-on-error: 1 == 1 un-gates
+# it; a literal continue-on-error: false is inert and passes.
+sed -i '/^    name: Perf gate/a\    if: ${{ !true }}' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "if not-true perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    continue-on-error: ${{ 1 == 1 }}' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "continue-on-error expression caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    continue-on-error: false' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "continue-on-error false is inert" 0
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -1321,6 +1432,40 @@ printf '  Koko-macos-unsigned-x.zip  2000 bytes  sha256:%s\n' \
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/refusal-with-zip"
 expect_status "dry-run refusal carrying payload" 1
 expect_contains "dry-run refusal payload named" "carries kind payload"
+# Full-shape manifest over stub payload files: presence alone
+# counted 2-byte stubs as a real windows-exact build. Size
+# floors/magic mirror the verifier.
+mkdir -p "$TMP/forged-stub"
+for f in app.plan exact-windows.exe exact-windows-form.exe hello.plan; do
+  make_text "$TMP/forged-stub/$f" "x"
+done
+(cd "$TMP/forged-stub" && sha256sum app.plan exact-windows.exe \
+  exact-windows-form.exe hello.plan > SHA256SUMS.txt)
+{
+  printf 'kind: windows-exact\nstatus: real\ndetail: forged\n'
+  printf 'commit: abc1234\nfiles:\n'
+  for f in app.plan exact-windows.exe exact-windows-form.exe hello.plan; do
+    printf '  %s  2 bytes  sha256:%s\n' "$f" \
+      "$(sha256sum "$TMP/forged-stub/$f" | awk '{print $1}')"
+  done
+} > "$TMP/forged-stub/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/forged-stub"
+expect_status "dry-run forged stub payload" 1
+expect_contains "dry-run stub payload named" "kind payload is absent"
+# Manifest size claims are not checksummed: a manifest claiming
+# real sizes over the tree must agree with the actual files.
+cp -R "$TMP/win-real" "$TMP/manifest-size-lie"
+sed -i 's/  README.txt  [0-9]* bytes/  README.txt  999999 bytes/' \
+  "$TMP/manifest-size-lie/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/manifest-size-lie"
+expect_status "dry-run manifest size lie" 1
+expect_contains "dry-run manifest size lie named" "size/hash"
+# The same kind in two different dirs is one platform, not two.
+cp -R "$TMP/win-real" "$TMP/win-real-copy"
+run bash "$ROOT/scripts/release/dry-run.sh" \
+  "$TMP/win-real" "$TMP/win-real-copy"
+expect_status "dry-run duplicate kind artifact" 1
+expect_contains "dry-run duplicate kind named" "second windows-exact"
 
 # Changelog/tag states, on a fixture repo: dry-run + check-version
 # copied in (they cd relative to themselves), minimal files for
@@ -1513,24 +1658,66 @@ run bash "$ROOT/scripts/parity/run.sh" --help
 expect_status "parity run.sh --help passthrough" 0
 run bash "$ROOT/scripts/parity/run.sh" --bogus-flag
 expect_status "parity run.sh bogus flag" 2
+# Unknown critical chunks and rendering-metadata differences
+# must not compare as 100% identical: PNG readers refuse the
+# former, and gamma/profile differences display differently.
+cat > "$TMP/make_png_fixtures.py" <<'PYEOF2'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
+    raw = b"\x00\xff\x00\x00\x00\xff\x00\x00\x00\x00\xff\xff\xff\xff"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+open(root + "/plain.png", "wb").write(png())
+open(root + "/critical.png", "wb").write(png(chunk(b"ABCD", b"x")))
+open(root + "/gamma-a.png", "wb").write(
+    png(chunk(b"gAMA", struct.pack(">I", 100000))))
+open(root + "/gamma-b.png", "wb").write(
+    png(chunk(b"gAMA", struct.pack(">I", 45455))))
+open(root + "/gamma-c.png", "wb").write(
+    png(chunk(b"gAMA", struct.pack(">I", 100000))))
+PYEOF2
+run python3 "$TMP/make_png_fixtures.py" "$TMP"
+expect_status "parity png fixtures written" 0
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/plain.png" "$TMP/critical.png"
+expect_status "parity unknown critical chunk rejected" 2
+expect_contains "parity unknown critical named" "unknown critical chunk"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/gamma-a.png" "$TMP/gamma-b.png"
+expect_status "parity gamma difference rejected" 2
+expect_contains "parity gamma difference named" "rendering metadata differs"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/gamma-a.png" "$TMP/gamma-c.png"
+expect_status "parity same gamma passes" 0
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
+sh_scripts=$(cd "$ROOT" && find scripts -name '*.sh' -type f | LC_ALL=C sort)
+if [ -n "$sh_scripts" ]; then ok; else bad "no shell scripts discovered"; fi
 while IFS= read -r s; do
+  [ -n "$s" ] || continue
   run bash -n "$ROOT/$s"
   expect_status "bash -n $s" 0
   if [ -x "$ROOT/$s" ]; then ok; else bad "$s not executable"; fi
 done <<EOF
-$(cd "$ROOT" && find scripts -name '*.sh' -type f | LC_ALL=C sort)
+$sh_scripts
 EOF
 # Python scripts get the same syntax gate (compile in-memory so
 # no __pycache__ lands in the tree).
+py_scripts=$(cd "$ROOT" && find scripts -name '*.py' -type f | LC_ALL=C sort)
+if [ -n "$py_scripts" ]; then ok; else bad "no python scripts discovered"; fi
 while IFS= read -r s; do
+  [ -n "$s" ] || continue
   run python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$ROOT/$s"
   expect_status "python syntax $s" 0
 done <<EOF
-$(cd "$ROOT" && find scripts -name '*.py' -type f | LC_ALL=C sort)
+$py_scripts
 EOF
 
 echo

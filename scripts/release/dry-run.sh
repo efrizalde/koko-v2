@@ -172,6 +172,21 @@ done
 real=0
 refusals=0
 seen_dirs=""
+seen_kinds=""
+# Payload floors/magic mirror verify-mvp-artifact.sh: presence
+# alone let a hand-written manifest over 2-byte stub files count
+# as a real build, checksums and all.
+file_size() { { wc -c < "$1"; } 2>/dev/null | tr -d ' '; }
+size_at_least() { # <path> <min-bytes>
+  local sz
+  sz=$(file_size "$1")
+  case "$sz" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$sz" -ge "$2" ]
+}
+magic_is() { # <path> <two-char-magic>
+  [ -f "$1" ] &&
+    [ "$(head -c 2 "$1" 2>/dev/null | tr -d '\0')" = "$2" ]
+}
 # ${dirs[@]+...} keeps empty-array expansion safe under set -u on
 # bash 3.2 (macOS system bash).
 for dir in ${dirs[@]+"${dirs[@]}"}; do
@@ -242,29 +257,76 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
       continue
       ;;
   esac
+  # The same kind twice (two copies of one platform's artifact
+  # in different dirs) must not count as two platforms covered.
+  # attempt/release-lib are matrix kinds with one artifact per
+  # host/os, so repeats of those are legitimate.
+  case "$kind" in
+    attempt|release-lib) ;;
+    *)
+      case $'\n'"$seen_kinds"$'\n' in
+        *$'\n'"$kind"$'\n'*)
+          bad "$dir is a second $kind artifact; kinds must not repeat"
+          continue
+          ;;
+      esac
+      seen_kinds="$seen_kinds"$'\n'"$kind"
+      ;;
+  esac
   # The manifest's own claims must agree with the tree: the
   # files: list names exactly the payload present, commit is a
   # sha (or local), detail is non-empty. A hand-written manifest
   # with the right five keys and a hello.txt payload used to
   # count as a real windows-exact build.
-  manifest_list=$(awk '
+  manifest_entries=$(awk '
     /^files:[ \t]*\r?$/ { in_files = 1; next }
     in_files {
       line = $0; sub(/\r$/, "", line)
       if (line !~ /^  /) { bad = 1; next }
       if (match(line, /  [0-9]+ bytes  sha256:[0-9a-f]+$/)) {
-        hex = substr(line, RSTART)
-        sub(/.*sha256:/, "", hex)
+        seg = substr(line, RSTART)
+        hex = seg; sub(/.*sha256:/, "", hex)
         if (length(hex) != 64) { bad = 1; next }
-        print substr(line, 3, RSTART - 3)
+        bytes = seg; sub(/^  /, "", bytes); sub(/ bytes.*$/, "", bytes)
+        print substr(line, 3, RSTART - 3) "\t" bytes "\t" hex
       } else bad = 1
     }
     END { if (!in_files || bad) exit 1 }
-  ' "$dir/MANIFEST.txt" | LC_ALL=C sort)
-  if [ $? -ne 0 ] || [ "$manifest_list" != "$actual" ]; then
+  ' "$dir/MANIFEST.txt")
+  manifest_status=$?
+  # Names may contain tabs; size/hash are the last two fields.
+  manifest_list=$(printf '%s\n' "$manifest_entries" | while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    entry=${entry%$'\t'*}; entry=${entry%$'\t'*}
+    printf '%s\n' "$entry"
+  done | LC_ALL=C sort)
+  if [ "$manifest_status" -ne 0 ] || [ "$manifest_list" != "$actual" ]; then
     bad "$dir manifest files: list does not match the artifact files"
     continue
   fi
+  # The manifest's size/hash claims must match the tree and
+  # SHA256SUMS: the manifest is not itself checksummed, so a
+  # forged one could claim real sizes/hashes over stub bits.
+  manifest_bad=0
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    entry_hash=${entry##*$'\t'}
+    entry_rest=${entry%$'\t'*}
+    entry_size=${entry_rest##*$'\t'}
+    entry_name=${entry_rest%$'\t'*}
+    sums_hash=$(awk -v n="$entry_name" \
+      'substr($0, 67) == n { print substr($0, 1, 64); exit }' \
+      "$dir/SHA256SUMS.txt")
+    if [ "$(file_size "$dir/$entry_name")" != "$entry_size" ] ||
+       [ "$sums_hash" != "$entry_hash" ]; then
+      bad "$dir manifest size/hash for $entry_name does not match the artifact"
+      manifest_bad=1
+      break
+    fi
+  done <<EOF
+$manifest_entries
+EOF
+  [ "$manifest_bad" -eq 0 ] || continue
   commit=$(sed -n 's/^commit: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
   case "$commit" in
     local) ;;
@@ -286,33 +348,61 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
   fi
   status=$(sed -n 's/^status: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
   # Kind payload: status=real must carry the payload files the
-  # verifier requires for that kind, and status=refusal must
-  # not carry them (the verifier would not have labelled that
-  # tree a refusal). Presence only; sizes/magic were the
-  # verifier's job at staging time and checksums pin the bits.
+  # verifier requires for that kind, at the verifier's size
+  # floors and magic, and status=refusal must not carry them
+  # (the verifier would not have labelled that tree a refusal).
+  # Presence alone counted forged stub payloads as real.
   payload=0
   case "$kind" in
     windows-exact)
-      if [ -f "$dir/app.plan" ] && [ -f "$dir/exact-windows.exe" ] &&
-         [ -f "$dir/exact-windows-form.exe" ] && [ -f "$dir/hello.plan" ]; then
+      if size_at_least "$dir/app.plan" 102400 &&
+         size_at_least "$dir/exact-windows.exe" 1048576 &&
+         magic_is "$dir/exact-windows.exe" MZ &&
+         size_at_least "$dir/exact-windows-form.exe" 1048576 &&
+         magic_is "$dir/exact-windows-form.exe" MZ &&
+         size_at_least "$dir/hello.plan" 128; then
         payload=1
       fi
       [ -e "$dir/app.plan" ] && payload_partial=1 || payload_partial=0
       ;;
     macos)
-      [ -n "$(find "$dir" -maxdepth 2 -name 'Koko-macos-unsigned-*.zip' -type f -print -quit 2>/dev/null)" ] && payload=1
-      payload_partial=$payload
+      zip_count=0; zip_ok=0
+      while IFS= read -r -d '' zip; do
+        zip_count=$((zip_count + 1))
+        if size_at_least "$zip" 1048576 && magic_is "$zip" PK; then
+          zip_ok=$((zip_ok + 1))
+        fi
+      done < <(find "$dir" -maxdepth 2 \
+        -iname 'Koko-macos-unsigned-*.zip' -type f -print0 2>/dev/null)
+      [ "$zip_count" -eq 1 ] && [ "$zip_ok" -eq 1 ] && payload=1
+      [ "$zip_count" -gt 0 ] && payload_partial=1 || payload_partial=0
       ;;
     web)
-      if [ -d "$dir/site" ] &&
-         [ -n "$(find "$dir/site" -iname '*.html' -type f -print -quit 2>/dev/null)" ]; then
-        payload=1
+      if [ -d "$dir/site" ]; then
+        site_total=0; html_ok=0
+        while IFS= read -r -d '' site_file; do
+          sz=$(file_size "$site_file")
+          case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
+          site_total=$((site_total + sz))
+        done < <(find "$dir/site" -type f -print0 2>/dev/null)
+        while IFS= read -r -d '' html; do
+          size_at_least "$html" 512 && html_ok=1
+        done < <(find "$dir/site" -iname '*.html' -type f -print0 2>/dev/null)
+        [ "$site_total" -ge 10240 ] && [ "$html_ok" -eq 1 ] && payload=1
       fi
       [ -d "$dir/site" ] && payload_partial=1 || payload_partial=0
       ;;
     windows-tauri)
-      [ -n "$(find "$dir" -maxdepth 2 -name 'Koko-MVP-windows-unsigned-*.exe' -type f -print -quit 2>/dev/null)" ] && payload=1
-      payload_partial=$payload
+      exe_count=0; exe_ok=0
+      while IFS= read -r -d '' exe; do
+        exe_count=$((exe_count + 1))
+        if size_at_least "$exe" 1048576 && magic_is "$exe" MZ; then
+          exe_ok=$((exe_ok + 1))
+        fi
+      done < <(find "$dir" -maxdepth 2 \
+        -iname 'Koko-MVP-windows-unsigned-*.exe' -type f -print0 2>/dev/null)
+      [ "$exe_count" -eq 1 ] && [ "$exe_ok" -eq 1 ] && payload=1
+      [ "$exe_count" -gt 0 ] && payload_partial=1 || payload_partial=0
       ;;
     attempt)
       if [ -d "$dir/output" ] &&
@@ -322,8 +412,30 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
       payload_partial=$payload
       ;;
     release-lib)
-      [ -n "$(find "$dir" -maxdepth 1 -type f \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' -o -name '*.exe' \) -print -quit 2>/dev/null)" ] && payload=1
-      payload_partial=$payload
+      lib_count=0; lib_ok=0
+      while IFS= read -r -d '' lib; do
+        lib_count=$((lib_count + 1))
+        lib_name=$(basename "$lib" | tr 'A-Z' 'a-z')
+        lib_magic_ok=0
+        case "$lib_name" in
+          *.dll|*.exe) magic_is "$lib" MZ && lib_magic_ok=1 ;;
+          *.so)
+            [ "$(head -c 4 "$lib" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] &&
+              lib_magic_ok=1 ;;
+          *.dylib)
+            case " $(head -c 4 "$lib" 2>/dev/null | od -An -tx1 | tr -d ' \n') " in
+              *" feedfacf "*|*" cffaedfe "*|*" cafebabe "*|*" bebafeca "*)
+                lib_magic_ok=1 ;;
+            esac ;;
+        esac
+        if size_at_least "$lib" 102400 && [ "$lib_magic_ok" -eq 1 ]; then
+          lib_ok=$((lib_ok + 1))
+        fi
+      done < <(find "$dir" -maxdepth 1 -type f \
+        \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.so' \
+           -o -iname '*.exe' \) -print0 2>/dev/null)
+      [ "$lib_count" -gt 0 ] && [ "$lib_ok" -eq "$lib_count" ] && payload=1
+      [ "$lib_count" -gt 0 ] && payload_partial=1 || payload_partial=0
       ;;
   esac
   case "$status" in

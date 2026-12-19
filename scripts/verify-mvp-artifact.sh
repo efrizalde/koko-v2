@@ -132,14 +132,17 @@ require_magic_hex() {
   esac
 }
 
-first_match() { find "$dir" -maxdepth 2 -name "$1" -type f 2>/dev/null | head -1; }
+# -iname: a payload staged as .ZIP/.EXE is still the payload;
+# case-sensitive matching labelled it a refusal (exit 0) and
+# the real bits shipped as NOT-A-BUILD.
+first_match() { find "$dir" -maxdepth 2 -iname "$1" -type f 2>/dev/null | head -1; }
 
 # count_matches <name-pattern>: number of matching regular files.
 # More than one payload zip/exe is ambiguous staging (first_match
 # would pick by find order and ignore a stub sibling), so the
 # macos/windows-tauri kinds reject it below.
 count_matches() {
-  find "$dir" -maxdepth 2 -name "$1" -type f -print0 2>/dev/null |
+  find "$dir" -maxdepth 2 -iname "$1" -type f -print0 2>/dev/null |
     tr -cd '\0' | wc -c | tr -d ' '
 }
 
@@ -325,7 +328,7 @@ case "$kind" in
     payload_count=0
     while IFS= read -r -d '' payload; do
       payload_count=$((payload_count + 1))
-      name=$(basename "$payload")
+      name=$(basename "$payload" | tr 'A-Z' 'a-z')
       require_file "$payload" "$MIN_LIB" "$(safe_label "$payload")"
       case "$name" in
         *.dll|*.exe) require_magic "$payload" MZ "$(safe_label "$payload")" ;;
@@ -335,9 +338,11 @@ case "$kind" in
           require_magic_hex "$payload" \
             "feedfacf cffaedfe cafebabe bebafeca" "$(safe_label "$payload")" ;;
       esac
+    # -iname: an uppercase .DLL beside a real .so used to ride
+    # along checksummed but never size/magic checked.
     done < <(find "$dir" -maxdepth 1 -type f \
-      \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' \
-         -o -name '*.exe' \) -print0 2>/dev/null)
+      \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.so' \
+         -o -iname '*.exe' \) -print0 2>/dev/null)
     if [ "$payload_count" -eq 0 ]; then
       problems="$problems missing:payload-library"
     fi
@@ -423,8 +428,20 @@ while IFS= read -r -d '' rel; do
   esac
   hash=$(sha_of "$dir/$rel" 2>/dev/null)
   size=$(size_of "$dir/$rel")
+  # A short/garbage hex hash from a broken sha256sum/shasum
+  # would write a SHA256SUMS that verifies nothing while the
+  # status stays real/refusal; only a full 64-hex digest counts.
+  [ "${#hash}" -eq 64 ] || hash=""
   case "$hash:$size" in
     *[!0-9a-f:]*|:*|*:)
+      if [ -r "$dir/$rel" ]; then
+        # Readable file, broken hash/size tool: an I/O error.
+        # Recording it 'unreadable' and omitting it from
+        # SHA256SUMS would ship it unchecksummed under a
+        # real/refusal label with exit 0.
+        echo "error: cannot hash readable file: $rel" >&2
+        exit 1
+      fi
       # Unreadable file: already invalid above; record it in the
       # manifest without a checksum instead of dying before the
       # invalid verdict (exit 1) can print.

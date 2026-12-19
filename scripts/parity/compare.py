@@ -151,8 +151,25 @@ def _samples(row_bytes, count, bit_depth):
     return vals
 
 
+# Ancillary chunks that change how the same pixels render
+# (gamma, colour profile, background, aspect, significant
+# bits). Ignoring them compared two screenshots that display
+# differently as 100% identical.
+RENDER_META = {b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"bKGD",
+               b"pHYs", b"sBIT"}
+KNOWN_CRITICAL = {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
+
+
 def decode_png(path):
     """Return (width, height, rgba_bytes). Raise PngError on trouble."""
+    width, height, rgba, _meta = _decode_png(path)
+    return width, height, rgba
+
+
+def _decode_png(path):
+    """decode_png plus the rendering-metadata chunks, for the
+    pair comparison that must not call different renderings
+    identical."""
     try:
         with open(path, "rb") as fh:
             data = fh.read()
@@ -167,6 +184,7 @@ def decode_png(path):
     idat = bytearray()
     seen_iend = False
     seen_idat = False
+    meta = {}
     idat_ended = False
     first_chunk = True
     while pos + 8 <= len(data):
@@ -223,6 +241,24 @@ def decode_png(path):
                 raise PngError("%s: non-consecutive IDAT chunks" % path)
             seen_idat = True
             idat += chunk
+        elif ctype in RENDER_META:
+            if ctype in meta:
+                raise PngError("%s: duplicate %s chunk"
+                               % (path, ctype.decode("latin-1")))
+            if seen_idat:
+                raise PngError("%s: %s chunk after IDAT"
+                               % (path, ctype.decode("latin-1")))
+            meta[ctype] = chunk
+        elif ctype == b"acTL":
+            # APNG: only the first frame would compare; an
+            # animated capture is not a screenshot pair.
+            raise PngError("%s: animated PNG (acTL) unsupported" % path)
+        elif 65 <= ctype[0] <= 90 and ctype not in KNOWN_CRITICAL:
+            # Unknown critical chunk: PNG readers must refuse
+            # the image, so comparing its pixels as if the
+            # chunk were absent proves nothing about rendering.
+            raise PngError("%s: unknown critical chunk %s"
+                           % (path, ctype.decode("latin-1")))
         elif ctype == b"IEND":
             if length != 0:
                 raise PngError("%s: non-empty IEND chunk" % path)
@@ -343,7 +379,7 @@ def decode_png(path):
             base = y * width * 4 + x0 * 4
             for c in range(4):
                 rgba[base + c:base + c + pw * dx * 4:dx * 4] = src[c::4]
-    return width, height, bytes(rgba)
+    return width, height, bytes(rgba), meta
 
 
 def _pass_rgba(rows, pw, ph, color_type, bit_depth, palette, trns, path):
@@ -557,10 +593,19 @@ def compare_pair(ref_path, new_path, tolerance, diff_out=None):
     except OSError as exc:
         return "error", str(exc)
     try:
-        ref = decode_png(ref_path)
-        new = decode_png(new_path)
+        ref = _decode_png(ref_path)
+        new = _decode_png(new_path)
     except PngError as exc:
         return "error", str(exc)
+    if ref[3] != new[3]:
+        differing = sorted(
+            t.decode("latin-1")
+            for t in set(ref[3]) | set(new[3])
+            if ref[3].get(t) != new[3].get(t))
+        return "error", ("rendering metadata differs (%s): "
+                         "same pixels would display differently"
+                         % ", ".join(differing))
+    ref, new = ref[:3], new[:3]
     if ref[0] != new[0] or ref[1] != new[1]:
         return "size-mismatch", "%dx%d vs %dx%d" % (
             ref[0], ref[1], new[0], new[1])

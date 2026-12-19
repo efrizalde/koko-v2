@@ -40,6 +40,27 @@ toml_version() {
 
 ws=$(toml_version Cargo.toml workspace.package)
 [ -n "$ws" ] || { echo "error: no workspace.package version in Cargo.toml" >&2; exit 1; }
+# Consistency alone is not a version: "banana" in every carrier
+# (and a vbanana tag) used to pass. The workspace version is a
+# release version, so it must be semver-shaped X.Y.Z with an
+# optional prerelease/build suffix.
+if ! printf '%s' "$ws" | grep -qE \
+  '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+  echo "error: workspace version '$ws' is not semver X.Y.Z" >&2
+  exit 1
+fi
+# A second version key in [workspace.package] is invalid TOML
+# and first-wins parsing would hide whichever value drifted.
+ws_count=$(awk '
+  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+          gsub(/[ \t]/, "", line); f = (line == "[workspace.package]") }
+  f && /^[ \t]*version[ \t]*=/ { n++ }
+  END { print n + 0 }
+' Cargo.toml)
+if [ "$ws_count" -ne 1 ]; then
+  echo "error: $ws_count version keys in [workspace.package], want 1" >&2
+  exit 1
+fi
 echo "workspace version: $ws"
 
 bad=0
@@ -103,6 +124,18 @@ for member in $members; do
     echo "error: $f does not inherit the workspace version" >&2
     bad=1
   fi
+  # An explicit [package] version beside the inheritance line is
+  # a second, drifting carrier (and invalid to cargo); the
+  # inheritance grep alone would pass it.
+  if awk '
+    /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+            gsub(/[ \t]/, "", line); f = (line == "[package]") }
+    f && /^[ \t]*version[ \t]*=/ { found = 1 }
+    END { exit !found }
+  ' "$f" 2>/dev/null; then
+    echo "error: $f sets an explicit [package] version beside inheritance" >&2
+    bad=1
+  fi
 done
 
 tauri_cargo=mvp/tauri/src-tauri/Cargo.toml
@@ -121,6 +154,38 @@ fi
 # string/escape state, no JSON parser dependency for one field.
 json_top_version() {
   awk '
+  function hexval(s,   v, i, c, q) {
+    v = 0
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      q = index("0123456789abcdef", tolower(c))
+      if (q == 0) return -1
+      v = v * 16 + q - 1
+    }
+    return v
+  }
+  # Decode the JSON escape at buf[pos] (a backslash); returns
+  # the decoded char with the escape width as the last char.
+  # An escaped key ("vers\u0069on") is still the version key,
+  # and an escaped value digit is still that digit: comparing
+  # raw spellings let a drifted version hide behind escapes in
+  # the optional app.json/package.json carriers. Non-ASCII
+  # \uXXXX decodes to a placeholder that can never equal the
+  # key or a semver value.
+  function escape_at(pos,   e, code) {
+    e = substr(buf, pos + 1, 1)
+    if (e == "u") {
+      code = hexval(substr(buf, pos + 2, 4))
+      if (code >= 32 && code < 127) return sprintf("%c", code) "6"
+      return "\001" "6"
+    }
+    if (e == "n") return "\n" "2"
+    if (e == "t") return "\t" "2"
+    if (e == "r") return "\r" "2"
+    if (e == "b") return "\b" "2"
+    if (e == "f") return "\f" "2"
+    return e "2"
+  }
   { buf = buf $0 "\n" }
   END {
     n = length(buf); depth = 0; i = 1; count = 0; value = ""; bad = 0
@@ -131,7 +196,9 @@ json_top_version() {
         j = i + 1; token = ""
         while (j <= n) {
           d = substr(buf, j, 1)
-          if (d == "\\") { token = token substr(buf, j, 2); j += 2; continue }
+          if (d == "\\") { r = escape_at(j)
+            token = token substr(r, 1, length(r) - 1)
+            j += substr(r, length(r)); continue }
           if (d == "\"") break
           token = token d; j++
         }
@@ -145,8 +212,11 @@ json_top_version() {
             if (substr(buf, k, 1) == "\"") {
               m = k + 1; v = ""
               while (m <= n && substr(buf, m, 1) != "\"") {
-                if (substr(buf, m, 1) == "\\") m++
-                v = v substr(buf, m, 1); m++
+                if (substr(buf, m, 1) == "\\") {
+                  r = escape_at(m)
+                  v = v substr(r, 1, length(r) - 1)
+                  m += substr(r, length(r))
+                } else { v = v substr(buf, m, 1); m++ }
               }
               count++; value = v; i = m + 1; continue
             }
