@@ -2,10 +2,19 @@
 
 use crate::*;
 
+/// What a row depicts, for its icon-pack glyph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowEntry {
+    /// A folder/directory row.
+    Folder,
+    /// A file row, classified by name.
+    File,
+}
+
 impl Koko {
     /// Icon-pack glyph for a row, in the selected set (M6).
-    pub(crate) fn row_icon(&self, name: &str, is_dir: bool) -> String {
-        let kind = if is_dir {
+    pub(crate) fn row_icon(&self, name: &str, entry: RowEntry) -> String {
+        let kind = if entry == RowEntry::Folder {
             koko_core::icons::IconKind::Folder
         } else {
             koko_core::icons::IconKind::for_file_name(name)

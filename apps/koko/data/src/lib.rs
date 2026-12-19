@@ -99,6 +99,7 @@ pub(crate) use helpers::{
     glyph_name, image_media_type, row_shape, row_shape_default, split_patch_files, url_encode,
 };
 pub(crate) use link_state::{ListUpdate, ThreadSource};
+pub(crate) use shell_rows::RowEntry;
 #[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]

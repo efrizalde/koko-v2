@@ -236,7 +236,14 @@ impl Koko {
                     .iter_mut()
                     .find(|candidate| candidate.id == root)
                 {
-                    candidate.import_state = import_row_state(entry, mode_limit_zero || hand_added);
+                    candidate.import_state = import_row_state(
+                        entry,
+                        if mode_limit_zero || hand_added {
+                            ZeroImportOutcome::Added
+                        } else {
+                            ZeroImportOutcome::Imported
+                        },
+                    );
                     candidate.imported_count = json_u64(entry, "imported") as u32
                         + json_u64(entry, "already_imported") as u32;
                 }

@@ -114,7 +114,14 @@ impl Koko {
                         methods::providers::ACCOUNTS_SIGN_IN,
                         json!({ "kind": kind }),
                     );
-                } else if let Some(command) = install_command(&kind, update) {
+                } else if let Some(command) = install_command(
+                    &kind,
+                    if update {
+                        InstallMode::Update
+                    } else {
+                        InstallMode::Install
+                    },
+                ) {
                     self.onboarding
                         .transients
                         .entry(kind.clone())
@@ -209,7 +216,7 @@ impl Koko {
                 self.announce();
             }
             "projectsChooseFolder" => {
-                self.open_add_project(store, AddProjectPurpose::Onboarding, false);
+                self.open_add_project(store, AddProjectPurpose::Onboarding, AddProjectMode::Single);
             }
             "projectsPrimary" => match self.onboarding.projects.primary_action() {
                 koko_core::onboarding::ProjectsPrimaryAction::StartImport => {
@@ -273,7 +280,7 @@ impl Koko {
                         });
                 let variant = if dark { "dark" } else { "light" };
                 let key = format!("{name}:{variant}");
-                self.settings_local(&key, "", value, false);
+                self.settings_local(&key, "", value, SwitchState::Off);
             }
             "prefsPermission" => {
                 let mode = parse_permission_mode(&arg_str(args, 0));
@@ -286,7 +293,15 @@ impl Koko {
                 );
             }
             "addProjectOpen" => {
-                self.open_add_project(store, AddProjectPurpose::Shell, arg_bool(args, 0));
+                self.open_add_project(
+                    store,
+                    AddProjectPurpose::Shell,
+                    if arg_bool(args, 0) {
+                        AddProjectMode::Group
+                    } else {
+                        AddProjectMode::Single
+                    },
+                );
             }
             "addProjectClose" => {
                 self.onboarding.add_project.open = false;
@@ -350,7 +365,7 @@ impl Koko {
             }
             "addProjectAdd" => self.add_project_add(store),
             "welcomeAddProject" => {
-                self.open_add_project(store, AddProjectPurpose::Shell, false);
+                self.open_add_project(store, AddProjectPurpose::Shell, AddProjectMode::Single);
             }
             "welcomeReconnect" => {
                 self.reconnect_now = true;
@@ -474,11 +489,16 @@ impl Koko {
     }
 
     /// Opens the add-project picker and browses the home folder.
-    pub fn open_add_project(&mut self, store: &mut Store, purpose: AddProjectPurpose, group: bool) {
+    pub fn open_add_project(
+        &mut self,
+        store: &mut Store,
+        purpose: AddProjectPurpose,
+        mode: AddProjectMode,
+    ) {
         self.onboarding.add_project = AddProjectState {
             open: true,
             purpose,
-            group,
+            group: mode == AddProjectMode::Group,
             ..AddProjectState::default()
         };
         self.browse_folder(store, "");

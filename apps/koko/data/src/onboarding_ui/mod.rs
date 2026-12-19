@@ -24,7 +24,7 @@ pub(crate) use koko_core::onboarding::{
     onboarding_gate, prefs_permission_warning,
 };
 pub(crate) use koko_core::settings_model::{
-    MaterialVariant, ProviderAccess, SystemTheme, WindowChoice,
+    MaterialVariant, ProviderAccess, SwitchState, SystemTheme, WindowChoice,
 };
 pub(crate) use koko_protocol::composer::{AccountSummary, ProviderStatus};
 pub(crate) use koko_protocol::methods;
@@ -40,7 +40,7 @@ pub(crate) use crate::settings_ui::{
     window_wire,
 };
 pub(crate) use crate::shapes::{self, ContractValue};
-pub(crate) use crate::{Koko, arg_f64, arg_str};
+pub(crate) use crate::{Koko, RowEntry, arg_f64, arg_str};
 
 mod events;
 mod flow;

@@ -24,7 +24,7 @@ use koko_core::settings_model::{
     GlobalNotesHome, LocalPrefs, MaterialKind, MaterialPlatform, MaterialVariant, McpAccess,
     NetworkField, NetworkFieldValue, OLDER_CHOICES, ProviderAccess, READ_FAILED_LINE,
     READ_RETRY_LABEL, ROTATION_BUDGET_CHOICES, SEARCH_PLACEHOLDER, SETTINGS_TABS, SettingsStore,
-    SettingsTab, SystemTheme, ThemePreference, TranscriptDensity, TranslucencyScope,
+    SettingsTab, SwitchState, SystemTheme, ThemePreference, TranscriptDensity, TranslucencyScope,
     VariantMaterial, WindowChoice, ZOOM_FIT_LINE, ZOOM_STEPS, is_shared_field, mixed_mark,
     mixed_use_items, nearest_zoom_index, no_match_text, older_after_label, permission_mode_name,
     search_enter_pick, search_settings, settings_value_at, validate_ask_deadline_max,
