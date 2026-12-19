@@ -287,7 +287,13 @@ impl Link {
                     message,
                 });
             }
-            Pending::ApprovalsList | Pending::RequestsProgress | Pending::FireAndForget => {}
+            // Heartbeat probes fail silently too: the socket
+            // dropping is the transport's signal, a probe error
+            // must not banner every 20s.
+            Pending::ApprovalsList
+            | Pending::RequestsProgress
+            | Pending::Heartbeat
+            | Pending::FireAndForget => {}
             Pending::Surface { tag } => {
                 out.events.push(LinkEvent::SurfaceFailed { tag, message });
             }

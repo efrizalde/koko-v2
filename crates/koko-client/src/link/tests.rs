@@ -1,4 +1,4 @@
-use super::{Link, LinkEvent, base64_decode};
+use super::{Link, LinkEvent, PatchInclusion, ProviderRefresh, base64_decode};
 use serde_json::{Value, json};
 
 fn info_frame(id: i64) -> String {
@@ -686,4 +686,228 @@ fn base64_decode_edges() {
     assert_eq!(base64_decode("Y==="), None);
     assert_eq!(base64_decode("=Y=="), None);
     assert_eq!(base64_decode("YQ==YQ=="), Some(b"aa".to_vec()));
+}
+
+#[test]
+fn heartbeat_only_while_live_and_answer_is_swallowed() {
+    let mut link = Link::new();
+    assert_eq!(link.heartbeat().send.len(), 0);
+    let mut link = live_link();
+    let out = link.heartbeat();
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("daemon.info"));
+    // Heartbeat success and failure both fold to nothing and
+    // never kill the link.
+    let out = link.on_frame(&info_frame(5));
+    assert_eq!(out.events.len(), 0);
+    link.heartbeat();
+    let out = link.on_frame(
+        &json!({"id": 6, "error": {"code": -32001, "message": "unauthorized"}}).to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    assert!(link.is_live());
+}
+
+#[test]
+fn refresh_m8_lists_sends_each_list_once_in_order() {
+    let mut link = Link::new();
+    assert_eq!(link.refresh_m8_lists().send.len(), 0);
+    let mut link = live_link();
+    let out = link.refresh_m8_lists();
+    let methods: Vec<String> = out
+        .send
+        .iter()
+        .map(|frame| {
+            serde_json::from_str::<Value>(frame).unwrap()["method"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "projects.list",
+            "schedules.list",
+            "notes.list",
+            "tasks.items.list"
+        ]
+    );
+}
+
+#[test]
+fn send_and_steer_gate_and_acceptance_fallbacks() {
+    let message = koko_protocol::transcript::UserMessage { parts: vec![] };
+    let queued = koko_protocol::composer::QueuedMessage {
+        id: "q1".into(),
+        thread_id: "t1".into(),
+        ..Default::default()
+    };
+    let mut link = Link::new();
+    assert_eq!(link.send_message("t1", &message, "m1").send.len(), 0);
+    assert_eq!(link.steer_message(&queued).send.len(), 0);
+
+    let mut link = live_link();
+    let out = link.send_message("t1", &message, "m1");
+    assert!(out.send[0].contains("threads.send"));
+    assert!(out.send[0].contains("\"message_id\":\"m1\""));
+    // Daemon omits message_id: the client id stands in so the
+    // pending bubble can reconcile.
+    let out = link
+        .on_frame(&json!({"id": 5, "result": {"turn_id": "turn-1", "queued": false}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SendAccepted { thread_id, message_id, turn_id, queued: false }
+            if thread_id == "t1" && message_id == "m1" && turn_id == "turn-1"
+    ));
+    // A daemon-echoed id wins; queued sends say so.
+    link.steer_message(&queued);
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"turn_id": "", "message_id": "m2", "queued": true}})
+            .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SendAccepted { message_id, queued: true, .. } if message_id == "m2"
+    ));
+    // Send errors name the client message for Retry/Edit.
+    link.send_message("t1", &message, "m3");
+    let out =
+        link.on_frame(&json!({"id": 7, "error": {"code": -32000, "message": "busy"}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SendFailed { thread_id, message_id, message }
+            if thread_id == "t1" && message_id == "m3" && message == "busy"
+    ));
+    assert!(link.is_live());
+}
+
+#[test]
+fn admin_calls_gate_and_encode_their_params() {
+    let mut link = Link::new();
+    assert_eq!(
+        link.providers_list(None, ProviderRefresh::Forced)
+            .send
+            .len(),
+        0
+    );
+    assert_eq!(link.files_search("p1", "main", None).send.len(), 0);
+    assert_eq!(link.compact("t1").send.len(), 0);
+    assert_eq!(link.session_clear("t1").send.len(), 0);
+
+    let mut link = live_link();
+    let out = link.providers_list(Some("p1"), ProviderRefresh::Forced);
+    assert!(out.send[0].contains("providers.list"));
+    assert!(out.send[0].contains("\"force_refresh\":true"));
+    let out = link.providers_list(None, ProviderRefresh::Cached);
+    // Cached omits the flag entirely (serde default false).
+    assert!(!out.send[0].contains("force_refresh"));
+    let out = link.files_search("p1", "main", Some("t1"));
+    assert!(out.send[0].contains("\"limit\":30"));
+    // The query echoes back so stale answers can be dropped.
+    let out = link.on_frame(&json!({"id": 7, "result": {"files": [], "total": 0}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::FilesFound { query, total: 0, .. } if query == "main"
+    ));
+    // Scoped mention search stays inside the project.
+    let out = link.search_threads_scoped("p1", "bug");
+    assert!(out.send[0].contains("\"all_projects\":false"));
+    assert!(out.send[0].contains("\"project_id\":\"p1\""));
+    let out = link.search_threads("bug");
+    assert!(out.send[0].contains("\"all_projects\":true"));
+}
+
+#[test]
+fn open_thread_replaces_subscription_and_close_unsubscribes() {
+    let mut link = live_link();
+    let out = link.open_thread("t1");
+    assert_eq!(out.send.len(), 2); // get + subscribe
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"subscription_id": "sub-t1", "head_seq": 5,
+                                    "replay_ready": false}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::ThreadSubscribed { thread_id, subscription_id, .. }
+            if thread_id == "t1" && subscription_id == "sub-t1"
+    ));
+    // The thread subscription's events.ready is not a second
+    // Live for the main stream.
+    let out = link.on_frame(
+        &json!({"method": "events.ready",
+                "params": {"subscription_id": "sub-t1", "head_seq": 5}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    // Opening another thread unsubscribes the old one first.
+    let out = link.open_thread("t2");
+    assert_eq!(out.send.len(), 3);
+    assert!(out.send[0].contains("events.unsubscribe"));
+    assert!(out.send[0].contains("sub-t1"));
+    assert!(out.send[1].contains("threads.get"));
+    // Unsubscribe is fire-and-forget: even an auth-coded error
+    // answer folds to nothing.
+    let out =
+        link.on_frame(&json!({"id": 7, "error": {"code": -32001, "message": "gone"}}).to_string());
+    assert_eq!(out.events.len(), 0);
+    assert!(link.is_live());
+    // Closing with no live thread subscription sends nothing.
+    assert_eq!(link.close_thread().send.len(), 0);
+}
+
+#[test]
+fn notification_aliases_and_malformed_payloads() {
+    let mut link = live_link();
+    // Lagged is its own event (driver resubscribes).
+    let out = link.on_frame(&json!({"method": "events.lagged", "params": {}}).to_string());
+    assert!(matches!(out.events[0], LinkEvent::Lagged));
+    // Settings without the nested key fold the params verbatim.
+    let out = link
+        .on_frame(&json!({"method": "settings.changed", "params": {"theme": "dark"}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SettingsChanged { settings } if settings["theme"] == "dark"
+    ));
+    // Legacy terminal output spellings (id/data) still fold.
+    let out = link.on_frame(
+        &json!({"method": "terminals.output",
+                "params": {"id": "term-9", "data": "hello"}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TerminalOutput { terminal_id, text }
+            if terminal_id == "term-9" && text == "hello"
+    ));
+    // Malformed typed notifications are dropped, never fatal.
+    for frame in [
+        json!({"method": "terminal.activity", "params": {"kind": 3}}),
+        json!({"method": "projects.changed", "params": {"projects": "nope"}}),
+        json!({"method": "event", "params": {"event": {"seq": "9"}}}),
+    ] {
+        let out = link.on_frame(&frame.to_string());
+        assert_eq!(out.events.len(), 0, "{frame}");
+    }
+    assert!(link.is_live());
+    assert_eq!(link.last_seq(), 5);
+}
+
+#[test]
+fn turn_diff_patch_inclusion_is_encoded() {
+    let mut link = live_link();
+    let out = link.turn_diff("t1", "turn-1", PatchInclusion::Omit);
+    assert!(out.send[0].contains("\"include_patch\":false"));
+    let out = link.turn_diff("t1", "turn-1", PatchInclusion::Include);
+    assert!(out.send[0].contains("\"include_patch\":true"));
+    // A failed diff is a missing card, not a connection failure.
+    let out = link
+        .on_frame(&json!({"id": 5, "error": {"code": -32000, "message": "no diff"}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TurnDiffFailed { thread_id, turn_id }
+            if thread_id == "t1" && turn_id == "turn-1"
+    ));
+    assert!(link.is_live());
 }

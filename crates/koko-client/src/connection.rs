@@ -127,6 +127,53 @@ mod tests {
     }
 
     #[test]
+    fn stray_events_do_not_move_the_machine() {
+        let mut c = Connection::new();
+        for event in [
+            ConnectionEvent::SocketOpened,
+            ConnectionEvent::AuthSucceeded,
+            ConnectionEvent::AuthNeedsPairing,
+            ConnectionEvent::BackoffElapsed,
+        ] {
+            assert_eq!(*c.apply(event, 1.0), ConnectionState::Disconnected);
+        }
+        c.apply(ConnectionEvent::ConnectStarted, 1.0);
+        // Auth verdicts before the socket opens are ignored.
+        assert_eq!(
+            *c.apply(ConnectionEvent::AuthSucceeded, 1.0),
+            ConnectionState::Connecting
+        );
+        assert_eq!(
+            *c.apply(ConnectionEvent::BackoffElapsed, 1.0),
+            ConnectionState::Connecting
+        );
+    }
+
+    #[test]
+    fn successive_losses_escalate_and_auth_resets() {
+        let mut c = Connection::new();
+        c.apply(ConnectionEvent::ConnectStarted, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 1.0),
+            ConnectionState::Backoff { delay_ms: 500 }
+        );
+        c.apply(ConnectionEvent::BackoffElapsed, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 1.0),
+            ConnectionState::Backoff { delay_ms: 1_000 }
+        );
+        // A fresh attempt can start straight out of backoff, and
+        // a successful auth restarts the backoff sequence.
+        c.apply(ConnectionEvent::ConnectStarted, 1.0);
+        c.apply(ConnectionEvent::SocketOpened, 1.0);
+        c.apply(ConnectionEvent::AuthSucceeded, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 1.0),
+            ConnectionState::Backoff { delay_ms: 500 }
+        );
+    }
+
+    #[test]
     fn pairing_rejection_is_terminal_until_paired() {
         let mut c = Connection::new();
         c.apply(ConnectionEvent::ConnectStarted, 0.5);
@@ -134,6 +181,16 @@ mod tests {
         assert_eq!(
             *c.apply(ConnectionEvent::AuthNeedsPairing, 0.5),
             ConnectionState::NeedsPairing
+        );
+        // Stray auth success does not pair the client; only a
+        // fresh connect attempt (after pairing) moves it on.
+        assert_eq!(
+            *c.apply(ConnectionEvent::AuthSucceeded, 0.5),
+            ConnectionState::NeedsPairing
+        );
+        assert_eq!(
+            *c.apply(ConnectionEvent::ConnectStarted, 0.5),
+            ConnectionState::Connecting
         );
     }
 }
