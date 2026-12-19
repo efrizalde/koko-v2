@@ -55,7 +55,12 @@ impl DiffComment {
     /// Composer-ready rendering: location header plus body.
     #[must_use]
     pub fn composer_text(&self) -> String {
-        format!("{}:{} ({})\n{}", self.path, self.line, self.side, self.body)
+        // Line 0 is a file-level comment: no fake line number.
+        if self.line == 0 {
+            format!("{}\n{}", self.path, self.body)
+        } else {
+            format!("{}:{} ({})\n{}", self.path, self.line, self.side, self.body)
+        }
     }
 }
 
@@ -1161,6 +1166,13 @@ mod tests {
             }),
         );
         assert_eq!(s.diff_comments[0].composer_text(), "a.rs:4 (RIGHT)\nwhy?");
+        let file_level = DiffComment {
+            path: "b.rs".into(),
+            line: 0,
+            side: "RIGHT".into(),
+            body: "split?".into(),
+        };
+        assert_eq!(file_level.composer_text(), "b.rs\nsplit?");
         assert!(take_diff_comments(&mut s).is_some());
         assert_eq!(s.diff_comments.len(), 0);
     }
