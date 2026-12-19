@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Calibrated regression ceilings for perf_gate medians.
+#
+# perf_gate's own budgets are half a 60 Hz frame (8.333 ms) and
+# 50 ms for the fold. Measured CI medians sit 6x-900x under
+# those, so the gate as wired only catches a blow past half a
+# frame, not a 3x regression. This script reads perf_gate
+# stdout and enforces per-measurement ceilings calibrated at
+# ~3x the worst median from five CI runs on 2026-12-19
+# (ubuntu-24.04, Rust 1.100.1; runs and ranges recorded in
+# docs/release-perf-gate.md). 3x, not the 2x the doc once
+# floated: five samples from one evening, run-to-run spread
+# already 1.65x, and the slower local VM's prepend median
+# (3.315 ms) would fail a 2x-worst-CI ceiling. Recalibrate
+# from recorded runs; never loosen a ceiling to make a red
+# run green without recording why in the doc.
+#
+# NOT wired into CI yet -- that needs a ci.yml step, owned by
+# the workflow slice. Wiring (two steps, so perf_gate's own
+# exit code still gates and no pipefail assumption is made):
+#
+#   cargo run --release -p koko-core --example perf_gate \
+#     | tee perf-gate.log        # or redirect; exit must gate
+#   bash scripts/release/check-perf-medians.sh perf-gate.log
+#
+# Until then this is a manual/local check, and a green CI perf
+# job still proves only the half-frame budgets. Ceilings are
+# calibrated to GitHub's ubuntu-24.04 runners; slower local
+# hardware can exceed them without a code regression -- compare
+# ratios on one machine, absolutes on the runner class.
+# check-perf-coverage.sh guards these values against the doc.
+#
+# Usage: check-perf-medians.sh [perf-gate-log]   (default stdin)
+# Exit 1: a median over its ceiling, a missing/duplicate/
+# unknown measurement, a FAIL line, or no final PASS line.
+# Exit 2: usage error or unreadable input.
+set -u
+
+if [ $# -gt 1 ]; then
+  echo "usage: check-perf-medians.sh [perf-gate-log]" >&2
+  exit 2
+fi
+input="${1:-/dev/stdin}"
+if [ $# -eq 1 ] && [ ! -r "$input" ]; then
+  echo "error: cannot read '$input'" >&2
+  exit 2
+fi
+
+# Canonical ceilings, ms: perf_gate label|ceiling.
+# Keep in sync with docs/release-perf-gate.md (coverage-guarded).
+ceilings='snapshot fold (1000 messages)|0.80
+group_turns (all blocks)|0.80
+scroll window derive (80 blocks)|0.05
+build_rows (all blocks, live announce)|4.50
+prepend 40-turn page|4.20'
+
+ceiling_for() { # <label> -> ceiling or empty
+  printf '%s\n' "$ceilings" | awk -F'|' -v l="$1" \
+    '$1 == l { print $2; exit }'
+}
+
+fail=0
+seen=""
+pass_line=0
+while IFS= read -r line || [ -n "$line" ]; do
+  case "$line" in
+    "perf gate: PASS") pass_line=1; continue ;;
+    "perf gate: FAIL")
+      echo "perf medians: perf_gate reported FAIL" >&2
+      fail=1
+      continue ;;
+    *": median "*" ms, budget "*" ms, "*) ;;
+    *) continue ;;
+  esac
+  if [[ $line =~ ^(.+):\ median\ ([0-9]+(\.[0-9]+)?)\ ms,\ budget\ [0-9]+(\.[0-9]+)?\ ms,\ (PASS|FAIL)$ ]]; then
+    label="${BASH_REMATCH[1]}"
+    median="${BASH_REMATCH[2]}"
+    verdict="${BASH_REMATCH[5]}"
+  else
+    echo "perf medians: unparseable median line: $line" >&2
+    fail=1
+    continue
+  fi
+  ceiling=$(ceiling_for "$label")
+  if [ -z "$ceiling" ]; then
+    # A measurement perf_gate gained but nobody calibrated:
+    # fail loudly instead of letting it ride ungated.
+    echo "perf medians: no ceiling calibrated for '$label'" >&2
+    fail=1
+    continue
+  fi
+  case "|$seen|" in
+    *"|$label|"*)
+      echo "perf medians: duplicate measurement '$label'" >&2
+      fail=1
+      continue ;;
+  esac
+  seen="$seen|$label"
+  if [ "$verdict" != "PASS" ]; then
+    echo "perf medians: '$label' blew its perf_gate budget" >&2
+    fail=1
+  fi
+  if LC_ALL=C awk -v m="$median" -v c="$ceiling" \
+       'BEGIN { exit !(m > c) }'; then
+    echo "perf medians: $label median $median ms over ceiling $ceiling ms" >&2
+    fail=1
+  else
+    echo "perf medians: $label median $median ms <= ceiling $ceiling ms"
+  fi
+done < "$input"
+
+# Every canonical measurement must have been seen; a truncated
+# log must not pass by measuring less.
+while IFS='|' read -r label _ceiling; do
+  case "|$seen|" in
+    *"|$label|"*) ;;
+    *)
+      echo "perf medians: missing measurement '$label'" >&2
+      fail=1 ;;
+  esac
+done <<EOF
+$ceilings
+EOF
+if [ "$pass_line" -ne 1 ]; then
+  echo "perf medians: no 'perf gate: PASS' line (truncated or failed run)" >&2
+  fail=1
+fi
+
+if [ "$fail" -ne 0 ]; then
+  echo "perf medians: FAIL" >&2
+  exit 1
+fi
+echo "perf medians: OK (5 measurements under calibrated ceilings)"

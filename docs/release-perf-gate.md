@@ -63,8 +63,13 @@ Shape/Value conversion (2026-12-19, same VM, release,
 `build_rows` (2.201 ms) remains the number to watch. Note
 `value_gate` is a manual measurement only — it is not run in CI,
 so conversion cost is ungated and could regress silently;
-only the five `perf_gate` measurements above gate. Painted
-scroll and windowed idle CPU remain unmeasured (below).
+only the five `perf_gate` measurements above gate. It already
+exits non-zero over 8.333 ms, so wiring it is one CI step
+(`cargo run --release -p koko-data --example value_gate`,
+workflow slice); it has no calibrated ceiling because two
+local runs are not a basis — record CI medians first, then
+calibrate like the table below. Painted scroll and windowed
+idle CPU remain unmeasured (below).
 
 All runs above PASS, exit 0. Against the follow-up medians the
 headroom is: fold ~115×, `group_turns` ~19×, scroll-window
@@ -75,24 +80,77 @@ regress 10×, or the fold 100×, and CI would still pass. Only
 is shared and throttled, so treat the absolutes as upper
 bounds, not named-hardware numbers.
 
+## CI medians (recorded) and calibrated ceilings
+
 The gate runs in CI on every PR (perf job, one of 10 CI
-checks). Budgets are still provisional — the local numbers
-above predate the Rust 1.100.1 pin, and no CI medians have
-been recorded anywhere durable (they exist only in workflow
-run logs, untrended) — so M11 calibration (tighten to ~2×
-median, never loosen past half a frame without an ADR note)
-is still owed, not done. Until then, do not read a green gate
-as "perf is at budget"; read it as "no measurement blew past
-half a frame". Coverage itself is guarded:
+checks, ubuntu-24.04, Rust 1.100.1). Five CI runs from
+2026-12-19 evening UTC (50520290030, 50523894483,
+50526850431, 50527335916, 50530644289 — not one commit;
+small code drift between them is part of the spread) gave
+these median ranges. Until now they existed only in workflow
+run logs, untrended; this table is the durable record.
+
+| Measurement | CI median range (ms) | Worst (ms) | Budget (ms) | Headroom vs worst |
+| :--- | ---: | ---: | ---: | ---: |
+| `snapshot fold (1000 messages)` | 0.167–0.260 | 0.260 | 50 | ~192× |
+| `group_turns (all blocks)` | 0.156–0.257 | 0.257 | 8.333 | ~32× |
+| `scroll window derive (80 blocks)` | 0.009–0.014 | 0.014 | 8.333 | ~595× |
+| `build_rows (all blocks, live announce)` | 0.984–1.473 | 1.473 | 8.333 | ~5.7× |
+| `prepend 40-turn page` | 0.832–1.369 | 1.369 | 8.333 | ~6.1× |
+
+Run-to-run spread (worst/best) is 1.5–1.65× — runner speed,
+not median noise (median of 51). `scripts/release/
+check-perf-medians.sh` enforces per-measurement ceilings at
+~3× the worst CI median above:
+
+| Measurement | Ceiling (ms) | Basis |
+| :--- | ---: | :--- |
+| `snapshot fold (1000 messages)` | 0.80 | 3× 0.260, rounded up |
+| `group_turns (all blocks)` | 0.80 | 3× 0.257, rounded up |
+| `scroll window derive (80 blocks)` | 0.05 | 3× 0.014, rounded up |
+| `build_rows (all blocks, live announce)` | 4.50 | 3× 1.473, rounded up |
+| `prepend 40-turn page` | 4.20 | 3× 1.369, rounded up |
+
+3×, not the ~2× once floated for M11 calibration: five
+samples from one evening is a thin basis, the observed
+spread is already 1.65×, and the slower local VM's prepend
+median (3.315 ms) would fail a 2×-worst-CI ceiling (2.74 ms)
+with no code regression. 3× still catches a 3× regression
+against the worst observed CI run, where the half-frame
+budgets catch only 6–595×. Ceilings are calibrated to
+GitHub's ubuntu-24.04 runners; slower local hardware can
+exceed them — compare ratios on one machine, absolutes on
+the runner class. Recalibrate from recorded runs as more CI
+samples land; never loosen a ceiling to make a red run green
+without recording why here, and never loosen the perf_gate
+budgets past half a frame without an ADR note.
+
+The ceilings are not yet wired into CI: wiring needs a
+`ci.yml` step (workflow slice), two steps so perf_gate's own
+exit code still gates with no pipefail assumption —
+
+```sh
+cargo run --release -p koko-core --example perf_gate > perf-gate.log
+bash scripts/release/check-perf-medians.sh perf-gate.log
+```
+
+Until that lands, the checker is manual/local only and a
+green CI perf job still proves only "no measurement blew
+past half a frame", not "perf is at budget". Do not read it
+as more. Coverage itself is guarded:
 `scripts/release/check-perf-coverage.sh` (run by the CI
 scripts job via `scripts/test-scripts.sh`) fails if a
-measurement, budget constant, CI step, or the honesty
-disclaimers in this doc are removed without the others being
-updated — a green perf job cannot silently mean less than
-this table. No new dependency: std `Instant` only, so the
-stop-and-ask dependency gate is untouched. Criterion can
-replace the harness later if statistical rigor is wanted;
-that is a dependency decision.
+measurement, fixture scale, repetition count, budget
+constant or its uses, ceiling, CI step, or the honesty
+disclaimers in this doc are removed or loosened without the
+others being updated — including if `value_gate`,
+`measure-idle`, or `check-perf-medians` starts running in CI
+while this doc still calls it manual. A green perf job
+cannot silently mean less than this table. No new
+dependency: std `Instant` only, so the stop-and-ask
+dependency gate is untouched. Criterion can replace the
+harness later if statistical rigor is wanted; that is a
+dependency decision.
 
 Honest limits: this measures fold/group/derive CPU on the CI
 runner, in-process, on a synthetic fixture. It says nothing
@@ -102,6 +160,22 @@ conversion is manual-only, above), cold start, or memory
 growth — which is where dropped frames and idle cost would
 actually come from. A green gate is necessary, not
 sufficient.
+
+## What remains unmeasured, and what would measure it
+
+No number in this doc is a painted-frame or windowed-idle
+number. Precisely, still unmeasured:
+
+| Unmeasured | Why | Host/run that measures it |
+| :--- | :--- | :--- |
+| Painted scroll frame times (all platforms) | No running windowed host with a seeded 1,000-message daemon in CI or on this VM; Windows preview still has inert text fields | Per-release procedure below: Windows + PresentMon or driver `perf` op, Android `gfxinfo framestats`/Perfetto, Linux driver counters + compositor trace |
+| Windowed idle CPU/RSS (all platforms) | Same missing host; headless zero-evaluation counts are not CPU | Settled app + transcript open, 30 s window per platform below; Linux tooling (`measure-idle.sh`) is ready and self-tested, it just needs the real pid |
+| Shape/Value conversion in CI | `value_gate` not wired (workflow slice); only two local medians exist | One CI step (above), record medians, then calibrate a ceiling |
+| Calibrated ceilings in CI | `check-perf-medians.sh` not yet wired (workflow slice) | Two CI steps (above); until then ceilings are manual-only |
+| Markdown layout, image decode, paint/compositing cost | In-process CPU fixture excludes the renderer entirely | Painted-scroll run above, with the perf-m3 fixture's fences/lists/images |
+| Full announce path beyond `build_rows` + conversion | Serialization/host transfer of the row tree is not timed anywhere | Running host under streaming announce, driver `perf` counters |
+| Cold start, memory growth over a session | No host, no long-running process to sample | Release host: time-to-interactive on the seeded daemon; RSS sampled across scroll/stream (Linux: `measure-idle.sh` prints RSS at both window ends) |
+| 120 Hz frame budget | All budgets assume 60 Hz half-frame | Painted run on a 120 Hz panel, budget scaled to 8.3 ms/frame |
 
 ## Painted scroll (real host, per release)
 
@@ -137,9 +211,12 @@ heartbeat (one `daemon.info` per 20 s) included.
 - Linux: `bash scripts/release/measure-idle.sh <pid> 30 1`
   (samples `/proc/<pid>/stat` utime+stime over the actual
   elapsed window; exits non-zero over budget; detects pid
-  reuse via starttime; prints VmRSS at both ends). It counts
-  the named process only — child processes (helpers, a
-  separately spawned daemon) need their own pid measured.
+  reuse via starttime; refuses zombie/stopped processes,
+  which would pass at 0.000% while proving nothing; warns
+  when the window is too short to resolve the budget at
+  clock-tick granularity; prints VmRSS at both ends). It
+  counts the named process only — child processes (helpers,
+  a separately spawned daemon) need their own pid measured.
 - Windows (PowerShell): sample `(Get-Process Koko).CPU`
   (total processor seconds) 30 s apart; percent of one core =
   `ΔCPU / 30 × 100`. Repeat with the window minimized and
