@@ -245,6 +245,21 @@ pub struct ThreadAttention {
     pub unread: bool,
 }
 
+/// Whether the reader has seen a thread's latest turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadState {
+    /// Latest turn seen (or nothing new to see).
+    Read,
+    /// A finished turn the reader has not seen.
+    Unread,
+}
+
+impl ReadState {
+    const fn is_unread(self) -> bool {
+        matches!(self, Self::Unread)
+    }
+}
+
 /// The attention kind of one thread. Children, subagents and
 /// archived threads never ask. A dismissal suppresses blocked and
 /// failed until a newer event arrives; done is cleared by reading,
@@ -253,7 +268,7 @@ pub struct ThreadAttention {
 pub fn attention_kind(
     thread: &ThreadSummary,
     activity: Option<&ThreadActivitySummary>,
-    unread: bool,
+    read: ReadState,
     dismissal: Option<i64>,
 ) -> Option<AttentionKind> {
     if thread.parent_thread_id.is_some()
@@ -268,7 +283,7 @@ pub fn attention_kind(
         AttentionKind::Blocked
     } else if thread.status == ThreadStatus::Failed {
         AttentionKind::Failed
-    } else if thread.status == ThreadStatus::Idle && unread {
+    } else if thread.status == ThreadStatus::Idle && read.is_unread() {
         AttentionKind::Done
     } else {
         return None;
@@ -297,7 +312,11 @@ pub fn attention_items(
             attention_kind(
                 thread,
                 activity.get(&thread.id),
-                unread.contains(&thread.id),
+                if unread.contains(&thread.id) {
+                    ReadState::Unread
+                } else {
+                    ReadState::Read
+                },
                 dismissals.get(&thread.id).copied(),
             )
             .map(|kind| AttentionItem {
@@ -377,13 +396,13 @@ pub fn dismiss_attention_signals(
 pub fn thread_attention(
     thread: &ThreadSummary,
     activity: Option<&ThreadActivitySummary>,
-    unread: bool,
+    read: ReadState,
     dismissal: Option<i64>,
 ) -> ThreadAttention {
     ThreadAttention {
-        kind: attention_kind(thread, activity, unread, dismissal),
+        kind: attention_kind(thread, activity, read, dismissal),
         badge: pending_badge(thread, activity),
-        unread: thread.status != ThreadStatus::Archived && unread,
+        unread: thread.status != ThreadStatus::Archived && read.is_unread(),
     }
 }
 
@@ -393,7 +412,7 @@ pub fn thread_attention(
 pub fn in_older(
     thread: &ThreadSummary,
     activity: Option<&ThreadActivitySummary>,
-    unread: bool,
+    read: ReadState,
     dismissal: Option<i64>,
 ) -> bool {
     if thread.older_at.is_none() || thread.pinned || thread.keep_out_of_older {
@@ -405,7 +424,7 @@ pub fn in_older(
     if activity.is_some_and(|a| a.pending_request.is_some() || a.pending_child_request.is_some()) {
         return false;
     }
-    attention_kind(thread, activity, unread, dismissal).is_none()
+    attention_kind(thread, activity, read, dismissal).is_none()
 }
 
 /// Derives a thread row's glyph from status + activity + unread.
@@ -1173,16 +1192,33 @@ pub fn build_rows(input: &SidebarInput) -> Vec<SidebarRow> {
                 project,
                 threads,
                 &children,
-                index == 0,
+                if index == 0 {
+                    ProjectOrder::First
+                } else {
+                    ProjectOrder::Following
+                },
                 index,
                 total,
-                narrowing,
+                if narrowing {
+                    SidebarScope::Narrowing
+                } else {
+                    SidebarScope::Browsing
+                },
             );
         }
     }
 
     if !free.is_empty() {
-        recents_rows(&mut rows, input, free, narrowing);
+        recents_rows(
+            &mut rows,
+            input,
+            free,
+            if narrowing {
+                SidebarScope::Narrowing
+            } else {
+                SidebarScope::Browsing
+            },
+        );
     }
 
     apply_tree_facts(&mut rows);
@@ -1260,6 +1296,88 @@ struct NestedRow<'a> {
     open: bool,
 }
 
+/// Whether a flattened row itself shows, or only its open
+/// descendants can.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowVisibility {
+    Visible,
+    Hidden,
+}
+
+/// Whether the sidebar list is narrowed by search/filter, which
+/// forces groups open and skips the Older split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarScope {
+    Browsing,
+    Narrowing,
+}
+
+impl SidebarScope {
+    const fn is_narrowing(self) -> bool {
+        matches!(self, Self::Narrowing)
+    }
+}
+
+/// A project header's place in the visible project list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectOrder {
+    First,
+    Following,
+}
+
+/// Whether a thread row sits inside the nested tree or at the
+/// top level (Recents).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowNesting {
+    Nested,
+    TopLevel,
+}
+
+impl RowNesting {
+    const fn is_nested(self) -> bool {
+        matches!(self, Self::Nested)
+    }
+}
+
+fn append_nested_row<'a>(
+    out: &mut Vec<NestedRow<'a>>,
+    visited: &mut HashSet<&'a str>,
+    children: &HashMap<&str, Vec<&'a ThreadSummary>>,
+    open_of: &dyn Fn(&ThreadSummary) -> bool,
+    thread: &'a ThreadSummary,
+    depth: usize,
+    visibility: RowVisibility,
+) {
+    if !visited.insert(thread.id.as_str()) {
+        return;
+    }
+    let kids: &[&ThreadSummary] = children.get(thread.id.as_str()).map_or(&[], Vec::as_slice);
+    let open = open_of(thread);
+    if visibility == RowVisibility::Visible {
+        out.push(NestedRow {
+            thread,
+            depth,
+            child_count: kids.len(),
+            open,
+        });
+    }
+    for kid in kids {
+        append_nested_row(
+            out,
+            visited,
+            children,
+            open_of,
+            kid,
+            depth + 1,
+            if visibility == RowVisibility::Visible && open {
+                RowVisibility::Visible
+            } else {
+                RowVisibility::Hidden
+            },
+        );
+    }
+}
+
 /// Flattens threads into nested rows: children under their parents,
 /// collapsed branches hidden, orphans and cycles still reachable,
 /// the open thread's ancestors forced open unless explicitly closed.
@@ -1269,41 +1387,6 @@ fn nested_thread_rows<'a>(
     selected_id: Option<&str>,
     default_open: &HashSet<&str>,
 ) -> Vec<NestedRow<'a>> {
-    fn append<'a>(
-        out: &mut Vec<NestedRow<'a>>,
-        visited: &mut HashSet<&'a str>,
-        children: &HashMap<&str, Vec<&'a ThreadSummary>>,
-        open_of: &dyn Fn(&ThreadSummary) -> bool,
-        thread: &'a ThreadSummary,
-        depth: usize,
-        visible: bool,
-    ) {
-        if !visited.insert(thread.id.as_str()) {
-            return;
-        }
-        let kids: &[&ThreadSummary] = children.get(thread.id.as_str()).map_or(&[], Vec::as_slice);
-        let open = open_of(thread);
-        if visible {
-            out.push(NestedRow {
-                thread,
-                depth,
-                child_count: kids.len(),
-                open,
-            });
-        }
-        for kid in kids {
-            append(
-                out,
-                visited,
-                children,
-                open_of,
-                kid,
-                depth + 1,
-                visible && open,
-            );
-        }
-    }
-
     let mut by_id: HashMap<&str, &ThreadSummary> = HashMap::new();
     for t in threads {
         by_id.entry(t.id.as_str()).or_insert(t);
@@ -1345,13 +1428,29 @@ fn nested_thread_rows<'a>(
             .as_deref()
             .is_none_or(|parent| parent == t.id || !by_id.contains_key(parent));
         if is_root {
-            append(&mut out, &mut visited, &children, &open_of, t, 0, true);
+            append_nested_row(
+                &mut out,
+                &mut visited,
+                &children,
+                &open_of,
+                t,
+                0,
+                RowVisibility::Visible,
+            );
         }
     }
     // Cycles: anything unreachable from a root still shows.
     for t in threads {
         if !visited.contains(t.id.as_str()) {
-            append(&mut out, &mut visited, &children, &open_of, t, 0, true);
+            append_nested_row(
+                &mut out,
+                &mut visited,
+                &children,
+                &open_of,
+                t,
+                0,
+                RowVisibility::Visible,
+            );
         }
     }
     out
@@ -1391,10 +1490,10 @@ fn project_rows(
     project: &ProjectSummary,
     mut threads: Vec<&ThreadSummary>,
     children: &[&ThreadSummary],
-    first: bool,
+    place: ProjectOrder,
     index: usize,
     total: usize,
-    narrowing: bool,
+    scope: SidebarScope,
 ) {
     sort_threads(&mut threads);
     // Coordinator first.
@@ -1405,12 +1504,12 @@ fn project_rows(
         let coord = threads.remove(pos);
         threads.insert(0, coord);
     }
-    let open = narrowing || !input.collapsed.contains(&project.id);
+    let open = scope.is_narrowing() || !input.collapsed.contains(&project.id);
     let (status, activity_state) = project_status(&threads, input.activity);
     rows.push(SidebarRow::Project {
         id: project.id.clone(),
         name: project.name.clone(),
-        first,
+        first: place == ProjectOrder::First,
         open,
         active: input.selected_id.is_none() && input.draft_project_id == Some(project.id.as_str()),
         glyph: project_glyph(&threads, input.activity),
@@ -1426,21 +1525,25 @@ fn project_rows(
     }
 
     let has_coordinator = threads.iter().any(|t| t.is_coordinator_of(&project.id));
-    if !narrowing && !has_coordinator {
+    if !scope.is_narrowing() && !has_coordinator {
         rows.push(SidebarRow::CreateCoordinator {
             project_id: project.id.clone(),
         });
     }
 
     let dismissals = input.signals.attention_dismissals;
-    let (recent, older): (Vec<&ThreadSummary>, Vec<&ThreadSummary>) = if narrowing {
+    let (recent, older): (Vec<&ThreadSummary>, Vec<&ThreadSummary>) = if scope.is_narrowing() {
         (threads.clone(), Vec::new())
     } else {
         threads.iter().copied().partition(|t| {
             !in_older(
                 t,
                 input.activity.get(&t.id),
-                input.unread.contains(&t.id),
+                if input.unread.contains(&t.id) {
+                    ReadState::Unread
+                } else {
+                    ReadState::Read
+                },
                 dismissals.get(&t.id).copied(),
             )
         })
@@ -1451,11 +1554,11 @@ fn project_rows(
         combined_by_id.entry(t.id.as_str()).or_insert(t);
     }
 
-    // Children follow their root thread's group. While narrowing,
+    // Children follow their root thread's group. While scope.is_narrowing(),
     // only descendants of shown threads appear.
     let shown_top: HashSet<&str> = threads.iter().map(|t| t.id.as_str()).collect();
     let mut allowed: HashSet<&str> = shown_top.clone();
-    if narrowing {
+    if scope.is_narrowing() {
         loop {
             let before = allowed.len();
             for child in children {
@@ -1475,7 +1578,7 @@ fn project_rows(
     let (recent_children, older_children): (Vec<&ThreadSummary>, Vec<&ThreadSummary>) = children
         .iter()
         .copied()
-        .filter(|c| !narrowing || allowed.contains(c.id.as_str()))
+        .filter(|c| !scope.is_narrowing() || allowed.contains(c.id.as_str()))
         .partition(|c| !child_root_in_older(c, &combined_by_id, &older_ids));
 
     let default_open: HashSet<&str> = children
@@ -1483,7 +1586,7 @@ fn project_rows(
         .filter_map(|c| c.parent_thread_id.as_deref())
         .collect();
 
-    let show_all = narrowing || input.show_all.contains(&project.id);
+    let show_all = scope.is_narrowing() || input.show_all.contains(&project.id);
     let omitted = input.omitted.get(&project.id).copied().unwrap_or(0);
     let omitted_in_older = if older.is_empty() { 0 } else { omitted };
     let omitted_here = omitted - omitted_in_older;
@@ -1513,9 +1616,9 @@ fn project_rows(
                 counted += 1;
             }
         }
-        rows.push(nested_row(n, input, true));
+        rows.push(nested_row(n, input, RowNesting::Nested));
     }
-    if !narrowing && (top_rows > MAX_PROJECT_THREADS || omitted_here > 0) {
+    if !scope.is_narrowing() && (top_rows > MAX_PROJECT_THREADS || omitted_here > 0) {
         let expanded = show_all && omitted_here == 0;
         let count = if show_all && omitted_here > 0 {
             omitted_here
@@ -1546,7 +1649,7 @@ fn project_rows(
                 &default_open,
             );
             for n in &nested_older {
-                rows.push(nested_row(n, input, true));
+                rows.push(nested_row(n, input, RowNesting::Nested));
             }
             if omitted_in_older > 0 {
                 rows.push(SidebarRow::More {
@@ -1563,7 +1666,7 @@ fn project_rows(
             project_id: project.id.clone(),
         });
     }
-    if !narrowing && input.archived_counts.get(&project.id).copied().unwrap_or(0) > 0 {
+    if !scope.is_narrowing() && input.archived_counts.get(&project.id).copied().unwrap_or(0) > 0 {
         rows.push(SidebarRow::Archived {
             project_id: project.id.clone(),
         });
@@ -1575,9 +1678,9 @@ fn recents_rows(
     rows: &mut Vec<SidebarRow>,
     input: &SidebarInput,
     mut free: Vec<&ThreadSummary>,
-    narrowing: bool,
+    scope: SidebarScope,
 ) {
-    let open = narrowing
+    let open = scope.is_narrowing()
         || !input
             .collapsed
             .contains(koko_protocol::model::FREE_CHAT_PROJECT_ID);
@@ -1590,7 +1693,7 @@ fn recents_rows(
                 .then_with(|| a.id.cmp(&b.id))
         });
         for t in free.iter().take(MAX_PROJECT_THREADS) {
-            rows.push(thread_row(t, input, None, false));
+            rows.push(thread_row(t, input, None, RowNesting::TopLevel));
         }
     }
 }
@@ -1602,11 +1705,11 @@ fn org_matches_search(org: Option<&ThreadOrg>, query: &str) -> bool {
     !q.is_empty() && org.is_some_and(|o| o.tags.iter().any(|tag| tag.to_lowercase().contains(&q)))
 }
 
-fn nested_row(n: &NestedRow, input: &SidebarInput, nested: bool) -> SidebarRow {
+fn nested_row(n: &NestedRow, input: &SidebarInput, nesting: RowNesting) -> SidebarRow {
     if n.thread.is_child() {
         child_row(n, input)
     } else {
-        thread_row(n.thread, input, Some(n), nested)
+        thread_row(n.thread, input, Some(n), nesting)
     }
 }
 
@@ -1622,13 +1725,17 @@ fn thread_row(
     t: &ThreadSummary,
     input: &SidebarInput,
     n: Option<&NestedRow>,
-    nested: bool,
+    nesting: RowNesting,
 ) -> SidebarRow {
     let activity = input.activity.get(&t.id);
     let attention = thread_attention(
         t,
         activity,
-        input.unread.contains(&t.id),
+        if input.unread.contains(&t.id) {
+            ReadState::Unread
+        } else {
+            ReadState::Read
+        },
         input.signals.attention_dismissals.get(&t.id).copied(),
     );
     let depth = n.map_or(0, |n| n.depth);
@@ -1657,7 +1764,11 @@ fn thread_row(
         older: in_older(
             t,
             activity,
-            attention.unread,
+            if attention.unread {
+                ReadState::Unread
+            } else {
+                ReadState::Read
+            },
             input.signals.attention_dismissals.get(&t.id).copied(),
         ),
         keep_out_of_older: t.keep_out_of_older,
@@ -1666,7 +1777,7 @@ fn thread_row(
         indent_depth: depth.min(MAX_CHILD_DEPTH),
         child_count: n.map_or(0, |n| n.child_count),
         children_open: n.is_some_and(|n| n.open),
-        nested,
+        nested: nesting.is_nested(),
         last: false,
         rails: 0,
     }
@@ -2209,17 +2320,17 @@ mod tests {
             Some("Needs input")
         );
         assert_eq!(
-            attention_kind(&blocked, activity.get("tb"), false, None),
+            attention_kind(&blocked, activity.get("tb"), ReadState::Read, None),
             Some(AttentionKind::Blocked)
         );
         // A dismissal covering last_seq suppresses blocked; newer events revive it.
         assert_eq!(
-            attention_kind(&blocked, activity.get("tb"), false, Some(5)),
+            attention_kind(&blocked, activity.get("tb"), ReadState::Read, Some(5)),
             None
         );
         blocked.last_seq = 6;
         assert_eq!(
-            attention_kind(&blocked, activity.get("tb"), false, Some(5)),
+            attention_kind(&blocked, activity.get("tb"), ReadState::Read, Some(5)),
             Some(AttentionKind::Blocked)
         );
 
@@ -2233,10 +2344,10 @@ mod tests {
         unread.insert("td".to_string());
         // Done is never suppressed by a dismissal.
         assert_eq!(
-            attention_kind(&done, None, true, Some(99)),
+            attention_kind(&done, None, ReadState::Unread, Some(99)),
             Some(AttentionKind::Done)
         );
-        assert_eq!(attention_kind(&child, None, true, None), None);
+        assert_eq!(attention_kind(&child, None, ReadState::Unread, None), None);
 
         let threads = vec![done.clone(), failed.clone(), blocked.clone(), child];
         let items = attention_items(&threads, &activity, &unread, &HashMap::new());
@@ -2259,19 +2370,19 @@ mod tests {
     fn older_membership_uses_attention_and_pending() {
         let mut t = thread("t1", "p1", "Old", "2026-11-01T00:00:00Z");
         t.older_at = Some("2026-12-01T00:00:00Z".to_string());
-        assert!(in_older(&t, None, false, None));
+        assert!(in_older(&t, None, ReadState::Read, None));
         // Unread done work stays out of Older.
-        assert!(!in_older(&t, None, true, None));
+        assert!(!in_older(&t, None, ReadState::Unread, None));
         t.pinned = true;
-        assert!(!in_older(&t, None, false, None));
+        assert!(!in_older(&t, None, ReadState::Read, None));
         t.pinned = false;
         t.keep_out_of_older = true;
-        assert!(!in_older(&t, None, false, None));
+        assert!(!in_older(&t, None, ReadState::Read, None));
         t.keep_out_of_older = false;
         t.status = ThreadStatus::Failed;
         t.last_seq = 3;
-        assert!(!in_older(&t, None, false, None));
-        assert!(in_older(&t, None, false, Some(3)));
+        assert!(!in_older(&t, None, ReadState::Read, None));
+        assert!(in_older(&t, None, ReadState::Read, Some(3)));
     }
 
     #[test]
