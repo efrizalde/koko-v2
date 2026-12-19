@@ -428,3 +428,69 @@ pub mod notifications {
     /// A preview was requested for a thread.
     pub const PREVIEW_OPEN_REQUESTED: &str = "previews.open_requested";
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    /// Every `pub const NAME: &str = "value";` in this registry.
+    fn registry() -> Vec<(String, String)> {
+        include_str!("methods.rs")
+            .lines()
+            .filter_map(|line| {
+                let rest = line.trim().strip_prefix("pub const ")?;
+                let (name, rest) = rest.split_once(": &str = \"")?;
+                let value = rest.strip_suffix("\";")?;
+                Some((name.to_string(), value.to_string()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn registry_values_are_well_formed_wire_names() {
+        let entries = registry();
+        assert!(entries.len() >= 100, "registry shrank: {}", entries.len());
+        for (name, value) in &entries {
+            assert!(!value.is_empty(), "{name} is empty");
+            for segment in value.split('.') {
+                assert!(
+                    !segment.is_empty()
+                        && segment
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                    "{name} = {value:?} is not a dotted snake_case wire name"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn registry_values_are_unique_except_pr_aliases() {
+        // The `github` and `github_pr` modules deliberately
+        // alias the same four PR methods; any other duplicate
+        // means two names would call the same daemon method by
+        // accident.
+        let entries = registry();
+        let mut by_value: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (name, value) in &entries {
+            by_value
+                .entry(value.as_str())
+                .or_default()
+                .push(name.as_str());
+        }
+        let duplicates: Vec<&str> = by_value
+            .iter()
+            .filter(|(_, names)| names.len() > 1)
+            .map(|(value, _)| *value)
+            .collect();
+        assert_eq!(
+            duplicates,
+            [
+                "github.pr.action",
+                "github.pr.create",
+                "github.pr.detail",
+                "github.pr.list"
+            ]
+        );
+    }
+}

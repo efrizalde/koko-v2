@@ -258,7 +258,7 @@ impl CoordinatorOverrides {
             project_id: project_id.to_string(),
             name: None,
             space_id: None,
-            coordinator: Some(self.to_json()),
+            coordinator: Some(Some(self.to_json())),
         }
     }
 

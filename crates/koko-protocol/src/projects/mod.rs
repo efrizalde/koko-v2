@@ -150,7 +150,7 @@ pub mod notifications {
     clippy::option_option,
     reason = "absent vs explicitly null on the wire"
 )] // absent vs null vs value is the wire contract
-fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+pub(crate) fn present_or_null<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,

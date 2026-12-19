@@ -57,13 +57,25 @@ impl IconKind {
             .unwrap_or_default()
             .to_ascii_lowercase();
         match base.as_str() {
-            "dockerfile" | "makefile" | "cmakelists.txt" | "justfile" | "rakefile" | "gemfile"
-            | "vagrantfile" | "brewfile" => return Self::Code,
+            "dockerfile" | "containerfile" | "makefile" | "cmakelists.txt" | "justfile"
+            | "rakefile" | "gemfile" | "vagrantfile" | "brewfile" => return Self::Code,
             "license" | "licence" | "copying" | "notice" | "authors" | "changelog" | "readme"
             | "contributing" => return Self::Doc,
             ".gitignore" | ".gitattributes" | ".gitmodules" | ".dockerignore" | ".editorconfig"
-            | ".npmrc" | ".nvmrc" | ".tool-versions" => {
+            | ".npmrc" | ".nvmrc" | ".tool-versions" | ".envrc" => {
                 return Self::Config;
+            }
+            // Suffixed variants keep the family: Dockerfile.dev,
+            // LICENSE-MIT.
+            _ if base.starts_with("dockerfile.") || base.starts_with("containerfile.") => {
+                return Self::Code;
+            }
+            _ if base.starts_with("license-")
+                || base.starts_with("licence-")
+                || base.starts_with("license.")
+                || base.starts_with("licence.") =>
+            {
+                return Self::Doc;
             }
             _ if base == ".env" || base.starts_with(".env.") => return Self::Config,
             _ => {}
@@ -439,5 +451,26 @@ mod tests {
             icon_data_url("deleted-pack", IconKind::Folder),
             icon_data_url("anime", IconKind::Folder)
         );
+    }
+
+    #[test]
+    fn variant_well_known_names_classify() {
+        // Suffixed variants of the well-known names keep the
+        // family glyph instead of falling to a plain file.
+        assert_eq!(IconKind::for_file_name("Dockerfile.dev"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("Containerfile"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("LICENSE-MIT"), IconKind::Doc);
+        assert_eq!(IconKind::for_file_name("LICENCE.txt"), IconKind::Doc);
+        assert_eq!(IconKind::for_file_name(".envrc"), IconKind::Config);
+        assert_eq!(IconKind::for_file_name("Cargo.lock"), IconKind::Config);
+        // A dotfile with a real extension classifies by it.
+        assert_eq!(IconKind::for_file_name(".hidden.rs"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name(".hidden"), IconKind::File);
+        // Windows separators and mixed case in paths.
+        assert_eq!(
+            IconKind::for_file_name("C:\\work\\PHOTO.HEIC"),
+            IconKind::Image
+        );
+        assert_eq!(IconKind::for_file_name(""), IconKind::File);
     }
 }

@@ -175,9 +175,18 @@ pub struct ProjectsUpdateParams {
     /// Move to a space.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
-    /// Coordinator overrides (raw; null clears).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coordinator: Option<Value>,
+    /// Coordinator overrides (raw); `Some(None)` clears them
+    /// (encodes as JSON `null`), absent leaves them alone.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::projects::present_or_null"
+    )]
+    #[allow(
+        clippy::option_option,
+        reason = "absent vs explicitly null on the wire"
+    )]
+    pub coordinator: Option<Option<Value>>,
 }
 
 /// `threads.find` params.
@@ -820,14 +829,19 @@ mod tests {
 
     #[test]
     fn projects_update_params_keep_raw_coordinator() {
-        // `coordinator: null` (clear) and an absent coordinator
-        // both decode to None; a present object stays raw.
+        // `coordinator: null` (clear) decodes to Some(None), an
+        // absent coordinator to None; a present object stays raw.
         let cleared: ProjectsUpdateParams = serde_json::from_value(serde_json::json!({
             "project_id": "p1",
             "coordinator": null,
         }))
         .expect("parses");
-        assert!(cleared.coordinator.is_none());
+        assert_eq!(cleared.coordinator, Some(None));
+        let absent: ProjectsUpdateParams = serde_json::from_value(serde_json::json!({
+            "project_id": "p1",
+        }))
+        .expect("parses");
+        assert_eq!(absent.coordinator, None);
         let set: ProjectsUpdateParams = serde_json::from_value(serde_json::json!({
             "project_id": "p1",
             "name": "Renamed",
@@ -836,7 +850,7 @@ mod tests {
         .expect("parses");
         assert_eq!(set.name.as_deref(), Some("Renamed"));
         assert_eq!(
-            set.coordinator.expect("raw")["provider"],
+            set.coordinator.expect("present").expect("raw")["provider"],
             serde_json::json!("codex")
         );
         let add = serde_json::to_value(ProjectsAddParams {
@@ -846,5 +860,30 @@ mod tests {
         })
         .expect("serializes");
         assert_eq!(add, serde_json::json!({"path": "/work/alpha"}));
+    }
+
+    #[test]
+    fn projects_update_coordinator_clear_encodes_null() {
+        // Clearing must reach the daemon as an explicit null;
+        // omitting the field would leave the overrides in place.
+        let clear = serde_json::to_value(ProjectsUpdateParams {
+            project_id: "p1".to_string(),
+            name: None,
+            space_id: None,
+            coordinator: Some(None),
+        })
+        .expect("serializes");
+        assert_eq!(
+            clear,
+            serde_json::json!({"project_id": "p1", "coordinator": null})
+        );
+        let leave = serde_json::to_value(ProjectsUpdateParams {
+            project_id: "p1".to_string(),
+            name: None,
+            space_id: None,
+            coordinator: None,
+        })
+        .expect("serializes");
+        assert_eq!(leave, serde_json::json!({"project_id": "p1"}));
     }
 }

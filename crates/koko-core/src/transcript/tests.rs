@@ -945,3 +945,198 @@ fn entry_to_block_drops_unknown_and_non_root_content() {
         Some(Block::User { id, seq: 1, .. }) if id == "m1"
     ));
 }
+
+fn tool_call(name: &str, input: Value) -> ToolCall {
+    ToolCall {
+        id: "1".into(),
+        name: name.into(),
+        input,
+        parent_id: None,
+    }
+}
+
+#[test]
+fn tool_line_verbs_cover_kinds_and_tenses() {
+    let cases = [
+        (
+            "Bash",
+            json!({"command": "ls"}),
+            "command",
+            "Ran",
+            "Running",
+        ),
+        (
+            "Read",
+            json!({"file_path": "src/main.rs"}),
+            "read",
+            "Read",
+            "Reading",
+        ),
+        (
+            "Grep",
+            json!({"pattern": "todo"}),
+            "search",
+            "Searched",
+            "Searching",
+        ),
+        ("Ls", json!({"path": "src"}), "list", "Listed", "Listing"),
+        (
+            "Write",
+            json!({"file_path": "a.txt"}),
+            "write",
+            "Wrote",
+            "Writing",
+        ),
+        (
+            "Edit",
+            json!({"file_path": "a.txt"}),
+            "edit",
+            "Edited",
+            "Editing",
+        ),
+        (
+            "WebFetch",
+            json!({"url": "https://x.test"}),
+            "fetch",
+            "Fetched",
+            "Fetching",
+        ),
+        (
+            "Task",
+            json!({"description": "dig"}),
+            "delegate",
+            "Delegated",
+            "Delegating",
+        ),
+        (
+            "TodoWrite",
+            json!({}),
+            "plan",
+            "Updated the plan",
+            "Updating the plan",
+        ),
+        (
+            "ViewImage",
+            json!({"path": "a.png"}),
+            "image",
+            "Viewed",
+            "Viewing",
+        ),
+        ("Frobnicate", json!({}), "other", "Used", "Using"),
+    ];
+    for (name, input, kind, done, running) in cases {
+        let call = tool_call(name, input);
+        let complete = tool_line(&call, ToolCompletion::Complete);
+        assert_eq!(
+            (complete.kind, complete.verb.as_str()),
+            (kind, done),
+            "{name}"
+        );
+        let live = tool_line(&call, ToolCompletion::Running);
+        assert_eq!((live.kind, live.verb.as_str()), (kind, running), "{name}");
+    }
+}
+
+#[test]
+fn tool_line_command_title_strips_only_whole_words() {
+    let detail = |title: &str| {
+        tool_line(
+            &tool_call("Bash", json!({"title": title})),
+            ToolCompletion::Complete,
+        )
+        .detail
+    };
+    assert_eq!(detail("Run: bun test"), "bun test");
+    assert_eq!(detail("Execute build"), "build");
+    assert_eq!(detail("Terminal: ls -la"), "ls -la");
+    // A title that merely starts with those letters is not a
+    // command prefix and must survive whole.
+    assert_eq!(detail("Runner diagnostics"), "Runner diagnostics");
+    assert_eq!(detail("Commandeer the fleet"), "Commandeer the fleet");
+    // A bare "terminal" title names nothing.
+    assert_eq!(detail("terminal"), "");
+}
+
+#[test]
+fn tool_line_web_search_names_the_web() {
+    for name in ["WebSearch", "SearchWeb"] {
+        let tl = tool_line(
+            &tool_call(name, json!({"query": "rust traits"})),
+            ToolCompletion::Complete,
+        );
+        assert_eq!(tl.kind, "search", "{name}");
+        assert_eq!(tl.detail, "the web for rust traits", "{name}");
+    }
+    let bare = tool_line(&tool_call("WebSearch", json!({})), ToolCompletion::Running);
+    assert_eq!(bare.detail, "the web");
+}
+
+#[test]
+fn tool_line_edit_patch_paths_dedupe_and_skip_dev_null() {
+    let patch = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-x\n+y\n\
+                 --- /dev/null\n+++ b/src/b.rs\t2026-12-20 05:00:00\n@@ -0,0 +1 @@\n+z\n\
+                 --- a/src/a.rs\n+++ b/src/a.rs\n@@ -2 +2 @@\n-p\n+q\n";
+    let tl = tool_line(
+        &tool_call("ApplyPatch", json!({"patch": patch})),
+        ToolCompletion::Complete,
+    );
+    assert_eq!(tl.kind, "edit");
+    // The tab-separated timestamp is not part of the path, the
+    // repeated file is listed once, /dev/null never appears.
+    assert_eq!(tl.detail, "src/a.rs, src/b.rs");
+}
+
+#[test]
+fn tool_line_compact_paths() {
+    let detail = |path: &str| {
+        tool_line(
+            &tool_call("Read", json!({"file_path": path})),
+            ToolCompletion::Complete,
+        )
+        .detail
+    };
+    assert_eq!(detail("main.rs"), "main.rs");
+    assert_eq!(detail("src/main.rs"), "src/main.rs");
+    assert_eq!(detail("/home/x/src/main.rs"), "…/src/main.rs");
+    assert_eq!(detail("C:\\Users\\x\\src\\main.rs"), "…/src/main.rs");
+    assert_eq!(detail("src/"), "src");
+    assert_eq!(detail("."), "current directory");
+    assert_eq!(detail(".."), "parent directory");
+    assert_eq!(detail("/"), "");
+    assert_eq!(detail("file:///home/x/src/main.rs"), "…/src/main.rs");
+}
+
+#[test]
+fn tool_line_humanizes_unknown_names() {
+    let detail =
+        |name: &str| tool_line(&tool_call(name, json!({})), ToolCompletion::Complete).detail;
+    assert_eq!(detail("frobnicate_widget"), "frobnicate widget");
+    assert_eq!(detail("mcp.getURLPath"), "get URL path");
+    assert_eq!(detail("server.doThing"), "do thing");
+    // A detail from the input wins over the humanized name.
+    let tl = tool_line(
+        &tool_call("frobnicate", json!({"query": "why"})),
+        ToolCompletion::Complete,
+    );
+    assert_eq!(tl.detail, "why");
+}
+
+#[test]
+fn tool_line_titled_calls_name_the_kind() {
+    // ACP-style titles: the leading verb picks the kind even
+    // when the tool name itself is generic.
+    let tl = tool_line(
+        &tool_call("Bash", json!({"title": "Reading tests/checkout.rs"})),
+        ToolCompletion::Running,
+    );
+    assert_eq!(tl.kind, "read");
+    assert_eq!(tl.verb, "Reading");
+    assert_eq!(tl.detail, "tests/checkout.rs");
+    // An unrecognized leading word leaves the command fallback.
+    let tl = tool_line(
+        &tool_call("Bash", json!({"title": "Pondering deeply"})),
+        ToolCompletion::Complete,
+    );
+    assert_eq!(tl.kind, "command");
+    assert_eq!(tl.detail, "Pondering deeply");
+}

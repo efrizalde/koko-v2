@@ -168,7 +168,14 @@ fn changed_paths(input: &Value) -> Vec<String> {
     if let Some(patch) = input_string(input, &["patch", "diff"]) {
         for line in patch.lines() {
             if let Some(path) = line.strip_prefix("+++ ") {
-                let path = path.trim().trim_start_matches("b/");
+                // A tab separates the path from the header
+                // timestamp in classic unified diffs.
+                let path = path
+                    .split('\t')
+                    .next()
+                    .unwrap_or(path)
+                    .trim()
+                    .trim_start_matches("b/");
                 if path != "/dev/null" && !paths.contains(&path.to_string()) {
                     paths.push(path.to_string());
                 }
@@ -201,6 +208,25 @@ fn title_line(title: Option<String>, completion: ToolCompletion) -> Option<ToolL
     Some(line(kind, rest.trim().to_string(), completion))
 }
 
+/// A command call's title as its detail: a leading command word
+/// is stripped only as a whole word ("Run: tests" loses the
+/// prefix, "Runner diagnostics" keeps its title intact).
+fn command_title_detail(title: String) -> String {
+    let stripped = ["run", "execute", "command", "terminal"]
+        .iter()
+        .find_map(|prefix| {
+            let rest = title.get(prefix.len()..)?;
+            let whole_word = title[..prefix.len()].eq_ignore_ascii_case(prefix)
+                && rest
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric());
+            whole_word.then(|| rest.trim_start_matches([':', '-', ' ']).to_string())
+        })
+        .unwrap_or(title);
+    stripped.trim().to_string()
+}
+
 /// Provider-agnostic, tense-aware activity for a tool call.
 #[must_use]
 pub fn tool_line(call: &ToolCall, completion: ToolCompletion) -> ToolLine {
@@ -226,19 +252,7 @@ pub fn tool_line(call: &ToolCall, completion: ToolCompletion) -> ToolLine {
         if let Some(titled) = title_line(input_string(input, &["title"]), completion) {
             return titled;
         }
-        let target = input_string(input, &["title"]).map(|t| {
-            let stripped = ["run", "execute", "command", "terminal"]
-                .iter()
-                .find_map(|prefix| {
-                    t.to_lowercase().starts_with(prefix).then(|| {
-                        t[prefix.len()..]
-                            .trim_start_matches([':', '-', ' '])
-                            .to_string()
-                    })
-                })
-                .unwrap_or(t);
-            stripped.trim().to_string()
-        });
+        let target = input_string(input, &["title"]).map(command_title_detail);
         return line(
             "command",
             target
@@ -309,6 +323,16 @@ pub fn tool_line(call: &ToolCall, completion: ToolCompletion) -> ToolLine {
 /// Search/list/web/delegate/plan/image tool lines.
 fn search_tool_line(leaf: &str, input: &Value, completion: ToolCompletion) -> Option<ToolLine> {
     let is = |set: &[&str]| set.contains(&leaf);
+    // Before the generic search branch: "searchweb" also starts
+    // with "search" but names the web, not the codebase.
+    if is(&["websearch", "searchweb"]) {
+        let query = input_string(input, &["query"]);
+        return Some(line(
+            "search",
+            query.map_or_else(|| "the web".to_string(), |q| format!("the web for {q}")),
+            completion,
+        ));
+    }
     if is(&["grep", "search", "find", "glob", "ripgrep", "codesearch"])
         || leaf.starts_with("search")
     {
@@ -343,14 +367,6 @@ fn search_tool_line(leaf: &str, input: &Value, completion: ToolCompletion) -> Op
             completion,
         ));
     }
-    if is(&["websearch", "searchweb"]) {
-        let query = input_string(input, &["query"]);
-        return Some(line(
-            "search",
-            query.map_or_else(|| "the web".to_string(), |q| format!("the web for {q}")),
-            completion,
-        ));
-    }
     if is(&["webfetch", "fetch", "fetchurl", "httpget"]) {
         return Some(line(
             "fetch",
@@ -381,19 +397,29 @@ fn search_tool_line(leaf: &str, input: &Value, completion: ToolCompletion) -> Op
 
 fn humanize_tool_name(name: &str) -> String {
     let leaf = name.rsplit(['.', '/', ':']).next().unwrap_or(name);
+    let chars: Vec<char> = leaf.chars().collect();
     let mut out = String::new();
-    let mut prev_lower = false;
-    for ch in leaf.chars() {
+    for (i, &ch) in chars.iter().enumerate() {
         if ch == '_' || ch == '-' {
             out.push(' ');
-            prev_lower = false;
-        } else if ch.is_ascii_uppercase() && prev_lower {
+        } else if ch.is_ascii_uppercase()
+            && i > 0
+            && (chars[i - 1].is_ascii_lowercase()
+                // Acronym boundary: the capital starting a new
+                // word after a run of capitals ("URLPath").
+                || (chars[i - 1].is_ascii_uppercase()
+                    && chars.get(i + 1).is_some_and(char::is_ascii_lowercase)))
+        {
             out.push(' ');
-            out.extend(ch.to_lowercase());
-            prev_lower = false;
+            // Keep an acronym's capitals ("getURL" -> "get URL");
+            // a lone capital starts a lowercase word.
+            if chars.get(i + 1).is_some_and(char::is_ascii_uppercase) {
+                out.push(ch);
+            } else {
+                out.extend(ch.to_lowercase());
+            }
         } else {
             out.push(ch);
-            prev_lower = ch.is_ascii_lowercase();
         }
     }
     let out = out.trim().to_string();

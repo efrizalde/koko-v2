@@ -63,6 +63,7 @@ impl FindState {
             self.index = None;
             self.truncated = false;
             self.fetched = 0;
+            self.through_seq = 0;
             self.loading = false;
         }
     }
@@ -143,6 +144,7 @@ impl FindState {
         self.index = None;
         self.truncated = false;
         self.fetched = 0;
+        self.through_seq = 0;
         self.loading = false;
         self.error = None;
     }
@@ -503,5 +505,63 @@ mod tests {
         assert_eq!(find.first_index_from(Some((2, 8))), Some(2));
         assert_eq!(find.first_index_from(Some((-5, 0))), Some(0));
         assert_eq!(loaded_seq_range(&[]), None);
+    }
+
+    #[test]
+    fn step_extremes_and_select_bounds() {
+        let mut find = FindState::new();
+        find.apply_result(result(vec![hit(1, 0), hit(5, 0), hit(9, 0)], false), None);
+        // Out-of-range selection is ignored, not clamped.
+        find.select(3);
+        assert_eq!(find.index, Some(0));
+        find.select(2);
+        assert_eq!(find.index, Some(2));
+        // Extreme deltas wrap without overflowing.
+        assert!(find.step(i32::MAX).is_some());
+        assert!(find.step(i32::MIN).is_some());
+        assert!(find.current().is_some());
+        // Stepping an empty state clears a stale index.
+        find.hits.clear();
+        assert!(find.step(1).is_none());
+        assert_eq!(find.index, None);
+    }
+
+    #[test]
+    fn append_dedupes_within_the_page_itself() {
+        let mut find = FindState::new();
+        find.apply_result(result(vec![hit(1, 0)], true), None);
+        assert!(find.append_result(result(vec![hit(5, 0), hit(5, 0), hit(9, 0)], false), 1));
+        let seqs: Vec<i64> = find.hits.iter().map(|h| h.seq).collect();
+        assert_eq!(seqs, [1, 5, 9]);
+        // The raw page size still drives the next offset.
+        assert_eq!(find.fetched, 4);
+    }
+
+    #[test]
+    fn empty_search_and_clear_reset_through_seq() {
+        let mut find = FindState::new();
+        find.case_sensitive = true;
+        find.begin_search("x");
+        find.apply_result(result(vec![hit(1, 0)], false), None);
+        assert_eq!(find.through_seq, 100);
+        // Emptying the query drops the old search's watermark
+        // but keeps the case preference.
+        find.begin_search("");
+        assert_eq!(find.through_seq, 0);
+        assert!(find.case_sensitive);
+        find.begin_search("y");
+        find.apply_result(result(vec![hit(2, 0)], false), None);
+        find.clear();
+        assert_eq!(find.through_seq, 0);
+        assert!(find.case_sensitive);
+    }
+
+    #[test]
+    fn hit_is_loaded_window_edges() {
+        let h = hit(5, 0);
+        assert!(hit_is_loaded(&h, Some(5), Some(5)));
+        assert!(hit_is_loaded(&h, Some(1), None));
+        assert!(!hit_is_loaded(&h, None, Some(9)));
+        assert!(!hit_is_loaded(&h, Some(1), Some(4)));
     }
 }
