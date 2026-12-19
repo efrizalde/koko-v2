@@ -398,9 +398,12 @@ fn preview_find_wraps_and_survives_stale_index() {
 #[test]
 fn change_rows_conflicted_first_then_path_and_checked_paths_filter() {
     let mut s = DockState::default();
-    assert!(s.change_rows().is_empty());
+    assert_eq!(
+        s.change_rows(),
+        [] as [&koko_protocol::dock::GitFileStatus; 0]
+    );
     assert!(!s.git_writes_allowed(), "no status yet");
-    assert!(s.checked_paths().is_empty());
+    assert_eq!(s.checked_paths(), [] as [std::string::String; 0]);
     let mut st = status();
     st.files.push(GitFileStatus {
         path: "0-conflict.rs".into(),

@@ -916,25 +916,38 @@ fn turn_diff_patch_inclusion_is_encoded() {
 fn admin_and_request_calls_gate_on_live_and_encode_params() {
     // Nothing leaves before the link is live.
     let mut link = Link::new();
-    assert!(link.target_get("t1").send.is_empty());
-    assert!(link.permissions_apply("t1").send.is_empty());
-    assert!(link.accounts_list().send.is_empty());
-    assert!(link.git_branches("p1").send.is_empty());
-    assert!(link.workspace_skip("t1").send.is_empty());
-    assert!(link.refresh_projects().send.is_empty());
-    assert!(link.load_older("t1", 10, 20).send.is_empty());
-    assert!(
-        link.file_patch("t1", "turn1", "src/main.rs")
-            .send
-            .is_empty()
+    assert_eq!(link.target_get("t1").send, [] as [std::string::String; 0]);
+    assert_eq!(
+        link.permissions_apply("t1").send,
+        [] as [std::string::String; 0]
     );
-    assert!(link.approvals_list(None).send.is_empty());
-    assert!(
-        link.thread_answer("t1", "r1", &["yes".into()])
-            .send
-            .is_empty()
+    assert_eq!(link.accounts_list().send, [] as [std::string::String; 0]);
+    assert_eq!(link.git_branches("p1").send, [] as [std::string::String; 0]);
+    assert_eq!(
+        link.workspace_skip("t1").send,
+        [] as [std::string::String; 0]
     );
-    assert!(link.requests_progress(Some("t1")).send.is_empty());
+    assert_eq!(link.refresh_projects().send, [] as [std::string::String; 0]);
+    assert_eq!(
+        link.load_older("t1", 10, 20).send,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        link.file_patch("t1", "turn1", "src/main.rs").send,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        link.approvals_list(None).send,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        link.thread_answer("t1", "r1", &["yes".into()]).send,
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        link.requests_progress(Some("t1")).send,
+        [] as [std::string::String; 0]
+    );
 
     let mut link = live_link();
     let frame = |out: super::LinkOutput| {
@@ -974,7 +987,10 @@ fn create_thread_gates_on_live_and_keeps_client_ids() {
         ..Default::default()
     };
     let mut link = Link::new();
-    assert!(link.create_thread(&params).send.is_empty());
+    assert_eq!(
+        link.create_thread(&params).send,
+        [] as [std::string::String; 0]
+    );
     let mut link = live_link();
     let out = link.create_thread(&params);
     assert_eq!(out.send.len(), 1);

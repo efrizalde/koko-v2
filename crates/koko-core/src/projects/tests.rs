@@ -1220,9 +1220,18 @@ fn root_draft_absolute_paths_and_duplicate_conflict_target() {
     };
     // Windows drive roots (either separator) and UNC shares are
     // absolute; a drive pattern buried mid-path is not.
-    assert!(kinds(&[draft("C:\\work\\repo", "a")]).is_empty());
-    assert!(kinds(&[draft("d:/work/repo", "a")]).is_empty());
-    assert!(kinds(&[draft("\\\\server\\share\\repo", "a")]).is_empty());
+    assert_eq!(
+        kinds(&[draft("C:\\work\\repo", "a")]),
+        [] as [koko_protocol::projects::RootProblemKind; 0]
+    );
+    assert_eq!(
+        kinds(&[draft("d:/work/repo", "a")]),
+        [] as [koko_protocol::projects::RootProblemKind; 0]
+    );
+    assert_eq!(
+        kinds(&[draft("\\\\server\\share\\repo", "a")]),
+        [] as [koko_protocol::projects::RootProblemKind; 0]
+    );
     assert_eq!(
         kinds(&[draft("relative/C:\\repo", "a")]),
         [RootProblemKind::NotAbsolute]

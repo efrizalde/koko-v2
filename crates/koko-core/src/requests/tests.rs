@@ -344,7 +344,10 @@ fn async_state_joined_custom_wins_and_incomplete_is_none() {
     assert_eq!(state.joined(&request).unwrap()[0], "Yes");
     // Untouched answers never restore; touched ones collapse
     // the question title to one line.
-    assert!(async_restore_lines(&request, &state).is_empty());
+    assert_eq!(
+        async_restore_lines(&request, &state),
+        [] as [std::string::String; 0]
+    );
     state.touched[1] = true;
     assert_eq!(
         async_restore_lines(&request, &state),

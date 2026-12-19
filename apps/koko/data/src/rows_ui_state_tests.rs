@@ -13,16 +13,18 @@ fn picker_rows(value: &Value) -> Vec<shapes::PickerRow> {
 
 #[test]
 fn ui_state_round_trips_through_json() {
-    let mut koko = Koko::default();
-    koko.collapsed = ["p1".to_string()].into_iter().collect();
-    koko.show_all = ["p2".to_string()].into_iter().collect();
-    koko.older_open = ["p3".to_string()].into_iter().collect();
-    koko.project_order = vec!["p2".to_string(), "p1".to_string()];
+    let mut koko = Koko {
+        collapsed: ["p1".to_string()].into_iter().collect(),
+        show_all: ["p2".to_string()].into_iter().collect(),
+        older_open: ["p3".to_string()].into_iter().collect(),
+        project_order: vec!["p2".to_string(), "p1".to_string()],
+        attention_dismissals: [("t1".to_string(), 42)].into_iter().collect(),
+        children_expanded: [("t2".to_string(), true)].into_iter().collect(),
+        dismissed_children: ["t3".to_string()].into_iter().collect(),
+        ..Default::default()
+    };
     koko.filter.threads = ThreadFilterKind::Pinned;
     koko.filter.agent = Some("codex".to_string());
-    koko.attention_dismissals = [("t1".to_string(), 42)].into_iter().collect();
-    koko.children_expanded = [("t2".to_string(), true)].into_iter().collect();
-    koko.dismissed_children = ["t3".to_string()].into_iter().collect();
 
     let mut loaded = Koko::default();
     loaded.load_ui_state(&koko.ui_state_json());
@@ -39,9 +41,11 @@ fn ui_state_round_trips_through_json() {
 
 #[test]
 fn ui_state_load_tolerates_garbage_and_partial_files() {
-    let mut koko = Koko::default();
-    koko.collapsed = ["keep".to_string()].into_iter().collect();
-    koko.attention_dismissals = [("t1".to_string(), 7)].into_iter().collect();
+    let mut koko = Koko {
+        collapsed: ["keep".to_string()].into_iter().collect(),
+        attention_dismissals: [("t1".to_string(), 7)].into_iter().collect(),
+        ..Default::default()
+    };
     // Not JSON at all: state is untouched, not reset.
     koko.load_ui_state("{nope");
     assert!(koko.collapsed.contains("keep"));
@@ -72,7 +76,7 @@ fn ui_state_load_tolerates_garbage_and_partial_files() {
     assert_eq!(koko.attention_dismissals.len(), 1);
     assert_eq!(koko.attention_dismissals["t2"], 9);
     assert_eq!(koko.children_expanded.len(), 1);
-    assert_eq!(koko.children_expanded["t4"], false);
+    assert!(!koko.children_expanded["t4"]);
 }
 
 #[test]
