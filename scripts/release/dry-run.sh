@@ -33,12 +33,21 @@ set -uo pipefail
 
 strict=0
 dirs=()
+end_of_options=0
 for arg in "$@"; do
+  if [ "$end_of_options" -eq 1 ]; then
+    case "$arg" in
+      /*) dirs+=("$arg") ;;
+      *) dirs+=("$PWD/$arg") ;;
+    esac
+    continue
+  fi
   case "$arg" in
+    --) end_of_options=1 ;;
     --strict) strict=1 ;;
     --*)
       echo "dry-run: unknown option: $arg" >&2
-      echo "usage: dry-run.sh [--strict] [artifact-dir ...]" >&2
+      echo "usage: dry-run.sh [--strict] [--] [artifact-dir ...]" >&2
       exit 2 ;;
     # Absolutize before cd so relative dirs resolve against the
     # caller's cwd, not the repo root.
@@ -58,7 +67,7 @@ if bash scripts/release/check-version.sh; then
 else
   bad "check-version.sh failed"
 fi
-ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+ws=$(awk '/^\[/{f=($0=="[workspace.package]")} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
 
 # 2. Changelog/tag state. Development state: [Unreleased], no
 #    version heading. Pre-tag state (checklist step 2): entries
@@ -72,7 +81,11 @@ if [ -n "$ws" ]; then
   heading=$(awk -v h="## [$ws]" 'index($0, h) == 1 { print; exit }' CHANGELOG.md)
 fi
 tagged=0
-if [ -n "$ws" ] && git rev-parse -q --verify "refs/tags/v$ws" >/dev/null 2>&1; then
+if ! git rev-parse --git-dir >/dev/null 2>&1; then
+  # Not a git checkout (or git is broken): tag state is unknown,
+  # and "no tag" must not be claimed on no evidence.
+  bad "cannot determine tag state: not a git checkout"
+elif [ -n "$ws" ] && git rev-parse -q --verify "refs/tags/v$ws" >/dev/null 2>&1; then
   tagged=1
 fi
 if grep -q '^## \[Unreleased\]' CHANGELOG.md; then
@@ -83,16 +96,17 @@ else
   bad "CHANGELOG.md has neither an [Unreleased] section nor a [$ws] heading"
 fi
 if [ -n "$heading" ]; then
-  case "$heading" in
-    *" - "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
-      if [ "$tagged" -eq 0 ]; then
-        note "pre-tag state: CHANGELOG.md finalized as [$ws], tag v$ws not cut yet"
-      fi
-      ;;
-    *)
-      bad "CHANGELOG.md heading '$heading' has no date; date it '## [$ws] - YYYY-MM-DD' before tagging"
-      ;;
-  esac
+  if [[ "$heading" =~ \ -\ [0-9]{4}-([0-9]{2})-([0-9]{2})$ ]] &&
+     [ "$((10#${BASH_REMATCH[1]}))" -ge 1 ] &&
+     [ "$((10#${BASH_REMATCH[1]}))" -le 12 ] &&
+     [ "$((10#${BASH_REMATCH[2]}))" -ge 1 ] &&
+     [ "$((10#${BASH_REMATCH[2]}))" -le 31 ]; then
+    if [ "$tagged" -eq 0 ]; then
+      note "pre-tag state: CHANGELOG.md finalized as [$ws], tag v$ws not cut yet"
+    fi
+  else
+    bad "CHANGELOG.md heading '$heading' has no valid date; date it '## [$ws] - YYYY-MM-DD' before tagging"
+  fi
 fi
 
 # 3. Tag state: this script is the pre-tag gate; a v<workspace>
@@ -137,9 +151,36 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
     bad "$dir SHA256SUMS.txt does not verify"
     continue
   fi
-  status=$(awk -F': ' '/^status:/{print $2; exit}' "$dir/MANIFEST.txt")
+  # Checksums verifying is not enough: SHA256SUMS must list
+  # exactly the files present (minus the manifest/sums pair), or
+  # an unlisted payload could ride along unverified, and a
+  # symlink would be invisible to both lists. The manifest is
+  # not itself checksummed, so also cross-check its claims
+  # against the tree (status below, NOT-A-BUILD marker).
+  if [ -n "$(find "$dir" -type l 2>/dev/null | head -1)" ]; then
+    bad "$dir contains a symlink (unchecksummed payload)"
+    continue
+  fi
+  listed=$(awk '{ print substr($0, 67) }' "$dir/SHA256SUMS.txt" |
+    LC_ALL=C sort)
+  actual=$(cd "$dir" && find . -type f ! -name MANIFEST.txt \
+    ! -name SHA256SUMS.txt | sed 's|^\./||' | LC_ALL=C sort)
+  if [ "$listed" != "$actual" ]; then
+    bad "$dir SHA256SUMS.txt does not list exactly the artifact files"
+    continue
+  fi
+  status_count=$(grep -c '^status:' "$dir/MANIFEST.txt" || true)
+  status=$(sed -n 's/^status: //p' "$dir/MANIFEST.txt" | head -1)
+  if [ "$status_count" -ne 1 ]; then
+    bad "$dir manifest has $status_count status lines, want exactly 1"
+    continue
+  fi
   case "$status" in
     real)
+      if [ -f "$dir/NOT-A-BUILD.txt" ]; then
+        bad "$dir claims status=real but carries NOT-A-BUILD.txt"
+        continue
+      fi
       real=$((real + 1))
       note "$dir status=real (bits present; usability unproven)"
       ;;

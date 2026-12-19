@@ -30,13 +30,43 @@
 # app.plan was 537 KB and exact-windows.exe 8.9 MB (run 50458429468,
 # docs/packaging-status.md). Floors catch stubs/empty files, they do
 # not prove the app runs.
-set -u
+#
+# Exit codes: 0 real/refusal, 1 invalid, 2 usage or I/O error
+# (a manifest/marker/output that cannot be written must fail the
+# job, never upload an unlabelled artifact).
+set -uo pipefail
 
-kind="${1:?usage: verify-mvp-artifact.sh <kind> <dir> [artifact-base-name]}"
-dir="${2:?usage: verify-mvp-artifact.sh <kind> <dir> [artifact-base-name]}"
-base="${3:-koko-mvp-$kind}"
+if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+  echo "usage: verify-mvp-artifact.sh <kind> <dir> [artifact-base-name]" >&2
+  exit 2
+fi
+kind=$1
+dir=$2
+if [ $# -eq 3 ]; then
+  base=$3
+else
+  base="koko-mvp-$kind"
+fi
 
 [ -d "$dir" ] || { echo "error: not a directory: $dir" >&2; exit 2; }
+# The base and sha land in $GITHUB_OUTPUT as key=value lines; a
+# newline in either would inject extra outputs (e.g. a forged
+# status=real on a refusal). Restrict both to artifact-name chars.
+case "$base" in
+  ''|*[!A-Za-z0-9._-]*)
+    echo "error: artifact base name '$base' has unsafe characters" >&2
+    exit 2 ;;
+esac
+case "${GITHUB_SHA:-}" in
+  *[!A-Za-z0-9._-]*)
+    echo "error: GITHUB_SHA has unsafe characters" >&2
+    exit 2 ;;
+esac
+# Normalise a trailing slash so relative paths strip cleanly.
+case "$dir" in
+  /) ;;
+  *) dir=${dir%/} ;;
+esac
 
 MIN_EXE=1048576    # 1 MiB: real preview/Tauri exes are several MB
 MIN_PLAN=102400    # 100 KiB: verified app.plan is 537 KB
@@ -50,15 +80,25 @@ status=""
 detail=""
 problems=""
 
-size_of() { wc -c < "$1" | tr -d ' '; }
+size_of() { wc -c < "$1" 2>/dev/null | tr -d ' '; }
 
 # require_file <path> <min-bytes> <label>
 require_file() {
   if [ ! -f "$1" ]; then
     problems="$problems missing:$3"
-  elif [ "$(size_of "$1")" -lt "$2" ]; then
-    problems="$problems trivial:$3($(size_of "$1")B<$2B)"
+    return
   fi
+  size=$(size_of "$1")
+  case "$size" in
+    # An unreadable file yields no size; comparing "" with -lt
+    # errors and would silently pass the floor check.
+    ''|*[!0-9]*) problems="$problems unreadable:$3" ;;
+    *)
+      if [ "$size" -lt "$2" ]; then
+        problems="$problems trivial:$3(${size}B<$2B)"
+      fi
+      ;;
+  esac
 }
 
 # require_magic <path> <two-char-magic> <label>
@@ -79,6 +119,40 @@ require_magic_hex() {
 }
 
 first_match() { find "$dir" -maxdepth 2 -name "$1" -type f 2>/dev/null | head -1; }
+
+# count_matches <name-pattern>: number of matching regular files.
+# More than one payload zip/exe is ambiguous staging (first_match
+# would pick by find order and ignore a stub sibling), so the
+# macos/windows-tauri kinds reject it below.
+count_matches() {
+  find "$dir" -maxdepth 2 -name "$1" -type f -print0 2>/dev/null |
+    tr -cd '\0' | wc -c | tr -d ' '
+}
+
+# Whole-tree scan: symlinks and newline/backslash filenames would
+# be omitted from (or corrupt) MANIFEST/SHA256SUMS, letting
+# unchecksummed payload ride along in the uploaded artifact.
+# Either makes the artifact invalid. The raw name is never echoed
+# into problems/detail: a newline in it would inject manifest
+# lines of its own.
+scan=$(mktemp "${TMPDIR:-/tmp}/koko-verify-scan.XXXXXX") || exit 2
+trap 'rm -f "$scan"' EXIT
+find "$dir" -mindepth 1 \( -type l -o -type f \) -print0 > "$scan" || {
+  echo "error: cannot list artifact directory: $dir" >&2
+  exit 2
+}
+while IFS= read -r -d '' entry; do
+  rel=${entry#"$dir"/}
+  case "$rel" in
+    *$'\n'*|*\\*)
+      problems="$problems bad-filename:(newline-or-backslash)"
+      continue
+      ;;
+  esac
+  if [ -L "$entry" ]; then
+    problems="$problems symlink:$rel"
+  fi
+done < "$scan"
 
 case "$kind" in
   windows-exact)
@@ -102,6 +176,10 @@ case "$kind" in
     fi
     ;;
   macos)
+    zip_count=$(count_matches 'Koko-macos-unsigned-*.zip')
+    if [ "$zip_count" -gt 1 ]; then
+      problems="$problems multiple:macos-zip($zip_count)"
+    fi
     zip=$(first_match 'Koko-macos-unsigned-*.zip')
     require_file "$dir/macos-build.log" 1 macos-build.log
     if [ -n "$zip" ]; then
@@ -137,6 +215,10 @@ case "$kind" in
     fi
     ;;
   windows-tauri)
+    exe_count=$(count_matches 'Koko-MVP-windows-unsigned-*.exe')
+    if [ "$exe_count" -gt 1 ]; then
+      problems="$problems multiple:tauri-exe($exe_count)"
+    fi
     exe=$(first_match 'Koko-MVP-windows-unsigned-*.exe')
     if [ -n "$exe" ]; then
       require_file "$exe" "$MIN_EXE" "$(basename "$exe")"
@@ -222,32 +304,73 @@ if [ "$status" = refusal ]; then
     echo "(+ README). There is no app in it. Known blockers and"
     echo "what a real artifact would contain: docs/packaging-status.md"
     echo "Unsigned dev MVP workflow; not a release."
-  } > "$dir/NOT-A-BUILD.txt"
+  } > "$dir/NOT-A-BUILD.txt" || {
+    echo "error: cannot write $dir/NOT-A-BUILD.txt" >&2
+    exit 2
+  }
 else
-  rm -f "$dir/NOT-A-BUILD.txt"
+  rm -f "$dir/NOT-A-BUILD.txt" || {
+    echo "error: cannot remove stale $dir/NOT-A-BUILD.txt" >&2
+    exit 2
+  }
 fi
 
 # Manifest + checksums over payload files (generated files excluded
-# so re-running the script is idempotent). Artifact file names have
-# no spaces/newlines by construction in mvp-build.yml.
+# so re-running the script is idempotent). Spaces in names are fine
+# in sha256sum format; newline/backslash names were rejected as
+# invalid above, and symlinks likewise, so find -type f here lists
+# exactly the files the artifact carries.
 manifest="$dir/MANIFEST.txt"
 sums="$dir/SHA256SUMS.txt"
-rm -f "$manifest" "$sums"
+rm -f "$manifest" "$sums" || {
+  echo "error: cannot clear stale manifest/checksums in $dir" >&2
+  exit 2
+}
 {
   echo "kind: $kind"
   echo "status: $status"
   echo "detail: $detail"
   echo "commit: ${GITHUB_SHA:-local}"
   echo "files:"
-} > "$manifest"
-: > "$sums"
-(cd "$dir" && find . -type f | LC_ALL=C sort) | while IFS= read -r rel; do
+} > "$manifest" || {
+  echo "error: cannot write $manifest" >&2
+  exit 2
+}
+: > "$sums" || {
+  echo "error: cannot write $sums" >&2
+  exit 2
+}
+# NUL-delimited listing: a newline filename (already invalid
+# above) must not split into phantom entries here; it is skipped
+# so the manifest of an invalid artifact still gets written.
+(cd "$dir" && find . -type f -print0 | LC_ALL=C sort -z) |
+while IFS= read -r -d '' rel; do
   rel=${rel#./}
-  case "$rel" in MANIFEST.txt|SHA256SUMS.txt) continue ;; esac
-  printf '%s  %s\n' "$(sha_of "$dir/$rel")" "$rel" >> "$sums"
-  printf '  %s  %s bytes  sha256:%s\n' "$rel" "$(size_of "$dir/$rel")" \
-    "$(sha_of "$dir/$rel")" >> "$manifest"
-done
+  case "$rel" in
+    MANIFEST.txt|SHA256SUMS.txt) continue ;;
+    *$'\n'*|*\\*) continue ;;
+  esac
+  hash=$(sha_of "$dir/$rel")
+  size=$(size_of "$dir/$rel")
+  case "$hash" in
+    ''|*[!0-9a-f]*)
+      echo "error: cannot hash $dir/$rel" >&2
+      exit 1
+      ;;
+  esac
+  case "$size" in
+    ''|*[!0-9]*)
+      echo "error: cannot size $dir/$rel" >&2
+      exit 1
+      ;;
+  esac
+  printf '%s  %s\n' "$hash" "$rel" >> "$sums" || exit 1
+  printf '  %s  %s bytes  sha256:%s\n' "$rel" "$size" "$hash" \
+    >> "$manifest" || exit 1
+done || {
+  echo "error: cannot write manifest/checksums in $dir" >&2
+  exit 2
+}
 
 if [ "$status" = refusal ]; then
   artifact_name="$base-REFUSAL-NOT-A-BUILD-${GITHUB_SHA:-local}"
@@ -258,13 +381,16 @@ fi
 echo "verify-mvp-artifact: kind=$kind status=$status"
 echo "  $detail"
 echo "  artifact_name=$artifact_name"
-cat "$manifest"
+cat "$manifest" || exit 2
 
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   {
     echo "status=$status"
     echo "artifact_name=$artifact_name"
-  } >> "$GITHUB_OUTPUT"
+  } >> "$GITHUB_OUTPUT" || {
+    echo "error: cannot write GITHUB_OUTPUT: $GITHUB_OUTPUT" >&2
+    exit 2
+  }
 fi
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -277,13 +403,20 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo ""
     echo "| file | bytes | sha256 |"
     echo "| --- | ---: | --- |"
-    (cd "$dir" && find . -type f | LC_ALL=C sort) | while IFS= read -r rel; do
+    (cd "$dir" && find . -type f -print0 | LC_ALL=C sort -z) |
+    while IFS= read -r -d '' rel; do
       rel=${rel#./}
-      case "$rel" in MANIFEST.txt|SHA256SUMS.txt) continue ;; esac
+      case "$rel" in
+        MANIFEST.txt|SHA256SUMS.txt) continue ;;
+        *$'\n'*|*\\*) continue ;;
+      esac
       echo "| $rel | $(size_of "$dir/$rel") | \`$(sha_of "$dir/$rel")\` |"
-    done
+    done || exit 2
     echo ""
-  } >> "$GITHUB_STEP_SUMMARY"
+  } >> "$GITHUB_STEP_SUMMARY" || {
+    echo "error: cannot write GITHUB_STEP_SUMMARY: $GITHUB_STEP_SUMMARY" >&2
+    exit 2
+  }
 fi
 
 [ "$status" != invalid ] || {
