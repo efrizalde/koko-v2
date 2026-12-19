@@ -473,4 +473,55 @@ mod tests {
         assert_eq!(future, TaskRunState::Unknown);
         assert!(!future.is_live());
     }
+
+    #[test]
+    fn schedule_thread_policy_keeps_thread_and_wire_names() {
+        for (policy, wire, keeps) in [
+            (ScheduleThreadPolicy::Continue, "continue", true),
+            (ScheduleThreadPolicy::NewEach, "new_each", false),
+            (ScheduleThreadPolicy::FreshSession, "fresh_session", true),
+            // A policy this client predates never keeps a thread.
+            (ScheduleThreadPolicy::Unknown, "unknown", false),
+        ] {
+            assert_eq!(policy.keeps_thread(), keeps, "{wire}");
+            if policy != ScheduleThreadPolicy::Unknown {
+                assert_eq!(serde_json::to_value(policy).unwrap(), json!(wire));
+                let back: ScheduleThreadPolicy = serde_json::from_value(json!(wire)).unwrap();
+                assert_eq!(back, policy);
+            }
+        }
+        assert_eq!(
+            ScheduleThreadPolicy::default(),
+            ScheduleThreadPolicy::NewEach
+        );
+        let future: ScheduleThreadPolicy = serde_json::from_value(json!("rotate")).unwrap();
+        assert_eq!(future, ScheduleThreadPolicy::Unknown);
+        assert!(!future.keeps_thread());
+    }
+
+    #[test]
+    fn schedule_delivery_and_missed_defaults_and_unknowns() {
+        assert_eq!(ScheduleDelivery::default(), ScheduleDelivery::Queue);
+        assert_eq!(ScheduleMissed::default(), ScheduleMissed::RunOnce);
+        for (delivery, wire) in [
+            (ScheduleDelivery::Queue, "queue"),
+            (ScheduleDelivery::SteerOrStart, "steer_or_start"),
+        ] {
+            assert_eq!(serde_json::to_value(delivery).unwrap(), json!(wire));
+            let back: ScheduleDelivery = serde_json::from_value(json!(wire)).unwrap();
+            assert_eq!(back, delivery);
+        }
+        for (missed, wire) in [
+            (ScheduleMissed::RunOnce, "run_once"),
+            (ScheduleMissed::Skip, "skip"),
+        ] {
+            assert_eq!(serde_json::to_value(missed).unwrap(), json!(wire));
+            let back: ScheduleMissed = serde_json::from_value(json!(wire)).unwrap();
+            assert_eq!(back, missed);
+        }
+        let delivery: ScheduleDelivery = serde_json::from_value(json!("interrupt")).unwrap();
+        assert_eq!(delivery, ScheduleDelivery::Unknown);
+        let missed: ScheduleMissed = serde_json::from_value(json!("catch_up_all")).unwrap();
+        assert_eq!(missed, ScheduleMissed::Unknown);
+    }
 }

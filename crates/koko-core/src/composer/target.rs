@@ -352,3 +352,304 @@ pub fn permission_pick(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use koko_protocol::composer::ModelVariant;
+
+    use super::*;
+
+    fn model(id: &str) -> ProviderModel {
+        ProviderModel {
+            id: id.to_string(),
+            ..ProviderModel::default()
+        }
+    }
+
+    fn status(models: Vec<ProviderModel>) -> ProviderStatus {
+        ProviderStatus {
+            models,
+            supported_efforts: vec!["low".to_string(), "high".to_string()],
+            ..ProviderStatus::default()
+        }
+    }
+
+    #[test]
+    fn find_model_matches_id_resolved_and_variant() {
+        let mut alias = model("fast");
+        alias.resolved_id = Some("fast-2026".to_string());
+        alias.variants = vec![ModelVariant {
+            id: "fast+1m".to_string(),
+            ..ModelVariant::default()
+        }];
+        let catalog = status(vec![model("slow"), alias]);
+        assert_eq!(find_model(&catalog, Some("slow")).unwrap().id, "slow");
+        assert_eq!(find_model(&catalog, Some("fast-2026")).unwrap().id, "fast");
+        assert_eq!(find_model(&catalog, Some("fast+1m")).unwrap().id, "fast");
+        assert!(find_model(&catalog, Some("missing")).is_none());
+        assert!(find_model(&catalog, None).is_none());
+        assert!(find_model(&catalog, Some("")).is_none());
+    }
+
+    #[test]
+    fn find_model_prefers_direct_match_over_earlier_variant() {
+        // A variant id on an earlier row must not shadow a later
+        // row whose own id is the selector.
+        let mut first = model("first");
+        first.variants = vec![ModelVariant {
+            id: "shared".to_string(),
+            ..ModelVariant::default()
+        }];
+        let catalog = status(vec![first, model("shared")]);
+        assert_eq!(find_model(&catalog, Some("shared")).unwrap().id, "shared");
+    }
+
+    #[test]
+    fn resolved_model_has_no_first_model_fallback() {
+        let catalog = status(vec![model("a"), model("b")]);
+        assert!(resolved_model(&catalog, None).is_none());
+        assert!(resolved_model(&catalog, Some("missing")).is_none());
+        // default_model is the one with the first-model fallback.
+        assert_eq!(default_model(&catalog).unwrap().id, "a");
+
+        let mut marked = model("b");
+        marked.is_default = true;
+        let catalog = status(vec![model("a"), marked]);
+        assert_eq!(resolved_model(&catalog, None).unwrap().id, "b");
+        assert_eq!(resolved_model(&catalog, Some("a")).unwrap().id, "a");
+        assert_eq!(default_model(&catalog).unwrap().id, "b");
+        assert!(default_model(&status(Vec::new())).is_none());
+        assert!(resolved_model(&status(Vec::new()), None).is_none());
+    }
+
+    #[test]
+    fn effort_options_variant_then_model_then_status() {
+        let mut picked = model("m");
+        picked.efforts = vec!["medium".to_string()];
+        picked.variants = vec![
+            ModelVariant {
+                id: "m+fast".to_string(),
+                efforts: vec!["low".to_string()],
+                ..ModelVariant::default()
+            },
+            ModelVariant {
+                id: "m+plain".to_string(),
+                ..ModelVariant::default()
+            },
+        ];
+        let catalog = status(vec![picked.clone()]);
+        assert_eq!(
+            effort_options(&catalog, Some(&picked), Some("m+fast")),
+            ["low"]
+        );
+        // A variant with no efforts of its own falls to the model.
+        assert_eq!(
+            effort_options(&catalog, Some(&picked), Some("m+plain")),
+            ["medium"]
+        );
+        assert_eq!(effort_options(&catalog, Some(&picked), None), ["medium"]);
+        assert_eq!(
+            effort_options(&catalog, Some(&picked), Some("other")),
+            ["medium"]
+        );
+        let bare = model("bare");
+        assert_eq!(
+            effort_options(&catalog, Some(&bare), Some("bare")),
+            ["low", "high"]
+        );
+        assert_eq!(effort_options(&catalog, None, None), ["low", "high"]);
+    }
+
+    #[test]
+    fn preserved_effort_keeps_offered_else_default_else_first() {
+        let catalog = status(Vec::new());
+        let mut picked = model("m");
+        picked.efforts = vec!["low".to_string(), "high".to_string()];
+        picked.default_effort = Some("high".to_string());
+        assert_eq!(
+            preserved_effort(Some("low"), &catalog, &picked).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            preserved_effort(Some("xhigh"), &catalog, &picked).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            preserved_effort(None, &catalog, &picked).as_deref(),
+            Some("high")
+        );
+        picked.default_effort = None;
+        assert_eq!(
+            preserved_effort(None, &catalog, &picked).as_deref(),
+            Some("low")
+        );
+        // No model efforts: the status list is the option set.
+        let bare = model("bare");
+        assert_eq!(
+            preserved_effort(Some("high"), &catalog, &bare).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            preserved_effort(Some("max"), &catalog, &bare).as_deref(),
+            Some("low")
+        );
+        let empty = ProviderStatus::default();
+        assert_eq!(preserved_effort(None, &empty, &bare), None);
+    }
+
+    #[test]
+    fn effort_and_permission_labels() {
+        assert_eq!(effort_label("xhigh"), "X-High");
+        assert_eq!(effort_label("high"), "High");
+        assert_eq!(effort_label("low"), "Low");
+        assert_eq!(effort_label(""), "");
+        assert_eq!(effort_label("x"), "X");
+        // Only the exact wire value gets the special label.
+        assert_eq!(effort_label("xHigh"), "XHigh");
+        assert_eq!(
+            permission_mode_label(PermissionMode::Supervised),
+            "Ask for approval"
+        );
+        assert_eq!(
+            permission_mode_label(PermissionMode::Unknown),
+            "Ask for approval"
+        );
+        assert_eq!(
+            permission_mode_label(PermissionMode::AcceptEdits),
+            "Approve edits"
+        );
+        assert_eq!(
+            permission_mode_label(PermissionMode::Auto),
+            "Approve for me"
+        );
+        assert_eq!(
+            permission_mode_label(PermissionMode::FullAccess),
+            "Full access"
+        );
+    }
+
+    #[test]
+    fn clamp_permission_mode_only_when_unsupported() {
+        assert_eq!(
+            clamp_permission_mode(PermissionMode::FullAccess, None),
+            PermissionMode::FullAccess
+        );
+        let mut catalog = status(Vec::new());
+        // Empty support list means "no restriction declared".
+        assert_eq!(
+            clamp_permission_mode(PermissionMode::FullAccess, Some(&catalog)),
+            PermissionMode::FullAccess
+        );
+        catalog.supported_permission_modes = vec![PermissionMode::Supervised, PermissionMode::Auto];
+        assert_eq!(
+            clamp_permission_mode(PermissionMode::Auto, Some(&catalog)),
+            PermissionMode::Auto
+        );
+        assert_eq!(
+            clamp_permission_mode(PermissionMode::FullAccess, Some(&catalog)),
+            PermissionMode::Supervised
+        );
+        assert_eq!(
+            clamp_permission_mode(PermissionMode::Unknown, Some(&catalog)),
+            PermissionMode::Supervised
+        );
+    }
+
+    #[test]
+    fn composer_target_from_state_and_session_round_trip() {
+        let state = ThreadTargetState {
+            target: SessionTarget {
+                provider: ProviderInstance {
+                    kind: "codex".to_string(),
+                    instance: "work".to_string(),
+                },
+                model: Some("gpt".to_string()),
+                effort: Some("high".to_string()),
+            },
+            effective_permission_mode: PermissionMode::Auto,
+            pending_permission_mode: Some(PermissionMode::FullAccess),
+            account_override: true,
+            quota_limited: true,
+            account_unavailable: true,
+            suggested_account: Some("personal".to_string()),
+            ..ThreadTargetState::default()
+        };
+        let target = ComposerTarget::from_state(&state);
+        assert_eq!(target.provider.kind, "codex");
+        assert_eq!(target.mode, PermissionMode::Auto);
+        assert_eq!(target.pending_mode, Some(PermissionMode::FullAccess));
+        assert!(target.account_override && target.quota_limited && target.account_unavailable);
+        assert_eq!(target.suggested_account.as_deref(), Some("personal"));
+        // The wire target carries provider/model/effort only.
+        assert_eq!(target.session_target(), state.target);
+
+        let fallback = ComposerTarget::default();
+        assert_eq!(fallback.provider.kind, "claude-code");
+        assert_eq!(fallback.mode, PermissionMode::Supervised);
+        assert_eq!(fallback.session_target().model, None);
+    }
+
+    fn usage(used: u64, window: u64, limits: Vec<UsageLimit>) -> ProviderUsage {
+        ProviderUsage {
+            context: Some(ContextUsage {
+                used_tokens: used,
+                window_tokens: window,
+            }),
+            limits: Some(limits),
+            prompt_cache: None,
+        }
+    }
+
+    fn limit(name: &str, percent: f64, minutes: Option<u64>) -> UsageLimit {
+        UsageLimit {
+            name: name.to_string(),
+            used_percent: percent,
+            window_minutes: minutes,
+            resets_at: None,
+        }
+    }
+
+    #[test]
+    fn usage_projection_has_data_and_clear_keeps_limits() {
+        let mut projection = UsageProjection::default();
+        assert!(!projection.has_data());
+        assert_eq!(projection.context_percent(), None);
+        assert_eq!(projection.tone(), RingTone::Normal);
+
+        projection.seed(&usage(50, 200, vec![limit("5h", 10.0, Some(300))]));
+        assert!(projection.has_data());
+        assert_eq!(projection.context_percent(), Some(25.0));
+
+        projection.clear_context();
+        assert_eq!(projection.context_percent(), None);
+        // Limits survive a context rotation, so the ring stays.
+        assert!(projection.has_data());
+        assert_eq!(projection.limits.len(), 1);
+
+        projection.reset();
+        assert!(!projection.has_data());
+        assert!(projection.limits.is_empty());
+    }
+
+    #[test]
+    fn usage_tone_boundaries_and_degenerate_windows() {
+        let mut projection = UsageProjection::default();
+        // Zero window: no percent, no panic, limits still count.
+        projection.seed(&usage(10, 0, vec![limit("5h", 79.9, Some(300))]));
+        assert_eq!(projection.context_percent(), None);
+        assert_eq!(projection.tone(), RingTone::Normal);
+        projection.merge(&usage(0, 0, vec![limit("5h", 80.0, Some(300))]));
+        assert_eq!(projection.tone(), RingTone::Warning);
+        projection.merge(&usage(0, 0, vec![limit("5h", 94.9, Some(300))]));
+        assert_eq!(projection.tone(), RingTone::Warning);
+        projection.merge(&usage(0, 0, vec![limit("5h", 95.0, Some(300))]));
+        assert_eq!(projection.tone(), RingTone::Critical);
+        // Over-full context is critical on its own.
+        projection.seed(&usage(300, 200, Vec::new()));
+        assert_eq!(projection.context_percent(), Some(150.0));
+        assert_eq!(projection.tone(), RingTone::Critical);
+        // A NaN limit never poisons the tone.
+        projection.seed(&usage(0, 200, vec![limit("bad", f64::NAN, None)]));
+        assert_eq!(projection.tone(), RingTone::Normal);
+    }
+}

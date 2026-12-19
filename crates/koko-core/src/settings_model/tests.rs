@@ -162,3 +162,361 @@ fn mixed_detection_and_shared_fields() {
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].label, "Use On on all machines");
 }
+
+#[test]
+fn describe_field_value_by_path() {
+    assert_eq!(describe_field_value("notifications", None), "Not set");
+    assert_eq!(
+        describe_field_value("notifications", Some(&json!(true))),
+        "On"
+    );
+    assert_eq!(
+        describe_field_value("notifications", Some(&json!(false))),
+        "Off"
+    );
+    assert_eq!(
+        describe_field_value("title_provider", Some(&json!("codex"))),
+        "codex"
+    );
+    assert_eq!(
+        describe_field_value("ask_deadlines", Some(&json!(900))),
+        "900"
+    );
+    assert_eq!(
+        describe_field_value("orchestration", Some(&json!(null))),
+        "null"
+    );
+    // Permission modes and older thresholds get their picker labels.
+    for (raw, label) in [
+        ("supervised", "Supervised"),
+        ("accept-edits", "Accept edits"),
+        ("auto", "Auto"),
+        ("full-access", "Full access"),
+        // A mode this client predates reads as supervised.
+        ("yolo", "Supervised"),
+    ] {
+        assert_eq!(
+            describe_field_value("default_permission_mode", Some(&json!(raw))),
+            label
+        );
+    }
+    for (raw, label) in [
+        ("never", "Never"),
+        ("three_days", "3 days"),
+        ("seven_days", "7 days"),
+        ("thirty_days", "30 days"),
+        ("fortnight", "7 days"),
+    ] {
+        assert_eq!(
+            describe_field_value("older_after", Some(&json!(raw))),
+            label
+        );
+    }
+    // Non-string values on typed paths fall back to raw JSON.
+    assert_eq!(
+        describe_field_value("default_permission_mode", Some(&json!(3))),
+        "3"
+    );
+    assert_eq!(
+        describe_field_value("older_after", Some(&json!(true))),
+        "true"
+    );
+}
+
+#[test]
+fn permission_and_older_labels_cover_every_variant() {
+    assert_eq!(permission_mode_name(PermissionMode::Unknown), "Supervised");
+    assert_eq!(
+        permission_mode_name(PermissionMode::FullAccess),
+        "Full access"
+    );
+    assert_eq!(
+        permission_mode_hint(PermissionMode::Unknown),
+        permission_mode_hint(PermissionMode::Supervised)
+    );
+    let labels: Vec<&str> = OLDER_CHOICES
+        .iter()
+        .map(|c| older_after_label(*c))
+        .collect();
+    assert_eq!(labels, ["Never", "3 days", "7 days", "30 days"]);
+    assert_eq!(
+        older_after_label(koko_protocol::settings::OlderAfter::Unknown),
+        "7 days"
+    );
+}
+
+#[test]
+fn background_fields_read_write_without_clobbering() {
+    use koko_protocol::settings::BackgroundSettings;
+
+    let mut background = BackgroundSettings::default();
+    let before = background.clone();
+    for (index, field) in BackgroundField::ALL.iter().enumerate() {
+        let value = 10 + u32::try_from(index).unwrap();
+        field.set(&mut background, value);
+        assert_eq!(field.value(&background), value);
+    }
+    // Every field moved exactly its own slot.
+    assert_ne!(background, before);
+    assert_eq!(background.session_idle_minutes, 10);
+    assert_eq!(background.max_idle_sessions, 11);
+    assert_eq!(background.terminal_idle_minutes, 12);
+    assert_eq!(background.daemon_idle_exit_minutes, 13);
+
+    assert_eq!(BackgroundField::MaxIdleSessions.unit(), "sessions");
+    assert_eq!(BackgroundField::MaxIdleSessions.step(), 1);
+    assert_eq!(BackgroundField::SessionIdle.unit(), "minutes");
+    assert_eq!(BackgroundField::SessionIdle.step(), 5);
+    assert_eq!(BackgroundField::SessionIdle.value_label(0), "Off");
+    assert_eq!(BackgroundField::MaxIdleSessions.value_label(0), "Off");
+    assert_eq!(BackgroundField::SessionIdle.value_label(25), "25 minutes");
+    assert_eq!(
+        BackgroundField::MaxIdleSessions.value_label(3),
+        "3 sessions"
+    );
+    let labels: Vec<&str> = BackgroundField::ALL.iter().map(|f| f.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Release idle sessions after",
+            "Idle sessions to keep",
+            "Close idle terminals after",
+            "Exit when idle after",
+        ]
+    );
+    for field in BackgroundField::ALL {
+        assert!(validate_background_value(field, 0));
+        assert!(validate_background_value(field, 100_000));
+        assert!(!validate_background_value(field, 100_001));
+    }
+}
+
+#[test]
+fn coordinator_enums_wire_round_trip() {
+    for autonomy in [
+        CoordinatorAutonomy::Act,
+        CoordinatorAutonomy::ProposeLarge,
+        CoordinatorAutonomy::ProposeAll,
+    ] {
+        assert_eq!(
+            CoordinatorAutonomy::from_wire(autonomy.wire()),
+            Some(autonomy)
+        );
+        assert!(!autonomy.label().is_empty() && !autonomy.hint().is_empty());
+    }
+    assert_eq!(
+        CoordinatorAutonomy::default(),
+        CoordinatorAutonomy::ProposeLarge
+    );
+    assert_eq!(CoordinatorAutonomy::from_wire("propose_all"), None);
+    assert_eq!(CoordinatorAutonomy::from_wire("ACT"), None);
+    assert_eq!(CoordinatorAutonomy::from_wire(""), None);
+
+    for workspace in [CoordinatorWorkspace::Shared, CoordinatorWorkspace::Worktree] {
+        assert_eq!(
+            CoordinatorWorkspace::from_wire(workspace.wire()),
+            Some(workspace)
+        );
+        assert_ne!(workspace.label(), "");
+    }
+    assert_eq!(
+        CoordinatorWorkspace::default(),
+        CoordinatorWorkspace::Shared
+    );
+    assert_eq!(CoordinatorWorkspace::from_wire("clone"), None);
+}
+
+#[test]
+fn numeric_validators_and_rotation_labels() {
+    assert_eq!(rotation_budget_label(0), "Off");
+    assert_eq!(rotation_budget_label(100_000), "100k");
+    assert_eq!(rotation_budget_label(1_000), "1k");
+    assert_eq!(rotation_budget_label(1_500), "1500");
+    assert_eq!(rotation_budget_label(999), "999");
+    // The "Use default" sentinel must never render as a count.
+    assert_eq!(rotation_budget_label(u64::MAX), "Use default");
+    for (tokens, label) in ROTATION_BUDGET_CHOICES {
+        assert_eq!(rotation_budget_label(tokens), label);
+    }
+    assert!(validate_rotation_budget(50_000));
+    assert!(!validate_rotation_budget(49_999));
+    assert!(validate_max_children(1) && validate_max_children(16));
+    assert!(!validate_max_children(0) && !validate_max_children(17));
+    assert!(validate_delegation_depth(1) && validate_delegation_depth(4));
+    assert!(!validate_delegation_depth(0) && !validate_delegation_depth(5));
+    assert!(validate_ask_deadline_max(60) && validate_ask_deadline_max(14_400));
+    assert!(!validate_ask_deadline_max(59) && !validate_ask_deadline_max(14_401));
+    assert!(validate_compaction_threshold(Some(100_000)).is_ok());
+    assert!(validate_compaction_threshold(Some(1_000_000)).is_ok());
+    assert!(validate_compaction_threshold(Some(99_999)).is_err());
+    assert!(validate_compaction_threshold(Some(1_000_001)).is_err());
+    for (seconds, _) in ASK_DEADLINE_CHOICES {
+        assert!(validate_ask_deadline_max(seconds));
+    }
+}
+
+#[test]
+fn orchestration_patch_wraps_fields() {
+    let fields = std::collections::BTreeMap::from([
+        ("lead_autonomy".to_string(), json!("act")),
+        ("lead_max_children".to_string(), json!(4)),
+    ]);
+    assert_eq!(
+        orchestration_patch(&fields),
+        json!({"orchestration": {"lead_autonomy": "act", "lead_max_children": 4}})
+    );
+    assert_eq!(
+        orchestration_patch(&std::collections::BTreeMap::new()),
+        json!({"orchestration": {}})
+    );
+}
+
+#[test]
+fn theme_and_material_platform_matrix() {
+    assert!(ThemePreference::System.is_dark(SystemTheme::Dark));
+    assert!(!ThemePreference::System.is_dark(SystemTheme::Light));
+    assert!(!ThemePreference::Light.is_dark(SystemTheme::Dark));
+    assert!(ThemePreference::Dark.is_dark(SystemTheme::Light));
+    assert_eq!(ThemePreference::System.onboarding_label(), "Match system");
+    assert_eq!(ThemePreference::Dark.onboarding_label(), "Dark");
+    assert_eq!(ThemePreference::default(), ThemePreference::System);
+
+    for platform in [
+        MaterialPlatform::MacOs,
+        MaterialPlatform::Windows,
+        MaterialPlatform::LinuxBlur,
+        MaterialPlatform::LinuxSharp,
+    ] {
+        assert!(platform.supports_translucency());
+        assert_eq!(WindowChoice::offered(platform).len(), 3);
+    }
+    assert!(!MaterialPlatform::None.supports_translucency());
+    assert_eq!(WindowChoice::offered(MaterialPlatform::None), Vec::new());
+    assert_eq!(MaterialPlatform::Windows.backdrop_label(), Some("Mica"));
+    assert_eq!(MaterialPlatform::LinuxBlur.backdrop_label(), Some("Blur"));
+    assert_eq!(MaterialPlatform::LinuxSharp.backdrop_label(), None);
+    assert_eq!(MaterialPlatform::None.backdrop_label(), None);
+
+    let windows = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::Windows);
+    assert_eq!(windows.material, MaterialKind::Translucent);
+    assert_eq!(windows.blur, None);
+    let none = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::None);
+    assert_eq!(none.material, MaterialKind::Solid);
+    assert_eq!(none.sidebar_opacity, 90);
+}
+
+#[test]
+fn effective_surface_opacity_precedence() {
+    let mut material = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::MacOs);
+    assert_eq!(
+        material.effective_surface_opacity(MaterialVariant::Dark, MaterialPlatform::MacOs),
+        55
+    );
+    assert_eq!(
+        material.effective_surface_opacity(MaterialVariant::Light, MaterialPlatform::MacOs),
+        70
+    );
+    // Sharp Linux outranks the variant default...
+    assert_eq!(
+        material.effective_surface_opacity(MaterialVariant::Dark, MaterialPlatform::LinuxSharp),
+        95
+    );
+    // ...but an explicit value outranks both.
+    material.surface_opacity = Some(42);
+    assert_eq!(
+        material.effective_surface_opacity(MaterialVariant::Dark, MaterialPlatform::LinuxSharp),
+        42
+    );
+}
+
+#[test]
+fn window_choice_apply_and_reset_advanced() {
+    let mut material = VariantMaterial::defaults(MaterialVariant::Light, MaterialPlatform::MacOs);
+    material.sidebar_opacity = 33;
+    WindowChoice::Solid.apply(
+        &mut material,
+        MaterialVariant::Light,
+        MaterialPlatform::MacOs,
+    );
+    assert_eq!(material.material, MaterialKind::Solid);
+    // Solid only flips the kind; slider values stay for later.
+    assert_eq!(material.sidebar_opacity, 33);
+
+    WindowChoice::FullTranslucency.apply(
+        &mut material,
+        MaterialVariant::Light,
+        MaterialPlatform::Windows,
+    );
+    assert_eq!(material.material, MaterialKind::Translucent);
+    assert_eq!(material.content_opacity, 85);
+    assert_eq!(material.surface_opacity, Some(60));
+    assert!(!material.sidebar_only());
+    // Windows has no blur slider to set.
+    assert_eq!(material.blur, Some(64));
+
+    material.reset_advanced(MaterialVariant::Light, MaterialPlatform::MacOs);
+    assert_eq!(material.sidebar_opacity, 90);
+    assert_eq!(material.content_opacity, 100);
+    assert_eq!(material.surface_opacity, None);
+    // Reset touches sliders only, not the chosen kind.
+    assert_eq!(material.material, MaterialKind::Translucent);
+    assert!(material.sidebar_only());
+
+    // Windows defaults carry no blur value, so the summary is
+    // the backdrop label alone.
+    let windows = VariantMaterial::defaults(MaterialVariant::Light, MaterialPlatform::Windows);
+    let summary = windows.summary(MaterialVariant::Light, MaterialPlatform::Windows);
+    assert!(summary.ends_with("\u{b7} Mica"), "{summary}");
+    assert!(!summary.contains("Mica 64"), "{summary}");
+    let sharp = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::LinuxSharp);
+    let summary = sharp.summary(MaterialVariant::Dark, MaterialPlatform::LinuxSharp);
+    assert_eq!(
+        summary,
+        "Sidebar 97% \u{b7} Content 100% \u{b7} Surface 95%"
+    );
+}
+
+#[test]
+fn zoom_steps_boundaries() {
+    assert_eq!(zoom_label(0.8), "80%");
+    assert_eq!(zoom_label(2.0), "200%");
+    assert_eq!(nearest_zoom_index(0.5), 0);
+    assert_eq!(nearest_zoom_index(3.0), 7);
+    assert_eq!(nearest_zoom_index(1.0), 2);
+    // Exact fit counts as fitting.
+    assert!(zoom_step_fits(1.5, 1200.0, 800.0));
+    assert!(!zoom_step_fits(1.75, 1200.0, 800.0));
+    assert_eq!(max_fitting_zoom(1200.0, 800.0), 1.5);
+    // Nothing fits: the smallest step is still the answer.
+    assert_eq!(max_fitting_zoom(100.0, 800.0), ZOOM_STEPS[0]);
+    assert_eq!(max_fitting_zoom(10_000.0, 800.0), 2.0);
+
+    let mut prefs = LocalPrefs::defaults(MaterialPlatform::Windows);
+    assert_eq!(prefs.ui_zoom, 1.0);
+    assert!(!prefs.show_actual_size());
+    prefs.set_zoom(0.5);
+    assert_eq!(prefs.ui_zoom, 0.8);
+    assert!(prefs.show_actual_size());
+    prefs.set_zoom(1.0);
+    assert!(!prefs.show_actual_size());
+}
+
+#[test]
+fn density_and_notes_home_copy() {
+    let labels: Vec<&str> = TranscriptDensity::ALL.iter().map(|d| d.label()).collect();
+    assert_eq!(labels, ["All", "Hide successful", "Hide all", "Minimal"]);
+    for density in TranscriptDensity::ALL {
+        assert!(density.description().ends_with(DENSITY_SUFFIX));
+    }
+    assert_eq!(TranscriptDensity::default(), TranscriptDensity::All);
+    assert_eq!(GlobalNotesHome::Shared.label(), "Shared");
+    assert_eq!(GlobalNotesHome::Separate.label(), "Separate");
+    assert_eq!(GlobalNotesHome::default(), GlobalNotesHome::Shared);
+    for choice in [
+        WindowChoice::Solid,
+        WindowChoice::TranslucentSidebar,
+        WindowChoice::FullTranslucency,
+    ] {
+        assert!(!choice.label().is_empty() && !choice.caption().is_empty());
+    }
+}
