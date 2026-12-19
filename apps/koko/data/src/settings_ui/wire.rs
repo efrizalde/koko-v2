@@ -40,7 +40,12 @@ pub fn orchestration_view(settings: &Settings) -> OrchestrationView {
     let get_u32 = |key: &str, fallback: u32| -> u32 {
         raw.get(key)
             .and_then(Json::as_u64)
-            .map_or(fallback, |value| value as u32)
+            .map_or(fallback, |value| {
+                // Clamp, never wrap: a stored count above u32::MAX
+                // truncating to a small/zero cap would silently
+                // tighten the limit the document asked to raise.
+                u32::try_from(value).unwrap_or(u32::MAX)
+            })
     };
     let mut role_defaults = BTreeMap::new();
     if let Some(roles) = raw.get("role_defaults").and_then(Json::as_object) {

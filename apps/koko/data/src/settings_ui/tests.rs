@@ -279,3 +279,377 @@ fn remote_login_page_is_not_linked_while_return_is_owed() {
     ui.add_account.phase = "signed_in".to_string();
     assert_eq!(ui.state_view(&remote).add_account_login_note, "");
 }
+
+#[test]
+fn wire_names_round_trip_and_unknowns_fall_back() {
+    for theme in [
+        ThemePreference::Light,
+        ThemePreference::Dark,
+        ThemePreference::System,
+    ] {
+        assert_eq!(theme_from_wire(theme_wire(theme)), theme);
+    }
+    assert_eq!(theme_from_wire("sepia"), ThemePreference::System);
+    assert_eq!(theme_from_wire(""), ThemePreference::System);
+
+    for material in [MaterialKind::Solid, MaterialKind::Translucent] {
+        assert_eq!(material_from_wire(material_wire(material)), material);
+    }
+    // Anything not explicitly solid keeps the translucent default.
+    assert_eq!(material_from_wire("glass"), MaterialKind::Translucent);
+
+    for density in [
+        TranscriptDensity::All,
+        TranscriptDensity::HideSuccessful,
+        TranscriptDensity::HideAll,
+        TranscriptDensity::Minimal,
+    ] {
+        assert_eq!(density_from_wire(density_wire(density)), density);
+    }
+    assert_eq!(density_from_wire("verbose"), TranscriptDensity::All);
+
+    for home in [GlobalNotesHome::Shared, GlobalNotesHome::Separate] {
+        assert_eq!(notes_home_from_wire(notes_home_wire(home)), home);
+    }
+    assert_eq!(notes_home_from_wire("cloud"), GlobalNotesHome::Shared);
+
+    for choice in [
+        WindowChoice::Solid,
+        WindowChoice::TranslucentSidebar,
+        WindowChoice::FullTranslucency,
+    ] {
+        assert_eq!(window_from_wire(window_wire(choice)), choice);
+    }
+    assert_eq!(
+        window_from_wire("sidebar"),
+        WindowChoice::TranslucentSidebar
+    );
+    assert_eq!(window_from_wire("bogus"), WindowChoice::TranslucentSidebar);
+
+    // OlderAfter has no from-wire here; the unknown variant a
+    // newer daemon may send renders as the seven-day default.
+    assert_eq!(older_after_wire(OlderAfter::Never), "never");
+    assert_eq!(older_after_wire(OlderAfter::ThreeDays), "three_days");
+    assert_eq!(older_after_wire(OlderAfter::SevenDays), "seven_days");
+    assert_eq!(older_after_wire(OlderAfter::ThirtyDays), "thirty_days");
+    assert_eq!(older_after_wire(OlderAfter::Unknown), "seven_days");
+
+    assert_eq!(
+        background_path(BackgroundField::SessionIdle),
+        "background.session_idle_minutes"
+    );
+    assert_eq!(
+        background_path(BackgroundField::MaxIdleSessions),
+        "background.max_idle_sessions"
+    );
+    assert_eq!(
+        background_path(BackgroundField::TerminalIdle),
+        "background.terminal_idle_minutes"
+    );
+    assert_eq!(
+        background_path(BackgroundField::DaemonIdleExit),
+        "background.daemon_idle_exit_minutes"
+    );
+
+    assert_eq!(
+        parse_permission_mode("accept-edits"),
+        PermissionMode::AcceptEdits
+    );
+    assert_eq!(parse_permission_mode("auto"), PermissionMode::Auto);
+    assert_eq!(
+        parse_permission_mode("full-access"),
+        PermissionMode::FullAccess
+    );
+    // Unknown modes never widen access: they read as supervised.
+    assert_eq!(parse_permission_mode("yolo"), PermissionMode::Supervised);
+    assert_eq!(parse_permission_mode(""), PermissionMode::Supervised);
+}
+
+#[test]
+fn arg_bool_and_parse_edit_value_edges() {
+    assert!(arg_bool(&[Value::Bool(true)], 0));
+    assert!(!arg_bool(&[Value::Bool(false)], 0));
+    assert!(arg_bool(&[Value::Number(1.0)], 0));
+    assert!(arg_bool(&[Value::Number(-0.5)], 0));
+    assert!(!arg_bool(&[Value::Number(0.0)], 0));
+    assert!(arg_bool(&[Value::str("true")], 0));
+    assert!(!arg_bool(&[Value::str("True")], 0));
+    assert!(!arg_bool(&[Value::str("yes")], 0));
+    assert!(!arg_bool(&[], 0));
+    assert!(!arg_bool(&[Value::Bool(true)], 3));
+
+    assert_eq!(parse_edit_value("42"), json!(42));
+    assert_eq!(parse_edit_value("true"), json!(true));
+    assert_eq!(parse_edit_value("null"), Json::Null);
+    assert_eq!(parse_edit_value("[1, 2]"), json!([1, 2]));
+    assert_eq!(parse_edit_value("\"quoted\""), json!("quoted"));
+    // Not JSON: the raw text is the value, verbatim.
+    assert_eq!(parse_edit_value("hello world"), json!("hello world"));
+    assert_eq!(parse_edit_value(""), json!(""));
+    assert_eq!(parse_edit_value("{broken"), json!("{broken"));
+}
+
+#[test]
+fn tailscale_hint_and_caption_by_state() {
+    let off = json!({});
+    assert!(tailscale_hint(&off).starts_with("Install Tailscale"));
+    let installed = json!({ "tailscale_installed": true });
+    assert!(tailscale_hint(&installed).starts_with("Lets phones"));
+    let magic = json!({
+        "tailscale_installed": true,
+        "tailscale": true,
+        "tailscale_mode": "magic_dns_ws",
+        "tailscale_dns_name": "desk.tailnet.ts.net",
+    });
+    assert_eq!(
+        tailscale_hint(&magic),
+        "Phones connect via desk.tailnet.ts.net (MagicDNS WS)."
+    );
+    assert!(tailscale_mode_caption(&magic).contains("MagicDNS"));
+    let raw_ip = json!({
+        "tailscale_installed": true,
+        "tailscale": true,
+        "tailscale_mode": "tailscale_ip_ws",
+        "tailscale_ip": "100.64.0.9",
+    });
+    assert_eq!(
+        tailscale_hint(&raw_ip),
+        "Devices on your tailnet connect to 100.64.0.9 directly."
+    );
+    assert!(tailscale_mode_caption(&raw_ip).contains("100.x"));
+    let serve = json!({
+        "tailscale_installed": true,
+        "tailscale": true,
+        "tailscale_mode": "serve",
+        "tailscale_dns_name": "desk.tailnet.ts.net",
+    });
+    assert_eq!(
+        tailscale_hint(&serve),
+        "Phones connect via desk.tailnet.ts.net (HTTPS)."
+    );
+    assert!(tailscale_mode_caption(&serve).contains("Tailscale Serve"));
+    // Unknown modes take the Serve wording too.
+    assert!(tailscale_mode_caption(&off).contains("Tailscale Serve"));
+}
+
+#[test]
+fn orchestration_view_defaults_and_malformed_fields() {
+    let view = orchestration_view(&Settings::default());
+    assert_eq!(view.max_active_children, 4);
+    assert_eq!(view.lead_max_children, 6);
+    assert_eq!(view.max_depth, 2);
+    assert_eq!(view.rotation_budget, 200_000);
+    assert!(!view.push);
+    assert!(view.role_defaults.is_empty());
+
+    let mut settings = Settings::default();
+    settings.extra.insert(
+        "orchestration".to_string(),
+        json!({
+            "max_active_children": 9,
+            // Wrong types fall back instead of failing the read.
+            "lead_max_children": "many",
+            "max_depth": -1,
+            "lead_autonomy": "act",
+            "lead_workspace": "worktree",
+            "lead_push_without_asking": true,
+            "rotation_budget_tokens": 0,
+            "role_defaults": {
+                "reviewer": {
+                    "provider": "codex",
+                    "model": "gpt-x",
+                    "effort": "high",
+                },
+                "planner": {
+                    "provider": { "kind": "claude-code", "instance": "work" },
+                },
+                "broken": { "provider": 7, "model": 3 },
+            },
+        }),
+    );
+    let view = orchestration_view(&settings);
+    assert_eq!(view.max_active_children, 9);
+    assert_eq!(view.lead_max_children, 6);
+    assert_eq!(view.max_depth, 2);
+    assert_eq!(view.autonomy, CoordinatorAutonomy::Act);
+    assert_eq!(view.workspace, CoordinatorWorkspace::Worktree);
+    assert!(view.push);
+    assert_eq!(view.rotation_budget, 0);
+    let reviewer = &view.role_defaults["reviewer"];
+    let provider = reviewer.provider.as_ref().expect("string provider");
+    assert_eq!(provider.kind, "codex");
+    assert_eq!(provider.instance, "");
+    assert_eq!(reviewer.model.as_deref(), Some("gpt-x"));
+    assert_eq!(reviewer.effort.as_deref(), Some("high"));
+    let planner = &view.role_defaults["planner"];
+    let provider = planner.provider.as_ref().expect("object provider");
+    assert_eq!(provider.kind, "claude-code");
+    assert_eq!(provider.instance, "work");
+    assert_eq!(planner.model, None);
+    let broken = &view.role_defaults["broken"];
+    assert!(broken.provider.is_none());
+    assert_eq!(broken.model, None);
+}
+
+#[test]
+fn orchestration_view_clamps_instead_of_wrapping() {
+    let mut settings = Settings::default();
+    settings.extra.insert(
+        "orchestration".to_string(),
+        json!({
+            // 2^32 would truncate to a cap of zero children.
+            "max_active_children": 4_294_967_296_u64,
+            "lead_max_children": u64::MAX,
+        }),
+    );
+    let view = orchestration_view(&settings);
+    assert_eq!(view.max_active_children, u32::MAX);
+    assert_eq!(view.lead_max_children, u32::MAX);
+}
+
+#[test]
+fn material_json_round_trips_and_clamps() {
+    let material = VariantMaterial {
+        material: MaterialKind::Solid,
+        sidebar_opacity: 80,
+        content_opacity: 90,
+        last_content_opacity: 70,
+        blur: Some(12),
+        surface_opacity: Some(60),
+    };
+    let stored = material_json(&material);
+    assert_eq!(
+        material_from_json(&stored, MaterialPlatform::MacOs, MaterialVariant::Dark),
+        material
+    );
+
+    // Stored values above the u8 range clamp, missing/wrong-typed
+    // fields take the platform defaults, absent optionals stay off.
+    let defaults = VariantMaterial::defaults(MaterialVariant::Light, MaterialPlatform::LinuxSharp);
+    let read = material_from_json(
+        &json!({
+            "material": "bogus",
+            "sidebarOpacity": 999,
+            "contentOpacity": "opaque",
+            "blur": 300,
+        }),
+        MaterialPlatform::LinuxSharp,
+        MaterialVariant::Light,
+    );
+    assert_eq!(read.sidebar_opacity, 255);
+    assert_eq!(read.content_opacity, defaults.content_opacity);
+    assert_eq!(read.last_content_opacity, defaults.last_content_opacity);
+    assert_eq!(read.blur, Some(255));
+    assert_eq!(read.surface_opacity, None);
+    // An unknown material name reads translucent, not the
+    // platform default (solid on LinuxSharp).
+    assert_eq!(read.material, MaterialKind::Translucent);
+    assert_eq!(defaults.material, MaterialKind::Solid);
+}
+
+#[test]
+fn prefs_bodies_preserve_unknown_keys() {
+    let mut koko = Koko::default();
+    koko.settings_page.app_extra = json!({ "other.tool": 1, "ui.zoom": 9.0 });
+    let body: Json = serde_json::from_str(&koko.app_prefs_body()).expect("app body json");
+    assert_eq!(body["other.tool"], json!(1));
+    assert_eq!(body["ui.zoom"], json!(koko.settings_page.prefs.ui_zoom));
+    assert_eq!(
+        body["transcript.density"],
+        json!(density_wire(koko.settings_page.prefs.transcript_density))
+    );
+
+    koko.settings_page.gpuix_extra = json!({ "unrelated": true });
+    let body: Json = serde_json::from_str(&koko.gpuix_body()).expect("gpuix body json");
+    assert_eq!(body["unrelated"], json!(true));
+    assert_eq!(body["koko.onboarding.completed"], json!(false));
+
+    // A non-object extra (corrupt file) is replaced, not merged.
+    koko.settings_page.app_extra = json!("junk");
+    let body: Json = serde_json::from_str(&koko.app_prefs_body()).expect("app body json");
+    assert!(body.is_object());
+    assert!(body.get("ui.zoom").is_some());
+
+    let body: Json = serde_json::from_str(&koko.appearance_body()).expect("appearance json");
+    assert_eq!(body["version"], json!(3));
+    assert_eq!(
+        body["theme"],
+        json!(theme_wire(koko.settings_page.prefs.theme))
+    );
+    assert!(body["window"]["dark"].is_object());
+    assert!(body["window"]["light"].is_object());
+
+    let body: Json = serde_json::from_str(&koko.notes_home_body()).expect("notes json");
+    assert_eq!(
+        body["globalHome"],
+        json!(notes_home_wire(koko.settings_page.prefs.global_notes_home))
+    );
+}
+
+#[test]
+fn prefs_apply_tolerates_partial_documents() {
+    let mut koko = Koko::default();
+    // Empty appearance: system theme, mica backdrops.
+    koko.settings_apply_appearance(&json!({}));
+    assert_eq!(koko.settings_page.prefs.theme, ThemePreference::System);
+    assert_eq!(koko.settings_page.backdrop_dark, "mica");
+    assert_eq!(koko.settings_page.backdrop_light, "mica");
+    koko.settings_apply_appearance(&json!({
+        "theme": "dark",
+        "backdropDark": "acrylic",
+        "window": { "dark": { "material": "solid", "sidebarOpacity": 55 } },
+    }));
+    assert_eq!(koko.settings_page.prefs.theme, ThemePreference::Dark);
+    assert_eq!(koko.settings_page.backdrop_dark, "acrylic");
+    assert_eq!(
+        koko.settings_page.prefs.dark_material.material,
+        MaterialKind::Solid
+    );
+    assert_eq!(koko.settings_page.prefs.dark_material.sidebar_opacity, 55);
+
+    // Zoom snaps to a known step; density reads its wire name.
+    koko.settings_apply_app_prefs(&json!({
+        "ui.zoom": 1.13,
+        "transcript.density": "minimal",
+    }));
+    assert!(ZOOM_STEPS.contains(&koko.settings_page.prefs.ui_zoom));
+    assert_eq!(
+        koko.settings_page.prefs.transcript_density,
+        TranscriptDensity::Minimal
+    );
+    // Wrong-typed values leave the current prefs alone.
+    let zoom = koko.settings_page.prefs.ui_zoom;
+    koko.settings_apply_app_prefs(&json!({ "ui.zoom": "big" }));
+    assert_eq!(koko.settings_page.prefs.ui_zoom, zoom);
+
+    koko.settings_apply_gpuix(&json!({
+        "koko.askBeforeClose": true,
+        "koko.files.wrap": true,
+        "koko.files.editor": "Code",
+        "koko.onboarding.completed": true,
+    }));
+    assert!(koko.settings_page.prefs.ask_before_close);
+    assert!(koko.settings_page.prefs.file_wrap);
+    assert_eq!(
+        koko.settings_page.prefs.file_editor.as_deref(),
+        Some("Code")
+    );
+    assert!(koko.settings_page.prefs.onboarding_completed);
+    // A later partial read clears the editor/onboarding markers
+    // (they are read as present-or-absent, not merged).
+    koko.settings_apply_gpuix(&json!({}));
+    assert_eq!(koko.settings_page.prefs.file_editor, None);
+    assert!(!koko.settings_page.prefs.onboarding_completed);
+    assert!(koko.settings_page.prefs.ask_before_close);
+
+    koko.settings_apply_notes_home(&json!({ "globalHome": "separate" }));
+    assert_eq!(
+        koko.settings_page.prefs.global_notes_home,
+        GlobalNotesHome::Separate
+    );
+    koko.settings_apply_notes_home(&json!({}));
+    assert_eq!(
+        koko.settings_page.prefs.global_notes_home,
+        GlobalNotesHome::Separate
+    );
+}

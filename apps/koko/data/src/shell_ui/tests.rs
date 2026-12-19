@@ -599,3 +599,72 @@ fn relative_labels() {
         "1 week ago"
     );
 }
+
+#[test]
+fn rfc3339_days_rejects_impossible_dates() {
+    assert_eq!(
+        rfc3339_days("2026-12-10T01:00:00Z"),
+        Some(days_from_civil(2026, 12, 10))
+    );
+    // Leap day only in leap years (incl. the century rules).
+    assert!(rfc3339_days("2024-02-29").is_some());
+    assert!(rfc3339_days("2000-02-29").is_some());
+    assert_eq!(rfc3339_days("2026-02-29"), None);
+    assert_eq!(rfc3339_days("1900-02-29"), None);
+    // Out-of-range fields must not roll into a neighbouring
+    // month: archived-date filtering treats a future day count
+    // as inside every window.
+    for stamp in [
+        "2026-13-01",
+        "2026-00-10",
+        "2026-12-00",
+        "2026-12-32",
+        "2026-04-31",
+        "2026-02-30",
+        // Signs are not digits, however `parse` feels about them.
+        "+026-12-10",
+        "2026-+1-10",
+        "2026-12-+1",
+        "2026/12/10",
+        "2026-12",
+        "",
+        "not-a-date",
+    ] {
+        assert_eq!(rfc3339_days(stamp), None, "{stamp}");
+    }
+}
+
+#[test]
+fn relative_time_label_boundaries_and_offset() {
+    let now = days_from_civil(2026, 12, 10) * 86_400_000;
+    for (stamp, label) in [
+        ("2026-12-11", "Today"), // future stamps read as today
+        ("2026-12-08", "2 days ago"),
+        ("2026-12-04", "6 days ago"),
+        ("2026-12-03", "1 week ago"),
+        ("2026-11-27", "1 week ago"),
+        ("2026-11-26", "2 weeks ago"),
+        ("2026-11-11", "4 weeks ago"),
+        ("2026-11-10", "1 month ago"),
+        ("2026-10-12", "1 month ago"),
+        ("2026-10-11", "2 months ago"),
+        ("2025-12-10", "12 months ago"),
+        ("2026-13-40", ""), // impossible date: no label
+        ("garbage", ""),
+    ] {
+        assert_eq!(relative_time_label(stamp, now, 0), label, "{stamp}");
+    }
+    // The UTC offset decides which local day "now" is on.
+    let early = now + 30 * 60_000; // 00:30 UTC on the 10th
+    assert_eq!(
+        relative_time_label("2026-12-09", early, -60),
+        "Today",
+        "still the 9th locally"
+    );
+    let late = now - 30 * 60_000; // 23:30 UTC on the 9th
+    assert_eq!(
+        relative_time_label("2026-12-09", late, 60),
+        "Yesterday",
+        "already the 10th locally"
+    );
+}
