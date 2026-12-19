@@ -55,6 +55,15 @@ pub enum DraftPurpose {
     Coordinator,
 }
 
+/// What a draft send carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftContent {
+    /// Words (attachments may ride along).
+    Text,
+    /// Attachments but no words.
+    ImageOnly,
+}
+
 /// A draft's purpose and project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoordinatorDraft {
@@ -118,20 +127,19 @@ impl CoordinatorDraft {
         }
     }
 
-    /// Validates a send from this draft. `image_only` means the
-    /// draft carries attachments but no words.
+    /// Validates a send from this draft.
     ///
     /// # Errors
     ///
     /// Returns the user-facing reason when the send is refused.
-    pub fn validate_send(&self, text: &str, image_only: bool) -> Result<(), &'static str> {
+    pub fn validate_send(&self, text: &str, content: DraftContent) -> Result<(), &'static str> {
         if self.purpose != DraftPurpose::Coordinator {
             return Ok(());
         }
         if self.project_id.is_none() {
             return Err(NO_PROJECT_REASON);
         }
-        if image_only || text.trim().is_empty() {
+        if content == DraftContent::ImageOnly || text.trim().is_empty() {
             return Err(IMAGE_ONLY_REASON);
         }
         Ok(())
@@ -361,6 +369,33 @@ pub fn edits_not_blocked_chip(kind: &str) -> Option<String> {
     }
 }
 
+/// Whether a turn is running on the Coordinator thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnActivity {
+    /// A turn is running (or awaiting approval).
+    Running,
+    /// No turn is running.
+    Idle,
+}
+
+/// Whether a context refresh is rotating the Coordinator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextRefresh {
+    /// Rotation is in flight.
+    Rotating,
+    /// No rotation is in flight.
+    Idle,
+}
+
+/// Whether background tasks are active on the thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundTasks {
+    /// Processes or monitors are active.
+    Active,
+    /// Nothing is active in the background.
+    Inactive,
+}
+
 /// Why a harness switch is blocked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchBlock {
@@ -391,15 +426,15 @@ impl SwitchBlock {
 /// Harness-switch block, when one applies.
 #[must_use]
 pub fn harness_switch_block(
-    running: bool,
-    rotating: bool,
-    active_background_tasks: bool,
+    turn: TurnActivity,
+    refresh: ContextRefresh,
+    background: BackgroundTasks,
 ) -> Option<SwitchBlock> {
-    if running {
+    if turn == TurnActivity::Running {
         Some(SwitchBlock::Running)
-    } else if rotating {
+    } else if refresh == ContextRefresh::Rotating {
         Some(SwitchBlock::Rotating)
-    } else if active_background_tasks {
+    } else if background == BackgroundTasks::Active {
         Some(SwitchBlock::BackgroundTasks)
     } else {
         None
@@ -408,8 +443,8 @@ pub fn harness_switch_block(
 
 /// Whether Refresh context is available.
 #[must_use]
-pub fn refresh_context_available(running: bool, rotating: bool) -> bool {
-    !running && !rotating
+pub fn refresh_context_available(turn: TurnActivity, refresh: ContextRefresh) -> bool {
+    turn == TurnActivity::Idle && refresh == ContextRefresh::Idle
 }
 
 mod proposals;

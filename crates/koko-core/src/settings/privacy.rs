@@ -6,6 +6,24 @@
 /// What a masked detail reads as, whatever its real length was.
 pub const MASK: &str = "••••••••";
 
+/// Whether the saved privacy preference could be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefsReadability {
+    /// The preference file parsed; its saved value applies.
+    Readable,
+    /// The preference file was present but unreadable.
+    Unreadable,
+}
+
+/// The privacy mask's switch position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaskState {
+    /// Sensitive details are masked for display.
+    Masked,
+    /// Sensitive details show verbatim.
+    Unmasked,
+}
+
 /// Per-device privacy-mask switch: default off; when saved preferences
 /// cannot be read, masking stays on rather than flashing secrets
 /// (main's `privacy/setting.ts`). Display-only, always.
@@ -18,9 +36,9 @@ impl PrivacyMask {
     /// From the persisted preference (`None` = unreadable/absent file
     /// distinction is the caller's: absent reads off, unreadable on).
     #[must_use]
-    pub fn from_saved(saved: Option<bool>, readable: bool) -> Self {
+    pub fn from_saved(saved: Option<bool>, readability: PrefsReadability) -> Self {
         Self {
-            enabled: if readable {
+            enabled: if readability == PrefsReadability::Readable {
                 saved.unwrap_or(false)
             } else {
                 true
@@ -35,7 +53,8 @@ impl PrivacyMask {
     }
 
     /// Flip the switch; returns whether it changed (persist only then).
-    pub fn set(&mut self, next: bool) -> bool {
+    pub fn set(&mut self, next: MaskState) -> bool {
+        let next = next == MaskState::Masked;
         let changed = next != self.enabled;
         self.enabled = next;
         changed

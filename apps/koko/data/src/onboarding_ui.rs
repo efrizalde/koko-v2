@@ -23,7 +23,7 @@ use koko_core::onboarding::{
     agents_status_line, build_agent_tiles, default_agent_kind, import_handoff_toast,
     onboarding_gate, prefs_permission_warning,
 };
-use koko_core::settings_model::WindowChoice;
+use koko_core::settings_model::{MaterialVariant, ProviderAccess, SystemTheme, WindowChoice};
 use koko_protocol::composer::{AccountSummary, ProviderStatus};
 use koko_protocol::methods;
 use koko_protocol::model::is_free_chat_project;
@@ -1484,7 +1484,11 @@ impl Koko {
             .settings_page
             .prefs
             .theme
-            .is_dark(self.settings_page.system_dark);
+            .is_dark(if self.settings_page.system_dark {
+                SystemTheme::Dark
+            } else {
+                SystemTheme::Light
+            });
         let material = if dark {
             self.settings_page.prefs.dark_material
         } else {
@@ -1781,11 +1785,16 @@ impl Koko {
             "agentEnabled" => {
                 let kind = arg_str(args, 0).to_string();
                 let enabled = arg_bool(args, 1);
-                let params = self
-                    .settings_page
-                    .store
-                    .as_mut()
-                    .and_then(|s| s.set_provider_disabled(&kind, !enabled));
+                let params = self.settings_page.store.as_mut().and_then(|s| {
+                    s.set_provider_disabled(
+                        &kind,
+                        if enabled {
+                            ProviderAccess::Enabled
+                        } else {
+                            ProviderAccess::Disabled
+                        },
+                    )
+                });
                 self.queue_settings_write(store, params);
                 self.announce();
             }
@@ -1882,10 +1891,14 @@ impl Koko {
                 let choice = window_from_wire(&arg_str(args, 0));
                 self.onboarding.prefs.window = choice;
                 let platform = self.settings_page.platform;
-                choice.apply(&mut self.settings_page.prefs.dark_material, true, platform);
+                choice.apply(
+                    &mut self.settings_page.prefs.dark_material,
+                    MaterialVariant::Dark,
+                    platform,
+                );
                 choice.apply(
                     &mut self.settings_page.prefs.light_material,
-                    false,
+                    MaterialVariant::Light,
                     platform,
                 );
                 self.settings_page.dirty.appearance = true;
@@ -1898,11 +1911,15 @@ impl Koko {
             "prefsSlider" => {
                 let name = arg_str(args, 0).to_string();
                 let value = arg_f64(args, 1);
-                let dark = self
-                    .settings_page
-                    .prefs
-                    .theme
-                    .is_dark(self.settings_page.system_dark);
+                let dark =
+                    self.settings_page
+                        .prefs
+                        .theme
+                        .is_dark(if self.settings_page.system_dark {
+                            SystemTheme::Dark
+                        } else {
+                            SystemTheme::Light
+                        });
                 let variant = if dark { "dark" } else { "light" };
                 let key = format!("{name}:{variant}");
                 self.settings_local(&key, "", value, false);

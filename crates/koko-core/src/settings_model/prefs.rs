@@ -47,9 +47,9 @@ impl ThemePreference {
 
     /// Whether the dark variant is active.
     #[must_use]
-    pub fn is_dark(self, system_dark: bool) -> bool {
+    pub fn is_dark(self, system: SystemTheme) -> bool {
         match self {
-            Self::System => system_dark,
+            Self::System => system == SystemTheme::Dark,
             Self::Light => false,
             Self::Dark => true,
         }
@@ -108,6 +108,15 @@ pub enum MaterialVariant {
     Light,
 }
 
+/// How far window translucency reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranslucencyScope {
+    /// Only the sidebar is translucent.
+    SidebarOnly,
+    /// The whole window is translucent.
+    WholeWindow,
+}
+
 /// Material settings for one theme variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VariantMaterial {
@@ -128,7 +137,7 @@ pub struct VariantMaterial {
 impl VariantMaterial {
     /// Platform defaults for a variant.
     #[must_use]
-    pub fn defaults(_dark: bool, platform: MaterialPlatform) -> Self {
+    pub fn defaults(_variant: MaterialVariant, platform: MaterialPlatform) -> Self {
         let sharp = matches!(platform, MaterialPlatform::LinuxSharp);
         Self {
             material: if matches!(
@@ -175,8 +184,8 @@ impl VariantMaterial {
 
     /// Turns sidebar-only on or off, remembering the content
     /// opacity it replaces.
-    pub fn set_sidebar_only(&mut self, only: bool) {
-        if only {
+    pub fn set_sidebar_only(&mut self, scope: TranslucencyScope) {
+        if scope == TranslucencyScope::SidebarOnly {
             if self.content_opacity < 100 {
                 self.last_content_opacity = self.content_opacity;
             }
@@ -188,19 +197,12 @@ impl VariantMaterial {
 
     /// Advanced summary line.
     #[must_use]
-    pub fn summary(&self, dark: bool, platform: MaterialPlatform) -> String {
+    pub fn summary(&self, variant: MaterialVariant, platform: MaterialPlatform) -> String {
         let mut out = format!(
             "Sidebar {}% \u{b7} Content {}% \u{b7} Surface {}%",
             self.sidebar_opacity,
             self.content_opacity,
-            self.effective_surface_opacity(
-                if dark {
-                    MaterialVariant::Dark
-                } else {
-                    MaterialVariant::Light
-                },
-                platform,
-            )
+            self.effective_surface_opacity(variant, platform)
         );
         if let (Some(label), Some(blur)) = (platform.backdrop_label(), self.blur) {
             use std::fmt::Write as _;
@@ -213,8 +215,8 @@ impl VariantMaterial {
     }
 
     /// Resets the Advanced sliders to platform defaults.
-    pub fn reset_advanced(&mut self, dark: bool, platform: MaterialPlatform) {
-        let defaults = Self::defaults(dark, platform);
+    pub fn reset_advanced(&mut self, variant: MaterialVariant, platform: MaterialPlatform) {
+        let defaults = Self::defaults(variant, platform);
         self.sidebar_opacity = defaults.sidebar_opacity;
         self.content_opacity = defaults.content_opacity;
         self.last_content_opacity = defaults.last_content_opacity;
@@ -270,25 +272,30 @@ impl WindowChoice {
     }
 
     /// Applies the choice to a variant's material.
-    pub fn apply(self, variant: &mut VariantMaterial, dark: bool, platform: MaterialPlatform) {
+    pub fn apply(
+        self,
+        material: &mut VariantMaterial,
+        variant: MaterialVariant,
+        platform: MaterialPlatform,
+    ) {
         match self {
-            Self::Solid => variant.material = MaterialKind::Solid,
+            Self::Solid => material.material = MaterialKind::Solid,
             Self::TranslucentSidebar => {
-                *variant = VariantMaterial::defaults(dark, platform);
-                variant.material = MaterialKind::Translucent;
-                variant.set_sidebar_only(true);
+                *material = VariantMaterial::defaults(variant, platform);
+                material.material = MaterialKind::Translucent;
+                material.set_sidebar_only(TranslucencyScope::SidebarOnly);
             }
             Self::FullTranslucency => {
-                variant.material = MaterialKind::Translucent;
-                variant.sidebar_opacity = 85;
-                variant.content_opacity = 85;
-                variant.last_content_opacity = 85;
-                variant.surface_opacity = Some(60);
+                material.material = MaterialKind::Translucent;
+                material.sidebar_opacity = 85;
+                material.content_opacity = 85;
+                material.last_content_opacity = 85;
+                material.surface_opacity = Some(60);
                 if matches!(
                     platform,
                     MaterialPlatform::MacOs | MaterialPlatform::LinuxBlur
                 ) {
-                    variant.blur = Some(64);
+                    material.blur = Some(64);
                 }
             }
         }
@@ -437,8 +444,8 @@ impl LocalPrefs {
     pub fn defaults(platform: MaterialPlatform) -> Self {
         Self {
             theme: ThemePreference::System,
-            dark_material: VariantMaterial::defaults(true, platform),
-            light_material: VariantMaterial::defaults(false, platform),
+            dark_material: VariantMaterial::defaults(MaterialVariant::Dark, platform),
+            light_material: VariantMaterial::defaults(MaterialVariant::Light, platform),
             ui_zoom: 1.0,
             transcript_density: TranscriptDensity::All,
             ask_before_close: true,
@@ -452,7 +459,7 @@ impl LocalPrefs {
     /// The active variant's material.
     #[must_use]
     pub fn active_material(&self, system: SystemTheme) -> &VariantMaterial {
-        if self.theme.is_dark(system == SystemTheme::Dark) {
+        if self.theme.is_dark(system) {
             &self.dark_material
         } else {
             &self.light_material

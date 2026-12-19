@@ -77,20 +77,20 @@ fn store_patch_and_changed() {
 
 #[test]
 fn local_prefs_materials_and_zoom() {
-    let mut variant = VariantMaterial::defaults(true, MaterialPlatform::MacOs);
+    let mut variant = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::MacOs);
     assert_eq!(variant.sidebar_opacity, 90);
     assert_eq!(variant.blur, Some(64));
     assert!(variant.sidebar_only());
-    variant.set_sidebar_only(false);
+    variant.set_sidebar_only(TranslucencyScope::WholeWindow);
     assert_eq!(variant.content_opacity, 85);
-    variant.set_sidebar_only(true);
+    variant.set_sidebar_only(TranslucencyScope::SidebarOnly);
     assert_eq!(variant.last_content_opacity, 85);
     assert!(
         variant
-            .summary(true, MaterialPlatform::MacOs)
+            .summary(MaterialVariant::Dark, MaterialPlatform::MacOs)
             .contains("Sidebar 90%")
     );
-    let sharp = VariantMaterial::defaults(false, MaterialPlatform::LinuxSharp);
+    let sharp = VariantMaterial::defaults(MaterialVariant::Light, MaterialPlatform::LinuxSharp);
     assert_eq!(sharp.material, MaterialKind::Solid);
     assert_eq!(sharp.sidebar_opacity, 97);
     assert_eq!(zoom_label(1.25), "125%");

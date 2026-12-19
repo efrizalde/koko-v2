@@ -216,12 +216,21 @@ pub const MERGE_WARNING: &str = "This can't be undone from Koko.";
 /// Answer-failure line.
 pub const ANSWER_FAILED: &str = "Unable to send your answer. Check the connection and try again.";
 
+/// Whether a brief card replaces the saved brief or saves a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefSave {
+    /// Replace the existing project brief.
+    ReplaceExisting,
+    /// Save as the project brief (none saved yet).
+    SaveNew,
+}
+
 /// Builds a brief proposal card.
 #[must_use]
-pub fn brief_card(text: &str, replaces: bool) -> ProposalCard {
+pub fn brief_card(text: &str, save: BriefSave) -> ProposalCard {
     ProposalCard {
         kind: ProposalKind::Brief,
-        title: if replaces {
+        title: if save == BriefSave::ReplaceExisting {
             "Replace the project brief?".to_string()
         } else {
             "Save this as the project brief?".to_string()

@@ -666,8 +666,8 @@ mod tests {
         assert!(masked.contains("ordinary 123456 stays"), "{masked}");
         assert_eq!(mask_sensitive_text("plain label"), "plain label");
         // Unreadable prefs fail closed; absent prefs default off.
-        assert!(PrivacyMask::from_saved(None, false).enabled());
-        assert!(!PrivacyMask::from_saved(None, true).enabled());
+        assert!(PrivacyMask::from_saved(None, PrefsReadability::Unreadable).enabled());
+        assert!(!PrivacyMask::from_saved(None, PrefsReadability::Readable).enabled());
         assert!(!PrivacyMask::default().enabled());
     }
 
@@ -746,7 +746,7 @@ mod tests {
         .expect("accounts");
         let mut mask = PrivacyMask::default();
         assert_eq!(account_rows(&accounts, mask)[1].detail, "a@example.com");
-        mask.set(true);
+        mask.set(MaskState::Masked);
         let rows = account_rows(&accounts, mask);
         assert!(rows[0].is_default, "default first within kind");
         assert_eq!(rows[1].detail, MASK);

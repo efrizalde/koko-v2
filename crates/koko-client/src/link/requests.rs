@@ -1,4 +1,4 @@
-use super::{Link, LinkOutput, Pending, Stage};
+use super::{Link, LinkOutput, PatchInclusion, Pending, Stage};
 use koko_protocol::methods;
 use koko_protocol::model::EventsSubscribeParams;
 use serde_json::{Value, json};
@@ -366,7 +366,12 @@ impl Link {
     }
 
     /// Fetches one turn's diff for the edited-files card.
-    pub fn turn_diff(&mut self, thread_id: &str, turn_id: &str, include_patch: bool) -> LinkOutput {
+    pub fn turn_diff(
+        &mut self,
+        thread_id: &str,
+        turn_id: &str,
+        patch: PatchInclusion,
+    ) -> LinkOutput {
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live {
             self.call(
@@ -379,7 +384,7 @@ impl Link {
                 json!({
                     "thread_id": thread_id,
                     "turn_id": turn_id,
-                    "include_patch": include_patch,
+                    "include_patch": patch == PatchInclusion::Include,
                 }),
             );
         }
