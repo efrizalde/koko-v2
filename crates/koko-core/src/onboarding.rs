@@ -322,13 +322,22 @@ fn countable_models(status: &ProviderStatus) -> usize {
         .count()
 }
 
+/// Whether the user has disabled a provider in settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderAvailability {
+    /// Provider may be used.
+    Enabled,
+    /// Provider turned off in settings.
+    Disabled,
+}
+
 /// Derives one tile's state from detection inputs.
 #[must_use]
 pub fn agent_tile_state(
     kind: &str,
     status: Option<&ProviderStatus>,
     accounts: &[AccountSummary],
-    disabled: bool,
+    availability: ProviderAvailability,
     transient: AgentTransient,
 ) -> AgentTileState {
     if transient.checking {
@@ -337,7 +346,7 @@ pub fn agent_tile_state(
     let Some(status) = status else {
         return AgentTileState::Checking;
     };
-    if disabled {
+    if availability == ProviderAvailability::Disabled {
         return AgentTileState::Disabled;
     }
     if transient.installing {
@@ -404,7 +413,11 @@ pub fn build_agent_tiles(
                     kind,
                     status,
                     accounts,
-                    disabled_providers.iter().any(|entry| entry == kind),
+                    if disabled_providers.iter().any(|entry| entry == kind) {
+                        ProviderAvailability::Disabled
+                    } else {
+                        ProviderAvailability::Enabled
+                    },
                     transient,
                 ),
             }

@@ -2,17 +2,17 @@
 //! schedules, notes, and tasks. Row derivation lives in
 //! `koko_core::projects` and renders through generated shapes in
 //! `lib.rs`; this file only names wire methods and params.
-//! Roots preview/apply plus browse/scan builders serve the folders editor; members/map builders serve the project detail panel. The git-graph caller issues
-//! [`git_log`] from the Changes panel.
+//! Roots preview/apply plus browse/scan builders serve the folders editor; members/map builders serve the project detail panel. The git-graph caller records
+//! [`git_log_params`] through core paging from the Changes panel.
 
 use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
     NotesPinParams, NotesUpdateParams, ProjectRefParams, ProjectsBrowseParams,
     ProjectsMembersRetryParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
-    ProjectsScanReposParams, RootDraft, ScheduleDraft, ScheduleRef, SchedulesDeleteParams,
-    SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams,
-    SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams,
-    methods,
+    ProjectsScanReposParams, ProjectsUpdateParams, RootDraft, ScheduleDraft, ScheduleRef,
+    SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams,
+    SchedulesSetEnabledParams, SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams,
+    TaskItemsUpdateParams, methods,
 };
 use serde_json::Value;
 
@@ -50,22 +50,22 @@ pub fn history_search(params: &HistorySearchParams) -> Option<Request> {
 /// Commits per `git.log` graph page.
 pub const GIT_LOG_LIMIT: u32 = 100;
 
-/// `git.log` commit graph for one thread's checkout, all
-/// branches, optionally searched (subject/author/hash on the
-/// daemon). An empty/blank query is omitted, not sent.
+/// Params for the `git.log` commit graph of one thread's
+/// checkout, all branches, optionally searched
+/// (subject/author/hash on the daemon). An empty/blank query
+/// is omitted, not sent. The shell records these through
+/// `ProjectsState::begin_git_log` so paging can continue the
+/// same search.
 #[must_use]
-pub fn git_log(thread_id: &str, query: &str) -> Option<Request> {
+pub fn git_log_params(thread_id: &str, query: &str) -> GitLogParams {
     let query = query.trim();
-    req!(
-        methods::GIT_LOG,
-        &GitLogParams {
-            thread_id: thread_id.to_string(),
-            limit: Some(GIT_LOG_LIMIT),
-            offset: None,
-            all_branches: true,
-            query: (!query.is_empty()).then(|| query.to_string()),
-        },
-    )
+    GitLogParams {
+        thread_id: thread_id.to_string(),
+        limit: Some(GIT_LOG_LIMIT),
+        offset: None,
+        all_branches: true,
+        query: (!query.is_empty()).then(|| query.to_string()),
+    }
 }
 
 /// `schedules.list`, optionally one project.
@@ -299,15 +299,39 @@ pub fn projects_members_status(project_id: &str) -> Option<Request> {
     )
 }
 
-/// `projects.members.retry` for pending group members. Large
-/// copies stay off; that opt-in belongs to a confirm surface.
+/// `projects.members.retry` for pending group members.
+/// `copy_large` also copies over-size repositories from another
+/// machine; callers gate it behind an explicit confirm.
 #[must_use]
-pub fn projects_members_retry(project_id: &str) -> Option<Request> {
+pub fn projects_members_retry(project_id: &str, copy_large: bool) -> Option<Request> {
     req!(
         methods::PROJECTS_MEMBERS_RETRY,
         &ProjectsMembersRetryParams {
             project_id: project_id.to_string(),
-            copy_large: false,
+            copy_large,
+        },
+    )
+}
+
+/// `projects.update` replacing a group project's member list
+/// (paths relative to the group folder, primary first). Group
+/// only on the wire; callers check the kind before issuing.
+#[must_use]
+pub fn projects_update_members(project_id: &str, members: Vec<String>) -> Option<Request> {
+    req!(
+        methods::PROJECTS_UPDATE,
+        &ProjectsUpdateParams {
+            project_id: project_id.to_string(),
+            name: None,
+            worktrees_default: None,
+            task_prefix: None,
+            brief_in_all_threads: None,
+            coordinator: None,
+            space_id: None,
+            members: Some(members),
+            worktree_copy: None,
+            worktree_seed: None,
+            instructions_offer_dismissed: None,
         },
     )
 }
@@ -335,13 +359,14 @@ mod tests {
             "all"
         );
         assert_eq!(tasks_delete("k1").unwrap().method, "tasks.items.delete");
-        let graph = git_log("t1", "  fix ").unwrap();
-        assert_eq!(graph.method, "git.log");
-        assert_eq!(graph.params["thread_id"], "t1");
-        assert_eq!(graph.params["all_branches"], true);
-        assert_eq!(graph.params["limit"], GIT_LOG_LIMIT);
-        assert_eq!(graph.params["query"], "fix");
-        assert!(git_log("t1", "   ").unwrap().params.get("query").is_none());
+        let graph = serde_json::to_value(git_log_params("t1", "  fix ")).unwrap();
+        assert_eq!(graph["thread_id"], "t1");
+        assert_eq!(graph["all_branches"], true);
+        assert_eq!(graph["limit"], GIT_LOG_LIMIT);
+        assert_eq!(graph["query"], "fix");
+        assert!(graph.get("offset").is_none());
+        let blank = serde_json::to_value(git_log_params("t1", "   ")).unwrap();
+        assert!(blank.get("query").is_none());
         assert_eq!(notes_get("n1").unwrap().method, "notes.get");
         let browse = projects_browse(None).unwrap();
         assert_eq!(browse.method, "projects.browse");
@@ -358,9 +383,17 @@ mod tests {
             projects_members_status("p1").unwrap().method,
             "projects.members.status"
         );
-        let retry = projects_members_retry("p1").unwrap();
+        let retry = projects_members_retry("p1", false).unwrap();
         assert_eq!(retry.method, "projects.members.retry");
         assert!(retry.params.get("copy_large").is_none());
+        let retry_large = projects_members_retry("p1", true).unwrap();
+        assert_eq!(retry_large.params["copy_large"], true);
+        let members = projects_update_members("p1", vec!["api".into(), "web".into()]).unwrap();
+        assert_eq!(members.method, "projects.update");
+        assert_eq!(members.params["project_id"], "p1");
+        assert_eq!(members.params["members"], serde_json::json!(["api", "web"]));
+        assert!(members.params.get("name").is_none());
+        assert!(members.params.get("worktree_copy").is_none());
         let map = projects_map("p1").unwrap();
         assert_eq!(map.method, "projects.map");
         assert_eq!(map.params["project_id"], "p1");
