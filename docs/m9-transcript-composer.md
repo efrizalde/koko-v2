@@ -159,19 +159,19 @@ with more than 512 recognized tokens loses highlight spans
 past 512; the draft text and sending are unaffected. That cap
 is the tightest the termination analyzer accepts.
 
+Follow-up (2026-12-19, forma colour tokens): the 21
+`lower-colour-one-scheme` warnings are now cleared too
+(22 warnings -> 1). The Claude provider orange, the
+blocked/failed/info attention dots, and the settings theme
+preview mock colours are forma tokens in `app.forma`
+(`provider.claude`, `attention.blocked`/`failed`/`info`,
+`preview.*`), each `light-dark(x, x)` with the exact literal
+it replaced, so rendered colours are unchanged in both
+schemes; the preview mock still depicts light and dark UI
+side by side without following the current scheme.
+
 Kept, deliberately:
 
-- 21 `lower-colour-one-scheme`: the Claude provider orange
-  `#e08a5f`, the blocked/failed/info status dots
-  (`#f0b100`/`#fb2c36`/`#2b7fff`), and the settings theme
-  preview mock, which depicts light and dark UI side by side
-  and must not follow the current scheme. These colours are
-  identical in both schemes by design (brand/status/parity);
-  `light-dark(x, x)` still warns, and naming a role or
-  inventing a dark variant would change the rendered colour.
-  The clean fix is forma tokens in `app.forma` (e.g.
-  `provider.claude = light-dark(#e08a5f, #e08a5f)`), which is
-  outside a contract-only change.
 - 1 `lower-row-lookup`: `patchLines` renders inside the
   `shellDockRows` loop, but only under the single expanded
   file row (`d.kind == "file" && shellChanges.expandedPath ==

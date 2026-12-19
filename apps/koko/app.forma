@@ -37,3 +37,21 @@ theme
   surface.problemDanger = light-dark(rgba(186, 38, 35, 0.07), rgba(250, 66, 62, 0.09))
   surface.problemWarning = light-dark(rgba(217, 119, 6, 0.09), rgba(245, 180, 74, 0.09))
   surface.problemNeutral = light-dark(#f3f3ee, #1c1c1c)
+  // Brand/status/preview colours: identical in both schemes by
+  // design (provider brand, attention dots, and the settings
+  // theme preview mock, which depicts light and dark UI side
+  // by side and must not follow the current scheme).
+  provider.claude = light-dark(#e08a5f, #e08a5f)
+  attention.blocked = light-dark(#f0b100, #f0b100)
+  attention.failed = light-dark(#fb2c36, #fb2c36)
+  attention.info = light-dark(#2b7fff, #2b7fff)
+  preview.lightBg = light-dark(#f4f4f2, #f4f4f2)
+  preview.darkBg = light-dark(#232323, #232323)
+  preview.lightEdge = light-dark(#e2e2de, #e2e2de)
+  preview.darkEdge = light-dark(#333333, #333333)
+  preview.lightBar = light-dark(#cfcfc9, #cfcfc9)
+  preview.darkBar = light-dark(#4a4a4a, #4a4a4a)
+  preview.lightTitleBar = light-dark(#a9a9a2, #a9a9a2)
+  preview.darkTitleBar = light-dark(#6a6a6a, #6a6a6a)
+  preview.lightCardBorder = light-dark(#d8d8d2, #d8d8d2)
+  preview.darkCardBorder = light-dark(#3d3d3d, #3d3d3d)

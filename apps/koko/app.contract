@@ -1610,7 +1610,7 @@ component Koko
             column width="1px" height="20px" background-color="border.hairline" margin="0 6px"
             if shell.phase == "thread" && !settingsState.open
               column width=(sidebarOpen ? `${sidebarWidth - 41}px` : "20px")
-              image "symbol:sparkles" color="#e08a5f"
+              image "symbol:sparkles" color="provider.claude"
               text shell.selectedTitle font-weight=600 testId="thread-headline"
             column flex=1
             if settingsState.open
@@ -1678,7 +1678,7 @@ component Koko
                       button press=bellToggle contextmenu=bellMenu contextPopover="shell-menu" testId="sidebar-bell" aria-label="Notifications" width="28px" height="28px" background-color=(shellBell.filterOn ? "fill.selected" : "transparent") border="none" border-radius="8px"
                         image "symbol:notifications"
                       if shellBell.dot != ""
-                        column position="absolute" right="3px" top="3px" width="6px" height="6px" border-radius="999px" background-color=(shellBell.dot == "blocked" ? "#f0b100" : shellBell.dot == "failed" ? "#fb2c36" : "#2b7fff") testId="bell-dot"
+                        column position="absolute" right="3px" top="3px" width="6px" height="6px" border-radius="999px" background-color=(shellBell.dot == "blocked" ? "attention.blocked" : shellBell.dot == "failed" ? "attention.failed" : "attention.info") testId="bell-dot"
                   button press=machineRow contextmenu=menuOpen("machine", "") contextPopover="shell-menu" testId="machine-row" height="28px" padding="0 6px" background-color="transparent" border="none" display="flex" align-items="center" gap=8
                     image "symbol:smartphone"
                     text shellMachine.label line-clamp=1 testId="machine-name"
@@ -1770,7 +1770,7 @@ component Koko
                               button press=childToggle(r.id) testId=`thread-children-${r.id}` aria-label=(r.expanded ? "Hide children" : "Show children") width="14px" height="14px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
                                 text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                             column width="12px" height="12px" display="flex" align-items="center" justify-content="center" testId=`thread-mark-${r.id}`
-                              image "symbol:sparkles" color=(r.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                              image "symbol:sparkles" color=(r.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
                             if shellRename.active && shellRename.id == r.id
                               input value=shellRename.text input=renameEdit keydown=renameKey testId=shellRename.testId aria-label="Rename" flex=1 height="24px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="accent.control" border-radius="6px" padding="0 6px" color="text.primary"
                             else
@@ -1787,7 +1787,7 @@ component Koko
                               if r.snoozed
                                 image "symbol:history"
                             if r.attention != ""
-                              column width="6px" height="6px" border-radius="999px" background-color=(r.attention == "blocked" ? "#f0b100" : r.attention == "failed" ? "#fb2c36" : "#2b7fff") testId=`thread-attention-${r.id}`
+                              column width="6px" height="6px" border-radius="999px" background-color=(r.attention == "blocked" ? "attention.blocked" : r.attention == "failed" ? "attention.failed" : "attention.info") testId=`thread-attention-${r.id}`
                             if hoveredRow == r.key
                               button press=pinThread(r.id, !r.pinned) testId=`pin-${r.id}` aria-label=(r.pinned ? "Unpin" : "Pin") width="24px" height="24px" background-color="transparent" border="none"
                                 image "symbol:bookmark"
@@ -3223,7 +3223,7 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
                                   if !shellDock.open
                                     text composer.modelLabel font-size="13px" testId="thread-composer-model-label"
                                     text "▾" color="text.tertiary" font-size="11px"
@@ -3593,7 +3593,7 @@ component Koko
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="composer-effort-label"
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
                                   if !shellDock.open
                                     text composer.modelLabel font-size="13px" testId="composer-model-label"
                                     text "▾" color="text.tertiary" font-size="11px"
@@ -3618,7 +3618,7 @@ component Koko
                         text "Continue" color="text.secondary" font-size="12px" testId="continue-label"
                         for c in cont key=c.id
                           button press=selectThread(c.id) testId=`continue-${c.id}` height="28px" border-radius="8px" background-color="transparent" border="none" display="flex" align-items="center" gap=8 padding="0 4px" margin="6px 0 0 0"
-                            image "symbol:sparkles" color=(c.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                            image "symbol:sparkles" color=(c.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
                             text c.title line-clamp=1 width="320px" testId=`continue-title-${c.id}`
                             text c.timeLabel color="text.tertiary" font-size="12px"
                 if shell.banner != "hidden"
@@ -4073,7 +4073,7 @@ component Koko
                   text "Threads" color="text.secondary" font-size="12px" padding="4px 8px 0 8px" testId="search-section"
                   for h in hits key=h.id
                     button press=pickSearchResult(h.id) testId=`search-result-${h.id}` height="36px" border-radius="8px" background-color=(h.selected ? "fill.hover" : "transparent") border="none" display="flex" align-items="center" gap=8 padding="0 8px"
-                      image "symbol:sparkles" color=(h.providerKind == "claude-code" ? "#e08a5f" : "text.secondary")
+                      image "symbol:sparkles" color=(h.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
                       text h.title line-clamp=1 testId=`search-title-${h.id}`
                       column flex=1
                       if h.tags != ""
@@ -4617,16 +4617,16 @@ component Koko
                                     for option in row.options key=option.value
                                       if row.id == "theme"
                                         button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 background-color="transparent" border="none" padding="0" display="flex" flex-direction="column" align-items="stretch" gap=6
-                                          column height="108px" border-radius="10px" overflow="hidden" border=(option.value == row.value ? "1.5px solid" : "0.6px solid") border-color=(option.value == row.value ? "accent.control" : "border.hairline") background-color=(option.value == "light" ? "#f4f4f2" : "#232323") display="flex" flex-direction="row"
-                                            column width=(option.value == "system" ? "52%" : "34%") padding="14px 10px" gap=7 border-right="0.6px solid" border-color=(option.value == "dark" ? "#333333" : "#e2e2de") background-color=(option.value == "system" ? "#f4f4f2" : "transparent")
-                                              column height="5px" border-radius="999px" background-color=(option.value == "dark" ? "#4a4a4a" : "#cfcfc9")
-                                              column height="5px" border-radius="999px" background-color=(option.value == "dark" ? "#4a4a4a" : "#cfcfc9")
-                                              column height="5px" width="70%" border-radius="999px" background-color=(option.value == "dark" ? "#4a4a4a" : "#cfcfc9")
-                                            column flex=1 padding="14px 12px" gap=8 background-color=(option.value == "system" ? "#232323" : "transparent")
-                                              column height="5px" width="55%" border-radius="999px" background-color=(option.value == "light" ? "#a9a9a2" : "#6a6a6a")
-                                              column height="5px" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
-                                              column height="18px" border-radius="5px" border="0.6px solid" border-color=(option.value == "light" ? "#d8d8d2" : "#3d3d3d")
-                                              column height="5px" width="80%" border-radius="999px" background-color=(option.value == "light" ? "#cfcfc9" : "#4a4a4a")
+                                          column height="108px" border-radius="10px" overflow="hidden" border=(option.value == row.value ? "1.5px solid" : "0.6px solid") border-color=(option.value == row.value ? "accent.control" : "border.hairline") background-color=(option.value == "light" ? "preview.lightBg" : "preview.darkBg") display="flex" flex-direction="row"
+                                            column width=(option.value == "system" ? "52%" : "34%") padding="14px 10px" gap=7 border-right="0.6px solid" border-color=(option.value == "dark" ? "preview.darkEdge" : "preview.lightEdge") background-color=(option.value == "system" ? "preview.lightBg" : "transparent")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "dark" ? "preview.darkBar" : "preview.lightBar")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "dark" ? "preview.darkBar" : "preview.lightBar")
+                                              column height="5px" width="70%" border-radius="999px" background-color=(option.value == "dark" ? "preview.darkBar" : "preview.lightBar")
+                                            column flex=1 padding="14px 12px" gap=8 background-color=(option.value == "system" ? "preview.darkBg" : "transparent")
+                                              column height="5px" width="55%" border-radius="999px" background-color=(option.value == "light" ? "preview.lightTitleBar" : "preview.darkTitleBar")
+                                              column height="5px" border-radius="999px" background-color=(option.value == "light" ? "preview.lightBar" : "preview.darkBar")
+                                              column height="18px" border-radius="5px" border="0.6px solid" border-color=(option.value == "light" ? "preview.lightCardBorder" : "preview.darkCardBorder")
+                                              column height="5px" width="80%" border-radius="999px" background-color=(option.value == "light" ? "preview.lightBar" : "preview.darkBar")
                                           row display="flex" align-items="center" gap=5 padding="0 2px"
                                             image (option.value == "dark" ? "symbol:moon" : option.value == "system" ? "symbol:open-app" : "symbol:sparkles") aria-hidden=true
                                             text option.label font-size="13px" color=(option.value == row.value ? "accent.controlFg" : "text.primary")
@@ -4878,7 +4878,7 @@ component Koko
                             column background-color="surface.panel" border-radius="12px" border="0.6px solid" border-color=(tile.selected ? "accent.control" : "border.hairline") padding="12px 14px" gap=6 testId=`agent-tile-${tile.kind}`
                               row display="flex" align-items="center" gap=10
                                 button press=agentPick(tile.kind) testId=`agent-pick-${tile.kind}` flex=1 background-color="transparent" border="none" padding="0" display="flex" align-items="center" gap=10
-                                  image "symbol:sparkles" color=(tile.kind == "claude-code" ? "#e08a5f" : "text.secondary")
+                                  image "symbol:sparkles" color=(tile.kind == "claude-code" ? "provider.claude" : "text.secondary")
                                   text tile.label font-size="14px" font-weight=600
                                 text tile.stateLabel color=(tile.state == "ready" ? "status.green" : "text.secondary") font-size="12px" testId=`agent-state-${tile.kind}`
                                 button press=agentEnabled(tile.kind, tile.state != "disabled") testId=`agent-enabled-${tile.kind}` aria-label="Enabled" width="44px" height="26px" border-radius="999px" border="none" background-color=(tile.state == "disabled" ? "fill.hover" : "accent.control") display="flex" align-items="center" padding="0 3px" justify-content=(tile.state == "disabled" ? "flex-start" : "flex-end")
