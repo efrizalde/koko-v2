@@ -381,6 +381,24 @@ pub fn no_match_text(query: &str) -> String {
     format!("No settings match \u{201c}{}\u{201d}.", query.trim())
 }
 
+/// A boolean settings switch, named at the call site instead of
+/// a raw `bool` (`set_notifications(SwitchState::Off)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchState {
+    /// The switch is on.
+    On,
+    /// The switch is off.
+    Off,
+}
+
+impl SwitchState {
+    /// The stored boolean this switch resolves to.
+    #[must_use]
+    pub fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
 /// The optimistic settings store: one confirmed document, one
 /// current (possibly optimistic) document, and at most one
 /// write in flight. Edits made while a write flies mark the
@@ -557,26 +575,26 @@ impl SettingsStore {
     }
 
     /// Toggles agent notifications.
-    pub fn set_notifications(&mut self, enabled: bool) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.notifications = enabled)
+    pub fn set_notifications(&mut self, state: SwitchState) -> Option<SettingsUpdateParams> {
+        self.apply(|settings| settings.notifications = state.is_on())
     }
 
     /// Toggles worktrees for new threads.
-    pub fn set_worktrees_default(&mut self, enabled: bool) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.worktrees_default = enabled)
+    pub fn set_worktrees_default(&mut self, state: SwitchState) -> Option<SettingsUpdateParams> {
+        self.apply(|settings| settings.worktrees_default = state.is_on())
     }
 
     /// Toggles automatic worktree cleanup.
     pub fn set_automatic_worktree_cleanup(
         &mut self,
-        enabled: bool,
+        state: SwitchState,
     ) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.automatic_worktree_cleanup = enabled)
+        self.apply(|settings| settings.automatic_worktree_cleanup = state.is_on())
     }
 
     /// Toggles generated thread titles.
-    pub fn set_generate_titles(&mut self, enabled: bool) -> Option<SettingsUpdateParams> {
-        self.apply(|settings| settings.generate_titles = enabled)
+    pub fn set_generate_titles(&mut self, state: SwitchState) -> Option<SettingsUpdateParams> {
+        self.apply(|settings| settings.generate_titles = state.is_on())
     }
 
     /// Sets the Older threshold.
@@ -609,11 +627,11 @@ impl SettingsStore {
     /// Sets question-deadline enablement and cap.
     pub fn set_ask_deadlines(
         &mut self,
-        enabled: bool,
+        state: SwitchState,
         max_seconds: u64,
     ) -> Option<SettingsUpdateParams> {
         self.apply(|settings| {
-            settings.ask_deadlines.enabled = enabled;
+            settings.ask_deadlines.enabled = state.is_on();
             settings.ask_deadlines.max_seconds = max_seconds;
         })
     }
@@ -1680,12 +1698,14 @@ mod tests {
     #[test]
     fn store_optimistic_write_cycle() {
         let mut store = SettingsStore::new(Settings::default());
-        let first = store.set_notifications(false).expect("first write");
+        let first = store
+            .set_notifications(SwitchState::Off)
+            .expect("first write");
         assert!(!first.settings.typed().notifications);
         assert!(first.base.expect("base").typed().notifications);
         assert!(store.write_in_flight());
         // A second edit queues behind the flight.
-        assert!(store.set_worktrees_default(true).is_none());
+        assert!(store.set_worktrees_default(SwitchState::On).is_none());
         let saved = Settings {
             notifications: false,
             ..Settings::default()
