@@ -2,7 +2,10 @@
 # Smoke-verify a staged MVP artifact directory before upload.
 #
 # Usage: verify-mvp-artifact.sh <kind> <dir> [artifact-base-name]
-#   kind: windows-exact | macos | web | windows-tauri | attempt
+#   kind: windows-exact | macos | web | windows-tauri | attempt |
+#         release-lib (release.yml workspace build: logic cdylib;
+#         no refusal outcome -- cargo either produced a non-trivial
+#         library or the artifact is invalid and nothing uploads)
 #
 # Three outcomes, never a fourth:
 #   real     Expected payload files are present and non-trivial
@@ -41,6 +44,7 @@ MIN_HELLO=128      # hello.plan sanity plan; real build is 257B (run 50496857731
 MIN_ZIP=1048576    # 1 MiB: a real .app zip is well above this
 MIN_SITE=10240     # 10 KiB total static site payload
 MIN_HTML=512
+MIN_LIB=102400     # 100 KiB: logic cdylib links the whole data layer
 
 status=""
 detail=""
@@ -62,6 +66,16 @@ require_magic() {
   if [ -f "$1" ] && [ "$(head -c 2 "$1" | tr -d '\0')" != "$2" ]; then
     problems="$problems bad-magic:$3(expected-$2)"
   fi
+}
+
+# require_magic_hex <path> <space-separated allowed 4-byte hex> <label>
+require_magic_hex() {
+  [ -f "$1" ] || return 0
+  hex=$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')
+  case " $2 " in
+    *" $hex "*) ;;
+    *) problems="$problems bad-magic:$3(got-${hex:-none})" ;;
+  esac
 }
 
 first_match() { find "$dir" -maxdepth 2 -name "$1" -type f 2>/dev/null | head -1; }
@@ -148,6 +162,33 @@ case "$kind" in
       detail="attempt produced no non-trivial output; refusal log only"
     fi
     ;;
+  release-lib)
+    # release.yml workspace build. cargo failing already failed the
+    # job, so there is no refusal to record: no payload (or only a
+    # trivial/wrong-format one) is invalid and nothing uploads.
+    require_file "$dir/README.txt" 1 README.txt
+    payloads=$(find "$dir" -maxdepth 1 -type f \
+      \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' \
+         -o -name '*.exe' \) 2>/dev/null)
+    if [ -z "$payloads" ]; then
+      problems="$problems missing:payload-library"
+    else
+      for payload in $payloads; do
+        name=$(basename "$payload")
+        require_file "$payload" "$MIN_LIB" "$name"
+        case "$name" in
+          *.dll|*.exe) require_magic "$payload" MZ "$name" ;;
+          *.so) require_magic_hex "$payload" "7f454c46" "$name" ;;
+          # Mach-O 64-bit either endian, or universal/fat binary.
+          *.dylib)
+            require_magic_hex "$payload" \
+              "feedfacf cffaedfe cafebabe bebafeca" "$name" ;;
+        esac
+      done
+    fi
+    status=real
+    detail="unsigned dev workspace libraries present (logic cdylib; not an app or installer)"
+    ;;
   *)
     echo "error: unknown kind: $kind" >&2
     exit 2
@@ -226,7 +267,7 @@ fi
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
-    echo "### MVP artifact: $kind — $status"
+    echo "### Artifact: $kind — $status"
     echo ""
     echo "$detail"
     echo ""
