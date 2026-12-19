@@ -137,7 +137,7 @@ type DockContentRow = { id: string, testId: string, title: string, detail: strin
 
 type ExportState = { markdown: string }
 
-type M7DockState = { branch: string, operation: string, writesAllowed: bool, loaded: bool, commitDraft: string, checkedCount: number, discardConfirm: string, error: string, folder: string, historyQuery: string, historyFailuresOnly: bool, mergeMethod: string, previewTarget: string, commentPath: string, commentDraft: string, diffCommentCount: number, gitLogLoaded: bool }
+type M7DockState = { branch: string, operation: string, writesAllowed: bool, loaded: bool, commitDraft: string, checkedCount: number, discardConfirm: string, error: string, folder: string, historyQuery: string, historyFailuresOnly: bool, mergeMethod: string, previewTarget: string, commentPath: string, commentLine: number, commentLabel: string, commentDraft: string, diffCommentCount: number, gitLogLoaded: bool }
 
 type M7ChangeRow = { key: string, path: string, oldPath: string, staged: bool, unstaged: bool, untracked: bool, conflicted: bool, checked: bool, canStage: bool, canUnstage: bool }
 
@@ -155,6 +155,7 @@ type M7PullRow = { key: string, number: number, title: string, url: string, isDr
 
 type M7PreviewRow = { key: string, url: string, port: number, title: string, framework: string }
 type M7DiffCommentRow = { key: string, index: number, label: string, body: string }
+type PatchLineRow = { key: string, line: number, side: string, kind: string, text: string }
 type M7GitLogRow = { key: string, hash: string, subject: string, author: string, date: string, refs: string, isHead: bool, isMerge: bool }
 
 type ChangesState = { scope: string, caption: string, emptyText: string, loading: bool, error: string, projectName: string, runningIn: string, branch: string, branchDetail: string, commitCount: number, commitEnabled: bool, isGit: bool, issue: string, prLabel: string, prNumber: number, turnId: string, commit: string, expandedPath: string, patchText: string, patchState: string, patchTruncated: bool, fileCount: number, commitBusy: bool, prBusy: bool }
@@ -331,6 +332,7 @@ component Koko
   resource m7Pulls = m7PullRows() as shape M7PullRow[]
   resource m7Previews = m7PreviewRows() as shape M7PreviewRow[]
   resource m7DiffComments = m7DiffCommentRows() as shape M7DiffCommentRow[]
+  resource patchLines = patchLineRows() as shape PatchLineRow[]
   resource m7GitLog = m7GitLogRows() as shape M7GitLogRow[]
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
@@ -367,17 +369,17 @@ component Koko
   mutation queueChanged as shape Reply refreshes queue, composer
   mutation composerTicked as shape Reply refreshes composer
   mutation requestChanged as shape Reply refreshes requestStack, requestCard, requestToasts, secretCatch, composer, trows
-  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue, gitGraphRows, m8
+  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, patchLines, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue, gitGraphRows, m8
   mutation settingsChanged as shape Reply refreshes settingsState, settingsTabs, settingsSections, settingsToasts, settingsPanel, railUsage, usageSummary, accountList, iconPacks, settingsSearch, shell, composer, shellShell
   mutation onboardingChanged as shape Reply refreshes onboardingState, onboardingTiles, onboardingProjects, onboardingChips, onboardingPrefs, onboardingSkipped, onboardingToasts, welcomeState, addProjectState, shell, rows, composer, settingsState, settingsSections
-  mutation transcriptActioned as shape Reply refreshes trows, exportState, shellDock, shellDockTabs, shellDockRows, shellChanges, shellConfirm, shellToasts, composer
+  mutation transcriptActioned as shape Reply refreshes trows, exportState, shellDock, shellDockTabs, shellDockRows, shellChanges, patchLines, shellConfirm, shellToasts, composer
   mutation settingsOpened as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList, iconPacks, settingsSearch
   mutation settingsRefreshed as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits, editorProjects, editorProviders, editorModels, rootsRows
-  mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, composer
+  mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, patchLines, composer
   state draftText = ""
   state caretPos = 0
   state appliedRestoreRev = 0
@@ -774,6 +776,8 @@ component Koko
     send m7DockChanged = dockM7PreviewOpen(url)
   action m7CommentOpen(path: string)
     send m7DockChanged = dockM7CommentOpen(path)
+  action m7CommentOpenLine(path: string, line: number, side: string)
+    send m7DockChanged = dockM7CommentOpenLine(path, line, side)
   action m7CommentDraft(v: string)
     send m7DockChanged = dockM7CommentDraft(v)
   action m7CommentQueue
@@ -1812,7 +1816,7 @@ component Koko
                 // Sidebar resize handle.
                 column width="6px" pan=resizeSidebar testId="sidebar-resize" aria-label="Resize sidebar"
               // Content.
-              column flex=1 min-width="416px" position="relative" display="flex" flex-direction="column" testId="content"
+              column flex=1 min-width=0 position="relative" display="flex" flex-direction="column" testId="content"
                 if shellShell.railPage == "usage"
                   scroll flex=1 min-height=0 testId="usage-page"
                     column display="flex" flex-direction="column" align-items="center" padding="32px 24px"
@@ -3406,7 +3410,7 @@ component Koko
                           text "Reconnect" font-size="12px"
               if shellDock.open
                 column width="6px" pan=dockResizePan testId="dock-resize" aria-label="Resize panel"
-                column position="relative" width=`${shellDock.width}px` min-width="416px" max-width="1600px" box-sizing="border-box" background-color="surface.sidebar" border-left="0.6px solid" border-color="border.hairline" display="flex" flex-direction="column" testId="dock"
+                column position="relative" width=`${shellDock.width}px` min-width="280px" max-width="1600px" box-sizing="border-box" background-color="surface.sidebar" border-left="0.6px solid" border-color="border.hairline" display="flex" flex-direction="column" testId="dock"
                   row display="flex" align-items="center" gap=2 padding="6px 8px" border-bottom="0.6px solid" border-color="border.hairline" testId="dock-tabs"
                     for p in shellDockPanels key=p.id
                       if p.open
@@ -3633,7 +3637,7 @@ component Koko
                                       text "Drop" font-size="11px" color="status.red"
                               if m7Dock.commentPath != ""
                                 column gap=6 padding="8px" background-color="surface.popover" border-radius="10px" border="0.6px solid" border-color="border.hairline" testId="m7-comment-editor"
-                                  text `Comment on ${m7Dock.commentPath}` font-size="12px" font-weight=600
+                                  text `Comment on ${m7Dock.commentLabel}` font-size="12px" font-weight=600
                                   input value=m7Dock.commentDraft input=m7CommentDraft placeholder="Comment for the agent" aria-label="Diff comment" testId="m7-comment-draft" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
                                   row display="flex" justify-content="flex-end" gap=8
                                     button press=m7CommentOpen("") testId="m7-comment-cancel" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
@@ -3765,7 +3769,14 @@ component Koko
                                   text "Unable to load this file's changes." color="text.secondary" font-size="12px"
                                 else
                                   scroll max-height="300px"
-                                    text shellChanges.patchText font-family="family.mono" font-size="11px" white-space="pre"
+                                    column gap=0
+                                      for pl in patchLines key=pl.key
+                                        row display="flex" align-items="center" gap=6 min-height="18px" padding="0 4px" background-color=(pl.kind == "added" ? "diff.addedBg" : pl.kind == "removed" ? "diff.removedBg" : "transparent") testId=`patch-line-${pl.key}`
+                                          text (pl.line > 0 ? `${pl.line}` : "") color="text.tertiary" font-size="10px" font-family="family.mono" min-width="36px"
+                                          text pl.text color=(pl.kind == "hunk" ? "text.tertiary" : "text.primary") font-family="family.mono" font-size="11px" white-space="pre" flex=1
+                                          if pl.line > 0
+                                            button press=m7CommentOpenLine(shellChanges.expandedPath, pl.line, pl.side) testId=`patch-comment-${pl.key}` height="18px" border-radius="5px" background-color="fill.hover" border="none" padding="0 6px" aria-label=`Comment on line ${pl.line}`
+                                              text "+" font-size="11px"
                                 if shellChanges.patchTruncated
                                   text "The patch was truncated." color="text.secondary" font-size="12px"
                           if shellDock.activePanel == "changes" && shellChanges.emptyText != ""

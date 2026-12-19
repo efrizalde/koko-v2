@@ -78,11 +78,15 @@ painted verification):
   stash/model-picker `max-width:100%` pattern; fixing that
   would shrink normal-width content, so it waits for parity
   recapture.
-- Still owed / not fixed blind: content column `min-width:416px`
-  plus sidebar `min-width:208px` means windows under ~640px
-  overflow horizontally. Needs a compact breakpoint decision
-  (collapse sidebar vs shrink content) against v0.3.2
-  screenshots — parity recapture item, not guessed here.
+- Compact floor (2026-12-19): Exact 3 contract has no width/
+  media condition (vocab checked at pin) and no resize event,
+  so a true breakpoint cannot be expressed contract-side yet.
+  Interim: content `min-width` 416 -> 0 (flex shrink), dock
+  floor 416 -> 280; sidebar keeps 208 + manual collapse.
+  Windows under ~640px no longer overflow; content shrinks
+  instead. Collapse-sidebar-vs-shrink-content parity vs v0.3.2
+  still owed at recapture; revisit if Exact gains width
+  conditions.
 
 ## Driver-test format-7 equivalents (2026-12-19)
 

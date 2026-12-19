@@ -2393,6 +2393,8 @@ pub struct M7DockState {
     pub merge_method: ::std::string::String,
     pub preview_target: ::std::string::String,
     pub comment_path: ::std::string::String,
+    pub comment_line: ::core::primitive::f64,
+    pub comment_label: ::std::string::String,
     pub comment_draft: ::std::string::String,
     pub diff_comment_count: ::core::primitive::f64,
     pub git_log_loaded: ::core::primitive::bool,
@@ -2415,6 +2417,8 @@ impl ContractValue for M7DockState {
                 self.merge_method.to_value(),
                 self.preview_target.to_value(),
                 self.comment_path.to_value(),
+                self.comment_line.to_value(),
+                self.comment_label.to_value(),
                 self.comment_draft.to_value(),
                 self.diff_comment_count.to_value(),
                 self.git_log_loaded.to_value(),
@@ -2426,7 +2430,7 @@ impl ContractValue for M7DockState {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 17 {
+        if fields.len() != 19 {
             return None;
         }
         Some(Self {
@@ -2444,9 +2448,11 @@ impl ContractValue for M7DockState {
             merge_method: ContractValue::from_value(&fields[11])?,
             preview_target: ContractValue::from_value(&fields[12])?,
             comment_path: ContractValue::from_value(&fields[13])?,
-            comment_draft: ContractValue::from_value(&fields[14])?,
-            diff_comment_count: ContractValue::from_value(&fields[15])?,
-            git_log_loaded: ContractValue::from_value(&fields[16])?,
+            comment_line: ContractValue::from_value(&fields[14])?,
+            comment_label: ContractValue::from_value(&fields[15])?,
+            comment_draft: ContractValue::from_value(&fields[16])?,
+            diff_comment_count: ContractValue::from_value(&fields[17])?,
+            git_log_loaded: ContractValue::from_value(&fields[18])?,
         })
     }
 }
@@ -3536,6 +3542,56 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for Params {
     type Error = &'static ::core::primitive::str;
     fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
         Self::from_value(v).ok_or("not a Params")
+    }
+}
+
+/// Contract `shape PatchLineRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PatchLineRow {
+    pub key: ::std::string::String,
+    pub line: ::core::primitive::f64,
+    pub side: ::std::string::String,
+    pub kind: ::std::string::String,
+    pub text: ::std::string::String,
+}
+impl ContractValue for PatchLineRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.line.to_value(),
+                self.side.to_value(),
+                self.kind.to_value(),
+                self.text.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 5 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            line: ContractValue::from_value(&fields[1])?,
+            side: ContractValue::from_value(&fields[2])?,
+            kind: ContractValue::from_value(&fields[3])?,
+            text: ContractValue::from_value(&fields[4])?,
+        })
+    }
+}
+impl ::core::convert::From<&PatchLineRow> for ::exact_data_seam::Value {
+    fn from(v: &PatchLineRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for PatchLineRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a PatchLineRow")
     }
 }
 
