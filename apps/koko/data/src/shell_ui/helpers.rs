@@ -77,9 +77,32 @@ pub fn rfc3339_days(stamp: &str) -> Option<i64> {
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
+    // Digits only: `parse` would otherwise accept a leading sign
+    // (`+202-12-10`, `2026-+1-10`) as a date.
+    if ![0, 1, 2, 3, 5, 6, 8, 9]
+        .iter()
+        .all(|&index| bytes[index].is_ascii_digit())
+    {
+        return None;
+    }
     let year: i64 = stamp.get(0..4)?.parse().ok()?;
     let month: u32 = stamp.get(5..7)?.parse().ok()?;
     let day: u32 = stamp.get(8..10)?.parse().ok()?;
+    // Reject impossible dates instead of letting the civil
+    // conversion roll them into a neighbouring month: an
+    // out-of-range stamp is not a date the filters/labels can
+    // reason about.
+    let leap = year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0);
+    let month_days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day == 0 || day > month_days {
+        return None;
+    }
     Some(days_from_civil(year, month, day))
 }
 
