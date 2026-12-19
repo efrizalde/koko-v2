@@ -413,6 +413,16 @@ pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
         }
     }
     let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    // Padding is only a 1-2 char suffix completing a 4-char
+    // group; anything else (`====`, `Z===`, mid-stream `=`)
+    // is garbage, not NUL bytes.
+    let pad = bytes.iter().rev().take_while(|b| **b == b'=').count();
+    if pad > 2
+        || (pad > 0 && !bytes.len().is_multiple_of(4))
+        || bytes[..bytes.len() - pad].contains(&b'=')
+    {
+        return Err(());
+    }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     for chunk in bytes.chunks(4) {
         if chunk.len() < 2 {
@@ -439,4 +449,313 @@ pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, ()> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pieces(segments: Vec<SegRow>) -> Vec<(String, String)> {
+        segments.into_iter().map(|s| (s.text, s.mark)).collect()
+    }
+
+    #[test]
+    fn find_segments_marks_current_hit_and_breaks_after_spaces() {
+        let got = pieces(find_segments(
+            "todo fix todo now",
+            "todo",
+            CaseSensitivity::Insensitive,
+            Some(9),
+            0,
+        ));
+        assert_eq!(
+            got,
+            [
+                ("todo".into(), "1".into()),
+                (" ".into(), "0".into()),
+                ("fix ".into(), "0".into()),
+                ("todo".into(), "2".into()),
+                (" ".into(), "0".into()),
+                ("now".into(), "0".into()),
+            ]
+        );
+        // Reassembling the pieces reproduces the segment verbatim.
+        let joined: String = got.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(joined, "todo fix todo now");
+    }
+
+    #[test]
+    fn find_segments_current_hit_uses_base_offset() {
+        let current = pieces(find_segments(
+            "x todo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            Some(102),
+            100,
+        ));
+        assert_eq!(current.last().map(|p| p.1.as_str()), Some("2"));
+        // The same hit addressed without the base is not current.
+        let other = pieces(find_segments(
+            "x todo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            Some(2),
+            100,
+        ));
+        assert_eq!(other.last().map(|p| p.1.as_str()), Some("1"));
+    }
+
+    #[test]
+    fn find_segments_leaves_code_span_matches_plain() {
+        let got = pieces(find_segments(
+            "`todo` todo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            None,
+            0,
+        ));
+        assert_eq!(
+            got,
+            [("`todo` ".into(), "0".into()), ("todo".into(), "1".into())]
+        );
+        // A match only inside code yields plain pieces, no marks.
+        let only_code = pieces(find_segments(
+            "run `todo` now",
+            "todo",
+            CaseSensitivity::Sensitive,
+            None,
+            0,
+        ));
+        assert!(only_code.iter().all(|(_, mark)| mark == "0"));
+        let joined: String = only_code.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(joined, "run `todo` now");
+    }
+
+    #[test]
+    fn find_segments_empty_without_a_match() {
+        for (text, query, case) in [
+            ("nothing here", "todo", CaseSensitivity::Insensitive),
+            ("todo", "", CaseSensitivity::Insensitive),
+            ("Todo", "todo", CaseSensitivity::Sensitive),
+            ("", "todo", CaseSensitivity::Insensitive),
+        ] {
+            assert!(
+                find_segments(text, query, case, None, 0).is_empty(),
+                "{text:?} / {query:?}"
+            );
+        }
+        // Unicode text keeps char offsets: the hit after `héllo `
+        // is still found and marked, not split mid-char.
+        let got = pieces(find_segments(
+            "héllo todo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            None,
+            0,
+        ));
+        assert_eq!(got.last().map(|p| p.0.as_str()), Some("todo"));
+        assert_eq!(got.last().map(|p| p.1.as_str()), Some("1"));
+    }
+
+    #[test]
+    fn find_result_surfaces_maps_every_part_spelling() {
+        use koko_protocol::projects::{ThreadFindHit, ThreadFindPart, ThreadsFindResult};
+        let hit = |part, seq| ThreadFindHit {
+            seq,
+            turn_id: None,
+            part,
+            item_id: format!("item-{seq}"),
+            offset: 3,
+            length: 4,
+            snippet: String::new(),
+            role: None,
+            at: None,
+        };
+        let result = ThreadsFindResult {
+            hits: vec![
+                hit(ThreadFindPart::Message, 1),
+                hit(ThreadFindPart::Reasoning, 2),
+                hit(ThreadFindPart::ToolInput, 3),
+                hit(ThreadFindPart::ToolOutput, 4),
+                hit(ThreadFindPart::Unknown, 5),
+            ],
+            truncated: true,
+            total: Some(9),
+            through_seq: 42,
+        };
+        let mapped = find_result_surfaces(&result);
+        let parts: Vec<&str> = mapped.hits.iter().map(|h| h.part.as_str()).collect();
+        assert_eq!(
+            parts,
+            ["message", "reasoning", "input", "output", "unknown"]
+        );
+        assert_eq!(mapped.hits[2].seq, 3);
+        assert_eq!(mapped.hits[2].item_id, "item-3");
+        assert_eq!(mapped.hits[2].offset, 3);
+        assert!(mapped.truncated);
+        assert_eq!(mapped.through_seq, 42);
+    }
+
+    #[test]
+    fn split_patch_files_keys_sections_by_b_path() {
+        let patch = "preamble dropped\n\
+            diff --git a/src/main.rs b/src/main.rs\n\
+            --- a/src/main.rs\n\
+            +++ b/src/main.rs\n\
+            @@ -1 +1 @@\n\
+            -old\n\
+            +new\n\
+            diff --git a/my file.txt b/my file.txt\n\
+            +added\n";
+        let files = split_patch_files(patch);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].0, "src/main.rs");
+        assert!(files[0].1.starts_with("diff --git a/src/main.rs"));
+        assert!(files[0].1.contains("+new\n"));
+        assert!(!files[0].1.contains("preamble"));
+        // Paths with spaces survive whole.
+        assert_eq!(files[1].0, "my file.txt");
+        assert!(files[1].1.ends_with("+added\n"));
+    }
+
+    #[test]
+    fn split_patch_files_tolerates_no_diff_and_missing_b_path() {
+        assert!(split_patch_files("").is_empty());
+        assert!(split_patch_files("just text\nmore text\n").is_empty());
+        let files = split_patch_files("diff --git a/only.rs\n+line\n");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "");
+        assert!(files[0].1.contains("+line\n"));
+        // A deletion's b side is /dev/null, keyed without the slash.
+        let deleted = split_patch_files("diff --git a/gone.rs b/dev/null\n-old\n");
+        assert_eq!(deleted[0].0, "dev/null");
+    }
+
+    #[test]
+    fn url_encode_keeps_slashes_and_encodes_reserved_bytes() {
+        assert_eq!(url_encode("src/main.rs"), "src/main.rs");
+        assert_eq!(url_encode("a-b_c.d~e09AZ"), "a-b_c.d~e09AZ");
+        assert_eq!(
+            url_encode("a b?c#d&e=f+g%h"),
+            "a%20b%3Fc%23d%26e%3Df%2Bg%25h"
+        );
+        // Non-ASCII encodes as UTF-8 bytes, uppercase hex.
+        assert_eq!(url_encode("café"), "caf%C3%A9");
+        assert_eq!(url_encode("line\nbreak"), "line%0Abreak");
+        assert_eq!(url_encode(""), "");
+    }
+
+    #[test]
+    fn image_media_type_sniffs_magic_bytes_and_falls_back_to_png() {
+        assert_eq!(
+            image_media_type(&[0x89, b'P', b'N', b'G', 0x0d]),
+            "image/png"
+        );
+        assert_eq!(image_media_type(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        assert_eq!(image_media_type(b"GIF89a"), "image/gif");
+        assert_eq!(image_media_type(b"GIF87a"), "image/gif");
+        let mut webp = b"RIFF\0\0\0\0WEBP".to_vec();
+        webp.push(0);
+        assert_eq!(image_media_type(&webp), "image/webp");
+        // Unknown, empty, truncated, and RIFF-but-not-WEBP inputs
+        // all take the png default rather than guessing further.
+        assert_eq!(image_media_type(b""), "image/png");
+        assert_eq!(image_media_type(b"plain text"), "image/png");
+        assert_eq!(image_media_type(&[0x89, b'P']), "image/png");
+        assert_eq!(image_media_type(b"RIFF\0\0\0\0WEBP"), "image/png");
+        assert_eq!(image_media_type(b"RIFF\0\0\0\0WAVE...."), "image/png");
+        assert_eq!(image_media_type(b"GIF7"), "image/png");
+    }
+
+    #[test]
+    fn base64_encode_known_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(&[0xFB, 0xFF]), "+/8=");
+        assert_eq!(base64_encode(&[0xFF, 0xFF, 0xFF]), "////");
+        assert_eq!(base64_encode(&[0, 0, 0]), "AAAA");
+    }
+
+    #[test]
+    fn base64_decode_padded_unpadded_and_whitespace() {
+        assert_eq!(base64_decode(""), Ok(vec![]));
+        assert_eq!(base64_decode("Zg=="), Ok(b"f".to_vec()));
+        assert_eq!(base64_decode("Zm8="), Ok(b"fo".to_vec()));
+        assert_eq!(base64_decode("Zm9vYmFy"), Ok(b"foobar".to_vec()));
+        // Unpadded tails of 2-3 chars still decode.
+        assert_eq!(base64_decode("Zg"), Ok(b"f".to_vec()));
+        assert_eq!(base64_decode("Zm8"), Ok(b"fo".to_vec()));
+        // Wrapped payloads (newlines/spaces) decode whole.
+        assert_eq!(base64_decode("Zm9v\n YmFy\r\n"), Ok(b"foobar".to_vec()));
+        assert_eq!(base64_decode("+/8="), Ok(vec![0xFB, 0xFF]));
+    }
+
+    #[test]
+    fn base64_decode_rejects_garbage() {
+        // A lone char carries no whole byte.
+        assert_eq!(base64_decode("Z"), Err(()));
+        assert_eq!(base64_decode("Zm9vY"), Err(()));
+        // Characters outside the alphabet.
+        assert_eq!(base64_decode("Zm9!"), Err(()));
+        assert_eq!(base64_decode("Zm9v*"), Err(()));
+        // Padding with no payload, or padding mid-stream, is not
+        // a byte string: it must not decode to NUL bytes.
+        assert_eq!(base64_decode("===="), Err(()));
+        assert_eq!(base64_decode("Z==="), Err(()));
+        assert_eq!(base64_decode("Zg==Zg=="), Err(()));
+        assert_eq!(base64_decode("=Zg="), Err(()));
+    }
+
+    #[test]
+    fn base64_round_trips_every_byte_and_length() {
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(base64_decode(&base64_encode(&all)), Ok(all));
+        for len in 0..40usize {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            assert_eq!(
+                base64_decode(&base64_encode(&bytes)),
+                Ok(bytes),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn glyph_name_covers_every_state() {
+        assert_eq!(glyph_name(GlyphState::Pending), "pending");
+        assert_eq!(glyph_name(GlyphState::Working), "working");
+        assert_eq!(glyph_name(GlyphState::Failed), "failed");
+        assert_eq!(glyph_name(GlyphState::Monitoring), "monitoring");
+        assert_eq!(glyph_name(GlyphState::Unread), "unread");
+        assert_eq!(glyph_name(GlyphState::Pinned), "pinned");
+        assert_eq!(glyph_name(GlyphState::None), "none");
+    }
+
+    #[test]
+    fn arg_accessors_default_on_missing_or_wrong_type() {
+        let args = [Value::str("hello"), Value::Number(2.5), Value::Bool(true)];
+        assert_eq!(arg_str(&args, 0), "hello");
+        assert_eq!(arg_str(&args, 3), "");
+        assert_eq!(arg_str(&[], 0), "");
+        assert_eq!(arg_f64(&args, 1), 2.5);
+        // Non-numbers read as zero, never a parse of the text.
+        assert_eq!(arg_f64(&args, 0), 0.0);
+        assert_eq!(arg_f64(&args, 2), 0.0);
+        assert_eq!(arg_f64(&args, 99), 0.0);
+    }
+
+    #[test]
+    fn row_shape_default_is_blank_with_no_glyph() {
+        let shape = row_shape_default();
+        assert_eq!(shape.kind, "");
+        assert_eq!(shape.key, "");
+        assert_eq!(shape.title, "");
+        assert_eq!(shape.glyph, "none");
+        assert_eq!(shape.count, 0.0);
+        assert_eq!(shape.depth, 0.0);
+        assert!(!shape.selected && !shape.pinned && !shape.open && !shape.draft);
+    }
 }

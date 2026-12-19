@@ -227,6 +227,71 @@ mod tests {
         assert_eq!(rows[0]["id"], "anime");
         assert_eq!(rows[0]["selected"], true);
     }
+
+    #[test]
+    fn forced_reads_bypass_caches() {
+        let rail = rail_limits_call(&BTreeSet::new(), RefreshMode::Forced);
+        // cached=false serializes as absent, never true.
+        assert_ne!(rail.params["cached"], true);
+        assert_eq!(rail.params["refresh"], true);
+        let accounts = accounts_list_call(RefreshMode::Forced);
+        assert_eq!(accounts.method, "providers.accounts.list");
+        assert_eq!(accounts.params["refresh"], true);
+        let cached = accounts_list_call(RefreshMode::Cached);
+        assert_eq!(cached.params["refresh"], false);
+    }
+
+    #[test]
+    fn usage_summary_call_carries_offset_and_pooling() {
+        let call = usage_summary_call(540);
+        assert_eq!(call.method, "usage.summary");
+        assert_eq!(call.params["pooled"], true);
+        assert_eq!(call.params["api_equivalent"], true);
+        assert_eq!(call.params["utc_offset_minutes"], 540);
+        // A negative offset (west of UTC) passes through signed.
+        assert_eq!(usage_summary_call(-300).params["utc_offset_minutes"], -300);
+    }
+
+    #[test]
+    fn prefs_absent_file_keeps_defaults() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(None);
+        assert!(ui.prefs_loaded);
+        assert!(!ui.privacy.enabled());
+        assert_eq!(ui.icons.selected(), "anime");
+    }
+
+    #[test]
+    fn prefs_readable_file_restores_mask_and_icon_set() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some(r#"{"privacyMask":true,"iconSet":"kawaii"}"#));
+        assert!(ui.prefs_loaded);
+        assert!(ui.privacy.enabled());
+        assert_eq!(ui.icons.selected(), "kawaii");
+        // What was loaded is what persists back out.
+        let saved: Value = serde_json::from_str(&ui.prefs_json()).expect("prefs json");
+        assert_eq!(saved["privacyMask"], true);
+        assert_eq!(saved["iconSet"], "kawaii");
+    }
+
+    #[test]
+    fn prefs_unreadable_file_fails_closed_with_masking_on() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some("{not json"));
+        assert!(ui.prefs_loaded);
+        assert!(ui.privacy.enabled());
+    }
+
+    #[test]
+    fn prefs_missing_fields_and_unknown_icon_set_fall_back() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some(r#"{"iconSet":"no-such-pack"}"#));
+        assert!(!ui.privacy.enabled());
+        // An unknown saved set resolves to a predownloaded one,
+        // never a selection the picker cannot render.
+        let rows = icon_pack_rows(&ui.icons);
+        assert_eq!(rows.iter().filter(|r| r["selected"] == true).count(), 1);
+    }
 }
 
 // ---- mounted surface ----

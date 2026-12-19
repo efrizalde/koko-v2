@@ -46,3 +46,25 @@ pub fn storage_response(outcome: Outcome) -> Result<Json, String> {
         other => Err(other.summary()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_response_parses_the_reply_envelope() {
+        let outcome = Outcome::Storage(br#"{"base64":"e30=","ok":true}"#.to_vec());
+        let value = storage_response(outcome).expect("valid storage reply");
+        assert_eq!(value["base64"], "e30=");
+        assert_eq!(value["ok"], true);
+    }
+
+    #[test]
+    fn storage_response_names_malformed_replies() {
+        for bytes in [b"not json".to_vec(), Vec::new(), b"{\"base64\":".to_vec()] {
+            let err = storage_response(Outcome::Storage(bytes))
+                .expect_err("malformed storage reply must not parse");
+            assert!(err.starts_with("storage reply:"), "{err}");
+        }
+    }
+}
