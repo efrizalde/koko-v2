@@ -132,6 +132,9 @@ for rebase.
    shell drop path, so drag-over state does not light up yet.
    Proven by fetch_paste_tests (declared-fetch round-trip against
    a local server; paste + selectionchange + pan + drop in one
-   plan, admitted without degrade). Still degrade-gated, to be
-   measured by --check-plan in the MVP run for this slice:
-   prop.decorations, list row-percentage insets, window-policy.
+   plan, admitted without degrade), green on windows-latest in
+   fork run 50542750638. Measured on the real koko plan by
+   --check-plan in MVP run 50542944440: no-degrade now refuses
+   on exactly three constructs — list.row-percentage-inset (5),
+   list.window-policy (1), prop.decorations (2); degrade admits.
+   Those three are the whole remaining degrade surface.
