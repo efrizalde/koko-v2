@@ -17,12 +17,23 @@
 #      EXACT_WARNING_CEILING (default: 1)
 set -u
 
+if [ $# -gt 1 ]; then
+  echo "usage: check-exact-warnings.sh [LOGFILE]" >&2
+  exit 2
+fi
+
 ceiling=${EXACT_WARNING_CEILING:-1}
 case "$ceiling" in
   ''|*[!0-9]*)
     echo "error: EXACT_WARNING_CEILING '$ceiling' is not a count" >&2
     exit 2 ;;
 esac
+# A ceiling beyond shell integer range makes [ -gt ] error out and
+# the gate silently pass; no real warning count needs 10 digits.
+if [ "${#ceiling}" -gt 9 ]; then
+  echo "error: EXACT_WARNING_CEILING '$ceiling' is not a count" >&2
+  exit 2
+fi
 
 # Read the logfile before cd so a relative path resolves against
 # the caller's cwd, not the repo root.
