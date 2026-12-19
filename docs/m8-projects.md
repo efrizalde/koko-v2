@@ -19,10 +19,51 @@ branches, searchable) through the typed link and renders the
 folded commit graph as lane strips with refs/HEAD/merge marks;
 stale graph searches drop in the link like palette searches,
 and a previous thread's page never shows. Lane diagonals are
-not drawn, and paging beyond the first 100 commits is only
-noted (`has_more`), not fetched. Still missing:
-a projects surface for `projectRows`, roots preview/apply UI,
-and search paging. The slice notes below are history.
+not drawn; paging beyond the first page exists at core+client
+level (below) but the UI still shows page one only. The
+folders editor mounts
+roots preview/apply (revision shown, apply revision-guarded,
+preview candidates append at the daemon-suggested access and
+never widen an already-drafted narrower grant), plus
+`projects.browse` directory picking and `projects.scan_repos`
+candidate picking (submodules/rejected listed, not selectable)
+feeding the same path field. Per-project Members/Map buttons
+mount `projects.members.status` (live + pending rows,
+`members.retry` when pending, status re-asked after retry)
+and `projects.map` (repo/command/busy rows, capped at 80
+with the cut noted in the summary); results only render for
+the project they were asked for. Still missing: paging UI wiring (below), group-member
+selection/apply from a scan (scan picks only fill the folders-editor path), `members.retry`
+copy-large opt-in, and map layout/removed sections. The
+slice notes below are history.
+
+Paging beyond the first page now exists at core+client level
+for all three paged reads. `git.log` and `threads.find` page
+by offset, `threads.search` by cursor. Core states
+(`GitLogState`, projects `FindState`, find-bar `FindState`,
+`HistorySearchState`) record the search params, issue the
+next-page effect, append with dedupe (hash for commits,
+seq/item/offset for find hits, thread id for search hits —
+offset/cursor shift between pages repeats the tail), advance
+by the raw fetched count, drop pages folded at an unexpected
+offset, stop on an empty page even when the daemon still
+claims more, and keep the offset/cursor after a failure so
+the same page retries. The link echoes the requested offset
+on new `GitLogPage`/`ThreadFindPage` events (first pages keep
+the replace events), and `threads.find` answers now stale-drop
+in the link like palette/graph searches, so a next page from
+a restarted search never folds. History search paging was
+already wired in the shell (`loadMoreSearch`); core now also
+ignores a late page with nothing in flight instead of
+rewinding the cursor. Remainder (contract/data-owned, not in
+this slice): the shell must record params via
+`ProjectsState::begin_git_log` when issuing the graph fetch,
+fold `GitLogPage`/`ThreadFindPage`, clear loading on
+`M8CallFailed` for `git.log`/`threads.find`, and grow a
+load-more affordance (graph footer / find bar) gated on
+`has_more`/`truncated` — that needs `app.contract` + shapes,
+so until then the UI still shows the first page only and
+`has_more` remains a note there.
 
 Typed link events now also cover the remaining read answers
 that used to drop to `M8CallDone`: `schedules.get` (upserts
@@ -31,7 +72,10 @@ the schedule, keeps run history), `tasks.items.get`
 drop in the link like palette search), `notes.tidy_offer`/
 `snooze`, and `projects.roots.preview` / `browse` /
 `scan_repos` / `members.status` / `map` (folded into shell
-state; mounting is shape extension + resource wiring).
+state and mounted: folders editor + project detail panel).
+Preview answers fold in `fold_m8_detail`; an earlier editor
+arm in `fold` was unreachable behind that interception, so
+previewed folders silently never landed until this slice.
 `threads.update` / `threads.fork` issued through `call_m8`
 answer `ThreadUpdated` / `ThreadCreated` with `ThreadOrg`
 decoded from the same payload, so org actions (settle/tags/

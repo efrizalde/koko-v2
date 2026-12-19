@@ -802,7 +802,7 @@ pub struct VariantMaterial {
 impl VariantMaterial {
     /// Platform defaults for a variant.
     #[must_use]
-    pub fn defaults(dark: bool, platform: MaterialPlatform) -> Self {
+    pub fn defaults(_dark: bool, platform: MaterialPlatform) -> Self {
         let sharp = matches!(platform, MaterialPlatform::LinuxSharp);
         Self {
             material: if matches!(
@@ -822,11 +822,6 @@ impl VariantMaterial {
             },
             surface_opacity: if sharp { Some(95) } else { None },
         }
-        .with_variant_surface(dark)
-    }
-
-    fn with_variant_surface(self, _dark: bool) -> Self {
-        self
     }
 
     /// Effective surface opacity (variant default applied).

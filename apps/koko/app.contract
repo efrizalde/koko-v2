@@ -43,11 +43,19 @@ type TaskRow = { key: string, id: string, taskKey: string, title: string, status
 
 type GitGraphRow = { key: string, hash: string, shortHash: string, subject: string, author: string, date: string, refs: string, lanes: string, lane: number, laneCount: number, isHead: bool, isMerge: bool }
 
-type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool, editorTimingKind: string, editorDays: string, editorProviderKind: string, editorModel: string }
+type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool, editorTimingKind: string, editorDays: string, editorProviderKind: string, editorModel: string, editorRootsRevision: number, browsePath: string, browseParent: string, browseHasMore: bool, scanPath: string, scanSummary: string, detailKind: string, detailTitle: string, detailSummary: string, detailCanRetry: bool }
 
 type PickerRow = { key: string, id: string, label: string, selected: bool }
 
 type RootRow = { key: string, id: string, alias: string, path: string, access: string, problem: string }
+
+type BrowseRow = { key: string, name: string, path: string }
+
+type ScanRow = { key: string, name: string, path: string, detail: string, badge: string, pickable: bool }
+
+type MemberRow = { key: string, name: string, path: string, status: string, detail: string, pending: bool }
+
+type MapRow = { key: string, title: string, detail: string, badge: string }
 
 type ContinueItem = { id: string, title: string, providerKind: string, timeLabel: string }
 
@@ -321,6 +329,10 @@ component Koko
   resource editorProviders = editorProviderRows() as shape PickerRow[]
   resource editorModels = editorModelRows() as shape PickerRow[]
   resource rootsRows = rootsRows() as shape RootRow[]
+  resource browseRows = browseRows() as shape BrowseRow[]
+  resource scanRows = scanRows() as shape ScanRow[]
+  resource memberRows = memberRows() as shape MemberRow[]
+  resource mapRows = mapRows() as shape MapRow[]
   resource exportState = exportState() as shape ExportState
   resource m7Dock = m7Dock() as shape M7DockState
   resource m7Changes = m7ChangeRows() as shape M7ChangeRow[]
@@ -378,7 +390,7 @@ component Koko
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks, m7Files, m7Changes, m7EditorTabs, projectRows
-  mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits, editorProjects, editorProviders, editorModels, rootsRows
+  mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits, editorProjects, editorProviders, editorModels, rootsRows, browseRows, scanRows, memberRows, mapRows
   mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, patchLines, composer
   state draftText = ""
   state caretPos = 0
@@ -1401,6 +1413,22 @@ component Koko
     send m8Changed = rootsRemove(id)
   action rootsToggleAccess(id: string)
     send m8Changed = rootsToggleAccess(id)
+  action rootsBrowse
+    send m8Changed = rootsBrowse()
+  action rootsBrowsePick(path: string)
+    send m8Changed = rootsBrowsePick(path)
+  action rootsScan
+    send m8Changed = rootsScan()
+  action rootsScanPick(path: string)
+    send m8Changed = rootsScanPick(path)
+  action projectMembers(id: string)
+    send m8Changed = projectMembers(id)
+  action projectMap(id: string)
+    send m8Changed = projectMap(id)
+  action projectMembersRetry
+    send m8Changed = projectMembersRetry()
+  action projectDetailClose
+    send m8Changed = projectDetailClose()
   action editNoteDraft(v: string)
     noteDraft = v
   action createNote
@@ -1955,6 +1983,10 @@ component Koko
                         text `${pr.threadCount} threads` color="text.secondary" font-size="11px"
                         button press=openM8Editor("roots", pr.id) testId=`project-folders-${pr.id}` height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                           text "Folders" font-size="12px"
+                        button press=projectMembers(pr.id) testId=`project-members-${pr.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                          text "Members" font-size="12px"
+                        button press=projectMap(pr.id) testId=`project-map-${pr.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                          text "Map" font-size="12px"
                         if pr.attentionCount > 0
                           text `${pr.attentionCount} need attention` color="status.warning" font-size="11px"
                     if m8.editorKind == "roots"
@@ -1973,17 +2005,86 @@ component Koko
                               image "symbol:delete"
                         row display="flex" align-items="center" gap=8
                           input value=m8.editorBody input=editM8Editor("body") placeholder="/absolute/folder/path" aria-label="Folder path" testId="roots-editor-path" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                          button press=rootsBrowse testId="roots-editor-browse" height="30px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                            text "Browse" font-size="12px"
+                          button press=rootsScan testId="roots-editor-scan" height="30px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                            text "Scan repos" font-size="12px"
                           button press=rootsPreview testId="roots-editor-preview" height="30px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                             text "Check folder" font-size="12px"
+                        if m8.browsePath != ""
+                          column gap=4 testId="roots-browse"
+                            row display="flex" align-items="center" gap=8
+                              text m8.browsePath color="text.secondary" font-size="11px" line-clamp=1 flex=1 testId="roots-browse-path"
+                              if m8.browseParent != ""
+                                button press=rootsBrowsePick(m8.browseParent) testId="roots-browse-parent" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px"
+                                  text "Up" font-size="11px"
+                            for br in browseRows key=br.key
+                              button press=rootsBrowsePick(br.path) testId=`browse-${br.key}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
+                                row display="flex" align-items="center" gap=8
+                                  text br.name font-size="12px"
+                                  text br.path color="text.tertiary" font-size="11px" line-clamp=1
+                            if m8.browseHasMore
+                              text "More folders exist than are listed." color="text.tertiary" font-size="11px" testId="roots-browse-more"
+                        if m8.scanPath != ""
+                          column gap=4 testId="roots-scan"
+                            text m8.scanSummary color="text.secondary" font-size="11px" testId="roots-scan-summary"
+                            for sr in scanRows key=sr.key
+                              if sr.pickable
+                                button press=rootsScanPick(sr.path) testId=`scan-${sr.key}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
+                                  row display="flex" align-items="center" gap=8
+                                    text sr.name font-size="12px"
+                                    text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
+                                    if sr.badge != ""
+                                      text sr.badge color="text.secondary" font-size="11px"
+                              else
+                                row display="flex" align-items="center" gap=8 height="26px" padding="0 8px" testId=`scan-${sr.key}`
+                                  text sr.name font-size="12px" color="text.tertiary"
+                                  text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
+                                  if sr.badge != ""
+                                    text sr.badge color="status.warning" font-size="11px"
                         if m8.editorPreview != ""
                           text m8.editorPreview color="text.secondary" font-size="12px" testId="roots-editor-preview-text"
                         if m8.editorProblems != ""
                           text m8.editorProblems color="status.red" font-size="12px" testId="roots-editor-problems"
+                        text `Folders revision ${m8.editorRootsRevision} — saving is rejected if it changed since this editor opened.` color="text.tertiary" font-size="11px" testId="roots-editor-revision"
                         row display="flex" align-items="center" gap=8
                           button press=saveM8Editor testId="roots-editor-save" height="30px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
                             text "Save folders" font-size="12px" color="accent.controlText"
                           button press=closeM8Editor testId="roots-editor-cancel" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
                             text "Cancel" font-size="12px"
+                    if m8.detailKind != ""
+                      column gap=6 padding="12px" border-radius="10px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" testId="project-detail"
+                        row display="flex" align-items="center" gap=8
+                          text m8.detailTitle font-size="14px" font-weight=700 flex=1 testId="project-detail-title"
+                          if m8.detailCanRetry
+                            button press=projectMembersRetry testId="project-members-retry" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                              text "Retry pending" font-size="12px"
+                          button press=projectDetailClose testId="project-detail-close" height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                            text "Close" font-size="12px"
+                        if m8.detailSummary != ""
+                          text m8.detailSummary color="text.secondary" font-size="11px" testId="project-detail-summary"
+                        if m8.detailKind == "members"
+                          if memberRows.length == 0
+                            text "No group members reported." color="text.secondary" font-size="12px" testId="members-empty"
+                          for mr in memberRows key=mr.key
+                            row display="flex" align-items="center" gap=8 testId=`member-${mr.key}`
+                              column flex=1 gap=2
+                                row display="flex" align-items="center" gap=6
+                                  text mr.name font-weight=600 font-size="12px"
+                                  text mr.status color=(mr.status == "ok" ? "text.secondary" : "status.warning") font-size="11px" testId=`member-status-${mr.key}`
+                                text mr.path color="text.tertiary" font-size="11px" line-clamp=1
+                                if mr.detail != ""
+                                  text mr.detail color="text.tertiary" font-size="11px" line-clamp=1
+                        if m8.detailKind == "map"
+                          if mapRows.length == 0
+                            text "The daemon returned an empty map." color="text.secondary" font-size="12px" testId="map-empty"
+                          for mp in mapRows key=mp.key
+                            row display="flex" align-items="center" gap=8 testId=`map-${mp.key}`
+                              column flex=1 gap=2
+                                row display="flex" align-items="center" gap=6
+                                  text mp.title font-weight=600 font-size="12px" line-clamp=1
+                                  text mp.badge color="text.secondary" font-size="11px"
+                                text mp.detail color="text.tertiary" font-size="11px" line-clamp=1
                 elif shellShell.railPage == "notes"
                   column flex=1 min-height=0 display="flex" flex-direction="column" padding="16px" gap=8 testId="page-notes"
                     text "Notes" font-size="18px" font-weight=700

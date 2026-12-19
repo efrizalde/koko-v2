@@ -371,17 +371,39 @@ pub enum LinkEvent {
     Tasks(Box<koko_protocol::projects::TaskItemsListResult>),
     /// `threads.search` history page (palette tabs/cursor).
     HistorySearch(Box<koko_protocol::projects::HistorySearchResult>),
-    /// `threads.find` page for one thread.
+    /// `threads.find` first page for one thread.
     ThreadFind {
         /// Thread searched.
         thread_id: String,
         /// Find page.
         result: Box<koko_protocol::projects::ThreadsFindResult>,
     },
-    /// `git.log` page for one thread's checkout.
+    /// `git.log` first page for one thread's checkout.
     GitLog {
         /// Thread whose checkout was listed.
         thread_id: String,
+        /// Graph page.
+        result: Box<koko_protocol::projects::GitLogResult>,
+    },
+    /// `threads.find` next page (offset > 0): appends to the
+    /// current search instead of replacing it. First pages
+    /// answer [`LinkEvent::ThreadFind`].
+    ThreadFindPage {
+        /// Thread searched.
+        thread_id: String,
+        /// Offset the page was fetched at.
+        offset: u32,
+        /// Find page.
+        result: Box<koko_protocol::projects::ThreadsFindResult>,
+    },
+    /// `git.log` next page (offset > 0): appends to the
+    /// current graph instead of replacing it. First pages
+    /// answer [`LinkEvent::GitLog`].
+    GitLogPage {
+        /// Thread whose checkout was listed.
+        thread_id: String,
+        /// Offset the page was fetched at.
+        offset: u32,
         /// Graph page.
         result: Box<koko_protocol::projects::GitLogResult>,
     },
@@ -630,7 +652,25 @@ enum Pending {
         method: String,
         thread_id: Option<String>,
         seq: u64,
+        /// Paging offset from the params (`git.log` /
+        /// `threads.find`), echoed on the page event so the
+        /// shell can append instead of replace.
+        offset: Option<u32>,
     },
+}
+
+/// Whether a queue call enqueues a new follow-up or replaces one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueueOp {
+    Add,
+    Update,
+}
+
+/// Whether a link failure kills the connection or is recoverable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureSeverity {
+    Fatal,
+    Recoverable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,6 +696,7 @@ pub struct Link {
     m8_next_seq: u64,
     latest_search_seq: u64,
     latest_git_log_seq: u64,
+    latest_find_seq: u64,
     latest_notes_search_seq: u64,
     /// Daemon info once verified.
     pub info: Option<DaemonInfo>,
@@ -682,6 +723,7 @@ impl Link {
             m8_next_seq: 0,
             latest_search_seq: 0,
             latest_git_log_seq: 0,
+            latest_find_seq: 0,
             latest_notes_search_seq: 0,
             info: None,
         }
@@ -788,6 +830,13 @@ impl Link {
             if method == koko_protocol::projects::methods::GIT_LOG {
                 self.latest_git_log_seq = seq;
             }
+            if method == koko_protocol::projects::methods::THREADS_FIND {
+                self.latest_find_seq = seq;
+            }
+            let offset = params
+                .get("offset")
+                .and_then(Value::as_u64)
+                .and_then(|o| u32::try_from(o).ok());
             if method == koko_protocol::projects::methods::NOTES_SEARCH {
                 self.latest_notes_search_seq = seq;
             }
@@ -797,6 +846,7 @@ impl Link {
                     method: method.to_string(),
                     thread_id,
                     seq,
+                    offset,
                 },
                 method,
                 params,
@@ -806,13 +856,17 @@ impl Link {
     }
 
     /// Whether an M8 answer is stale: a slow earlier palette
-    /// query or commit-graph search must not overwrite (or
-    /// error over) the newer one. Other M8 calls never stale.
+    /// query, commit-graph search, or find must not overwrite
+    /// (or error over) the newer one — including a next-page
+    /// fetch issued for a search that has since restarted.
+    /// Other M8 calls never stale.
     fn m8_stale(&self, method: &str, seq: u64) -> bool {
         (method == koko_protocol::projects::methods::THREADS_SEARCH
             && seq != self.latest_search_seq)
             || (method == koko_protocol::projects::methods::GIT_LOG
                 && seq != self.latest_git_log_seq)
+            || (method == koko_protocol::projects::methods::THREADS_FIND
+                && seq != self.latest_find_seq)
             || (method == koko_protocol::projects::methods::NOTES_SEARCH
                 && seq != self.latest_notes_search_seq)
     }
@@ -1263,19 +1317,20 @@ impl Link {
 
     /// Enqueues a follow-up for delivery when the thread settles.
     pub fn queue_add(&mut self, message: &koko_protocol::composer::QueuedMessage) -> LinkOutput {
-        self.queue_call(message, true)
+        self.queue_call(message, QueueOp::Add)
     }
 
     /// Replaces a queued follow-up.
     pub fn queue_update(&mut self, message: &koko_protocol::composer::QueuedMessage) -> LinkOutput {
-        self.queue_call(message, false)
+        self.queue_call(message, QueueOp::Update)
     }
 
     fn queue_call(
         &mut self,
         message: &koko_protocol::composer::QueuedMessage,
-        add: bool,
+        op: QueueOp,
     ) -> LinkOutput {
+        let add = op == QueueOp::Add;
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live
             && let Ok(value) = serde_json::to_value(message)
@@ -1669,7 +1724,8 @@ impl Link {
         }
     }
 
-    fn fail(&mut self, out: &mut LinkOutput, message: String, fatal: bool) {
+    fn fail(&mut self, out: &mut LinkOutput, message: String, severity: FailureSeverity) {
+        let fatal = severity == FailureSeverity::Fatal;
         if fatal {
             self.stage = Stage::Dead;
         }
@@ -1812,9 +1868,10 @@ impl Link {
                 method,
                 thread_id,
                 seq,
+                offset,
             } => {
                 if !self.m8_stale(&method, seq) {
-                    on_m8_response(&method, thread_id, result, out);
+                    on_m8_response(&method, thread_id, offset, result, out);
                 }
             }
             Pending::Heartbeat | Pending::FireAndForget => {}
@@ -1989,7 +2046,15 @@ impl Link {
                     message,
                 });
             }
-            _ => self.fail(out, message, fatal),
+            _ => self.fail(
+                out,
+                message,
+                if fatal {
+                    FailureSeverity::Fatal
+                } else {
+                    FailureSeverity::Recoverable
+                },
+            ),
         }
     }
 
@@ -2274,7 +2339,7 @@ impl Link {
             self.fail(
                 out,
                 "The daemon sent an unexpected reply.".to_string(),
-                true,
+                FailureSeverity::Fatal,
             );
             return;
         };
@@ -2285,7 +2350,7 @@ impl Link {
                     "This daemon speaks protocol {}, this app speaks {}. Update one of them.",
                     info.protocol_version, PROTOCOL_VERSION
                 ),
-                true,
+                FailureSeverity::Fatal,
             );
             return;
         }
@@ -2488,7 +2553,13 @@ fn decode_org_list(result: &Value) -> Vec<koko_protocol::projects::ThreadOrg> {
 
 /// Decodes one typed M8 answer into its event. Unknown/mutation
 /// methods answer `M8CallDone` so the driver re-lists.
-fn on_m8_response(method: &str, thread_id: Option<String>, result: Value, out: &mut LinkOutput) {
+fn on_m8_response(
+    method: &str,
+    thread_id: Option<String>,
+    offset: Option<u32>,
+    result: Value,
+    out: &mut LinkOutput,
+) {
     use koko_protocol::projects as m8;
     // Undecodable payloads surface as M8CallFailed, never silent
     // empty pages: protocol drift must be visible on its surface.
@@ -2529,17 +2600,36 @@ fn on_m8_response(method: &str, thread_id: Option<String>, result: Value, out: &
         }
         m8::methods::THREADS_FIND => {
             let page = decode!(m8::ThreadsFindResult);
-            out.events.push(LinkEvent::ThreadFind {
-                thread_id: thread_id.unwrap_or_default(),
-                result: Box::new(page),
-            });
+            let thread_id = thread_id.unwrap_or_default();
+            // Offset pages append; first pages replace. The
+            // offset rides the event so core can drop a page
+            // that does not continue the current search.
+            match offset {
+                Some(offset) if offset > 0 => out.events.push(LinkEvent::ThreadFindPage {
+                    thread_id,
+                    offset,
+                    result: Box::new(page),
+                }),
+                _ => out.events.push(LinkEvent::ThreadFind {
+                    thread_id,
+                    result: Box::new(page),
+                }),
+            }
         }
         m8::methods::GIT_LOG => {
             let page = decode!(m8::GitLogResult);
-            out.events.push(LinkEvent::GitLog {
-                thread_id: thread_id.unwrap_or_default(),
-                result: Box::new(page),
-            });
+            let thread_id = thread_id.unwrap_or_default();
+            match offset {
+                Some(offset) if offset > 0 => out.events.push(LinkEvent::GitLogPage {
+                    thread_id,
+                    offset,
+                    result: Box::new(page),
+                }),
+                _ => out.events.push(LinkEvent::GitLog {
+                    thread_id,
+                    result: Box::new(page),
+                }),
+            }
         }
         m8::methods::SCHEDULES_PREVIEW => {
             let preview = decode!(m8::SchedulesPreviewResult);
@@ -3008,6 +3098,57 @@ mod tests {
         let out = link
             .on_frame(&json!({"id": 8, "result": {"commits": [], "branch": "old"}}).to_string());
         assert!(out.events.is_empty());
+    }
+
+    #[test]
+    fn m8_offset_pages_answer_page_events_and_find_stale_drops() {
+        let mut link = live_link();
+        // Next git.log page: offset rides the event so core
+        // appends instead of replacing the graph.
+        link.call_m8(
+            "git.log",
+            json!({"thread_id": "t1", "limit": 100, "offset": 100}),
+        );
+        let out = link
+            .on_frame(&json!({"id": 5, "result": {"commits": [], "has_more": true}}).to_string());
+        assert!(matches!(&out.events[0],
+            LinkEvent::GitLogPage { thread_id, offset, result }
+            if thread_id == "t1" && *offset == 100 && result.has_more));
+        // First page (no offset) keeps the replace event.
+        link.call_m8("git.log", json!({"thread_id": "t1", "limit": 100}));
+        let out = link.on_frame(&json!({"id": 6, "result": {"commits": []}}).to_string());
+        assert!(matches!(&out.events[0], LinkEvent::GitLog { .. }));
+        // A restarted graph search stales an in-flight next
+        // page from the previous search.
+        link.call_m8("git.log", json!({"thread_id": "t1", "offset": 200}));
+        link.call_m8("git.log", json!({"thread_id": "t1", "query": "new"}));
+        let out = link.on_frame(&json!({"id": 7, "result": {"commits": []}}).to_string());
+        assert!(out.events.is_empty(), "stale next page dropped");
+        let out = link.on_frame(&json!({"id": 8, "result": {"commits": []}}).to_string());
+        assert!(matches!(&out.events[0], LinkEvent::GitLog { .. }));
+        // threads.find: stale query answers and errors drop
+        // like palette/graph; offset pages answer page events.
+        link.call_m8("threads.find", json!({"thread_id": "t1", "query": "a"}));
+        link.call_m8(
+            "threads.find",
+            json!({"thread_id": "t1", "query": "ab", "offset": 500}),
+        );
+        let out = link
+            .on_frame(&json!({"id": 9, "error": {"code": -32000, "message": "old"}}).to_string());
+        assert!(out.events.is_empty(), "stale find error dropped");
+        let out = link.on_frame(
+            &json!({"id": 10, "result": {"hits": [], "truncated": true,
+                    "total": 900, "through_seq": 3}})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0],
+            LinkEvent::ThreadFindPage { thread_id, offset, result }
+            if thread_id == "t1" && *offset == 500
+                && result.total == Some(900)));
+        link.call_m8("threads.find", json!({"thread_id": "t1", "query": "ab"}));
+        let out =
+            link.on_frame(&json!({"id": 11, "result": {"hits": [], "through_seq": 3}}).to_string());
+        assert!(matches!(&out.events[0], LinkEvent::ThreadFind { .. }));
     }
 
     #[test]
