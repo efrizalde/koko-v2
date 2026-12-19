@@ -120,6 +120,11 @@ impl Koko {
         .to_value()
     }
 
+    /// Expired-restore notice value for the shell resource.
+    pub fn expired_notice_value(&self) -> Value {
+        expired_notice_view(&self.requests_expired_lines()).to_value()
+    }
+
     /// Active card value for the shell resource.
     pub fn requests_card_value(&mut self) -> Value {
         let _ = self.requests_sync();

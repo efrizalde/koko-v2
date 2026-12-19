@@ -374,6 +374,63 @@ impl SecretCatchView {
     }
 }
 
+/// The expired-question restore notice above the thread
+/// composer (`expired-notice`): typed answers whose question
+/// left the stack unanswered, offered back as editable composer
+/// text. Restore sends nothing; dismiss forgets the drafts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ExpiredNoticeView {
+    /// The notice renders.
+    pub visible: bool,
+    /// Notice title.
+    pub title: String,
+    /// Second line (restore copy; nothing is sent).
+    pub line: String,
+    /// Restore button label.
+    pub restore_label: String,
+    /// Dismiss button label.
+    pub dismiss_label: String,
+}
+
+impl ExpiredNoticeView {
+    /// Contract value (record, declaration order).
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        Value::record(vec![
+            Value::Bool(self.visible),
+            Value::str(&self.title),
+            Value::str(&self.line),
+            Value::str(&self.restore_label),
+            Value::str(&self.dismiss_label),
+        ])
+    }
+}
+
+/// Notice for the open thread's restorable expired-answer lines
+/// (one line per answered question). No lines, no notice.
+#[must_use]
+pub fn expired_notice_view(lines: &[String]) -> ExpiredNoticeView {
+    match lines.len() {
+        0 => ExpiredNoticeView::default(),
+        1 => ExpiredNoticeView {
+            visible: true,
+            title: "A question expired before your answer was sent".to_string(),
+            line: "Restore your typed answer into the composer? Nothing will be sent.".to_string(),
+            restore_label: "Restore answer".to_string(),
+            dismiss_label: "Dismiss".to_string(),
+        },
+        count => ExpiredNoticeView {
+            visible: true,
+            title: "Questions expired before your answers were sent".to_string(),
+            line: format!(
+                "Restore your {count} typed answers into the composer? Nothing will be sent."
+            ),
+            restore_label: "Restore answers".to_string(),
+            dismiss_label: "Dismiss".to_string(),
+        },
+    }
+}
+
 /// A sticky toast descriptor for a request arrival.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestToast {

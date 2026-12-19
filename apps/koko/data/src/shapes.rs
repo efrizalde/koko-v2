@@ -1789,6 +1789,56 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for EnvironmentState {
     }
 }
 
+/// Contract `shape ExpiredNoticeView`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExpiredNoticeView {
+    pub visible: ::core::primitive::bool,
+    pub title: ::std::string::String,
+    pub line: ::std::string::String,
+    pub restore_label: ::std::string::String,
+    pub dismiss_label: ::std::string::String,
+}
+impl ContractValue for ExpiredNoticeView {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.visible.to_value(),
+                self.title.to_value(),
+                self.line.to_value(),
+                self.restore_label.to_value(),
+                self.dismiss_label.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 5 {
+            return None;
+        }
+        Some(Self {
+            visible: ContractValue::from_value(&fields[0])?,
+            title: ContractValue::from_value(&fields[1])?,
+            line: ContractValue::from_value(&fields[2])?,
+            restore_label: ContractValue::from_value(&fields[3])?,
+            dismiss_label: ContractValue::from_value(&fields[4])?,
+        })
+    }
+}
+impl ::core::convert::From<&ExpiredNoticeView> for ::exact_data_seam::Value {
+    fn from(v: &ExpiredNoticeView) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for ExpiredNoticeView {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a ExpiredNoticeView")
+    }
+}
+
 /// Contract `shape ExportState`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExportState {

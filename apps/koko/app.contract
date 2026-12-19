@@ -109,6 +109,8 @@ type RequestToast = { key: string, title: string, body: string, sticky: bool, ki
 
 type SecretCatchView = { visible: bool, phase: string, title: string, line: string, name: string, file: string, checkText: string, confirmLabel: string, canStore: bool, hasWorkspace: bool, manualValue: string }
 
+type ExpiredNoticeView = { visible: bool, title: string, line: string, restoreLabel: string, dismissLabel: string }
+
 type BellState = { dot: string, count: number, filterOn: bool }
 
 type ToastRow = { id: number, kind: string, title: string, body: string, threadId: string, actionLabel: string, sticky: bool }
@@ -273,6 +275,7 @@ component Koko
   resource requestCard = requestCard() as shape RequestCardView
   resource requestToasts = requestToasts() as shape RequestToast[]
   resource secretCatch = secretCatch() as shape SecretCatchView
+  resource expiredNotice = expiredNotice() as shape ExpiredNoticeView
   resource shellBell = shellBell() as shape BellState
   resource shellToasts = shellToasts() as shape ToastRow[]
   resource shellMenu = shellMenu() as shape MenuState
@@ -359,7 +362,7 @@ component Koko
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
-  mutation selected as shape Reply refreshes shell, rows, trows, exportState, gitGraphRows, m8
+  mutation selected as shape Reply refreshes shell, rows, trows, exportState, gitGraphRows, m8, expiredNotice
   mutation draftedTo as shape Reply refreshes shell, rows, trows
   mutation uiToggled as shape Reply refreshes rows
   mutation filtered as shape Reply refreshes rows, shell
@@ -390,8 +393,8 @@ component Koko
   mutation branchPicked as shape Reply refreshes composer, branches
   mutation queueChanged as shape Reply refreshes queue, composer
   mutation composerTicked as shape Reply refreshes composer
-  mutation requestChanged as shape Reply refreshes requestStack, requestCard, requestToasts, secretCatch, composer, trows
-  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, patchLines, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue, gitGraphRows, m8
+  mutation requestChanged as shape Reply refreshes requestStack, requestCard, requestToasts, secretCatch, expiredNotice, composer, trows
+  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, patchLines, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue, gitGraphRows, m8, expiredNotice
   mutation settingsChanged as shape Reply refreshes settingsState, settingsTabs, settingsSections, settingsToasts, settingsPanel, railUsage, usageSummary, accountList, iconPacks, settingsSearch, shell, composer, shellShell
   mutation onboardingChanged as shape Reply refreshes onboardingState, onboardingTiles, onboardingProjects, onboardingChips, onboardingPrefs, onboardingSkipped, onboardingToasts, welcomeState, addProjectState, shell, rows, composer, settingsState, settingsSections
   mutation transcriptActioned as shape Reply refreshes trows, exportState, shellDock, shellDockTabs, shellDockRows, shellChanges, patchLines, shellConfirm, shellToasts, composer
@@ -606,6 +609,10 @@ component Koko
     send requestChanged = visualSkip()
   action dismissRequestToast(key: string)
     send requestChanged = requestToastDismiss(key)
+  action expiredRestore
+    send requestChanged = expiredRestore()
+  action expiredDismiss
+    send requestChanged = expiredDismiss()
   action transcriptAction(actionId: string, params: string, key: string)
     if actionId == "choose_model"
       modelOpen = true
@@ -3142,6 +3149,16 @@ component Koko
                                 column flex=1
                                 button press=secretConfirm testId="secret-confirm" disabled=!secretCatch.canStore height="28px" border-radius="999px" background-color=(secretCatch.canStore ? "accent.control" : "fill.hover") border="none" padding="0 12px"
                                   text secretCatch.confirmLabel color=(secretCatch.canStore ? "accent.controlText" : "text.tertiary") font-size="12px"
+                        if expiredNotice.visible
+                          column box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="10px 12px" gap=6 margin="0 0 8px 0" testId="expired-notice"
+                            text expiredNotice.title font-size="13px" font-weight=600
+                            text expiredNotice.line color="text.secondary" font-size="12px"
+                            row display="flex" align-items="center" gap=8
+                              button press=expiredDismiss testId="expired-dismiss" height="28px" border-radius="999px" background-color="transparent" border="0.6px solid" border-color="border.hairline" padding="0 12px"
+                                text expiredNotice.dismissLabel font-size="12px"
+                              column flex=1
+                              button press=expiredRestore testId="expired-restore" height="28px" border-radius="999px" background-color="accent.control" border="none" padding="0 12px"
+                                text expiredNotice.restoreLabel color="accent.controlText" font-size="12px"
                         column dragenter=composerDragEnter dragover=composerDragEnter dragleave=composerDragLeave drop=composerDrop display=(shellArchivedBar.visible || (requestStack.blocking && !requestStack.held && !requestStack.collapsed) ? "none" : "flex") box-sizing="border-box" background-color="surface.composer" border-radius="20px" border="0.6px solid" border-color=(dragOver ? "accent.control" : "border.hairline") padding="12px 16px 13px 16px" gap=8 testId="thread-composer"
                             if composer.workspaceLine != ""
                               row display="flex" align-items="center" gap=8 testId="workspace-progress"

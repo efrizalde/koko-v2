@@ -64,14 +64,15 @@ Checked against koko main `b482d8f` (v0.3.2)
 - Expired-question restore: touched, non-secret typed answers are
   snapshotted when a question leaves the stack unanswered and can
   be restored into the composer (merge without duplication, nothing
-  sent) or dismissed; answered/declined drafts are forgotten.
-  Shell notice wiring in `app.contract` is still owed.
+  sent) or dismissed; answered/declined drafts are forgotten. The
+  shell notice (`expired-notice` strip above the thread composer,
+  `expiredNotice` resource, Restore/Dismiss actions) is wired in
+  `app.contract` to the data-layer restore/dismiss/lines, scoped
+  to the open thread.
 
 ## Known gaps (not claimed)
 
 - Mobile half-sheet questions (0.2.6, #762) belong to M10.
-- Expired-restore shell notice (Contract surface) not yet wired;
-  data-layer restore/dismiss/lines are in place.
 - Parity captures for request cards are pre-v0.3.2; re-capture
   both themes before marking PR #5 ready. Perf numbers for this
   surface are not yet measured.
