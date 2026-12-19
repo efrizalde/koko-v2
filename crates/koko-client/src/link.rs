@@ -407,8 +407,6 @@ pub enum LinkEvent {
     NotesSearch(Box<koko_protocol::projects::NotesSearchResult>),
     /// `notes.tidy_offer` / `notes.tidy_snooze` answer.
     NotesTidyOffer(Box<koko_protocol::projects::TidyOffer>),
-    /// `projects.roots.preview` answer (candidates + revision).
-    RootsPreview(Box<koko_protocol::projects::ProjectsRootsPreviewResult>),
     /// `projects.browse` answer (add-project picker).
     ProjectsBrowse(Box<koko_protocol::projects::ProjectsBrowseResult>),
     /// `projects.scan_repos` answer (group candidates).
@@ -2615,10 +2613,6 @@ fn on_m8_detail_response(method: &str, result: Value, out: &mut LinkOutput) {
         m8::methods::NOTES_TIDY_OFFER | m8::methods::NOTES_TIDY_SNOOZE => {
             let offer = decode!(m8::TidyOffer);
             out.events.push(LinkEvent::NotesTidyOffer(Box::new(offer)));
-        }
-        m8::methods::PROJECTS_ROOTS_PREVIEW => {
-            let preview = decode!(m8::ProjectsRootsPreviewResult);
-            out.events.push(LinkEvent::RootsPreview(Box::new(preview)));
         }
         m8::methods::PROJECTS_BROWSE => {
             let browse = decode!(m8::ProjectsBrowseResult);
