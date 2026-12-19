@@ -27,6 +27,7 @@ use koko_core::requests::{
     merge_restore_text, pending_placeholder, plan_note_blocks_approval, question_restore_lines,
     typing_hint,
 };
+use koko_core::settings::PrivacyMask;
 use koko_protocol::composer::QueuedMessage;
 use koko_protocol::requests::{
     ApprovalsRespondParams, AsyncQuestionRequest, RequestPhase, RequestProgress, RequestsActParams,
@@ -1260,15 +1261,24 @@ fn base_card(item: &StackItem, ui: &RequestsUi, provider_kind: &str) -> RequestC
     }
 }
 
-fn fill_progress(card: &mut RequestCardView, progress: Option<&RequestProgress>, now_ms: i64) {
+fn fill_progress(
+    card: &mut RequestCardView,
+    progress: Option<&RequestProgress>,
+    now_ms: i64,
+    privacy: PrivacyMask,
+) {
     let Some(progress) = progress else {
         return;
     };
     card.progress_phase = phase_word(progress.phase).to_string();
     card.progress_url = progress.url.clone().unwrap_or_default();
-    card.progress_code = progress.user_code.clone().unwrap_or_default();
-    card.progress_account = progress.account.clone().unwrap_or_default();
-    card.progress_error = progress.error.clone().unwrap_or_default();
+    // Privacy masking (M6): the device code is a bare secret and
+    // the signed-in account is identity; both render masked while
+    // masking is on. The sign-in URL stays verbatim (link href,
+    // not displayed text).
+    card.progress_code = privacy.display_secret(progress.user_code.as_deref().unwrap_or_default());
+    card.progress_account = privacy.display(progress.account.as_deref().unwrap_or_default());
+    card.progress_error = privacy.display(progress.error.as_deref().unwrap_or_default());
     card.deadline_label = deadline_label(Some(progress), now_ms);
     card.deadline_held = progress.phase == RequestPhase::Held;
 }
@@ -1406,10 +1416,11 @@ pub fn card_view(
     provider_kind: &str,
     cwd: &str,
     now_ms: i64,
+    privacy: PrivacyMask,
 ) -> RequestCardView {
     let mut card = base_card(item, ui, provider_kind);
     let progress = ui.progress.get(item.id());
-    fill_progress(&mut card, progress, now_ms);
+    fill_progress(&mut card, progress, now_ms, privacy);
     match item {
         StackItem::Async(request) => {
             let state = ui
@@ -1947,10 +1958,25 @@ impl Koko {
         let provider = self.provider_kind();
         let cwd = self.thread_cwd();
         if let Some(item) = self.active_item() {
-            card_view(&self.requests, &item, &provider, &cwd, self.last_now_ms).to_value()
+            card_view(
+                &self.requests,
+                &item,
+                &provider,
+                &cwd,
+                self.last_now_ms,
+                self.settings_panel.privacy,
+            )
+            .to_value()
         } else {
             let empty = StackItem::Async(Box::default());
-            let mut view = card_view(&self.requests, &empty, &provider, &cwd, self.last_now_ms);
+            let mut view = card_view(
+                &self.requests,
+                &empty,
+                &provider,
+                &cwd,
+                self.last_now_ms,
+                self.settings_panel.privacy,
+            );
             view.kind = String::new();
             view.key = String::new();
             view.title = String::new();
@@ -1986,7 +2012,14 @@ impl Koko {
                 extra += 44.0;
             } else if let Some(item) = self.active_item() {
                 let cwd = self.thread_cwd();
-                let card = card_view(&self.requests, &item, &provider, &cwd, self.last_now_ms);
+                let card = card_view(
+                    &self.requests,
+                    &item,
+                    &provider,
+                    &cwd,
+                    self.last_now_ms,
+                    self.settings_panel.privacy,
+                );
                 extra += card_height_estimate(&card) + 8.0;
                 extra += stack.slivers * 10.0;
             }
@@ -2196,9 +2229,16 @@ impl Koko {
 
     fn option_count(&self, item: &StackItem) -> usize {
         let provider = self.provider_kind();
-        card_view(&self.requests, item, &provider, "", self.last_now_ms)
-            .options
-            .len()
+        card_view(
+            &self.requests,
+            item,
+            &provider,
+            "",
+            self.last_now_ms,
+            self.settings_panel.privacy,
+        )
+        .options
+        .len()
     }
 
     fn cursor_of(&self, item: &StackItem) -> usize {
@@ -2283,7 +2323,14 @@ impl Koko {
             CardKind::Login | CardKind::Permission => {
                 let provider = self.provider_kind();
                 let item = StackItem::Approval(Box::new(request.clone()));
-                let view = card_view(&self.requests, &item, &provider, "", self.last_now_ms);
+                let view = card_view(
+                    &self.requests,
+                    &item,
+                    &provider,
+                    "",
+                    self.last_now_ms,
+                    self.settings_panel.privacy,
+                );
                 let Some(row) = view.options.get(index) else {
                     return Vec::new();
                 };
@@ -3331,7 +3378,14 @@ mod tests {
             "Bash",
             serde_json::json!({"command": "a && b; c | d && e && f && g && h"}),
         );
-        let card = card_view(&ui, &item, "claude-code", "/home/test/project", 0);
+        let card = card_view(
+            &ui,
+            &item,
+            "claude-code",
+            "/home/test/project",
+            0,
+            PrivacyMask::default(),
+        );
         assert_eq!(card.title, "Run this command?");
         assert_eq!(card.options[0].test_id, "approval-row-1");
         assert_eq!(card.options[0].label, "Run once");
@@ -3379,7 +3433,14 @@ mod tests {
             ..Default::default()
         }));
         ui.ensure_active(Some(&item));
-        let card = card_view(&ui, &item, "claude-code", "/home/test/project", 0);
+        let card = card_view(
+            &ui,
+            &item,
+            "claude-code",
+            "/home/test/project",
+            0,
+            PrivacyMask::default(),
+        );
         assert_eq!(card.title, "Layout?");
         assert_eq!(card.body, "Pick one.");
         assert_eq!(card.step_label, "Layout · 1 of 2");
@@ -3391,7 +3452,14 @@ mod tests {
             state.step = 2;
             state.picked[1] = vec!["Workspace".to_string()];
         }
-        let card = card_view(&ui, &item, "claude-code", "/home/test/project", 0);
+        let card = card_view(
+            &ui,
+            &item,
+            "claude-code",
+            "/home/test/project",
+            0,
+            PrivacyMask::default(),
+        );
         assert!(card.review);
         assert_eq!(card.title, "Review your answers");
         assert_eq!(card.options[0].description, "Grid");
@@ -3444,7 +3512,7 @@ mod tests {
         assert_eq!(card.accepted_paths(), vec!["lead_autonomy"]);
         let mut ui = RequestsUi::default();
         ui.ensure_active(Some(&item));
-        let view = card_view(&ui, &item, "claude-code", "", 0);
+        let view = card_view(&ui, &item, "claude-code", "", 0, PrivacyMask::default());
         assert_eq!(view.kind, "coordinator");
         assert_eq!(view.changes[0].test_id, "coordinator-setting-lead_autonomy");
         assert_eq!(view.changes[0].detail, "Act → Propose large");

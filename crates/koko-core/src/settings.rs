@@ -400,6 +400,20 @@ impl PrivacyMask {
             text.to_string()
         }
     }
+
+    /// Mask a whole value that is itself a secret (a pairing or
+    /// device sign-in code): shape detection cannot judge a bare
+    /// code, so the caller names it secret. Empty stays empty, so
+    /// "no code yet" never reads as a masked one. Display-only:
+    /// the stored code still copies and submits verbatim.
+    #[must_use]
+    pub fn display_secret(&self, text: &str) -> String {
+        if self.enabled && !text.is_empty() {
+            MASK.to_string()
+        } else {
+            text.to_string()
+        }
+    }
 }
 
 /// A sensitive byte range in a string.
@@ -936,7 +950,7 @@ pub struct AccountRow {
     pub kind: String,
     /// Instance name.
     pub instance: String,
-    /// Display name.
+    /// Display name (masked when it is itself an email/secret shape).
     pub name: String,
     /// Detail line: email (masked when privacy masking is on) or plan.
     pub detail: String,
@@ -964,7 +978,7 @@ pub fn account_rows(accounts: &[AccountSummary], mask: PrivacyMask) -> Vec<Accou
             AccountRow {
                 kind: account.provider.kind.clone(),
                 instance: account.provider.instance.clone(),
-                name: account.name.clone(),
+                name: mask.display(&account.name),
                 detail: mask.display(&detail),
                 status: account.status,
                 is_default: account.is_default,
@@ -1132,7 +1146,7 @@ mod tests {
             {"provider": {"kind": "codex", "instance": "work"}, "name": "Work",
              "status": "signed_in", "is_default": false,
              "identity": {"email": "a@example.com", "plan": "Pro"}},
-            {"provider": {"kind": "codex", "instance": "default"}, "name": "CLI account",
+            {"provider": {"kind": "codex", "instance": "b@example.com"}, "name": "b@example.com",
              "status": "signed_in", "is_default": true, "identity": {"plan": "Plus"}}
         ]))
         .expect("accounts");
@@ -1142,5 +1156,9 @@ mod tests {
         let rows = account_rows(&accounts, mask);
         assert!(rows[0].is_default, "default first within kind");
         assert_eq!(rows[1].detail, MASK);
+        assert!(rows.iter().all(|row| !row.name.contains('@')), "{rows:?}");
+        assert_eq!(mask.display_secret("123 456"), MASK);
+        assert_eq!(mask.display_secret(""), "");
+        assert_eq!(PrivacyMask::default().display_secret("123 456"), "123 456");
     }
 }
