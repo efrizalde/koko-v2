@@ -17,7 +17,7 @@ impl Koko {
     ) -> Option<Result<Answer, DataError>> {
         match source {
             "accountSelect" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 self.settings_page.selected_account = id.clone();
                 if let Some((kind, instance)) = id.split_once(':')
                     && instance != "@agent"
@@ -49,15 +49,15 @@ impl Koko {
                 self.announce();
             }
             "accountAddProvider" => {
-                self.settings_page.add_account.kind = arg_str(args, 0).to_string();
+                self.settings_page.add_account.kind = arg_str(args, 0);
                 self.announce();
             }
             "accountAddName" => {
-                self.settings_page.add_account.name = arg_str(args, 0).to_string();
+                self.settings_page.add_account.name = arg_str(args, 0);
                 self.announce();
             }
             "accountAddFolder" => {
-                self.settings_page.add_account.folder = arg_str(args, 0).to_string();
+                self.settings_page.add_account.folder = arg_str(args, 0);
                 self.announce();
             }
             "accountAddAdvanced" => {
@@ -69,7 +69,7 @@ impl Koko {
                 self.announce();
             }
             "accountAddMode" => {
-                self.settings_page.add_account.mode = arg_str(args, 0).to_string();
+                self.settings_page.add_account.mode = arg_str(args, 0);
                 self.announce();
             }
             "accountStart" => {
@@ -93,7 +93,7 @@ impl Koko {
                 self.announce();
             }
             "accountLoginInput" => {
-                let code = arg_str(args, 0).to_string();
+                let code = arg_str(args, 0);
                 self.settings_page.add_account.paste_code = code.clone();
                 let id = self.settings_page.add_account.login_id.clone();
                 self.surface_call(
@@ -130,12 +130,12 @@ impl Koko {
                 self.announce();
             }
             "accountRename" => {
-                let id = arg_str(args, 0).to_string();
-                let name = arg_str(args, 1).to_string();
+                let id = arg_str(args, 0);
+                let name = arg_str(args, 1);
                 if name.chars().count() > 120 {
                     self.settings_page
                         .row_status
-                        .insert(id.clone(), "Enter a name up to 120 characters.".to_string());
+                        .insert(id, "Enter a name up to 120 characters.".to_string());
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 }
@@ -156,13 +156,13 @@ impl Koko {
                 self.announce();
             }
             "accountColor" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 if let Some((kind, instance)) = id.split_once(':') {
                     let params = AccountsUpdateParams {
                         kind: kind.to_string(),
                         instance: instance.to_string(),
                         name: None,
-                        color: Some(arg_str(args, 1).to_string()),
+                        color: Some(arg_str(args, 1)),
                     };
                     self.surface_call(
                         store,
@@ -174,7 +174,7 @@ impl Koko {
                 self.announce();
             }
             "accountDefault" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 if let Some(account) = self.settings_page.accounts.iter().find(|account| {
                     format!("{}:{}", account.provider.kind, account.provider.instance) == id
                 }) {
@@ -188,7 +188,7 @@ impl Koko {
                 }
             }
             "accountSuggest" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 let on = arg_bool(args, 1);
                 if let Some(account) = self.settings_page.accounts.iter().find(|account| {
                     format!("{}:{}", account.provider.kind, account.provider.instance) == id
@@ -202,11 +202,11 @@ impl Koko {
                 }
             }
             "accountProjectsOpen" => {
-                self.settings_page.projects_account = arg_str(args, 0).to_string();
+                self.settings_page.projects_account = arg_str(args, 0);
                 self.announce();
             }
             "accountProjectsSave" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 let paths: Vec<String> =
                     serde_json::from_str(&arg_str(args, 1)).unwrap_or_default();
                 if let Some((kind, instance)) = id.split_once(':') {
@@ -233,7 +233,7 @@ impl Koko {
                 self.settings_page.projects_account.clear();
             }
             "accountSignIn" => {
-                let kind = arg_str(args, 0).to_string();
+                let kind = arg_str(args, 0);
                 self.surface_call(
                     store,
                     "settings.login",
@@ -246,7 +246,7 @@ impl Koko {
                 self.announce();
             }
             "accountSignOut" => {
-                self.settings_page.sign_out_account = arg_str(args, 0).to_string();
+                self.settings_page.sign_out_account = arg_str(args, 0);
                 self.announce();
             }
             "accountSignOutConfirm" => {
@@ -267,7 +267,7 @@ impl Koko {
                 self.announce();
             }
             "accountRemove" => {
-                self.settings_page.remove_account = arg_str(args, 0).to_string();
+                self.settings_page.remove_account = arg_str(args, 0);
                 self.announce();
             }
             "accountRemoveConfirm" => {
@@ -288,8 +288,8 @@ impl Koko {
                 self.announce();
             }
             "accountCreate" => {
-                let kind = arg_str(args, 0).to_string();
-                let name = arg_str(args, 1).to_string();
+                let kind = arg_str(args, 0);
+                let name = arg_str(args, 1);
                 let params = AccountsCreateParams {
                     kind,
                     name,
@@ -304,7 +304,7 @@ impl Koko {
                 self.announce();
             }
             "accountSharing" => {
-                let kind = arg_str(args, 0).to_string();
+                let kind = arg_str(args, 0);
                 let shared = arg_str(args, 1) == "shared";
                 self.settings_edit(
                     store,
@@ -313,7 +313,7 @@ impl Koko {
                 );
             }
             "acpSearch" => {
-                self.settings_page.acp_search = arg_str(args, 0).to_string();
+                self.settings_page.acp_search = arg_str(args, 0);
                 self.announce();
             }
             "acpShowAll" => {
@@ -325,7 +325,7 @@ impl Koko {
                 self.announce();
             }
             "acpInstall" => {
-                self.settings_page.acp_install_confirm = arg_str(args, 0).to_string();
+                self.settings_page.acp_install_confirm = arg_str(args, 0);
                 self.announce();
             }
             "acpInstallConfirm" => {
@@ -343,8 +343,8 @@ impl Koko {
                 self.announce();
             }
             "acpOwn" => {
-                let id = arg_str(args, 0).to_string();
-                let program = arg_str(args, 1).to_string();
+                let id = arg_str(args, 0);
+                let program = arg_str(args, 1);
                 self.surface_call(
                     store,
                     "settings.acp.changed",
@@ -359,8 +359,8 @@ impl Koko {
             }
             "acpAddLocal" => {
                 let params = AcpAddLocalParams {
-                    name: arg_str(args, 0).to_string(),
-                    program: arg_str(args, 1).to_string(),
+                    name: arg_str(args, 0),
+                    program: arg_str(args, 1),
                     args: arg_str(args, 2)
                         .split_whitespace()
                         .map(str::to_string)
@@ -376,19 +376,19 @@ impl Koko {
                 self.announce();
             }
             "acpPanel" => {
-                let instance = arg_str(args, 0).to_string();
-                let panel = arg_str(args, 1).to_string();
+                let instance = arg_str(args, 0);
+                let panel = arg_str(args, 1);
                 self.settings_page.acp_panel = format!("{instance}:{panel}");
                 self.announce();
             }
             "acpForm" => {
                 self.settings_page
                     .acp_form
-                    .insert(arg_str(args, 0).to_string(), arg_str(args, 1).to_string());
+                    .insert(arg_str(args, 0), arg_str(args, 1));
                 self.announce();
             }
             "acpUpdate" => {
-                let instance = arg_str(args, 0).to_string();
+                let instance = arg_str(args, 0);
                 let params = AcpUpdateParams {
                     instance,
                     name: None,
@@ -411,7 +411,7 @@ impl Koko {
             }
             "acpUpgrade" => {
                 let params = AcpUpdateParams {
-                    instance: arg_str(args, 0).to_string(),
+                    instance: arg_str(args, 0),
                     name: None,
                     program: None,
                     args: None,
@@ -427,7 +427,7 @@ impl Koko {
                 self.announce();
             }
             "acpSetSecret" => {
-                let instance = arg_str(args, 0).to_string();
+                let instance = arg_str(args, 0);
                 let value = self
                     .settings_page
                     .acp_form
@@ -444,7 +444,7 @@ impl Koko {
                 self.announce();
             }
             "acpRemoveOpen" => {
-                self.settings_page.acp_remove_confirm = arg_str(args, 0).to_string();
+                self.settings_page.acp_remove_confirm = arg_str(args, 0);
                 self.announce();
             }
             "acpRemoveCancel" => {

@@ -118,7 +118,7 @@ impl Koko {
                 self.announce();
             }
             "settingsSearch" => {
-                self.settings_page.search = arg_str(args, 0).to_string();
+                self.settings_page.search = arg_str(args, 0);
                 self.announce();
             }
             "settingsSearchEnter" => {
@@ -139,22 +139,22 @@ impl Koko {
                 self.announce();
             }
             "settingsEdit" => {
-                let path = arg_str(args, 0).to_string();
+                let path = arg_str(args, 0);
                 let value = parse_edit_value(&arg_str(args, 1));
                 self.settings_edit_typed(store, &path, value);
             }
             "settingsToggle" => {
-                let path = arg_str(args, 0).to_string();
+                let path = arg_str(args, 0);
                 self.settings_edit_typed(store, &path, Json::Bool(arg_bool(args, 1)));
             }
             "settingsNumber" => {
-                let path = arg_str(args, 0).to_string();
+                let path = arg_str(args, 0);
                 let number = arg_f64(args, 1);
                 self.settings_edit_typed(store, &path, json!(number.round() as u64));
             }
             "settingsLocal" => {
-                let key = arg_str(args, 0).to_string();
-                let text = arg_str(args, 1).to_string();
+                let key = arg_str(args, 0);
+                let text = arg_str(args, 1);
                 let number = arg_f64(args, 2);
                 let state = if arg_bool(args, 3) {
                     SwitchState::On
@@ -164,7 +164,7 @@ impl Koko {
                 self.settings_local(&key, &text, number, state);
             }
             "settingsMixedUse" => {
-                let path = arg_str(args, 0).to_string();
+                let path = arg_str(args, 0);
                 let index = arg_f64(args, 1) as usize;
                 self.settings_mixed_use(store, &path, index);
             }
@@ -177,7 +177,7 @@ impl Koko {
                 }
             }
             "settingsToastDismiss" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 self.settings_page.toasts.retain(|toast| toast.id != id);
                 self.announce();
             }
@@ -196,17 +196,17 @@ impl Koko {
                 self.announce();
             }
             "settingsNotificationStatus" => {
-                self.settings_page.notification_status = arg_str(args, 0).to_string();
+                self.settings_page.notification_status = arg_str(args, 0);
                 self.settings_page.notification_busy = false;
                 self.announce();
             }
             "settingsAppUpdate" => {
-                self.settings_page.app_update_status = arg_str(args, 0).to_string();
+                self.settings_page.app_update_status = arg_str(args, 0);
                 self.settings_page.app_update_busy = false;
                 self.announce();
             }
             "settingsCli" => {
-                self.settings_page.cli_status = arg_str(args, 0).to_string();
+                self.settings_page.cli_status = arg_str(args, 0);
                 self.settings_page.cli_busy = false;
                 self.announce();
             }
