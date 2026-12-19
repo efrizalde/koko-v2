@@ -404,17 +404,24 @@ impl Koko {
                     return;
                 }
                 self.composer.recall_saved =
-                    self.draft().map_or_else(String::new, |d| d.text.clone());
+                    Some((self.draft().cloned().unwrap_or_default(), self.refs()));
                 self.composer.recall_index = Some(0);
             }
             Some(index) => {
+                // History can shrink under an open recall (a
+                // pending send fails or lands); clamp instead of
+                // indexing past the end below.
+                let index = index.min(history.len() - 1);
                 if older {
                     self.composer.recall_index = Some((index + 1).min(history.len() - 1));
                 } else if index == 0 {
                     self.composer.recall_index = None;
-                    let saved = self.composer.recall_saved.clone();
-                    let caret = utf16_len(&saved);
-                    self.set_draft_text(&key, saved, caret);
+                    let (saved, refs) = self.composer.recall_saved.take().unwrap_or_default();
+                    let text = saved.text.clone();
+                    let caret = utf16_len(&text);
+                    self.composer.drafts.insert(key.clone(), saved);
+                    self.composer.refs.insert(key, refs);
+                    self.restore_editor(text, caret);
                     return;
                 } else {
                     self.composer.recall_index = Some(index - 1);
@@ -482,8 +489,10 @@ impl Koko {
     /// Removes a queued message.
     pub fn queue_remove(&mut self, id: &str) -> Vec<String> {
         let mut frames = Vec::new();
+        // The tray row goes away locally even with no thread
+        // selected; only the daemon frame needs the thread id.
+        self.composer.queue.remove(id);
         if let Some(thread_id) = self.selected_id.clone() {
-            self.composer.queue.remove(id);
             frames.extend(self.link.queue_remove(&thread_id, id).send);
         }
         frames

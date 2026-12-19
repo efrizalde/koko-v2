@@ -107,36 +107,54 @@ impl Koko {
         if self.composer.upload_in_flight.is_some() {
             return None;
         }
-        let job = self.composer.uploads.pop_front()?;
-        let request = match job.stage {
-            0 => crate::host::storage_request(
-                "copyFile",
-                json!({ "from": job.source, "to": job.local_path }),
-            ),
-            2 => crate::host::storage_request(
-                "fs.atomicWriteFile",
-                json!({ "path": job.local_path, "text": job.text }),
-            ),
-            _ => {
-                let endpoint = self.endpoint().ok()?.clone();
-                let base = endpoint
-                    .ws_url
-                    .replacen("ws://", "http://", 1)
-                    .replacen("wss://", "https://", 1)
-                    .trim_end_matches("/ws")
-                    .to_string();
-                let draft = self.composer.drafts.get(&job.key)?;
-                let attachment = draft.attachments.iter().find(|a| a.label == job.label)?;
-                Request::post_json(&format!("{base}/assets"), "")
-                    .header("Authorization", &format!("Bearer {}", endpoint.token))
-                    .header("Content-Type", &attachment.media_type)
-                    .header("x-koko-filename", &attachment.name)
-                    .body_from(job.local_path.clone())
-                    .timeout(120_000)
-            }
-        };
-        self.composer.upload_in_flight = Some(job);
-        Some(request)
+        loop {
+            let job = self.composer.uploads.pop_front()?;
+            let request = match job.stage {
+                0 => crate::host::storage_request(
+                    "copyFile",
+                    json!({ "from": job.source, "to": job.local_path }),
+                ),
+                2 => crate::host::storage_request(
+                    "fs.atomicWriteFile",
+                    json!({ "path": job.local_path, "text": job.text }),
+                ),
+                _ => {
+                    // A job whose attachment was removed while it
+                    // queued is dead; drop it and move on instead
+                    // of losing every job behind it. A missing
+                    // endpoint is transient: keep the job queued
+                    // rather than stranding its attachment in
+                    // Uploading with nothing left to drive it.
+                    let Some((media_type, name)) = self
+                        .composer
+                        .drafts
+                        .get(&job.key)
+                        .and_then(|d| d.attachments.iter().find(|a| a.label == job.label))
+                        .map(|a| (a.media_type.clone(), a.name.clone()))
+                    else {
+                        continue;
+                    };
+                    let Ok(endpoint) = self.endpoint().cloned() else {
+                        self.composer.uploads.push_front(job);
+                        return None;
+                    };
+                    let base = endpoint
+                        .ws_url
+                        .replacen("ws://", "http://", 1)
+                        .replacen("wss://", "https://", 1)
+                        .trim_end_matches("/ws")
+                        .to_string();
+                    Request::post_json(&format!("{base}/assets"), "")
+                        .header("Authorization", &format!("Bearer {}", endpoint.token))
+                        .header("Content-Type", &media_type)
+                        .header("x-koko-filename", &name)
+                        .body_from(job.local_path.clone())
+                        .timeout(120_000)
+                }
+            };
+            self.composer.upload_in_flight = Some(job);
+            return Some(request);
+        }
     }
 
     /// Folds an upload outcome; returns the next request, if any.
@@ -175,8 +193,14 @@ impl Koko {
                         let _ = asset;
                     }
                     None => {
-                        // Pasted-text failure puts the text back inline.
-                        if !job.text.is_empty() {
+                        // Pasted-text failure puts the text back
+                        // inline, unless the attachment was removed
+                        // while the upload was in flight.
+                        let still_attached =
+                            self.composer.drafts.get(&job.key).is_some_and(|d| {
+                                d.attachments.iter().any(|a| a.label == job.label)
+                            });
+                        if !job.text.is_empty() && still_attached {
                             let caret = self.composer.caret;
                             let draft = self.composer.drafts.entry(job.key.clone()).or_default();
                             draft.attachments.retain(|a| a.label != job.label);
@@ -210,7 +234,11 @@ impl Koko {
         if let Some(draft) = self.composer.drafts.get_mut(&key) {
             draft.attachments.retain(|a| a.label != label);
         }
-        self.composer.uploads.retain(|j| j.label != label);
+        // Labels repeat across drafts (`image1` everywhere), so
+        // only this draft's queued jobs are cancelled.
+        self.composer
+            .uploads
+            .retain(|j| !(j.key == key && j.label == label));
         self.composer.persist_dirty = true;
     }
 
@@ -218,7 +246,7 @@ impl Koko {
     pub fn reattach(&mut self, label: &str, path: &str, name: &str, size: u64, media: &str) {
         let key = self.composer_key();
         let local_path = format!("app:/data/attachments/{}-{}", label, sanitize_name(name));
-        if let Some(draft) = self.composer.drafts.get_mut(&key)
+        let found = if let Some(draft) = self.composer.drafts.get_mut(&key)
             && let Some(a) = draft.attachments.iter_mut().find(|a| a.label == label)
         {
             a.name = name.to_string();
@@ -229,7 +257,20 @@ impl Koko {
             a.asset_id = None;
             a.state = koko_core::composer::AttachmentState::Uploading;
             a.local_path = Some(local_path.clone());
+            true
+        } else {
+            false
+        };
+        if !found {
+            // Nothing to re-attach: queueing a job would upload
+            // bytes for an attachment no draft owns.
+            return;
         }
+        // Replace any queued job for this attachment instead of
+        // racing two uploads of it.
+        self.composer
+            .uploads
+            .retain(|j| !(j.key == key && j.label == label));
         self.composer.uploads.push_back(UploadJob {
             key,
             label: label.to_string(),
