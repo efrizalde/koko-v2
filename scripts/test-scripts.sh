@@ -7,8 +7,9 @@
 # MANIFEST/SHA256SUMS, NOT-A-BUILD labelling), check-version.sh
 # (tag match/mismatch), check-exact-warnings.sh (ceiling parsing),
 # release/dry-run.sh (artifact dirs, --strict, changelog/tag
-# states), collect-artifacts.sh and measure-idle.sh against temp
-# fixtures. No network, seconds. check-version/dry-run read the
+# states), collect-artifacts.sh, measure-idle.sh (incl. /proc
+# fixtures) and check-perf-coverage.sh (code/doc/CI agreement)
+# against temp fixtures. No network, seconds. check-version/dry-run read the
 # real repo (version, changelog) -- that is their job; the
 # changelog/tag states dry-run must distinguish (development,
 # pre-tag finalized, undated heading, tagged) run on a fixture
@@ -535,6 +536,98 @@ shortlived=$!
 run bash "$ROOT/scripts/release/measure-idle.sh" "$shortlived" 1 50
 expect_status "process exits mid-window" 1
 expect_contains "mid-window exit named" "exited during"
+run bash "$ROOT/scripts/release/measure-idle.sh" 007 1 1
+expect_status "leading-zero pid rejected" 2
+# Deterministic /proc fixtures via KOKO_PROC_ROOT: exact tick
+# deltas, comm with spaces/parens, pid reuse, RSS reporting.
+# stat fields after comm: state ppid pgrp session tty tpgid
+# flags minflt cminflt majflt cmajflt utime stime cutime
+# cstime priority nice threads itreal starttime.
+procfix="$TMP/procfix"
+mkdir -p "$procfix/4242"
+write_stat() { # <utime> <starttime>
+  printf '4242 (my (weird) proc) S 1 4242 4242 0 -1 4194304 100 0 0 0 %s 0 0 0 20 0 1 0 %s 1000000 100\n' \
+    "$1" "$2" > "$procfix/4242/stat"
+}
+printf 'Name:\tkoko\nVmRSS:\t   51200 kB\n' > "$procfix/4242/status"
+write_stat 100 555
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 0
+expect_status "fixture zero delta passes zero budget" 0
+expect_contains "fixture zero percent" "0.000%"
+expect_contains "fixture RSS reported" "RSS: 50.0 MB -> 50.0 MB"
+# Five CPU-seconds of ticks inside a ~1 s window is ~500% of
+# one core however the host jitters; budget 50 must fail.
+hz=$(getconf CLK_TCK)
+write_stat 100 555
+( sleep 0.3; write_stat $((100 + hz * 5)) 555 ) &
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 50
+expect_status "fixture tick delta over budget" 1
+expect_contains "over-budget report still printed" "idle CPU"
+wait
+# Same pid, new starttime, plausible ticks: a different process
+# instance; must fail as reuse, not report its CPU as idle.
+write_stat 100 555
+( sleep 0.3; write_stat 100 999 ) &
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 50
+expect_status "pid reuse mid-window" 1
+expect_contains "pid reuse named" "reused during"
+wait
+write_stat 500 555
+( sleep 0.3; write_stat 100 555 ) &
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 50
+expect_status "tick counter backwards" 1
+expect_contains "backwards ticks named" "went backwards"
+wait
+# No VmRSS (kernel-thread shape): RSS degrades to n/a, the CPU
+# measurement still stands.
+printf 'Name:\tkthread\n' > "$procfix/4242/status"
+write_stat 100 555
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "missing RSS still measures CPU" 0
+expect_contains "missing RSS is n/a" "RSS: n/a"
+
+echo "== perf coverage =="
+# Code/doc/CI must agree on what the perf gate measures; the
+# real repo passes, each single-sided removal fails.
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$ROOT"
+expect_status "perf coverage real repo" 0
+expect_contains "perf coverage ok line" "perf coverage: OK"
+covfix="$TMP/covfix"
+mkdir -p "$covfix/crates/koko-core/examples" "$covfix/docs" \
+  "$covfix/.github/workflows" "$covfix/scripts/release"
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+cp "$ROOT/docs/release-perf-gate.md" "$covfix/docs/"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture copy" 0
+sed -i '/build_rows (all blocks, live announce)/d' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "dropped measurement caught" 1
+expect_contains "dropped measurement named" "build_rows"
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+sed -i 's/from_micros(8_333)/from_micros(16_667)/' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "loosened budget caught" 1
+expect_contains "loosened budget named" "per-frame budget"
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+sed -i '/--example perf_gate/d' "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "dropped CI perf step caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/not run in CI/d' "$covfix/docs/release-perf-gate.md"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "dropped honesty marker caught" 1
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
