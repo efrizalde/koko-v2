@@ -1519,3 +1519,127 @@ fn mention_items_plugins_rank_and_skip_disabled() {
         CompletionAction::Plugin { name, .. } if name == "alpha"
     ));
 }
+
+#[test]
+fn secret_range_is_half_open_on_the_value() {
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let text = format!("xx {anthropic} yy");
+    let found = find_secret(&text).expect("match");
+    let (vs, ve) = (found.value_start, found.value_end);
+    assert_eq!((vs, ve), (3, 3 + anthropic.len()));
+    // A range merely touching the value does not overlap it.
+    assert!(find_secret_in_range(&text, 0, vs).is_none());
+    assert!(find_secret_in_range(&text, ve, utf16_len(&text)).is_none());
+    // One unit of overlap on either side is enough.
+    assert!(find_secret_in_range(&text, 0, vs + 1).is_some());
+    assert!(find_secret_in_range(&text, ve - 1, ve).is_some());
+    // Empty and reversed ranges match nothing.
+    assert!(find_secret_in_range(&text, vs, vs).is_none());
+    assert!(find_secret_in_range(&text, ve, vs).is_none());
+    assert!(find_secret_in_range("", 0, 0).is_none());
+}
+
+#[test]
+fn secret_range_offsets_are_utf16_and_pick_earliest() {
+    let first = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let second = format!("ghp_{}", fake_key(36, 5));
+    // The emoji is two UTF-16 units, so the value starts at 3.
+    let text = format!("\u{1f600} {first} and {second}");
+    let found = find_secret(&text).expect("first wins");
+    assert_eq!(found.value, first);
+    assert_eq!(found.value_start, 3);
+    // A range covering only the second secret returns that one.
+    let second_start = utf16_len(&text) - second.len();
+    let found = find_secret_in_range(&text, second_start, utf16_len(&text)).expect("second");
+    assert_eq!(found.value, second);
+    assert_eq!(found.provider, "GitHub");
+}
+
+#[test]
+fn secret_quoted_assignment_range_includes_closing_quote() {
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    for quote in ['"', '\''] {
+        let text = format!("MY_KEY={quote}{anthropic}{quote} done");
+        let found = find_secret(&text).expect("quoted assignment");
+        assert_eq!(found.name, "MY_KEY");
+        assert_eq!(
+            &text[utf16_to_byte(&text, found.start)..utf16_to_byte(&text, found.end)],
+            format!("MY_KEY={quote}{anthropic}{quote}")
+        );
+        assert_eq!(
+            &text[utf16_to_byte(&text, found.value_start)..utf16_to_byte(&text, found.value_end)],
+            anthropic
+        );
+    }
+    // A mismatched closing quote is not swallowed into the range.
+    let text = format!("MY_KEY=\"{anthropic}' done");
+    let found = find_secret(&text).expect("mismatched quote");
+    assert_eq!(found.end, found.value_end);
+}
+
+#[test]
+fn structured_tokens_sort_dedupe_and_suppress_ambiguity() {
+    let mut draft = ComposerDraft::default();
+    draft.attachments.push(attachment("image1", "asset-1"));
+    let mut unready = attachment("image2", "asset-2");
+    unready.asset_id = None;
+    draft.attachments.push(unready);
+    let mut refs = DraftRefs::default();
+    refs.file_paths.insert("src/main.rs".to_string());
+    refs.thread_refs.push(ThreadRef {
+        token: "@\"Plan\"".to_string(),
+        thread_id: "t1".to_string(),
+        title: "Plan".to_string(),
+        project_id: None,
+    });
+    // Same token text picked for a different identity: ambiguous,
+    // so it stays plain text.
+    refs.mention_refs.push(MentionRef {
+        token: "@\"Plan\"".to_string(),
+        name: "Plan".to_string(),
+        path: "notes/plan".to_string(),
+        display_name: None,
+    });
+    let text = "@image1 see @src/main.rs, @\"Plan\" and @image2 $deploy";
+    let tokens = structured_tokens(text, &draft, &refs, &[skill("deploy", "/skills/deploy")]);
+    let kinds: Vec<TokenKind> = tokens.iter().map(|t| t.kind).collect();
+    // @image2 has no asset yet and @"Plan" is ambiguous: both plain.
+    assert_eq!(
+        kinds,
+        vec![TokenKind::Attachment, TokenKind::File, TokenKind::Skill]
+    );
+    for token in &tokens {
+        assert!(token.start < token.end && token.end <= text.len());
+    }
+    assert_eq!(&text[tokens[1].start..tokens[1].end], "@src/main.rs");
+    // Empty inputs produce no tokens, even with refs present.
+    assert!(structured_tokens("", &draft, &refs, &[]).is_empty());
+    assert!(
+        structured_tokens(
+            "plain text",
+            &ComposerDraft::default(),
+            &DraftRefs::default(),
+            &[]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn structured_tokens_case_and_boundary_rules() {
+    let skills = [skill("Deploy", "/skills/deploy")];
+    let draft = ComposerDraft::default();
+    let refs = DraftRefs::default();
+    // Skill names match case-insensitively at a boundary.
+    let tokens = structured_tokens("run $DEPLOY now", &draft, &refs, &skills);
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].kind, TokenKind::Skill);
+    // Glued to other text or followed by a word char: no token.
+    assert!(structured_tokens("run x$deploy now", &draft, &refs, &skills).is_empty());
+    assert!(structured_tokens("run $deployment now", &draft, &refs, &skills).is_empty());
+    // Disabled and blank-named skills never tokenize.
+    let mut disabled = skill("deploy", "/skills/deploy");
+    disabled.enabled = false;
+    assert!(structured_tokens("$deploy", &draft, &refs, &[disabled]).is_empty());
+    assert!(structured_tokens("$", &draft, &refs, &[skill("  ", "/skills/x")]).is_empty());
+}
