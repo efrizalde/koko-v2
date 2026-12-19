@@ -249,7 +249,7 @@ jobs:
             ~/.cargo/bin/contract.exe
             ~/exact-windows-form.exe
             ~/exact-windows.exe
-          key: exact-windows-form-fork-125e1d80a7-${{ runner.os }}-${{ runner.arch }}
+          key: exact-windows-form-fork-553095a996-${{ runner.os }}-${{ runner.arch }}
       - name: Install contract CLI + combined Windows preview
         if: steps.win-cache.outputs.cache-hit != 'true'
         shell: bash
