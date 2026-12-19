@@ -926,7 +926,7 @@ impl Koko {
         for event in events {
             frames.extend(self.fold_composer(&event));
             self.fold_settings(&event);
-            frames.extend(self.fold_dock(&event));
+            frames.extend(self.fold_dock(store, &event));
             match event {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
@@ -1324,11 +1324,67 @@ impl Koko {
     }
 
     /// One intent gateway for UI actions and link folds: reduce,
-    /// dispatch effects, announce. Shell-side effects (composer
-    /// handoff, terminal notify) dispatch to nothing here; their
-    /// surfaces mount in later slices.
-    fn apply_dock_intent(&mut self, intent: koko_core::dock::DockIntent) -> Vec<String> {
+    /// dispatch effects, announce. Shell-side effects land here:
+    /// diff comments append to the composer draft, terminal
+    /// finishes raise a toast.
+    fn apply_dock_intent(
+        &mut self,
+        store: &Store,
+        intent: koko_core::dock::DockIntent,
+    ) -> Vec<String> {
+        use koko_core::dock::{DockEffect, TerminalBadge};
         let effects = koko_core::dock::reduce(&mut self.dock, intent);
+        for effect in &effects {
+            match effect {
+                DockEffect::SendDiffCommentsToComposer(comments) if !comments.is_empty() => {
+                    let text = comments
+                        .iter()
+                        .map(koko_core::dock::DiffComment::composer_text)
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    let draft = self.draft_mut();
+                    if !draft.text.is_empty() && !draft.text.ends_with('\n') {
+                        draft.text.push_str("\n\n");
+                    }
+                    draft.text.push_str(&text);
+                    let restored = draft.text.clone();
+                    let caret = koko_core::composer::utf16_len(&restored);
+                    self.restore_editor(restored, caret);
+                }
+                DockEffect::NotifyTerminal {
+                    terminal_id,
+                    badge,
+                } => {
+                    let title = self
+                        .dock
+                        .terminals
+                        .iter()
+                        .find(|t| &t.info.id == terminal_id)
+                        .map_or_else(|| "Terminal".to_string(), |t| t.info.title.clone());
+                    let (kind, body) = match badge {
+                        TerminalBadge::Finished => {
+                            (shell_ui::ToastKind::Done, "Command finished")
+                        }
+                        TerminalBadge::Failed => {
+                            (shell_ui::ToastKind::Failed, "Command failed")
+                        }
+                        TerminalBadge::Exited => {
+                            (shell_ui::ToastKind::Notice, "Terminal exited")
+                        }
+                    };
+                    self.shell_push_toast(
+                        store,
+                        kind,
+                        title,
+                        body.to_string(),
+                        self.selected_id.clone(),
+                        shell_ui::ToastAction::None,
+                        Some(shell_ui::DEFAULT_TOAST_TTL_MS),
+                    );
+                }
+                _ => {}
+            }
+        }
         self.announce();
         let ctx = self.dock_context();
         if ctx.thread_id.is_empty() && ctx.project_id.is_empty() {
@@ -1564,10 +1620,24 @@ impl Koko {
     /// results/failures/notifications become reducer intents;
     /// reducer effects and mutation follow-ups dispatch back
     /// through the link's typed dock pendings.
-    fn fold_dock(&mut self, event: &LinkEvent) -> Vec<String> {
+    fn fold_dock(&mut self, store: &Store, event: &LinkEvent) -> Vec<String> {
         let mut frames = Vec::new();
+        // A daemon preview request opens the shell dock preview tab,
+        // not just core dock state.
+        if let LinkEvent::PreviewOpenRequested(note) = event {
+            let title = note
+                .title
+                .clone()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "Preview".to_string());
+            frames.extend(self.shell_dock_open_tab(
+                shell_ui::TabKind::Preview,
+                title,
+                note.target.clone(),
+            ));
+        }
         if let Some(intent) = dock::dock_intent(event) {
-            frames.extend(self.apply_dock_intent(intent));
+            frames.extend(self.apply_dock_intent(store, intent));
         }
         if let Some(effect) = dock::follow_up_effect(event) {
             let ctx = self.dock_context();
@@ -2801,7 +2871,7 @@ impl DataSource for Koko {
                     .iter()
                     .any(|t| t.save == koko_core::dock::SaveState::Dirty)
                 {
-                    let frames = self.apply_dock_intent(koko_core::dock::DockIntent::EditorTick);
+                    let frames = self.apply_dock_intent(store, koko_core::dock::DockIntent::EditorTick);
                     self.send_frames(store, &frames);
                 }
                 if self.shell_tick(store) {
@@ -3709,7 +3779,7 @@ impl DataSource for Koko {
                     "dockM7Draft" => DockIntent::RequestCommitDraft,
                     _ => DockIntent::Push { force: false },
                 };
-                let frames = self.apply_dock_intent(intent);
+                let frames = self.apply_dock_intent(store, intent);
                 self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
