@@ -86,9 +86,9 @@ Framework (upstream or Exact fork, cannot fake in-repo):
 
 1. **Windows**: no `exact build windows` packager in the toolchain.
    The `efrizalde/exact` fork slices for degradation
-   (`EXACT_WINDOWS_DEGRADE=1`, still required for exactly
-   three constructs — `list.row-percentage-inset`,
-   `list.window-policy`, `prop.decorations`), the native
+   (degrade removed, fork 348a723a19: declared fetches,
+   drop/pan/paste/selectionchange handlers, decorations,
+   row insets, and window-policy all work), the native
    module (`koko_logic.dll` ships in the preview artifact and
    answers app-source calls), the HTTP/WebSocket/storage carrier
    (staged daemon work executes; non-socket streams, surface/

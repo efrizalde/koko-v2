@@ -139,3 +139,29 @@ for rebase.
    on exactly three constructs — list.row-percentage-inset (5),
    list.window-policy (1), prop.decorations (2); degrade admits.
    Those three are the whole remaining degrade surface.
+
+8. End lists, percentage row insets, decorations: SLICE LANDED
+   on fork (348a723a19); degrade is gone. The three measured
+   remainder constructs now work instead of warning:
+   scroll-start="end" opens the transcript list at its end in
+   the shared display host and scrollFollowEnd keeps it there
+   as rows arrive or measure (scrolling away stops the
+   following); percentage padding/margins inside list rows
+   admit on Windows and resolve against the list width in the
+   measured row height; a textarea's TextDecorations record
+   crosses as its schema column (named JSON), resolves against
+   the compiler's decoration style table, and paints its spans
+   (background, colour, underline/strike; light-dark() takes
+   its light side, matching the painter's white field ground)
+   in the composer. EXACT_WINDOWS_DEGRADE no longer exists:
+   admission refuses plainly, the forms runner routes
+   text-input plans to form admission as upstream does, and
+   the display host (exact-windows.exe) is the app path.
+   Proven by list_decoration_tests on the fork (admits
+   plainly, opens at the end, row height carries the resolved
+   inset, span pixels paint, growth is followed) and by the
+   real koko plan admitting under --check-plan with only
+   EXACT_WINDOWS_MODULE set. Still not usable-complete:
+   untested by Grope on a real Windows machine, drag-over
+   state does not light up, attachment body_from cannot cross
+   the module seam, parity/installer/signing remain.
