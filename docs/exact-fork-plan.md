@@ -18,10 +18,15 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 3. HTTP/source carrier: Linux has http_agent + fetches link; windows LINKS
    fetches:None, data:None. Wire fetches link to a reqwest/ureq-style agent
    thread + mailbox like linux Host. Effort: days.
-4. Native module (rust.module koko-logic): macOS needs store shim, Linux
-   builds logic cdylib and loads via carrier (engine/carrier, logic/abi).
-   Windows: build koko-logic.dll, load via carrier ABI, bind sources.
-   Effort: days-week. This is the real unblock: data layer lives there.
+4. Native module (rust.module koko-logic): SLICE LANDED on fork
+   (host/windows/src/module.rs). EXACT_WINDOWS_MODULE=<dll> loads the
+   logic cdylib via LoadLibrary/GetProcAddress, checks exact_logic_abi,
+   runs metadata/bind/activate, answers app-source calls through
+   logic/abi call_request/call_reply. `exact-windows --check-module
+   <dll> <plan>` verifies headlessly. Remaining: answers staging host
+   work (Answer::Later: HTTP/socket/storage) refused by name until
+   slice 3 carrier executes them and delivers parse outcomes; resource/
+   mutation targets not yet threaded (calls use target=None).
 5. Text fields in routed apps: exact-windows-form apps already does native
    fields but FormPlan::admit refuses sources/resources/modules. After 3+4,
    relax form admission to routed-app admission. Effort: days.
