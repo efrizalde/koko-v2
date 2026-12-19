@@ -260,7 +260,7 @@ jobs:
         working-directory: apps/koko
         run: |
           set +e
-          contract build app.contract --target windows -o "$RUNNER_TEMP/app.plan" > "$RUNNER_TEMP/windows-plan.log" 2>&1
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build app.contract --target windows -o "$RUNNER_TEMP/app.plan" > "$RUNNER_TEMP/windows-plan.log" 2>&1
           code=$?
           cat "$RUNNER_TEMP/windows-plan.log"
           echo "contract build exit: $code" >> "$RUNNER_TEMP/windows-plan.log"
