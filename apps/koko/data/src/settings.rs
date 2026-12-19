@@ -12,11 +12,12 @@
 //! display-only and must not corrupt what submits. Icon-pack
 //! glyphs are hand-authored SVG in `koko_core::icons`, delivered
 //! as data URLs on file/change/tab/project rows, roots/browse/
-//! scan/member folder rows, add-project entries, and non-image
-//! attachment chips; picking a set re-skins those rows and the
-//! picker previews each pack. Downloadable packs are not offered:
-//! no catalogue, artwork, or install protocol exists in this repo
-//! or `koko-protocol` yet (see `koko_core::icons`).
+//! scan/member folder rows, add-project entries, non-image
+//! attachment chips, file/image/folder completion rows, and
+//! command-palette project rows; picking a set re-skins those
+//! rows and the picker previews each pack. Downloadable packs are
+//! not offered: no catalogue, artwork, or install protocol exists
+//! in this repo or `koko-protocol` yet (see `koko_core::icons`).
 //! The settings document has one owner, the M5 page store
 //! (`settings_ui::SettingsUi::store`); this module never issues
 //! `settings.get`/`settings.update` and keeps no document copy.

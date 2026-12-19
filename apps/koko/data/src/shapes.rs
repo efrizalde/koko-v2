@@ -918,6 +918,7 @@ pub struct CompletionRow {
     pub icon: ::std::string::String,
     pub attached: ::core::primitive::bool,
     pub index: ::core::primitive::f64,
+    pub glyph: ::std::string::String,
 }
 impl ContractValue for CompletionRow {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -932,6 +933,7 @@ impl ContractValue for CompletionRow {
                 self.icon.to_value(),
                 self.attached.to_value(),
                 self.index.to_value(),
+                self.glyph.to_value(),
             ]
             .into(),
         )
@@ -940,7 +942,7 @@ impl ContractValue for CompletionRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 9 {
+        if fields.len() != 10 {
             return None;
         }
         Some(Self {
@@ -953,6 +955,7 @@ impl ContractValue for CompletionRow {
             icon: ContractValue::from_value(&fields[6])?,
             attached: ContractValue::from_value(&fields[7])?,
             index: ContractValue::from_value(&fields[8])?,
+            glyph: ContractValue::from_value(&fields[9])?,
         })
     }
 }

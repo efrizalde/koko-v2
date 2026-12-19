@@ -20,6 +20,14 @@ touched states; 1,000-message scroll gate.
   re-attach, stale/failed states and the budget line unchanged.
   Compact composer layout styles (legacy, Attached/Flat outlines)
   still owed — no layout setting exists yet.
+- Icon-pack glyphs (M6) on completion rows that depict a file:
+  `@` file/attachment rows classify by name/path, the Files
+  command draws the folder glyph; thread/skill/plugin/command
+  rows have no file to classify and keep their symbol roles.
+  Command-palette project rows carry the pack folder glyph;
+  palette command/thread/space rows and search-palette thread
+  hits likewise keep symbols (no file/project path to draw).
+  Picking a pack refreshes completion and palette rows too.
 - Perf gate measures the live announce path: `build_rows` over
   1,500 blocks, 2.201 ms median vs 8.33 ms budget
   (`docs/release-perf-gate.md`). Painted scroll and idle CPU

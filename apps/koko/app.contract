@@ -79,7 +79,7 @@ type ComposerState = { restoreText: string, restoreCaret: number, restoreRev: nu
 
 type StashRow = { id: string, preview: string, at: string }
 
-type CompletionRow = { key: string, section: string, firstInSection: bool, title: string, detail: string, trailing: string, icon: string, attached: bool, index: number }
+type CompletionRow = { key: string, section: string, firstInSection: bool, title: string, detail: string, trailing: string, icon: string, attached: bool, index: number, glyph: string }
 
 type AttachmentRow = { label: string, name: string, state: string, detail: string, image: string, isImage: bool, icon: string }
 
@@ -399,7 +399,7 @@ component Koko
   mutation settingsRefreshed as shape Reply refreshes settingsPanel, railUsage, usageSummary, accountList
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
-  mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks, m7Files, m7Changes, m7EditorTabs, projectRows, rootsRows, browseRows, scanRows, memberRows, attachments, addProjectState
+  mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks, m7Files, m7Changes, m7EditorTabs, projectRows, rootsRows, browseRows, scanRows, memberRows, attachments, addProjectState, completion, shellPaletteRows
   mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits, editorProjects, editorProviders, editorModels, rootsRows, browseRows, scanRows, memberRows, mapRows, scheduleRunRows, noteSearchRows
   mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, m7DiffComments, m7GitLog, shellDockRows, shellChanges, patchLines, composer
   state draftText = ""
@@ -2790,7 +2790,9 @@ component Koko
                                     text item.section color="text.secondary" font-size="12px" padding="6px 8px 2px 8px" testId=`completion-section-${item.section}`
                                   button id=`completion-${i}` press=pickCompletion(i) hover=hoverCompletion(i) testId=`completion-${i}` tabindex=-1 retainFocus=true min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(i == completionIndex ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
                                     column width="16px" height="16px" display="flex" align-items="center" justify-content="center"
-                                      if item.icon == "file"
+                                      if item.glyph != ""
+                                        image item.glyph width="16px" height="16px" aria-hidden=true
+                                      elif item.icon == "file"
                                         image "symbol:document" color="text.secondary"
                                       elif item.icon == "thread"
                                         image "symbol:reply" color="text.secondary"
@@ -3322,7 +3324,9 @@ component Koko
                                     text item.section color="text.secondary" font-size="12px" padding="6px 8px 2px 8px" testId=`completion-section-${item.section}`
                                   button id=`completion-${i}` press=pickCompletion(i) hover=hoverCompletion(i) testId=`completion-${i}` tabindex=-1 retainFocus=true min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(i == completionIndex ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
                                     column width="16px" height="16px" display="flex" align-items="center" justify-content="center"
-                                      if item.icon == "file"
+                                      if item.glyph != ""
+                                        image item.glyph width="16px" height="16px" aria-hidden=true
+                                      elif item.icon == "file"
                                         image "symbol:document" color="text.secondary"
                                       elif item.icon == "thread"
                                         image "symbol:reply" color="text.secondary"
@@ -4294,7 +4298,7 @@ component Koko
                         text p.title color="text.tertiary" font-size="11px" padding="8px 8px 2px 8px" testId=p.testId
                       else
                         button press=palettePick(p.id) testId=p.testId min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(p.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
-                          image p.icon aria-hidden=true
+                          image p.icon width="16px" height="16px" aria-hidden=true
                           column flex=1 display="flex" flex-direction="column" align-items="flex-start"
                             text p.title line-clamp=1 font-size="13px"
                             if p.detail != ""
