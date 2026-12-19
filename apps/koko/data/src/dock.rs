@@ -1,6 +1,6 @@
 //! Dock data wiring (M7): maps `koko_core::dock` effects to daemon
-//! method + params, parses results back into dock intents, and builds
-//! the JSON rows the Contract dock section renders.
+//! method + params and parses results back into dock intents.
+//! Contract rows are built as shapes in `lib.rs`.
 //!
 //! Dispatch: [`dispatch_effect`] issues an effect through the
 //! link's typed dock pendings (`Link::dock_call`); results return
@@ -13,7 +13,7 @@
 
 use koko_client::dock::DockResult;
 use koko_client::link::{Link, LinkEvent, LinkOutput};
-use koko_core::dock::{DockEffect, DockIntent, DockState, EditorTab, SaveState, StashAction};
+use koko_core::dock::{DockEffect, DockIntent, DockState, EditorTab, StashAction};
 use koko_protocol::dock::{
     FilesListParams, FilesReadParams, FilesWriteParams, GitCommitDraftParams, GitCommitParams,
     GitPathsParams, GitPushParams, GitStashActionParams, GitStashCreateParams, GitStashListResult,
@@ -371,69 +371,6 @@ pub fn follow_up_effect(event: &LinkEvent) -> Option<DockEffect> {
     }
 }
 
-/// JSON rows for the Contract dock section: changes, editor tabs,
-/// terminals, history (masked), preview servers, pulls.
-#[must_use]
-pub fn dock_rows(state: &DockState) -> Value {
-    json!({
-        "open": state.open,
-        "tab": format!("{:?}", state.tab).to_lowercase(),
-        "branch": state.git.as_ref().and_then(|g| g.branch.clone()),
-        "writesAllowed": state.git_writes_allowed(),
-        "operation": state.git.as_ref().and_then(|g| g.operation.clone()),
-        "changes": state.change_rows().iter().map(|f| json!({
-            "path": f.path, "oldPath": f.old_path, "staged": f.staged,
-            "unstaged": f.unstaged, "untracked": f.untracked, "conflicted": f.conflicted,
-            "checked": state.checked.contains(&f.path),
-            "canStage": f.can_stage(), "canUnstage": f.can_unstage(),
-        })).collect::<Vec<_>>(),
-        "discardConfirm": state.discard_confirm,
-        "stashes": state.stashes.iter().map(|s| json!({
-            "index": s.index, "message": s.message, "createdAt": s.created_at,
-        })).collect::<Vec<_>>(),
-        "diffComments": state.diff_comments.iter().map(|c| json!({
-            "path": c.path, "line": c.line, "side": c.side, "body": c.body,
-        })).collect::<Vec<_>>(),
-        "editorTabs": state.editor_tabs.iter().enumerate().map(|(i, t)| json!({
-            "path": t.path, "active": i == state.active_editor, "readOnly": t.read_only,
-            "saveState": match t.save {
-                SaveState::Clean => "clean", SaveState::Dirty => "dirty",
-                SaveState::Saving => "saving", SaveState::Conflict => "conflict",
-                SaveState::Failed => "failed",
-            },
-        })).collect::<Vec<_>>(),
-        "terminals": state.terminals.iter().map(|t| json!({
-            "id": t.info.id, "title": t.info.title, "cwd": t.info.cwd, "alive": t.info.alive,
-            "badge": t.badge.map(|b| format!("{b:?}").to_lowercase()),
-            "active": state.active_terminal.as_deref() == Some(t.info.id.as_str()),
-        })).collect::<Vec<_>>(),
-        // Display form only: secret-like commands never render raw.
-        "history": state.history_rows().iter().map(|e| json!({
-            "id": e.id, "command": e.display_command, "cwd": e.cwd,
-            "exitCode": e.exit_code, "secretLike": e.secret_like,
-        })).collect::<Vec<_>>(),
-        "previewServers": state.preview_servers.iter().map(|s| json!({
-            "url": s.url, "port": s.port, "title": s.title, "framework": s.framework,
-            "inProject": s.in_project,
-        })).collect::<Vec<_>>(),
-        "preview": {
-            "target": state.preview_target, "zoomPercent": state.preview.zoom_percent,
-            "dark": state.preview.dark, "findQuery": state.preview.find_query,
-            "findIndex": state.preview.find_index, "findTotal": state.preview.find_total,
-        },
-        "pulls": state.pull_rows().iter().map(|p| json!({
-            "number": p.number, "title": p.title, "url": p.url, "isDraft": p.is_draft,
-            "head": p.head, "base": p.base, "reviewDecision": p.review_decision,
-            "mergeStateStatus": p.merge_state_status,
-            "queueLabel": DockState::queue_label(p),
-            "checks": p.checks_summary.as_ref().map(|c| json!({
-                "total": c.total, "passed": c.passed, "failed": c.failed, "pending": c.pending,
-            })),
-        })).collect::<Vec<_>>(),
-        "error": state.error,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn results_fold_and_rows_mask_history() {
+    fn results_fold_to_intents() {
         let intent = result_intent(
             "git.status",
             json!({"is_git": true, "dirty_files": 0, "ahead": 0, "behind": 0}),
@@ -497,16 +434,7 @@ mod tests {
         .unwrap();
         assert!(matches!(intent, DockIntent::GitStatusLoaded(_)));
         assert!(result_intent("git.status", json!({"is_git": "nope"})).is_none());
-        let mut state = DockState::default();
-        state.history = vec![koko_protocol::dock::CommandHistoryEntry {
-            command: "export K=secret".into(),
-            display_command: "export K=***".into(),
-            secret_like: true,
-            ..Default::default()
-        }];
-        let rows = dock_rows(&state);
-        assert_eq!(rows["history"][0]["command"], "export K=***");
-        assert!(!rows.to_string().contains("secret\""));
+        let state = DockState::default();
         let c = effect_call(
             &DockEffect::PullAction {
                 number: 2,
