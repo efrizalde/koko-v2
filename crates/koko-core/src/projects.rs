@@ -793,6 +793,10 @@ impl FindState {
         params.offset = None;
         self.params = Some(params);
         self.loading = true;
+        // The new search has not proven more pages yet: a
+        // failed first page must not offer a next page at the
+        // previous search's offset under the new query.
+        self.truncated = false;
         self.expect_offset = Some(0);
         self.exhausted = false;
         Some(effect(
@@ -924,6 +928,10 @@ impl GitLogState {
         }
         self.params = Some(params);
         self.loading = true;
+        // The new search has not proven more pages yet: a
+        // failed first page must not offer a next page at the
+        // previous graph's offset under the new query.
+        self.has_more = false;
         self.expect_offset = Some(0);
         Some(effect(
             koko_protocol::projects::methods::GIT_LOG,
@@ -2068,6 +2076,33 @@ mod tests {
             })
             .unwrap();
         assert!(graph.fold_page(page(&[], true), 0));
+        assert!(graph.next_page().is_none());
+        // A restarted search clears has_more until its first
+        // page folds: failing that page offers no next page at
+        // the previous graph's offset under the new query.
+        assert!(!graph.fold_page(page(&["a"], true), 0));
+        graph
+            .start(GitLogParams {
+                thread_id: "t1".to_string(),
+                limit: None,
+                offset: None,
+                all_branches: false,
+                query: Some("new".to_string()),
+            })
+            .unwrap();
+        assert!(graph.fold_page(page(&["a", "b"], true), 0));
+        assert!(graph.has_more);
+        graph
+            .start(GitLogParams {
+                thread_id: "t1".to_string(),
+                limit: None,
+                offset: None,
+                all_branches: false,
+                query: Some("other".to_string()),
+            })
+            .unwrap();
+        assert!(!graph.has_more);
+        graph.fail();
         assert!(graph.next_page().is_none());
     }
 

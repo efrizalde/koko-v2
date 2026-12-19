@@ -19,8 +19,9 @@ branches, searchable) through the typed link and renders the
 folded commit graph as lane strips with refs/HEAD/merge marks;
 stale graph searches drop in the link like palette searches,
 and a previous thread's page never shows. Lane diagonals are
-not drawn; paging beyond the first page exists at core+client
-level (below) but the UI still shows page one only. The
+not drawn. Paging beyond the first page is wired in the UI
+(below): graph footer and find bar both grow a load-more
+affordance. The
 folders editor mounts
 roots preview/apply (revision shown, apply revision-guarded,
 preview candidates append at the daemon-suggested access and
@@ -32,7 +33,7 @@ mount `projects.members.status` (live + pending rows,
 `members.retry` when pending, status re-asked after retry)
 and `projects.map` (repo/command/busy rows, capped at 80
 with the cut noted in the summary); results only render for
-the project they were asked for. Still missing: paging UI wiring (below), group-member
+the project they were asked for. Still missing: group-member
 selection/apply from a scan (scan picks only fill the folders-editor path), `members.retry`
 copy-large opt-in, and map layout/removed sections. The
 slice notes below are history.
@@ -55,15 +56,25 @@ in the link like palette/graph searches, so a next page from
 a restarted search never folds. History search paging was
 already wired in the shell (`loadMoreSearch`); core now also
 ignores a late page with nothing in flight instead of
-rewinding the cursor. Remainder (contract/data-owned, not in
-this slice): the shell must record params via
-`ProjectsState::begin_git_log` when issuing the graph fetch,
-fold `GitLogPage`/`ThreadFindPage`, clear loading on
-`M8CallFailed` for `git.log`/`threads.find`, and grow a
-load-more affordance (graph footer / find bar) gated on
-`has_more`/`truncated` — that needs `app.contract` + shapes,
-so until then the UI still shows the first page only and
-`has_more` remains a note there.
+rewinding the cursor. The shell wiring landed after: the
+graph fetch records params via
+`ProjectsState::begin_git_log`, `GitLogPage`/`ThreadFindPage`
+fold append-only (stale offset/thread drop, find index kept),
+`M8CallFailed` for `git.log`/`threads.find` clears loading
+while keeping `has_more`/`truncated` and the offset so the
+affordance retries the same page, and both surfaces grow a
+load-more button (graph footer gated on recorded
+thread+query+`has_more`, find bar on `truncated` via the new
+`FindState.hasMore` shape field). The find bar now issues
+through the typed M8 link instead of a surface call, so
+restarted searches stale-drop in the link; reopening the bar
+or toggling case re-issues as a fresh search so a previous
+search's page cannot append. A restarted graph search clears
+`has_more` until its first page folds, so a failed first page
+never offers a next page at the previous graph's offset. The
+dock history fetch still folds as a legacy first page and
+resets graph paging (no recorded query); it unsticks paging
+loading first so a superseded page cannot block load-more.
 
 Typed link events now also cover the remaining read answers
 that used to drop to `M8CallDone`: `schedules.get` (upserts

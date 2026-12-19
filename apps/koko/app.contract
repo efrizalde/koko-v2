@@ -176,7 +176,7 @@ type UsageState = { period: string, loading: bool, error: string, footnote: stri
 
 type UsageRow = { key: string, label: string, turns: number, inputTokens: number, outputTokens: number, cacheTokens: number, costLabel: string }
 
-type FindState = { open: bool, query: string, countLabel: string, error: string, caseSensitive: bool, jumpKey: string, jumpRev: number, focusRev: number, loading: bool }
+type FindState = { open: bool, query: string, countLabel: string, error: string, caseSensitive: bool, jumpKey: string, jumpRev: number, focusRev: number, loading: bool, hasMore: bool }
 
 type MachineState = { label: string, connected: bool, warn: bool, multi: bool, footer: string }
 
@@ -858,6 +858,8 @@ component Koko
     send shellChanged = findPrev()
   action findCase
     send shellChanged = findCase()
+  action findLoadMore
+    send shellChanged = findLoadMore()
   action findKey(k: string, e: KeyboardEvent)
     if k == "Enter" && e.shiftKey
       preventDefault()
@@ -1447,6 +1449,8 @@ component Koko
     send m8Changed = gitGraphSearch(v)
   action gitGraphRefresh
     send m8Changed = gitGraphRefresh()
+  action gitGraphLoadMore
+    send m8Changed = gitGraphLoadMore()
   action openSettings
     send settingsChanged = settingsOpen("general", "")
     send settingsOpened = settingsPanelOpen()
@@ -2222,6 +2226,9 @@ component Koko
                           text shellFind.error color="status.red" font-size="12px" testId="find-error"
                         else
                           text shellFind.countLabel color="text.secondary" font-size="12px" min-width="72px" testId="thread-find-count"
+                        if shellFind.hasMore
+                          button press=findLoadMore testId="thread-find-load-more" aria-label="Load more matches" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px"
+                            text "More" color="text.secondary" font-size="12px"
                         button press=findPrev testId="thread-find-previous" aria-label="Previous match" width="26px" height="26px" background-color="transparent" border="none"
                           text "▴" color="text.tertiary" font-size="11px"
                         button press=findNext testId="thread-find-next" aria-label="Next match" width="26px" height="26px" background-color="transparent" border="none"
@@ -3845,7 +3852,8 @@ component Koko
                                         text c.refs line-clamp=1 color="text.secondary" font-size="11px"
                                     text `${c.shortHash} · ${c.author} · ${c.date}` line-clamp=1 color="text.tertiary" font-size="11px"
                               if m8.gitGraphHasMore
-                                text "More commits exist beyond this page." color="text.tertiary" font-size="12px" testId="git-graph-more"
+                                button press=gitGraphLoadMore testId="git-graph-load-more" height="28px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                  text "Load more commits" color="text.secondary" font-size="12px"
                           if shellDock.emptyText != ""
                             column display="flex" flex-direction="column" align-items="center" gap=8 padding="24px 16px" testId="dock-empty"
                               for p in shellDockPanels key=p.id

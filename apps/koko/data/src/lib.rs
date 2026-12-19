@@ -882,7 +882,9 @@ impl Koko {
     /// Issues `git.log` for the selected thread's checkout
     /// through the typed M8 link; the answer folds into
     /// `ProjectsState::git_log` (stale searches drop in the
-    /// link). No thread or not live: no call, not loading.
+    /// link). Params are recorded via `begin_git_log` so the
+    /// load-more footer can page the same search. No thread
+    /// or not live: no call, not loading.
     fn git_graph_fetch(&mut self) -> Vec<String> {
         let Some(thread_id) = self.selected_id.clone() else {
             self.git_graph_loading = false;
@@ -894,13 +896,91 @@ impl Koko {
         }
         self.git_graph_loading = true;
         self.git_graph_error.clear();
-        match projects::git_log(&thread_id, &self.git_graph_query) {
-            Some(req) => self.link.call_m8(req.method, req.params).send,
+        let params = projects::git_log_params(&thread_id, &self.git_graph_query);
+        match self.m8.begin_git_log(params) {
+            Some(effect) => self.link.call_m8(effect.method, effect.params).send,
             None => {
                 self.git_graph_loading = false;
                 Vec::new()
             }
         }
+    }
+
+    /// Whether the graph footer offers another page: the
+    /// folded graph belongs to the selected thread, paging
+    /// recorded that same thread+query, the daemon said more
+    /// exist, and no page is in flight. A legacy (dock) first
+    /// page records no params, so it offers nothing rather
+    /// than paging the wrong query.
+    fn git_graph_can_load_more(&self) -> bool {
+        let paging = &self.m8.git_log_paging;
+        if paging.loading || !paging.has_more || self.git_graph_page().is_none() {
+            return false;
+        }
+        let Some(params) = &paging.params else {
+            return false;
+        };
+        let query = self.git_graph_query.trim();
+        self.selected_id.as_deref() == Some(params.thread_id.as_str())
+            && params.query.as_deref().unwrap_or_default() == query
+    }
+
+    /// Issues the next `git.log` page for the graph footer.
+    /// The answer appends via `GitLogPage`; a failure keeps
+    /// `has_more`, so the footer retries the same page.
+    fn git_graph_load_more(&mut self) -> Vec<String> {
+        if !self.link.is_live() || !self.git_graph_can_load_more() {
+            return Vec::new();
+        }
+        match self.m8.git_log_next_page() {
+            Some(effect) => {
+                self.git_graph_loading = true;
+                self.git_graph_error.clear();
+                self.link.call_m8(effect.method, effect.params).send
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Folds a `git.log` next page; returns whether it was
+    /// accepted. Only the selected thread's page folds, and
+    /// core drops a page at an unexpected offset (stale
+    /// search, duplicate) leaving the graph untouched.
+    fn fold_git_log_page_event(
+        &mut self,
+        thread_id: String,
+        offset: u32,
+        result: koko_protocol::projects::GitLogResult,
+    ) -> bool {
+        if self.selected_id.as_deref() != Some(thread_id.as_str()) {
+            return false;
+        }
+        if !self.m8.fold_git_log_page(thread_id, offset, result) {
+            return false;
+        }
+        self.git_graph_loading = false;
+        self.git_graph_error.clear();
+        true
+    }
+
+    /// Folds a `threads.find` next page into the find bar;
+    /// returns whether it was accepted. Only the thread the
+    /// search was issued for appends, and core drops a page
+    /// that does not continue the current search. The current
+    /// hit index is kept (no jump on append).
+    fn fold_thread_find_page_event(
+        &mut self,
+        thread_id: &str,
+        offset: u32,
+        result: &koko_protocol::projects::ThreadsFindResult,
+    ) -> bool {
+        if self.shell.find.thread_id != thread_id {
+            return false;
+        }
+        self.shell
+            .find
+            .state
+            .append_result(find_result_surfaces(result), offset)
     }
 
     fn picker_rows(rows: Vec<(String, String, bool)>) -> Value {
@@ -1411,7 +1491,7 @@ impl Koko {
                 .git_graph_page()
                 .and_then(|page| page.branch.clone())
                 .unwrap_or_default(),
-            git_graph_has_more: self.git_graph_page().is_some_and(|page| page.has_more),
+            git_graph_has_more: self.git_graph_can_load_more(),
             git_graph_empty: self.git_graph_empty_text(),
             editor_kind: self.m8_editor.kind.clone(),
             editor_id: self.m8_editor.id.clone(),
@@ -2084,8 +2164,18 @@ impl Koko {
                 }
                 LinkEvent::M8CallFailed { method, message } => {
                     if method == koko_protocol::projects::methods::GIT_LOG {
+                        // Clear loading; paging keeps has_more
+                        // and its offset, so the footer retries
+                        // the same page.
+                        self.m8.git_log_page_failed();
                         self.git_graph_loading = false;
                         self.git_graph_error = message;
+                    } else if method == koko_protocol::projects::methods::THREADS_FIND {
+                        // Stale find failures drop in the link,
+                        // so this is the current search: clear
+                        // loading, keep hits/truncated so the
+                        // load-more affordance retries the page.
+                        self.shell.find.state.fail(message);
                     } else {
                         self.m8_error = message;
                     }
@@ -2361,24 +2451,19 @@ impl Koko {
                         || self.selected_id.as_deref() == Some(thread_id.as_str())
                     {
                         let reading = self.shell.find.reading;
-                        // Link events carry the projects-module result;
-                        // find state folds the surfaces-module shape.
-                        let result = koko_protocol::surfaces::ThreadsFindResult {
-                            hits: result
-                                .hits
-                                .iter()
-                                .map(|hit| koko_protocol::surfaces::ThreadFindHit {
-                                    seq: hit.seq,
-                                    part: format!("{:?}", hit.part).to_lowercase(),
-                                    item_id: hit.item_id.clone(),
-                                    offset: hit.offset,
-                                })
-                                .collect(),
-                            truncated: result.truncated,
-                            through_seq: result.through_seq,
-                        };
+                        let result = find_result_surfaces(&result);
                         self.shell.find.state.apply_result(result, reading);
                         frames.extend(self.shell_find_jump());
+                        self.announce();
+                    }
+                }
+                LinkEvent::ThreadFindPage {
+                    thread_id,
+                    offset,
+                    result,
+                } => {
+                    // Append only; the current hit stays put.
+                    if self.fold_thread_find_page_event(&thread_id, offset, &result) {
                         self.announce();
                     }
                 }
@@ -2390,6 +2475,15 @@ impl Koko {
                         self.m8.fold_git_log(thread_id, *result);
                         self.git_graph_loading = false;
                         self.git_graph_error.clear();
+                        self.announce();
+                    }
+                }
+                LinkEvent::GitLogPage {
+                    thread_id,
+                    offset,
+                    result,
+                } => {
+                    if self.fold_git_log_page_event(thread_id, offset, *result) {
                         self.announce();
                     }
                 }
@@ -2810,6 +2904,12 @@ impl Koko {
         let Some(thread_id) = self.selected_id.clone() else {
             return;
         };
+        // This fetch supersedes any graph page in flight in
+        // the link (latest git.log seq wins); unstick paging
+        // loading so a dropped page cannot block load-more
+        // forever. Its answer folds as a legacy first page
+        // and resets paging (no recorded graph query).
+        self.m8.git_log_page_failed();
         let out = self.link.call_m8(
             koko_protocol::projects::methods::GIT_LOG,
             json!({ "thread_id": thread_id, "limit": 50 }),
@@ -3301,6 +3401,38 @@ impl Koko {
 /// hit, `2` current hit). Pieces break after spaces and at
 /// hit boundaries so a wrapping row of pieces flows like the
 /// paragraph. Matches inside backtick code spans stay plain.
+/// Link events carry the projects-module `threads.find`
+/// result; the find-bar state folds the surfaces-module
+/// shape. Part names map to the surfaces spellings the jump
+/// and highlight code match on (`input`/`output`, not the
+/// enum variant names).
+fn find_result_surfaces(
+    result: &koko_protocol::projects::ThreadsFindResult,
+) -> koko_protocol::surfaces::ThreadsFindResult {
+    use koko_protocol::projects::ThreadFindPart;
+    koko_protocol::surfaces::ThreadsFindResult {
+        hits: result
+            .hits
+            .iter()
+            .map(|hit| koko_protocol::surfaces::ThreadFindHit {
+                seq: hit.seq,
+                part: match hit.part {
+                    ThreadFindPart::Message => "message",
+                    ThreadFindPart::Reasoning => "reasoning",
+                    ThreadFindPart::ToolInput => "input",
+                    ThreadFindPart::ToolOutput => "output",
+                    ThreadFindPart::Unknown => "unknown",
+                }
+                .to_string(),
+                item_id: hit.item_id.clone(),
+                offset: hit.offset,
+            })
+            .collect(),
+        truncated: result.truncated,
+        through_seq: result.through_seq,
+    }
+}
+
 fn find_segments(
     text: &str,
     query: &str,
@@ -4299,6 +4431,12 @@ impl DataSource for Koko {
             }
             "gitGraphRefresh" => {
                 let frames = self.git_graph_fetch();
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "gitGraphLoadMore" => {
+                let frames = self.git_graph_load_more();
                 self.send_frames(store, &frames);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -5846,6 +5984,120 @@ mod diff_comment_tests {
             side: side.into(),
             body: body.into(),
         }
+    }
+
+    #[test]
+    fn git_graph_pages_append_and_gate_load_more() {
+        let page = |hashes: &[&str], has_more: bool| koko_protocol::projects::GitLogResult {
+            commits: hashes
+                .iter()
+                .map(|h| koko_protocol::projects::GitLogEntry {
+                    hash: (*h).to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            branch: Some("main".to_string()),
+            has_more,
+        };
+        let mut koko = Koko {
+            selected_id: Some("t1".to_string()),
+            git_graph_query: "fix".to_string(),
+            ..Koko::default()
+        };
+        // Legacy first page (no recorded params): no load-more,
+        // even though the daemon says more exist.
+        koko.m8
+            .fold_git_log("t1".to_string(), page(&["a", "b"], true));
+        assert!(!koko.git_graph_can_load_more());
+        // Graph fetch records params; first page folds, footer
+        // offers the next page for the same thread+query.
+        koko.m8
+            .begin_git_log(projects::git_log_params("t1", "fix"))
+            .unwrap();
+        assert!(!koko.git_graph_can_load_more(), "page in flight");
+        koko.m8
+            .fold_git_log("t1".to_string(), page(&["a", "b"], true));
+        assert!(koko.git_graph_can_load_more());
+        // Query edited since the fetch: no paging the old
+        // search under new text.
+        koko.git_graph_query = "other".to_string();
+        assert!(!koko.git_graph_can_load_more());
+        koko.git_graph_query = "fix".to_string();
+        // Next page appends deduped; stale offset and other
+        // threads drop whole.
+        koko.m8.git_log_next_page().unwrap();
+        assert!(!koko.git_graph_can_load_more(), "page in flight");
+        assert!(koko.fold_git_log_page_event("t1".to_string(), 2, page(&["b", "c"], true)));
+        let hashes: Vec<&str> = koko
+            .m8
+            .git_log
+            .as_ref()
+            .unwrap()
+            .1
+            .commits
+            .iter()
+            .map(|c| c.hash.as_str())
+            .collect();
+        assert_eq!(hashes, ["a", "b", "c"]);
+        assert!(koko.git_graph_can_load_more());
+        assert!(!koko.fold_git_log_page_event("t1".to_string(), 2, page(&["x"], true)));
+        assert!(!koko.fold_git_log_page_event("t2".to_string(), 4, page(&["x"], true)));
+        // Failure clears loading but keeps the affordance, so
+        // the same page retries.
+        koko.m8.git_log_next_page().unwrap();
+        koko.m8.git_log_page_failed();
+        koko.git_graph_loading = false;
+        assert!(koko.git_graph_can_load_more());
+        // Last page: affordance closes.
+        koko.m8.git_log_next_page().unwrap();
+        assert!(koko.fold_git_log_page_event("t1".to_string(), 4, page(&["d"], false)));
+        assert!(!koko.git_graph_can_load_more());
+    }
+
+    #[test]
+    fn thread_find_pages_append_and_drop_stale() {
+        let page = |seqs: &[i64], truncated: bool| -> koko_protocol::projects::ThreadsFindResult {
+            serde_json::from_value(json!({
+                "hits": seqs.iter().map(|seq| json!({
+                    "seq": seq, "part": "tool_output",
+                    "item_id": format!("m{seq}"), "offset": 0,
+                    "length": 1, "snippet": "x"
+                })).collect::<Vec<_>>(),
+                "truncated": truncated, "total": 5, "through_seq": 9
+            }))
+            .unwrap()
+        };
+        let mut koko = Koko {
+            selected_id: Some("t1".to_string()),
+            ..Koko::default()
+        };
+        koko.shell.find.thread_id = "t1".to_string();
+        koko.shell.find.state.begin_search("fix");
+        let first = find_result_surfaces(&page(&[1, 2], true));
+        // Tool hits map to the surfaces part spelling.
+        assert_eq!(first.hits[0].part, "output");
+        koko.shell.find.state.apply_result(first, None);
+        assert_eq!(koko.shell.find.state.next_offset(), Some(2));
+        // Next page appends deduped, index kept.
+        assert_eq!(koko.shell.find.state.begin_next_page(), Some(2));
+        assert!(koko.fold_thread_find_page_event("t1", 2, &page(&[2, 3], true)));
+        let seqs: Vec<i64> = koko.shell.find.state.hits.iter().map(|h| h.seq).collect();
+        assert_eq!(seqs, [1, 2, 3]);
+        assert_eq!(koko.shell.find.state.index, Some(0));
+        assert!(!koko.shell.find.state.loading);
+        // Stale offset and other threads drop whole.
+        assert!(!koko.fold_thread_find_page_event("t1", 2, &page(&[9], true)));
+        assert!(!koko.fold_thread_find_page_event("t2", 4, &page(&[9], true)));
+        assert_eq!(koko.shell.find.state.hits.len(), 3);
+        // Failure keeps truncated+offset: load-more retries
+        // the same page.
+        assert_eq!(koko.shell.find.state.begin_next_page(), Some(4));
+        koko.shell.find.state.fail("boom");
+        assert_eq!(koko.shell.find.state.next_offset(), Some(4));
+        // Last page closes the affordance.
+        assert_eq!(koko.shell.find.state.begin_next_page(), Some(4));
+        assert!(koko.fold_thread_find_page_event("t1", 4, &page(&[4], false)));
+        assert_eq!(koko.shell.find.state.next_offset(), None);
     }
 
     #[test]
