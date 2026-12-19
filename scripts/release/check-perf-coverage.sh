@@ -5,17 +5,19 @@
 # deleting or renaming a measurement, loosening a budget
 # constant, or dropping the CI step would keep every check
 # green while measuring less. This script cross-checks the
-# three places that must agree:
+# places that must agree:
 #
 #   crates/koko-core/examples/perf_gate.rs  (what is measured)
+#   scripts/release/check-perf-medians.sh   (calibrated ceilings)
 #   docs/release-perf-gate.md               (what is claimed)
 #   .github/workflows/ci.yml                (what CI runs)
 #
 # plus measure-idle.sh's defaults against the documented idle
 # procedure, and the doc's honesty markers for what is NOT
-# measured (painted scroll, value_gate). It measures nothing
-# itself; painted scroll and windowed idle still need a real
-# host (docs/release-perf-gate.md).
+# measured (painted scroll, value_gate, the medians ceilings
+# not yet wired into CI). It measures nothing itself; painted
+# scroll and windowed idle still need a real host
+# (docs/release-perf-gate.md).
 #
 # Usage: check-perf-coverage.sh [repo-root]
 # Exit 1 lists every disagreement; fix the code, the doc, and
@@ -27,6 +29,7 @@ gate_rs="$root/crates/koko-core/examples/perf_gate.rs"
 doc="$root/docs/release-perf-gate.md"
 ci="$root/.github/workflows/ci.yml"
 idle="$root/scripts/release/measure-idle.sh"
+medians="$root/scripts/release/check-perf-medians.sh"
 
 fail=0
 need() { # <file> <fixed-string> <what>
@@ -38,11 +41,69 @@ need() { # <file> <fixed-string> <what>
     fail=1
   fi
 }
+forbid() { # <file> <fixed-string> <what>
+  if [ ! -f "$1" ]; then
+    echo "perf coverage: missing file $1" >&2
+    fail=1
+  elif grep -qF -- "$2" "$1"; then
+    echo "perf coverage: $3 -- '$2' present in ${1#"$root"/}" >&2
+    fail=1
+  fi
+}
+need_count() { # <file> <fixed-string> <count> <what>
+  local got=0
+  if [ -f "$1" ]; then
+    got=$(grep -oF -- "$2" "$1" | wc -l)
+    got=${got//[[:space:]]/}
+  fi
+  if [ "$got" -ne "$3" ]; then
+    echo "perf coverage: $4 -- '$2' x$got in ${1#"$root"/}, want x$3" >&2
+    fail=1
+  fi
+}
 
 # CI must actually run the gate, in release mode (debug timings
-# would blow the half-frame budgets and mean nothing).
-need "$ci" "cargo run --release -p koko-core --example perf_gate" \
-  "CI perf job does not run perf_gate"
+# would blow the half-frame budgets and mean nothing), inside
+# the perf job itself -- not in a comment or another job -- and
+# the job must not be neutralized with continue-on-error or a
+# false condition while keeping the step text.
+perf_job=""
+if [ -f "$ci" ]; then
+  perf_job=$(awk '
+    /^  perf:/ { in_job = 1 }
+    in_job && /^  [A-Za-z0-9_-]+:/ && !/^  perf:/ { exit }
+    in_job { print }
+  ' "$ci")
+fi
+if [ -z "$perf_job" ]; then
+  echo "perf coverage: no perf job in .github/workflows/ci.yml" >&2
+  fail=1
+else
+  case "$perf_job" in
+    *"cargo run --release -p koko-core --example perf_gate"*) ;;
+    *)
+      echo "perf coverage: CI perf job does not run perf_gate" >&2
+      fail=1 ;;
+  esac
+  case "$perf_job" in
+    *"continue-on-error"*)
+      echo "perf coverage: perf job has continue-on-error; gate is advisory" >&2
+      fail=1 ;;
+  esac
+  case "$perf_job" in
+    *"if: false"*)
+      echo "perf coverage: perf job is disabled with if: false" >&2
+      fail=1 ;;
+  esac
+fi
+
+# The doc claims these do not run in CI. If a workflow slice
+# wires one in, the doc and this script must change in the
+# same commit, or the honesty markers become false claims.
+forbid "$ci" "value_gate" "value_gate now in CI but doc says manual-only"
+forbid "$ci" "measure-idle" "measure-idle now in CI but doc says manual-only"
+forbid "$ci" "check-perf-medians" \
+  "medians ceilings now in CI but doc says not yet wired"
 
 # Canonical measurements: perf_gate label | doc table phrase.
 # A measurement removed from either side fails here instead of
@@ -58,13 +119,53 @@ build_rows (all blocks, live announce)|`build_rows` over all blocks
 prepend 40-turn page|Prepend a 40-turn page
 EOF
 
+# Fixture scale and repetition count are part of the claim:
+# shrinking TURNS or REPS keeps every label and budget while
+# measuring a smaller, noisier thing.
+need "$gate_rs" "const TURNS: i64 = 500;" "fixture turn count changed"
+need "$gate_rs" "const REPS: usize = 51;" "repetition count changed"
+need "$doc" "500 turns, 1,000 messages" "fixture scale missing from doc"
+need "$doc" "medians over 51" "repetition count missing from doc"
+
 # Budgets: half a 60 Hz frame per-frame, 50 ms one-shot fold.
 # Changing a constant without updating the doc (and this list)
 # is exactly the silent loosening this script exists to catch.
+# Use counts too: swapping one per-frame measurement onto
+# FOLD_BUDGET loosens it to 50 ms while both constants and all
+# labels stay put. FRAME_BUDGET = definition + 4 uses,
+# FOLD_BUDGET = definition + 1 use.
 need "$gate_rs" "Duration::from_micros(8_333)" "per-frame budget changed"
 need "$gate_rs" "Duration::from_millis(50)" "fold budget changed"
+need_count "$gate_rs" "FRAME_BUDGET" 5 "per-frame budget uses changed"
+need_count "$gate_rs" "FOLD_BUDGET" 2 "fold budget uses changed"
 need "$doc" "8.33 ms" "per-frame budget missing from doc"
 need "$doc" "50 ms" "fold budget missing from doc"
+
+# Calibrated ceilings: every label|ceiling pair in
+# check-perf-medians.sh must appear in the doc's calibration
+# table on one line, so a ceiling cannot be loosened (or a
+# measurement dropped from the checker) without the doc's
+# recorded basis changing in the same commit.
+if [ ! -f "$medians" ]; then
+  echo "perf coverage: missing file $medians" >&2
+  fail=1
+else
+  while IFS='|' read -r label ceiling; do
+    [ -n "$label" ] || continue
+    ceiling=${ceiling%\'}
+    if ! awk -v l="$label" -v c="$ceiling" '
+        index($0, l) && index($0, c) { found = 1 }
+        END { exit !found }
+      ' "$doc" 2>/dev/null; then
+      echo "perf coverage: ceiling $label|$ceiling not in perf-gate doc table" >&2
+      fail=1
+    fi
+  done <<EOF
+$(grep -E '\|[0-9]+\.[0-9]+' "$medians" | sed "s/^ceilings='//")
+EOF
+fi
+need "$doc" "check-perf-medians.sh" "medians checker missing from doc"
+need "$doc" "not yet wired" "medians CI status missing from doc"
 
 # Idle procedure: script defaults must stay the documented
 # 30 s window at 1% of one core (ADR 0001 operationalization).
@@ -79,9 +180,10 @@ need "$doc" "Painted scroll" "painted-scroll section missing from doc"
 need "$doc" "unmeasured" "unmeasured disclaimer missing from doc"
 need "$doc" "value_gate" "value_gate status missing from doc"
 need "$doc" "not run in CI" "value_gate CI status missing from doc"
+need "$doc" "windowed idle" "windowed idle status missing from doc"
 
 if [ "$fail" -ne 0 ]; then
   echo "perf coverage: FAIL" >&2
   exit 1
 fi
-echo "perf coverage: OK (5 measurements, budgets, CI step, idle defaults)"
+echo "perf coverage: OK (5 measurements, budgets, ceilings, CI step, idle defaults)"

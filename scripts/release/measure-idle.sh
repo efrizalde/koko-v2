@@ -61,11 +61,11 @@ if ! valid_number "$budget"; then
   exit 2
 fi
 
-# Prints "<utime+stime ticks> <starttime>" for $pid. Starttime
-# (field 22, process start in ticks since boot) identifies the
-# process instance: if it changes across the window the pid was
-# reused and the tick delta belongs to a different process,
-# however plausible it looks.
+# Prints "<utime+stime ticks> <starttime> <state>" for $pid.
+# Starttime (field 22, process start in ticks since boot)
+# identifies the process instance: if it changes across the
+# window the pid was reused and the tick delta belongs to a
+# different process, however plausible it looks.
 sample() {
   local stat rest
   stat=$(cat "$proc_root/$pid/stat" 2>/dev/null) || return 1
@@ -80,14 +80,31 @@ sample() {
   case "${12}${13}${20}" in
     *[!0-9]*) return 1 ;;
   esac
-  echo "$(( ${12} + ${13} )) ${20}"
+  echo "$(( ${12} + ${13} )) ${20} $1"
+}
+
+# A zombie (Z), dead (X/x), or stopped (T/t) process burns no
+# CPU by construction, so it would pass any idle budget while
+# proving nothing about the running app. Refuse to measure one
+# at either end of the window instead of reporting 0.000%.
+check_state() { # <state> <when>
+  case "$1" in
+    Z|X|x)
+      echo "error: process $pid is $2 in state $1 (dead/zombie); not measurable" >&2
+      exit 1 ;;
+    T|t)
+      echo "error: process $pid is $2 in state $1 (stopped); resume it before measuring" >&2
+      exit 1 ;;
+  esac
 }
 
 # VmRSS in KiB, or empty when status has none (kernel thread,
 # already gone). RSS is reported, never gated, so a missing
 # value degrades to n/a instead of failing the measurement.
 rss_kib() {
-  awk '/^VmRSS:/ { print $2; exit }' \
+  # Numeric only: a malformed VmRSS would otherwise reach the
+  # report's %.1f and print as a plausible-looking 0.0 MB.
+  awk '/^VmRSS:/ && $2 ~ /^[0-9]+$/ { print $2; exit }' \
     "$proc_root/$pid/status" 2>/dev/null || true
 }
 
@@ -101,22 +118,30 @@ start_sample=$(sample) || {
   echo "error: cannot read $proc_root/$pid/stat (process gone?)" >&2
   exit 1
 }
-start=${start_sample% *}
-start_time=${start_sample#* }
+start=${start_sample%% *}
+start_rest=${start_sample#* }
+start_time=${start_rest%% *}
+check_state "${start_rest#* }" "already"
 rss_start=$(rss_kib)
 # Denominator is the actual elapsed window, not the requested
 # one: sleep overshoots on a loaded host, and dividing by the
 # requested seconds would inflate the percentage. EPOCHREALTIME
 # needs bash 5; without it, fall back to the requested window.
+# Its decimal separator follows LC_NUMERIC in some bash builds;
+# normalize commas so awk never parses "123,456" as 123.
 t0=${EPOCHREALTIME:-}
+t0=${t0//,/.}
 sleep "$seconds"
 t1=${EPOCHREALTIME:-}
+t1=${t1//,/.}
 end_sample=$(sample) || {
   echo "error: process $pid exited during the measurement window" >&2
   exit 1
 }
-end=${end_sample% *}
-end_time=${end_sample#* }
+end=${end_sample%% *}
+end_rest=${end_sample#* }
+end_time=${end_rest%% *}
+check_state "${end_rest#* }" "now"
 rss_end=$(rss_kib)
 if [ "$end_time" != "$start_time" ]; then
   echo "error: pid $pid was reused during the window (starttime changed)" >&2
@@ -132,15 +157,28 @@ fi
 
 elapsed=$seconds
 if [ -n "$t0" ] && [ -n "$t1" ]; then
-  elapsed=$(awk -v a="$t0" -v b="$t1" \
+  elapsed=$(LC_ALL=C awk -v a="$t0" -v b="$t1" \
     'BEGIN { d = b - a; print (d > 0) ? d : "" }')
   [ -n "$elapsed" ] || elapsed=$seconds
 fi
 
-awk -v delta="$((end - start))" -v hz="$hz" -v secs="$elapsed" \
+# LC_ALL=C: the report is parsed by humans and scripts alike;
+# a comma-decimal locale must not turn 0.033% into "0,033%".
+LC_ALL=C awk -v delta="$((end - start))" -v hz="$hz" -v secs="$elapsed" \
     -v requested="$seconds" -v budget="$budget" -v pid="$pid" \
     -v rss_start="$rss_start" -v rss_end="$rss_end" 'BEGIN {
   pct = (delta / hz) / secs * 100
+  # Tick quantization: utime+stime moves in 1/hz steps, so one
+  # tick over this window is tick_pct percent. When that is
+  # coarser than half the budget, the window cannot resolve
+  # the budget (a 1 s window at 100 Hz: one tick = the whole
+  # 1% budget) and a pass/fail is mostly rounding. Warn; the
+  # documented 30 s window resolves 0.033% against 1%.
+  tick_pct = 100 / (hz * secs)
+  if (tick_pct * 2 > budget)
+    printf "warning: one clock tick is %.3f%% over this " \
+           "window, coarser than half the %s%% budget; " \
+           "use a longer window\n", tick_pct, budget > "/dev/stderr"
   printf "pid %s idle CPU: %.3f%% of one core over %.2fs " \
          "(requested %ss, budget %s%%)\n", \
          pid, pct, secs, requested, budget

@@ -8,7 +8,8 @@
 # (tag match/mismatch), check-exact-warnings.sh (ceiling parsing),
 # release/dry-run.sh (artifact dirs, --strict, changelog/tag
 # states), collect-artifacts.sh, measure-idle.sh (incl. /proc
-# fixtures) and check-perf-coverage.sh (code/doc/CI agreement)
+# fixtures), check-perf-medians.sh (calibrated ceilings) and
+# check-perf-coverage.sh (code/doc/CI agreement)
 # against temp fixtures. No network, seconds. check-version/dry-run read the
 # real repo (version, changelog) -- that is their job; the
 # changelog/tag states dry-run must distinguish (development,
@@ -545,9 +546,9 @@ expect_status "leading-zero pid rejected" 2
 # cstime priority nice threads itreal starttime.
 procfix="$TMP/procfix"
 mkdir -p "$procfix/4242"
-write_stat() { # <utime> <starttime>
-  printf '4242 (my (weird) proc) S 1 4242 4242 0 -1 4194304 100 0 0 0 %s 0 0 0 20 0 1 0 %s 1000000 100\n' \
-    "$1" "$2" > "$procfix/4242/stat"
+write_stat() { # <utime> <starttime> [state]
+  printf '4242 (my (weird) proc) %s 1 4242 4242 0 -1 4194304 100 0 0 0 %s 0 0 0 20 0 1 0 %s 1000000 100\n' \
+    "${3:-S}" "$1" "$2" > "$procfix/4242/stat"
 }
 printf 'Name:\tkoko\nVmRSS:\t   51200 kB\n' > "$procfix/4242/status"
 write_stat 100 555
@@ -590,6 +591,110 @@ run env KOKO_PROC_ROOT="$procfix" \
   bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
 expect_status "missing RSS still measures CPU" 0
 expect_contains "missing RSS is n/a" "RSS: n/a"
+# Malformed VmRSS must degrade to n/a, not print as 0.0 MB.
+printf 'Name:\tkoko\nVmRSS:\tgarbage kB\n' > "$procfix/4242/status"
+write_stat 100 555
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "malformed RSS still measures CPU" 0
+expect_contains "malformed RSS is n/a" "RSS: n/a"
+# Zombie/stopped processes burn no CPU by construction; a
+# 0.000% pass from one proves nothing and must be refused.
+write_stat 100 555 Z
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "zombie process refused" 1
+expect_contains "zombie named" "dead/zombie"
+write_stat 100 555 T
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "stopped process refused" 1
+expect_contains "stopped named" "stopped"
+# Stopping mid-window is refused at the end sample too.
+write_stat 100 555 S
+( sleep 0.3; write_stat 100 555 T ) &
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 50
+expect_status "stopped mid-window refused" 1
+wait
+# Tick quantization: at 100 Hz a 0.2 s window resolves 5% per
+# tick, coarser than half a 1% budget; warn instead of letting
+# the pass/fail read as precise. (On a higher-Hz host the
+# warning threshold scales; assert only when it must fire.)
+write_stat 100 555 S
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 1
+expect_status "short window still measures" 0
+if [ "$hz" -le 250 ]; then
+  expect_contains "quantization warning" "one clock tick"
+fi
+# The documented 30 s / 1% shape resolves fine; a 2 s fixture
+# window at 100 Hz resolves 0.5% per tick, half the budget
+# exactly, so no warning. Skip on low-Hz hosts where it fires.
+if [ "$hz" -ge 100 ]; then
+  write_stat 100 555 S
+  run env KOKO_PROC_ROOT="$procfix" \
+    bash "$ROOT/scripts/release/measure-idle.sh" 4242 2 1
+  expect_status "resolving window measures" 0
+  case "$OUT" in
+    *"one clock tick"*) bad "no quantization warning when window resolves" ;;
+    *) ok ;;
+  esac
+fi
+
+echo "== perf medians =="
+# Calibrated ceilings over perf_gate stdout. Fixture medians
+# are the worst recorded CI run (50530644289), so this also
+# pins that the ceilings clear real CI numbers.
+perf_log="$TMP/perf-gate.log"
+cat > "$perf_log" <<'PERFLOG'
+fixture: 1500 entries, 1500 blocks (500 turns, 1000 messages)
+snapshot fold (1000 messages): median 0.258 ms, budget 50.000 ms, PASS
+group_turns (all blocks): median 0.255 ms, budget 8.333 ms, PASS
+scroll window derive (80 blocks): median 0.013 ms, budget 8.333 ms, PASS
+build_rows (all blocks, live announce): median 1.454 ms, budget 8.333 ms, PASS
+prepend 40-turn page: median 1.322 ms, budget 8.333 ms, PASS
+perf gate: PASS
+PERFLOG
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$perf_log"
+expect_status "perf medians worst CI run passes" 0
+expect_contains "perf medians ok line" "perf medians: OK"
+run bash -c 'bash "$1" < "$2"' _ \
+  "$ROOT/scripts/release/check-perf-medians.sh" "$perf_log"
+expect_status "perf medians stdin passes" 0
+# Over a calibrated ceiling but under the half-frame budget:
+# exactly the regression the ceilings exist to catch.
+sed 's/median 1.454/median 6.000/' "$perf_log" > "$TMP/perf-over.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-over.log"
+expect_status "median over ceiling caught" 1
+expect_contains "over-ceiling measurement named" "build_rows"
+# Truncated log: missing measurements and no PASS line.
+head -4 "$perf_log" > "$TMP/perf-truncated.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-truncated.log"
+expect_status "truncated perf log caught" 1
+expect_contains "missing measurement named" "missing measurement"
+# Duplicate measurement line cannot stand in for a missing one.
+sed 's/^prepend 40-turn page.*/group_turns (all blocks): median 0.255 ms, budget 8.333 ms, PASS/' \
+  "$perf_log" > "$TMP/perf-dup.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-dup.log"
+expect_status "duplicate measurement caught" 1
+expect_contains "duplicate named" "duplicate measurement"
+# A measurement nobody calibrated fails instead of riding free.
+sed 's/^perf gate: PASS/new_thing (all blocks): median 0.100 ms, budget 8.333 ms, PASS\nperf gate: PASS/' \
+  "$perf_log" > "$TMP/perf-unknown.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-unknown.log"
+expect_status "uncalibrated measurement caught" 1
+expect_contains "uncalibrated named" "no ceiling calibrated"
+# perf_gate FAIL verdict fails even with medians present.
+sed -e 's/budget 8.333 ms, PASS$/budget 8.333 ms, FAIL/' \
+  -e 's/^perf gate: PASS/perf gate: FAIL/' \
+  "$perf_log" > "$TMP/perf-fail.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-fail.log"
+expect_status "perf gate FAIL caught" 1
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/no-such.log"
+expect_status "unreadable perf log rejected" 2
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$perf_log" extra
+expect_status "perf medians extra argument rejected" 2
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -605,6 +710,7 @@ cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
 cp "$ROOT/docs/release-perf-gate.md" "$covfix/docs/"
 cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture copy" 0
 sed -i '/build_rows (all blocks, live announce)/d' \
@@ -628,6 +734,52 @@ cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 sed -i '/not run in CI/d' "$covfix/docs/release-perf-gate.md"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "dropped honesty marker caught" 1
+cp "$ROOT/docs/release-perf-gate.md" "$covfix/docs/"
+# Shrinking the fixture/repetitions keeps labels and budgets
+# while measuring less; both constants are guarded.
+sed -i 's/const REPS: usize = 51/const REPS: usize = 3/' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "shrunk repetition count caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+sed -i 's/const TURNS: i64 = 500/const TURNS: i64 = 50/' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "shrunk fixture caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+# Swapping one per-frame measurement onto the 50 ms fold
+# budget loosens it while both constants stay in place.
+sed -i 's/group_turns (all blocks)", FRAME_BUDGET/group_turns (all blocks)", FOLD_BUDGET/' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "budget swap caught" 1
+expect_contains "budget swap named" "budget uses changed"
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+# Neutralizing the perf job keeps the step text but un-gates it.
+sed -i '/^    name: Perf gate/a\    continue-on-error: true' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "continue-on-error perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# Wiring value_gate into CI while the doc calls it manual-only
+# makes the honesty marker a false claim.
+printf '\n# cargo run --release -p koko-data --example value_gate\n' \
+  >> "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "value_gate in CI vs doc caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# Loosening a calibrated ceiling without the doc's recorded
+# basis changing in the same commit.
+sed -i 's/|0.80/|8.00/g' "$covfix/scripts/release/check-perf-medians.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "loosened ceiling caught" 1
+expect_contains "loosened ceiling named" "ceiling"
+cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
