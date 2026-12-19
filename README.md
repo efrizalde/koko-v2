@@ -14,11 +14,44 @@ JSON-RPC 2.0 protocol as every other Koko client.
 
 ## Status
 
-Milestones M1–M4 are complete (shell, sidebar, transcript, composer;
-M4 parity 94.4–97.4%, driver tests 20/20). M5 onward is re-aligned
-against koko main v0.3.2 — see `docs/alignment-2026-12-19.md`.
-Milestones run back-to-back, each ending with a parity report.
-See `docs/milestones.md`.
+Not released. There is no installer and no signed artifact for any
+platform yet; do not treat CI artifacts as a release.
+
+Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
+M5–M11 work (requests, settings, dock, projects, transcript polish,
+packaging) is landing on the integration branch, re-aligned against
+koko main v0.3.2 — see `docs/alignment-2026-12-19.md` and
+`docs/milestones.md`. Desktop first, mobile later
+(`docs/desktop-first.md`). Per-platform packaging reality — what
+builds, what the framework refuses, and why — is in
+`docs/packaging-status.md`; release blockers are in
+`docs/release-checklist.md`; history is in `CHANGELOG.md`.
+
+## Build (development)
+
+Rust toolchain is pinned in `rust-toolchain.toml` (1.100.1). The
+workspace crates build and test anywhere:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --check
+```
+
+The app shell (`apps/koko`) builds through the Exact framework at the
+pin in `docs/framework-pin.md`; there is no packaged framework
+release, so builds use a framework checkout / the `exact` CLI built
+from it:
+
+```sh
+cd apps/koko && exact check app.contract
+```
+
+Platform app builds (`exact build macos|linux|windows|android`, web)
+currently refuse or are preview-only — see
+`docs/packaging-status.md` before expecting a runnable app. Unsigned
+dev MVP artifacts are produced by the "MVP build" GitHub Actions
+workflow for device testing.
 
 ## Layout
 
@@ -29,7 +62,8 @@ See `docs/milestones.md`.
 | `crates/koko-core` | Domain state: single-writer store, unidirectional data flow. |
 | `crates/koko-ui` | Design tokens, view state, declarative UI components. |
 | `crates/koko-platform` | OS adapters (window materials, keychain, notifications). |
-| `apps/koko` | The app shell binary (composition root). |
+| `apps/koko` | App shell: `app.contract` UI plus Rust `data`/`logic` crates. |
+| `mvp/tauri` | Unsigned dev MVP test vehicle (Tauri shell), not a packager. |
 
 Dependencies flow one way only: `ui -> core -> client -> protocol`;
 `platform` adapts OS services behind traits used by `core`/`ui`.

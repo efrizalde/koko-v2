@@ -5,6 +5,8 @@ Workflow: `.github/workflows/mvp-build.yml` (dispatch + PR to
 integration branch); macOS job also in `release.yml` (dispatch/tags).
 These are unsigned dev artifacts for device testing, not a release.
 No installer, no signing, no notarization, no signed APK.
+Release gate, version discipline, and signing decisions:
+`docs/release-checklist.md`; history: `CHANGELOG.md`.
 
 ## Per platform
 
@@ -41,9 +43,15 @@ No `exact build windows` packager and no `exact dev windows`, but
 the preview path is real (exact.expo.dev/docs/platforms/windows,
 2026-12-18): install `contract/cli` + `host/windows` from the exact
 clone, `contract build app.contract --target windows -o app.plan`,
-run `exact-windows app.plan`. CI `windows-exact` job does this on
-windows-latest and uploads `exact-windows.exe` + `app.plan` (or the
-refusal log) as `koko-mvp-windows-exact-preview-<sha>`.
+run `exact-windows app.plan`. CI `windows-exact` job builds the
+preview from the `efrizalde/exact` fork (`koko-windows-host`
+degradation slice) on windows-latest and uploads
+`exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
+`hello.plan` sanity check (or the refusal log) as
+`koko-mvp-windows-exact-preview-<sha>`; run with
+`EXACT_WINDOWS_DEGRADE=1` so unsupported features degrade instead
+of refusing the whole plan (inputs/images inert — still not a
+usable app, see limits below).
 
 Verified 2026-12-19 (run 50458429468): `contract build
 --target windows` succeeds — app.plan 537 KB, 94 slots, 99
@@ -75,10 +83,13 @@ it builds the real shell only when `web-artifact/site` exists.
 `exact build linux --plan`:
 `Linux module calls cannot be combined with a Rust query worker`
 (triggered by `rust.module.package` + clipboard writer `copyText`).
-Behind it: pan/drop gestures vs transfers. Deleting copy/resize/drop
-to pass is not acceptable; waits on the framework. CI attempt job
-records the refusal. A real Linux build also needs GTK 4 + matching
-toolchain on the host.
+Verified 2026-12-19: no in-repo seam at the pin can move copy
+behind the data layer, and the `@exact/clipboard` spelling refuses
+identically — upstream framework unblock only
+(`docs/linux-gesture-transfer.md`; pan/drop gestures no longer
+block at this pin). Deleting copy/resize/drop to pass is not
+acceptable. CI attempt job records the refusal. A real Linux build
+also needs GTK 4 + matching toolchain on the host.
 
 ### Android — plan refused, mobile later
 `exact build android --plan` refuses:
