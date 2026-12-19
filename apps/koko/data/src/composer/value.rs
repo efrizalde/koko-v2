@@ -5,7 +5,8 @@ use super::*;
 impl Koko {
     /// Send gate for the active surface.
     pub fn gate(&self) -> koko_core::composer::SendGate {
-        let draft = self.draft().cloned().unwrap_or_default();
+        let empty_draft = ComposerDraft::default();
+        let draft = self.draft().unwrap_or(&empty_draft);
         let target = self.active_target();
         let status = self.status_for(&target.provider);
         let permission_unsupported = status.is_some_and(|s| {
@@ -192,9 +193,10 @@ impl Koko {
         let gate = self.gate();
         let target = self.active_target();
         let (effort_label_text, levels, effort_index) = self.effort_state();
-        let draft = self.draft().cloned().unwrap_or_default();
+        let empty_draft = ComposerDraft::default();
+        let draft = self.draft().unwrap_or(&empty_draft);
         let refs = self.refs();
-        let decorations = token_ranges_utf16(&draft.text, &draft, &refs, &self.all_skills())
+        let decorations = token_ranges_utf16(&draft.text, draft, &refs, &self.all_skills())
             .iter()
             .map(|(start, end, kind)| {
                 let name = match kind {
@@ -415,7 +417,8 @@ impl Koko {
 
     /// Attachment tiles resource value.
     pub fn attachments_value(&self) -> Value {
-        let draft = self.draft().cloned().unwrap_or_default();
+        let empty_draft = ComposerDraft::default();
+        let draft = self.draft().unwrap_or(&empty_draft);
         Value::list(
             draft
                 .attachments
@@ -481,7 +484,8 @@ impl Koko {
 
     /// Quote chips resource value.
     pub fn quotes_value(&self) -> Value {
-        let draft = self.draft().cloned().unwrap_or_default();
+        let empty_draft = ComposerDraft::default();
+        let draft = self.draft().unwrap_or(&empty_draft);
         Value::list(
             draft
                 .quotes

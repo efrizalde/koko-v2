@@ -396,7 +396,7 @@ fn worktree_remove_gating() {
     ));
     let blocked = WorktreeInspection {
         blockers: vec!["in use".to_string()],
-        ..inspection.clone()
+        ..inspection
     };
     assert!(!worktree_remove_enabled(
         Some(&blocked),

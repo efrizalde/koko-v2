@@ -53,15 +53,15 @@ impl Koko {
                 self.announce();
             }
             "agentPick" => {
-                self.onboarding.popover_kind = arg_str(args, 0).to_string();
+                self.onboarding.popover_kind = arg_str(args, 0);
                 self.announce();
             }
             "agentMakeDefault" => {
-                self.onboarding.picked_agent = Some(arg_str(args, 0).to_string());
+                self.onboarding.picked_agent = Some(arg_str(args, 0));
                 self.announce();
             }
             "agentSignInBrowser" => {
-                let kind = arg_str(args, 0).to_string();
+                let kind = arg_str(args, 0);
                 self.onboarding
                     .transients
                     .entry(kind.clone())
@@ -76,7 +76,7 @@ impl Koko {
                 self.announce();
             }
             "agentSignInTerminal" => {
-                let kind = arg_str(args, 0).to_string();
+                let kind = arg_str(args, 0);
                 match sign_in_command(&kind) {
                     Some(command) => {
                         self.onboarding.terminal = Some(TerminalSheet {
@@ -105,7 +105,7 @@ impl Koko {
                 self.announce();
             }
             "agentInstall" | "agentUpdate" => {
-                let kind = arg_str(args, 0).to_string();
+                let kind = arg_str(args, 0);
                 let update = source == "agentUpdate";
                 if kind == "cursor" {
                     self.surface_call(
@@ -141,7 +141,7 @@ impl Koko {
                 self.announce();
             }
             "agentEnabled" => {
-                let kind = arg_str(args, 0).to_string();
+                let kind = arg_str(args, 0);
                 let enabled = arg_bool(args, 1);
                 let params = self.settings_page.store.as_mut().and_then(|s| {
                     s.set_provider_disabled(
@@ -198,7 +198,7 @@ impl Koko {
                 self.announce();
             }
             "projectToggle" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 if let Some(candidate) = self
                     .onboarding
                     .projects
@@ -267,7 +267,7 @@ impl Koko {
                 self.announce();
             }
             "prefsSlider" => {
-                let name = arg_str(args, 0).to_string();
+                let name = arg_str(args, 0);
                 let value = arg_f64(args, 1);
                 let dark =
                     self.settings_page
@@ -350,11 +350,11 @@ impl Koko {
                 self.announce();
             }
             "addProjectPath" => {
-                self.onboarding.add_project.path = arg_str(args, 0).to_string();
+                self.onboarding.add_project.path = arg_str(args, 0);
                 self.announce();
             }
             "addProjectOpenFolder" => {
-                let path = arg_str(args, 0).to_string();
+                let path = arg_str(args, 0);
                 self.browse_folder(store, &path);
             }
             "addProjectParent" => {
@@ -372,7 +372,7 @@ impl Koko {
                 self.announce();
             }
             "onboardingToastDismiss" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 self.onboarding.toasts.retain(|toast| toast.id != id);
                 self.announce();
             }

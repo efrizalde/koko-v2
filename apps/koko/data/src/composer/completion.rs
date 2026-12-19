@@ -76,7 +76,7 @@ impl Koko {
             project_id: self
                 .composer_project()
                 .unwrap_or_else(|| koko_protocol::model::FREE_CHAT_PROJECT_ID.to_string()),
-            provider: target.provider.kind.clone(),
+            provider: target.provider.kind,
             include_other_agents: true,
         };
         let out = self.link.skills_list(&key, &params);
@@ -136,7 +136,8 @@ impl Koko {
         let Some(trigger) = &self.composer.trigger else {
             return Vec::new();
         };
-        let draft = self.draft().cloned().unwrap_or_default();
+        let empty_draft = ComposerDraft::default();
+        let draft = self.draft().unwrap_or(&empty_draft);
         let refs = self.refs();
         match trigger.kind {
             TriggerKind::Mention => {
@@ -151,7 +152,7 @@ impl Koko {
                     &self.composer.files,
                     &self.composer.mention_threads,
                     &self.composer.skills,
-                    &draft,
+                    draft,
                     &refs,
                 )
             }

@@ -222,7 +222,7 @@ impl Koko {
             .map(thread_title)
             .unwrap_or_else(|| "This thread".to_string());
         let lead = if title.ends_with(['.', '!', '?', '\u{2026}']) {
-            title.clone()
+            title
         } else {
             format!("{title}.")
         };
@@ -553,7 +553,7 @@ impl Koko {
             primary_label: dialog.primary_label().to_string(),
             primary_enabled: dialog.primary_enabled(),
             footer_line: dialog.footer_line().to_string(),
-            empty_title: dialog.empty_title().unwrap_or_default().to_string(),
+            empty_title: dialog.empty_title().unwrap_or_default(),
             empty_body: if sessions.error.is_empty() {
                 dialog.empty_body().unwrap_or_default()
             } else {

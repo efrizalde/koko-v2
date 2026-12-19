@@ -26,7 +26,7 @@ impl Koko {
                 ok()
             }
             "stashRestore" => {
-                let id = arg_str(args, 0).to_string();
+                let id = arg_str(args, 0);
                 self.stash_restore(store, &id);
                 ok()
             }

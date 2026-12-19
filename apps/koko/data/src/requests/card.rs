@@ -294,7 +294,7 @@ pub fn card_view(
                         label: label.clone(),
                         description: String::new(),
                         number: (i + 1) as f64,
-                        selected: state.picked.get(step).cloned().flatten().as_deref()
+                        selected: state.picked.get(step).and_then(|p| p.as_deref())
                             == Some(label.as_str()),
                         cursor: ui.cursor == i,
                         decline: false,
