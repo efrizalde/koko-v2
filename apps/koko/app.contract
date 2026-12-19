@@ -1984,9 +1984,9 @@ component Koko
                                     if r.findSegs != ""
                                       row display="flex" flex-wrap="wrap" testId="user-text"
                                         for seg, si in r.findSegs.split("\u0001") key=si
-                                          text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap" user-select="text"
+                                          text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                     else
-                                      text r.text user-select="text" testId="user-text"
+                                      text r.text testId="user-text"
                               elif r.kind == "userfooter"
                                 if hoveredRow == r.toggle || hoveredRow == r.key
                                   row display="flex" align-items="center" justify-content="flex-end" gap=4 height="28px" testId="user-footer"
@@ -2008,7 +2008,7 @@ component Koko
                                           image "symbol:document"
                                           text name font-size="12px"
                                   column max-width="80%" background-color="surface.composer" border-radius="12.8px" padding="6px 12px" testId="pending-bubble"
-                                    text r.text user-select="text" testId="pending-text"
+                                    text r.text testId="pending-text"
                               elif r.kind == "sendfailed"
                                 column display="flex" flex-direction="column" align-items="flex-end" padding="2px 0 8px 0" gap=4 testId="send-failed"
                                   text r.text color="status.red" font-size="12px" text-align="right" testId="send-failed-text"
@@ -2051,7 +2051,7 @@ component Koko
                                       text r.text color="text.secondary" font-size="13px"
                                       text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                   if r.expanded && r.detail != ""
-                                    text r.detail color="text.secondary" font-size="13px" padding="4px 0 4px 28px" user-select="text" testId="thinking-text"
+                                    text r.detail color="text.secondary" font-size="13px" padding="4px 0 4px 28px" testId="thinking-text"
                               elif r.kind == "prompttoggle"
                                 row display="flex" justify-content="flex-end" padding="2px 0"
                                   button press=toggleDisclosure(r.toggle, r.expanded) testId="prompt-toggle" height="24px" background-color="transparent" border="none" padding="0 4px"
@@ -2080,7 +2080,7 @@ component Koko
                                     if r.meta != ""
                                       text r.meta color="text.tertiary" font-size="12px"
                                   if r.detailText != ""
-                                    text r.detailText color="text.secondary" font-size="12px" padding="2px 0 4px 26px" user-select="text"
+                                    text r.detailText color="text.secondary" font-size="12px" padding="2px 0 4px 26px"
                               elif r.kind == "run"
                                 button press=toggleDisclosure(r.toggle, r.expanded) testId=`work-run-${r.key}` height="26px" background-color="transparent" border="none" display="flex" align-items="center" gap=6 padding="0"
                                   column width="16px" height="16px" display="flex" align-items="center" justify-content="center"
@@ -2152,7 +2152,7 @@ component Koko
                                     button press=copyRow(r.text) testId="code-copy" aria-label="Copy code" width="24px" height="24px" background-color="transparent" border="none"
                                       image "symbol:copy"
                                   scroll overflow-y="hidden" padding="2px 10px 8px 10px"
-                                    text r.text font-family="family.mono" font-size="13px" white-space=(r.expanded ? "pre-wrap" : "pre") user-select="text" testId="code-text"
+                                    text r.text font-family="family.mono" font-size="13px" white-space=(r.expanded ? "pre-wrap" : "pre") testId="code-text"
                               elif r.kind == "diff"
                                 column background-color="surface.code" border-radius="8px 8px 0 0" border="0.6px solid" border-color="border.hairline" margin="6px 0 0 0" testId="diff-block"
                                   row display="flex" align-items="center" padding="4px 6px 4px 10px" height="28px"
@@ -2161,7 +2161,7 @@ component Koko
                                     button press=copyRow(r.text) testId="diff-copy" aria-label="Copy diff" width="24px" height="24px" background-color="transparent" border="none"
                                       image "symbol:document"
                               elif r.kind == "diffrun"
-                                text r.text font-family="family.mono" font-size="12px" padding="0 10px" background-color=(r.extra == "added" ? "diff.addedBg" : r.extra == "removed" ? "diff.removedBg" : "surface.code") color=(r.extra == "added" ? "status.green" : r.extra == "removed" ? "status.red" : r.extra == "hunk" ? "text.tertiary" : "text.primary") user-select="text" testId="diff-run"
+                                text r.text font-family="family.mono" font-size="12px" padding="0 10px" background-color=(r.extra == "added" ? "diff.addedBg" : r.extra == "removed" ? "diff.removedBg" : "surface.code") color=(r.extra == "added" ? "status.green" : r.extra == "removed" ? "status.red" : r.extra == "hunk" ? "text.tertiary" : "text.primary") testId="diff-run"
                               elif r.kind == "tablerow"
                                 row display="flex" align-items="stretch" border-bottom="0.6px solid" border-color="border.hairline" testId="table-row"
                                   for cell in r.text.split("\t") key=cell
@@ -2171,9 +2171,9 @@ component Koko
                                 if r.findSegs != ""
                                   row display="flex" flex-wrap="wrap" padding="4px 0" testId="prose"
                                     for seg, si in r.findSegs.split("\u0001") key=si
-                                      text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap" user-select="text"
+                                      text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                 else
-                                  text r.text markup="markdown" padding="4px 0" user-select="text" testId="prose"
+                                  text r.text markup="markdown" padding="4px 0" testId="prose"
                               elif r.kind == "image"
                                 column margin="6px 0" testId="image-card"
                                   if r.icon == "ready"
@@ -2188,7 +2188,7 @@ component Koko
                               elif r.kind == "notice"
                                 row display="flex" align-items="flex-start" gap=8 padding="6px 0" testId="notice"
                                   image "symbol:notifications" color=(r.error ? "status.red" : "text.secondary")
-                                  text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px" user-select="text"
+                                  text r.text color=(r.error ? "status.red" : "text.secondary") font-size="13px"
                               elif r.kind == "approval"
                                 row display="flex" align-items="center" gap=8 padding="4px 0" testId="approval-row"
                                   if r.icon == "check"
@@ -2236,7 +2236,7 @@ component Koko
                                             text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                     if r.expanded && r.detailText != ""
                                       column background-color="surface.code" border-radius="8px" border="0.6px solid" border-color="border.hairline" padding="8px 10px" gap=6 testId="failure-detail-box"
-                                        text r.detailText font-family="family.mono" font-size="12px" user-select="text" testId="failure-detail-text"
+                                        text r.detailText font-family="family.mono" font-size="12px" testId="failure-detail-text"
                                         row display="flex" align-items="center" gap=8
                                           button press=copyDetails(r.key, r.detailText) testId="failure-copy-details" height="24px" border-radius="7px" background-color="transparent" border="none" padding="0 8px"
                                             text (copiedKey == r.key ? "Copied" : "Copy details") color="text.secondary" font-size="12px"
@@ -2271,7 +2271,7 @@ component Koko
                                     text (r.expanded ? "▾" : "▸") color="text.tertiary" font-size="11px"
                                   if r.expanded
                                     scroll max-height="320px" margin="4px 14px 8px 14px" background-color="surface.code" border-radius="8px" border="0.6px solid" border-color="border.hairline" padding="8px 10px"
-                                      text r.detailText font-family="family.mono" font-size="12px" white-space="pre" user-select="text" testId="file-patch"
+                                      text r.detailText font-family="family.mono" font-size="12px" white-space="pre" testId="file-patch"
                               elif r.kind == "footer"
                                 row display="flex" align-items="center" gap=8 padding="6px 0 14px 0" testId="turn-footer"
                                   button press=copyRow(r.text) testId="footer-copy" aria-label="Copy answer" width="24px" height="24px" background-color="transparent" border="none"
@@ -2785,7 +2785,7 @@ component Koko
                                           image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
-                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 min-height="44px" max-height="40vh" font-size="14px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
                             if dragOver
@@ -3160,7 +3160,7 @@ component Koko
                                           image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
-                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 field-sizing="content" min-height="44px" max-height="40vh" font-size="14px" line-height="19.6px" aria-expanded=composer.completionOpen
+                            textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 min-height="44px" max-height="40vh" font-size="14px" aria-expanded=composer.completionOpen
                               ::placeholder
                                 color="text.placeholder"
                             if dragOver
@@ -3277,7 +3277,7 @@ component Koko
                             image "symbol:close"
                       scroll flex=1 min-height=0 padding="8px"
                         if shellTerminal.output != ""
-                          text shellTerminal.output font-family="family.mono" font-size="12px" white-space="pre" user-select="text" testId="terminal-output"
+                          text shellTerminal.output font-family="family.mono" font-size="12px" white-space="pre" testId="terminal-output"
                         else
                           text shellTerminal.emptyText color="text.tertiary" font-size="12px" testId="terminal-empty"
                       row display="flex" align-items="center" gap=6 padding="8px" border-top="0.6px solid" border-color="border.hairline"
@@ -3527,7 +3527,7 @@ component Koko
                                   text "Unable to load this file's changes." color="text.secondary" font-size="12px"
                                 else
                                   scroll max-height="300px"
-                                    text shellChanges.patchText font-family="family.mono" font-size="11px" white-space="pre" user-select="text"
+                                    text shellChanges.patchText font-family="family.mono" font-size="11px" white-space="pre"
                                 if shellChanges.patchTruncated
                                   text "The patch was truncated." color="text.secondary" font-size="12px"
                           if shellDock.activePanel == "changes" && shellChanges.emptyText != ""
@@ -3847,11 +3847,11 @@ component Koko
                 row display="flex" align-items="center" gap=6
                   button press=sessionsAgentMenuToggle testId="sessions-agent" height="24px" border-radius="6px" border="none" background-color="transparent" padding="0 6px" display="flex" align-items="center" gap=4
                     text shellSessions.agentLabel font-size="12px"
-                    image "symbol:forward-chevron" width="10px" height="10px" rotate=90
+                    text "▾" color="text.tertiary" font-size="10px"
                   if shellSessions.showProjectFilter
                     button press=sessionsProjectMenuToggle testId="sessions-project" height="24px" border-radius="6px" border="none" background-color="transparent" padding="0 6px" display="flex" align-items="center" gap=4
                       text shellSessions.projectLabel font-size="12px"
-                      image "symbol:forward-chevron" width="10px" height="10px" rotate=90
+                      text "▾" color="text.tertiary" font-size="10px"
                   column flex=1
                   button press=sessionsRefresh testId="sessions-refresh" aria-label="Refresh sessions" width="26px" height="26px" background-color="transparent" border="none"
                     image "symbol:refresh"
@@ -4182,7 +4182,7 @@ component Koko
                                       text row.description line-clamp=1 color="text.secondary" font-size="12px"
                                   if row.value != ""
                                     text row.value color="text.secondary" font-size="12px"
-                                  image "symbol:forward-chevron" rotate=(row.control == "disclosure" ? row.flag ? -90 : 90 : 0)
+                                  text (row.control == "disclosure" ? row.flag ? "▴" : "▾" : "▸") color="text.tertiary" font-size="11px"
                               if row.mixed
                                 column gap=4 padding="6px 0 0 0" testId=`settings-mixed-${row.id}`
                                   if row.mixedWaiting != ""
@@ -4533,7 +4533,7 @@ component Koko
                   column width="560px" max-width="100%" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="18px" gap=10 testId="onboarding-terminal"
                     text onboardingState.terminalTitle font-size="16px" font-weight=700
                     column background-color="surface.code" border-radius="10px" border="0.6px solid" border-color="border.hairline" padding="12px"
-                      text onboardingState.terminalCommand font-family="family.mono" font-size="13px" user-select="text" testId="onboarding-terminal-command"
+                      text onboardingState.terminalCommand font-family="family.mono" font-size="13px" testId="onboarding-terminal-command"
                     text onboardingState.terminalFooter color="text.secondary" font-size="12px"
                     row display="flex" align-items="center" justify-content="flex-end" gap=8
                       button press=onboardingTerminalClose(false) testId="onboarding-terminal-close" height="30px" border-radius="999px" background-color="transparent" border="0.6px solid" border-color="border.hairline" padding="0 14px"
