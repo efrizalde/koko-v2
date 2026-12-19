@@ -77,48 +77,64 @@ Markdown admission inside virtualized lists), not contract
 edits. CI web job records the refusal log as an artifact; if
 the build ever passes it uploads the site too.
 
-### Windows — Exact preview exists, severe limits
+### Windows — Exact preview with carrier slice, still not usable
 No `exact build windows` packager and no `exact dev windows`, but
 the preview path is real (exact.expo.dev/docs/platforms/windows,
 2026-12-18): install `contract/cli` + `host/windows` from the exact
 clone, `contract build app.contract --target windows -o app.plan`,
 run `exact-windows app.plan`. CI `windows-exact` job builds the
 preview from the `efrizalde/exact` fork (`koko-windows-host`
-degradation slice) on windows-latest and uploads
+branch: degrade + native-module + HTTP/source carrier slices,
+`docs/exact-fork-plan.md`) on windows-latest and uploads
 `exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
-`hello.plan` sanity check (or the refusal log) as
-`koko-mvp-windows-exact-preview-<sha>`; run with
-`EXACT_WINDOWS_DEGRADE=1` so unsupported features degrade instead
-of refusing the whole plan (inputs/images inert — still not a
-usable app, see limits below).
+`koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
+as `koko-mvp-windows-exact-preview-<sha>`. Run from PowerShell in
+the artifact folder (full steps in its `README.txt`):
+
+```powershell
+.\exact-windows.exe --check-module .\koko_logic.dll .\app.plan
+$env:EXACT_WINDOWS_DEGRADE=1
+$env:EXACT_WINDOWS_MODULE="$PWD\koko_logic.dll"
+.\exact-windows.exe .\app.plan
+```
+
+What the carrier slice changed: the native module answers
+app-source calls and staged host work now executes instead of
+being refused by name — daemon HTTP ticket fetch, one two-way
+WebSocket stream, and storage payload files under
+`%LOCALAPPDATA%\exact-windows\<app-id>` (`EXACT_WINDOWS_DATA_DIR`
+overrides). Request/socket deadlines are host-owned; koko-data no
+longer sets them (they cannot cross the module seam). It needs a
+daemon: `kokod` running (daemon token/port discovery) or
+`KOKO_URL` + `KOKO_TOKEN` set. Still refused by name on the fork:
+non-socket streams, surface/native/auth calls, continuations,
+listeners, declared plan fetches; attachment upload bodies cannot
+cross the seam yet.
 
 Verified 2026-12-19 (run 50458429468): `contract build
 --target windows` succeeds — app.plan 537 KB, 94 slots, 99
-resources, 367 actions — artifact
-`koko-mvp-windows-exact-preview-<sha>` (4.5 MB) contains
-exact-windows.exe (8.9 MB) + app.plan. Later runs stage both
-host exes + `hello.plan` and the verifier above hard-requires
-all of them, so a green job means the bits exist. Whether the
-host opens Koko's UI is still the open question: no run on a
-real Windows machine has confirmed it yet (a degrade-mode zip
-was handed over for device testing; result pending). The host
-checks the whole plan and refuses unsupported features, and
-Koko uses text fields/images/HTTP/native module throughout —
-degrade mode is meant to make those inert instead of refusing,
-unverified on device.
+resources, 367 actions. Later runs stage both host exes +
+`hello.plan` + `koko_logic.dll` and the verifier above (plus a
+workflow step requiring the dll beside a real plan)
+hard-requires them, so a green job means the bits exist. Whether
+the host opens Koko's UI is still the open question: the Windows
+preview is untested by Grope on a real Windows machine (a
+degrade-mode zip was handed over earlier; result pending), and
+the carrier slice has only CI/headless evidence behind it.
 
 Honest limits: preview runs views/text/scroll/lists/buttons/routes
-with a bitmap font, state in memory. Not yet: text fields, images,
-TypeScript, HTTP requests, host commands, native modules, browser
-links. Koko needs all of those (composer text field, daemon HTTP,
-rust logic module, images), so even if the plan compiles, the
-preview host refuses plans using unsupported features — expect a
-refusal or a shell that opens without working data. A separate
-forms runner (`exact-windows-form`, host/windows README) adds native
-text fields for form-shaped plans; it does not add HTTP/native
-modules. This is not yet a usable Windows MVP; it proves the plan
-path. Tauri wrapper around the web build is the fallback test
-vehicle, also not the Exact Windows packager. While the static
+with a bitmap font. Text inputs and images are still inert in
+degrade mode (composer cannot be typed into; icon/avatar images
+do not render), and daemon-event UI refresh is not wired — rows
+update on interaction turns, not live when the daemon announces
+changes. So this is not yet a usable Windows app even with a
+daemon attached; it is the first build where data can flow at
+all. Remaining fork slices: images, then text fields in routed
+apps (`docs/exact-fork-plan.md` gaps 2 and 5). A separate forms
+runner (`exact-windows-form`, host/windows README) adds native
+text fields for form-shaped plans only. Tauri wrapper around the
+web build is the fallback test vehicle, also not the Exact
+Windows packager. While the static
 web build refuses (above) there is no site to embed, so the Tauri
 job records the web refusal log (+ README) as its artifact and
 succeeds rather than shipping the placeholder page as a fake exe;

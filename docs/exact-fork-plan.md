@@ -41,10 +41,14 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    still unmapped: mutation calls carry target=None + Mutation
    socket turn).
 5. Text fields in routed apps: exact-windows-form apps already does native
-   fields but FormPlan::admit refuses sources/resources/modules. After 3+4,
-   relax form admission to routed-app admission. Effort: days.
+   fields but FormPlan::admit refuses sources/resources/modules. 3+4 have
+   landed, so next is relaxing form admission to routed-app admission.
+   Effort: days.
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.
-Module+HTTP give working data; images/fields polish. Retest upstream pin
-monthly; keep fork diff minimal for rebase.
+1, 4, and 3 have landed: staged daemon HTTP/WebSocket/storage work runs
+(needs kokod or KOKO_URL+KOKO_TOKEN), but inputs/images are inert and
+daemon-event UI refresh is not wired, so it is not usable yet and the
+Windows preview is untested by Grope. Images/fields remain. Retest
+upstream pin monthly; keep fork diff minimal for rebase.
