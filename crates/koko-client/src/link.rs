@@ -395,6 +395,8 @@ pub enum LinkEvent {
     TasksChanged(Box<koko_protocol::projects::TaskItemsChangedNotification>),
     /// `schedules.preview` answer for the editor.
     SchedulePreview(Box<koko_protocol::projects::SchedulesPreviewResult>),
+    /// `projects.roots.preview` answer for the folders editor.
+    RootsPreview(Box<koko_protocol::projects::ProjectsRootsPreviewResult>),
     /// `notes.get` answer (full body for the editor).
     NoteDetail(Box<koko_protocol::projects::NotesGetResult>),
     /// An M8 mutation answered; the driver re-lists its surface
@@ -2520,6 +2522,10 @@ fn on_m8_response(method: &str, thread_id: Option<String>, result: Value, out: &
             let preview = decode!(m8::SchedulesPreviewResult);
             out.events
                 .push(LinkEvent::SchedulePreview(Box::new(preview)));
+        }
+        m8::methods::PROJECTS_ROOTS_PREVIEW => {
+            let preview = decode!(m8::ProjectsRootsPreviewResult);
+            out.events.push(LinkEvent::RootsPreview(Box::new(preview)));
         }
         m8::methods::NOTES_GET => {
             let note = decode!(m8::NotesGetResult);

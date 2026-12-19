@@ -2893,6 +2893,10 @@ pub struct M8State {
     pub editor_preview: ::std::string::String,
     pub editor_problems: ::std::string::String,
     pub editor_loading: ::core::primitive::bool,
+    pub editor_timing_kind: ::std::string::String,
+    pub editor_days: ::std::string::String,
+    pub editor_provider_kind: ::std::string::String,
+    pub editor_model: ::std::string::String,
 }
 impl ContractValue for M8State {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -2920,6 +2924,10 @@ impl ContractValue for M8State {
                 self.editor_preview.to_value(),
                 self.editor_problems.to_value(),
                 self.editor_loading.to_value(),
+                self.editor_timing_kind.to_value(),
+                self.editor_days.to_value(),
+                self.editor_provider_kind.to_value(),
+                self.editor_model.to_value(),
             ]
             .into(),
         )
@@ -2928,7 +2936,7 @@ impl ContractValue for M8State {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 22 {
+        if fields.len() != 26 {
             return None;
         }
         Some(Self {
@@ -2954,6 +2962,10 @@ impl ContractValue for M8State {
             editor_preview: ContractValue::from_value(&fields[19])?,
             editor_problems: ContractValue::from_value(&fields[20])?,
             editor_loading: ContractValue::from_value(&fields[21])?,
+            editor_timing_kind: ContractValue::from_value(&fields[22])?,
+            editor_days: ContractValue::from_value(&fields[23])?,
+            editor_provider_kind: ContractValue::from_value(&fields[24])?,
+            editor_model: ContractValue::from_value(&fields[25])?,
         })
     }
 }
@@ -3574,6 +3586,53 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for PermissionRow {
     type Error = &'static ::core::primitive::str;
     fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
         Self::from_value(v).ok_or("not a PermissionRow")
+    }
+}
+
+/// Contract `shape PickerRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PickerRow {
+    pub key: ::std::string::String,
+    pub id: ::std::string::String,
+    pub label: ::std::string::String,
+    pub selected: ::core::primitive::bool,
+}
+impl ContractValue for PickerRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.id.to_value(),
+                self.label.to_value(),
+                self.selected.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 4 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            id: ContractValue::from_value(&fields[1])?,
+            label: ContractValue::from_value(&fields[2])?,
+            selected: ContractValue::from_value(&fields[3])?,
+        })
+    }
+}
+impl ::core::convert::From<&PickerRow> for ::exact_data_seam::Value {
+    fn from(v: &PickerRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for PickerRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a PickerRow")
     }
 }
 
@@ -4452,6 +4511,59 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for RequestWellLine {
     type Error = &'static ::core::primitive::str;
     fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
         Self::from_value(v).ok_or("not a RequestWellLine")
+    }
+}
+
+/// Contract `shape RootRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RootRow {
+    pub key: ::std::string::String,
+    pub id: ::std::string::String,
+    pub alias: ::std::string::String,
+    pub path: ::std::string::String,
+    pub access: ::std::string::String,
+    pub problem: ::std::string::String,
+}
+impl ContractValue for RootRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.id.to_value(),
+                self.alias.to_value(),
+                self.path.to_value(),
+                self.access.to_value(),
+                self.problem.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 6 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            id: ContractValue::from_value(&fields[1])?,
+            alias: ContractValue::from_value(&fields[2])?,
+            path: ContractValue::from_value(&fields[3])?,
+            access: ContractValue::from_value(&fields[4])?,
+            problem: ContractValue::from_value(&fields[5])?,
+        })
+    }
+}
+impl ::core::convert::From<&RootRow> for ::exact_data_seam::Value {
+    fn from(v: &RootRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for RootRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a RootRow")
     }
 }
 
