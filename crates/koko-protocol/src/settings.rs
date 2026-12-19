@@ -189,7 +189,7 @@ impl SettingsDocument {
 // sites, which switch to [`SettingsUpdateParams::from_typed`].
 
 /// Which releases the app and daemon move to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateTrack {
     /// Stable releases.
@@ -202,8 +202,27 @@ pub enum UpdateTrack {
     Unknown,
 }
 
+impl UpdateTrack {
+    /// Wire string. `Unknown` reads as the stable default, so it
+    /// must never go back on the wire as the literal `"unknown"` a
+    /// derive would emit (the typed view is re-saved whole).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Stable | Self::Unknown => "stable",
+        }
+    }
+}
+
+impl Serialize for UpdateTrack {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// How long a thread goes without a turn before it moves to Older.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OlderAfter {
     /// Never move to Older.
@@ -218,6 +237,27 @@ pub enum OlderAfter {
     /// A value this client does not know.
     #[serde(other)]
     Unknown,
+}
+
+impl OlderAfter {
+    /// Wire string. `Unknown` reads as the seven-day default
+    /// everywhere it is displayed, so it must never go back on
+    /// the wire as the literal `"unknown"` a derive would emit.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::ThreeDays => "three_days",
+            Self::ThirtyDays => "thirty_days",
+            Self::SevenDays | Self::Unknown => "seven_days",
+        }
+    }
+}
+
+impl Serialize for OlderAfter {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// One provider account inside [`ProviderSettings`].
@@ -706,6 +746,45 @@ mod tests {
         for value in [json!(null), json!([1]), json!(42), json!(true)] {
             assert_eq!(SettingsDocument::from_value(value).to_value(), json!({}));
         }
+    }
+
+    #[test]
+    fn unknown_track_and_older_after_resave_as_defaults() {
+        // A newer daemon's values decode as Unknown; re-saving the
+        // typed view must emit the defaults those values read as,
+        // never the literal "unknown" the daemon would refuse.
+        let doc = SettingsDocument::from_value(json!({
+            "update_track": "beta",
+            "older_after": "ninety_days"
+        }));
+        let typed = doc.typed();
+        assert_eq!(typed.update_track, UpdateTrack::Unknown);
+        assert_eq!(typed.older_after, OlderAfter::Unknown);
+        let wire = typed.to_document().to_value();
+        assert_eq!(wire["update_track"], "stable");
+        assert_eq!(wire["older_after"], "seven_days");
+        // Known values round-trip under their own names.
+        for (track, name) in [(UpdateTrack::Stable, "stable"), (UpdateTrack::Dev, "dev")] {
+            assert_eq!(serde_json::to_value(track).unwrap(), json!(name));
+            assert_eq!(
+                serde_json::from_value::<UpdateTrack>(json!(name)).unwrap(),
+                track
+            );
+        }
+        for (older, name) in [
+            (OlderAfter::Never, "never"),
+            (OlderAfter::ThreeDays, "three_days"),
+            (OlderAfter::SevenDays, "seven_days"),
+            (OlderAfter::ThirtyDays, "thirty_days"),
+        ] {
+            assert_eq!(serde_json::to_value(older).unwrap(), json!(name));
+            assert_eq!(
+                serde_json::from_value::<OlderAfter>(json!(name)).unwrap(),
+                older
+            );
+        }
+        assert_eq!(UpdateTrack::default(), UpdateTrack::Stable);
+        assert_eq!(OlderAfter::default(), OlderAfter::SevenDays);
     }
 
     #[test]

@@ -327,3 +327,175 @@ pub const DEFAULT_AGENT_SAVE_FAILED: (&str, &str) = (
     "Couldn\u{2019}t save your default agent.",
     "Choose it in Settings \u{203a} General.",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tile(kind: &str, state: AgentTileState) -> AgentTile {
+        AgentTile {
+            kind: kind.to_string(),
+            label: crate::composer::provider_label(kind),
+            state,
+        }
+    }
+
+    #[test]
+    fn status_line_with_nothing_ready() {
+        // Still detecting: name the host being searched.
+        let checking = [
+            tile("claude-code", AgentTileState::Checking),
+            tile("codex", AgentTileState::NotInstalled),
+        ];
+        assert_eq!(
+            agents_status_line(&checking, "desk", None),
+            "Looking for agents on desk\u{2026}"
+        );
+        assert!(!agents_can_continue(&checking));
+        assert_eq!(agents_continue_label(&checking), "Continue");
+        assert_eq!(default_agent_kind(&checking, None), None);
+        // Checking outranks disabled in the empty line.
+        let mixed = [
+            tile("claude-code", AgentTileState::Disabled),
+            tile("codex", AgentTileState::Checking),
+        ];
+        assert!(agents_status_line(&mixed, "desk", None).starts_with("Looking"));
+        // Nothing ready and nothing checking: disabled agents
+        // get the enable copy, the rest the install copy.
+        let disabled = [tile("claude-code", AgentTileState::Disabled)];
+        assert_eq!(
+            agents_status_line(&disabled, "desk", None),
+            "Enable or install an agent to continue. Click one to start."
+        );
+        let missing = [tile("claude-code", AgentTileState::NotInstalled)];
+        assert_eq!(
+            agents_status_line(&missing, "desk", None),
+            "Install or sign in to an agent to continue. Click one to start."
+        );
+        // No tiles at all is the install copy, not a panic.
+        assert_eq!(
+            agents_status_line(&[], "desk", None),
+            "Install or sign in to an agent to continue. Click one to start."
+        );
+    }
+
+    #[test]
+    fn status_line_with_one_ready_agent() {
+        // One ready, several awaiting sign-in: the line names
+        // only the first sign-in tile.
+        let tiles = [
+            tile("claude-code", AgentTileState::Ready),
+            tile("codex", AgentTileState::SignIn),
+            tile("cursor", AgentTileState::CheckSignIn),
+        ];
+        assert_eq!(
+            agents_status_line(&tiles, "desk", None),
+            "Claude Code is ready. Sign in to Codex to use them all, side by side."
+        );
+        // One ready, none awaiting sign-in.
+        let solo = [
+            tile("claude-code", AgentTileState::Ready),
+            tile("codex", AgentTileState::NotInstalled),
+        ];
+        assert_eq!(
+            agents_status_line(&solo, "desk", None),
+            "Claude Code is ready. Add more agents anytime to use them side by side."
+        );
+        assert_eq!(agents_continue_label(&solo), "Continue");
+    }
+
+    #[test]
+    fn status_line_with_several_ready_agents() {
+        // Some ready: names join with commas and a final "and";
+        // the default is the picked ready tile.
+        let tiles = [
+            tile("claude-code", AgentTileState::Ready),
+            tile("codex", AgentTileState::Ready),
+            tile("cursor", AgentTileState::Ready),
+            tile("pi", AgentTileState::NotInstalled),
+        ];
+        assert_eq!(
+            agents_status_line(&tiles, "desk", Some("codex")),
+            "You can use Claude Code, Codex and Cursor side by side. \
+             New chats start with Codex."
+        );
+        assert_eq!(agents_continue_label(&tiles), "Continue with 3 agents");
+        assert_eq!(
+            default_agent_kind(&tiles, Some("codex")).as_deref(),
+            Some("codex")
+        );
+        // A picked tile that is not ready (or unknown) falls
+        // back to the first ready tile, in status line and save.
+        assert_eq!(
+            default_agent_kind(&tiles, Some("pi")).as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(
+            default_agent_kind(&tiles, Some("nope")).as_deref(),
+            Some("claude-code")
+        );
+        assert!(
+            agents_status_line(&tiles, "desk", Some("pi"))
+                .ends_with("New chats start with Claude Code.")
+        );
+        // Two ready join with a bare "and".
+        let two = [
+            tile("claude-code", AgentTileState::Ready),
+            tile("codex", AgentTileState::Ready),
+            tile("pi", AgentTileState::NotInstalled),
+        ];
+        assert_eq!(
+            agents_status_line(&two, "desk", None),
+            "You can use Claude Code and Codex side by side. \
+             New chats start with Claude Code."
+        );
+        // Every tile ready gets the all-agents line.
+        let all = [
+            tile("claude-code", AgentTileState::Ready),
+            tile("codex", AgentTileState::Ready),
+        ];
+        assert_eq!(
+            agents_status_line(&all, "desk", Some("codex")),
+            "All 2 agents are ready to use side by side. New chats start with Codex."
+        );
+    }
+
+    #[test]
+    fn tile_labels_cover_every_state() {
+        let labels: Vec<&str> = [
+            AgentTileState::Checking,
+            AgentTileState::Ready,
+            AgentTileState::SignIn,
+            AgentTileState::CheckSignIn,
+            AgentTileState::NoModels,
+            AgentTileState::NotInstalled,
+            AgentTileState::WaitingForBrowser,
+            AgentTileState::Installing,
+            AgentTileState::NeedsUpdate,
+            AgentTileState::Disabled,
+        ]
+        .iter()
+        .map(|state| state.label())
+        .collect();
+        assert_eq!(
+            labels,
+            [
+                "Checking\u{2026}",
+                "Ready",
+                "Sign in",
+                "Check sign-in",
+                "No models",
+                "Not installed",
+                "Waiting for browser\u{2026}",
+                "Installing\u{2026}",
+                "Needs an update",
+                "Disabled",
+            ]
+        );
+        // Tile order is fixed and duplicate-free.
+        let mut order = AGENT_TILE_ORDER.to_vec();
+        order.sort_unstable();
+        order.dedup();
+        assert_eq!(order.len(), AGENT_TILE_ORDER.len());
+    }
+}
