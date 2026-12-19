@@ -731,6 +731,10 @@ sed -i '/--example perf_gate/d' "$covfix/.github/workflows/ci.yml"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "dropped CI perf step caught" 1
 cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/check-perf-medians/d' "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "dropped CI medians step caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 sed -i '/not run in CI/d' "$covfix/docs/release-perf-gate.md"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "dropped honesty marker caught" 1

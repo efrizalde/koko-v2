@@ -14,9 +14,9 @@
 #
 # plus measure-idle.sh's defaults against the documented idle
 # procedure, and the doc's honesty markers for what is NOT
-# measured (painted scroll, value_gate, the medians ceilings
-# not yet wired into CI). It measures nothing itself; painted
-# scroll and windowed idle still need a real host
+# measured (painted scroll, value_gate) and what is (the
+# medians ceilings wired into CI). It measures nothing
+# itself; painted scroll and windowed idle still need a real host
 # (docs/release-perf-gate.md).
 #
 # Usage: check-perf-coverage.sh [repo-root]
@@ -80,9 +80,15 @@ if [ -z "$perf_job" ]; then
   fail=1
 else
   case "$perf_job" in
-    *"cargo run --release -p koko-core --example perf_gate"*) ;;
+    *"cargo run --release -p koko-core --example perf_gate > perf-gate.log"*) ;;
     *)
-      echo "perf coverage: CI perf job does not run perf_gate" >&2
+      echo "perf coverage: CI perf job does not run perf_gate to perf-gate.log" >&2
+      fail=1 ;;
+  esac
+  case "$perf_job" in
+    *"bash scripts/release/check-perf-medians.sh perf-gate.log"*) ;;
+    *)
+      echo "perf coverage: CI perf job does not run check-perf-medians" >&2
       fail=1 ;;
   esac
   case "$perf_job" in
@@ -102,8 +108,6 @@ fi
 # same commit, or the honesty markers become false claims.
 forbid "$ci" "value_gate" "value_gate now in CI but doc says manual-only"
 forbid "$ci" "measure-idle" "measure-idle now in CI but doc says manual-only"
-forbid "$ci" "check-perf-medians" \
-  "medians ceilings now in CI but doc says not yet wired"
 
 # Canonical measurements: perf_gate label | doc table phrase.
 # A measurement removed from either side fails here instead of
@@ -165,7 +169,8 @@ $(grep -E '\|[0-9]+\.[0-9]+' "$medians" | sed "s/^ceilings='//")
 EOF
 fi
 need "$doc" "check-perf-medians.sh" "medians checker missing from doc"
-need "$doc" "not yet wired" "medians CI status missing from doc"
+need "$doc" "ceilings are wired into CI" "medians CI status missing from doc"
+forbid "$doc" "not yet wired" "doc still calls medians ceilings unwired"
 
 # Idle procedure: script defaults must stay the documented
 # 30 s window at 1% of one core (ADR 0001 operationalization).

@@ -30,7 +30,8 @@ Run it the way CI does (`.github/workflows/ci.yml` perf-gate
 job; `release.yml` does not run it):
 
 ```sh
-cargo run --release -p koko-core --example perf_gate
+cargo run --release -p koko-core --example perf_gate > perf-gate.log
+bash scripts/release/check-perf-medians.sh perf-gate.log
 ```
 
 Exit code is non-zero when a median exceeds its budget.
@@ -75,8 +76,9 @@ All runs above PASS, exit 0. Against the follow-up medians the
 headroom is: fold ~115×, `group_turns` ~19×, scroll-window
 ~400×, `build_rows` ~3.8×, prepend ~4.3×. That makes this gate
 a regression ceiling, not a tight bound: `group_turns` could
-regress 10×, or the fold 100×, and CI would still pass. Only
-`build_rows` and prepend would catch a small multiple. This VM
+regress 10×, or the fold 100×, and the half-frame budgets
+alone would still pass; the calibrated ceilings below tighten
+that to ~3× the worst observed CI median. This VM
 is shared and throttled, so treat the absolutes as upper
 bounds, not named-hardware numbers.
 
@@ -125,28 +127,30 @@ samples land; never loosen a ceiling to make a red run green
 without recording why here, and never loosen the perf_gate
 budgets past half a frame without an ADR note.
 
-The ceilings are not yet wired into CI: wiring needs a
-`ci.yml` step (workflow slice), two steps so perf_gate's own
-exit code still gates with no pipefail assumption —
+The ceilings are wired into CI: the `ci.yml` perf job runs
+two steps so perf_gate's own exit code still gates with no
+pipefail assumption —
 
 ```sh
 cargo run --release -p koko-core --example perf_gate > perf-gate.log
 bash scripts/release/check-perf-medians.sh perf-gate.log
 ```
 
-Until that lands, the checker is manual/local only and a
-green CI perf job still proves only "no measurement blew
-past half a frame", not "perf is at budget". Do not read it
-as more. Coverage itself is guarded:
+A green CI perf job therefore proves "no measurement blew
+past half a frame" and "no median exceeded ~3× the worst
+observed CI median" — loose ceilings, not "perf is at
+budget", and nothing about painted frames or idle. Do not
+read it as more. Coverage itself is guarded:
 `scripts/release/check-perf-coverage.sh` (run by the CI
 scripts job via `scripts/test-scripts.sh`) fails if a
 measurement, fixture scale, repetition count, budget
 constant or its uses, ceiling, CI step, or the honesty
 disclaimers in this doc are removed or loosened without the
-others being updated — including if `value_gate`,
-`measure-idle`, or `check-perf-medians` starts running in CI
-while this doc still calls it manual. A green perf job
-cannot silently mean less than this table. No new
+others being updated — including if `value_gate` or
+`measure-idle` starts running in CI while this doc still
+calls it manual, or if the `check-perf-medians` CI step is
+dropped while this doc still claims the ceilings gate. A green
+perf job cannot silently mean less than this table. No new
 dependency: std `Instant` only, so the stop-and-ask
 dependency gate is untouched. Criterion can replace the
 harness later if statistical rigor is wanted; that is a
@@ -171,7 +175,6 @@ number. Precisely, still unmeasured:
 | Painted scroll frame times (all platforms) | No running windowed host with a seeded 1,000-message daemon in CI or on this VM; Windows preview still has inert text fields | Per-release procedure below: Windows + PresentMon or driver `perf` op, Android `gfxinfo framestats`/Perfetto, Linux driver counters + compositor trace |
 | Windowed idle CPU/RSS (all platforms) | Same missing host; headless zero-evaluation counts are not CPU | Settled app + transcript open, 30 s window per platform below; Linux tooling (`measure-idle.sh`) is ready and self-tested, it just needs the real pid |
 | Shape/Value conversion in CI | `value_gate` not wired (workflow slice); only two local medians exist | One CI step (above), record medians, then calibrate a ceiling |
-| Calibrated ceilings in CI | `check-perf-medians.sh` not yet wired (workflow slice) | Two CI steps (above); until then ceilings are manual-only |
 | Markdown layout, image decode, paint/compositing cost | In-process CPU fixture excludes the renderer entirely | Painted-scroll run above, with the perf-m3 fixture's fences/lists/images |
 | Full announce path beyond `build_rows` + conversion | Serialization/host transfer of the row tree is not timed anywhere | Running host under streaming announce, driver `perf` counters |
 | Cold start, memory growth over a session | No host, no long-running process to sample | Release host: time-to-interactive on the seeded daemon; RSS sampled across scroll/stream (Linux: `measure-idle.sh` prints RSS at both window ends) |
