@@ -69,14 +69,15 @@ this file is the release gate on top of it.
   version heading fails as an unfinished finalization, and an
   existing `vX.Y.Z` tag fails: the dry-run is the pre-tag gate
   and cannot prove verified release artifacts.
-- CI gates (9 jobs): fmt/clippy/test, no-JS, commit messages,
+- CI gates (10 jobs): fmt/clippy/test, no-JS, commit messages,
   Exact contract check with a warning ceiling of 1
   (`scripts/check-exact-warnings.sh`; the one remaining warning is
   the documented bounded row-lookup), desktop cargo-check matrix
   (Windows/macOS/Linux), perf gate (`docs/release-perf-gate.md`),
-  and release-script self-tests (`scripts/test-scripts.sh`).
-  `cargo-deny` is not among them: `deny.toml` exists but no
-  workflow runs it yet.
+  release-script self-tests (`scripts/test-scripts.sh`), and
+  `cargo-deny` (`deny.toml`: licenses, advisories, bans, sources;
+  the only allowed git source is the rev-pinned `efrizalde/exact`
+  fork).
 
 ## Blockers before a first real release
 

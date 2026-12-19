@@ -1,4 +1,5 @@
-# cargo-deny: license + advisory gate. Run in CI on dependency changes.
+# cargo-deny: license + advisory gate. Run in CI (deny job in
+# .github/workflows/ci.yml) on every push/PR.
 [licenses]
 # CDLA-Permissive-2.0: Mozilla root-store data via webpki-roots (rustls).
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "CDLA-Permissive-2.0"]
@@ -16,3 +17,8 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The Exact framework fork (Grope's efrizalde/exact, branch
+# koko-windows-host) is a git dependency, rev-pinned in Cargo.lock;
+# see docs/exact-fork-plan.md. Only this repo is allowed, no other
+# git sources.
+allow-git = ["https://github.com/efrizalde/exact"]
