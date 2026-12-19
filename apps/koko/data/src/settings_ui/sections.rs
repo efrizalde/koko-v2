@@ -274,12 +274,45 @@ impl SettingsUi {
             add_account_advanced: self.add_account.advanced,
             add_account_mode: self.add_account.mode.clone(),
             add_account_phase: self.add_account.phase.clone(),
-            add_account_url: self.add_account.url.clone(),
+            // A page whose return is owed to a loopback port
+            // on another machine is never linked: it would
+            // strand there (see `account_login`).
+            add_account_url: if self.add_account_login_note(ctx).is_empty() {
+                self.add_account.url.clone()
+            } else {
+                String::new()
+            },
+            add_account_login_note: self.add_account_login_note(ctx),
             add_account_user_code: ctx.privacy.display_secret(&self.add_account.user_code),
             add_account_paste_code: self.add_account.paste_code.clone(),
             add_account_problem: ctx.privacy.display(&self.add_account.problem),
             add_account_make_default: self.add_account.make_default,
             remove_account_sign_out: !self.sign_out_account.is_empty(),
+        }
+    }
+
+    /// Remote sign-in note for the add-account dialog: set
+    /// while a login on another machine waits for its loopback
+    /// return, which this client cannot catch yet.
+    #[must_use]
+    pub fn add_account_login_note(&self, ctx: &SettingsCtx) -> String {
+        let add = &self.add_account;
+        let waiting = matches!(add.phase.as_str(), "starting" | "waiting" | "verifying");
+        if ctx.local_daemon
+            || !waiting
+            || add.handoff_port == 0
+            || !crate::account_login::account_login_handoff_kind(&add.kind)
+        {
+            return String::new();
+        }
+        let note =
+            crate::account_login::account_login_remote_note(add.handoff_port, &ctx.machine_name);
+        if ctx.accounts_login_handoff {
+            // Both daemons could catch the return, but this
+            // client has no local-daemon link to ask with yet.
+            format!("{note} Authorizing from this computer isn't available in this client yet.")
+        } else {
+            note
         }
     }
 

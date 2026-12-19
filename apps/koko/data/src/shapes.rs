@@ -6053,6 +6053,7 @@ pub struct SettingsStateView {
     pub add_account_mode: ::std::string::String,
     pub add_account_phase: ::std::string::String,
     pub add_account_url: ::std::string::String,
+    pub add_account_login_note: ::std::string::String,
     pub add_account_user_code: ::std::string::String,
     pub add_account_paste_code: ::std::string::String,
     pub add_account_problem: ::std::string::String,
@@ -6101,6 +6102,7 @@ impl ContractValue for SettingsStateView {
                 self.add_account_mode.to_value(),
                 self.add_account_phase.to_value(),
                 self.add_account_url.to_value(),
+                self.add_account_login_note.to_value(),
                 self.add_account_user_code.to_value(),
                 self.add_account_paste_code.to_value(),
                 self.add_account_problem.to_value(),
@@ -6114,7 +6116,7 @@ impl ContractValue for SettingsStateView {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 43 {
+        if fields.len() != 44 {
             return None;
         }
         Some(Self {
@@ -6156,11 +6158,12 @@ impl ContractValue for SettingsStateView {
             add_account_mode: ContractValue::from_value(&fields[35])?,
             add_account_phase: ContractValue::from_value(&fields[36])?,
             add_account_url: ContractValue::from_value(&fields[37])?,
-            add_account_user_code: ContractValue::from_value(&fields[38])?,
-            add_account_paste_code: ContractValue::from_value(&fields[39])?,
-            add_account_problem: ContractValue::from_value(&fields[40])?,
-            add_account_make_default: ContractValue::from_value(&fields[41])?,
-            remove_account_sign_out: ContractValue::from_value(&fields[42])?,
+            add_account_login_note: ContractValue::from_value(&fields[38])?,
+            add_account_user_code: ContractValue::from_value(&fields[39])?,
+            add_account_paste_code: ContractValue::from_value(&fields[40])?,
+            add_account_problem: ContractValue::from_value(&fields[41])?,
+            add_account_make_default: ContractValue::from_value(&fields[42])?,
+            remove_account_sign_out: ContractValue::from_value(&fields[43])?,
         })
     }
 }
