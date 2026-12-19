@@ -20,6 +20,8 @@ pub struct SettingsCtx {
     pub machine_name: String,
     /// The daemon is this computer's own.
     pub local_daemon: bool,
+    /// The daemon advertises `accounts.login.handoff.v1`.
+    pub accounts_login_handoff: bool,
     /// Installed file editors (host-provided; empty = none found).
     pub editors: Vec<String>,
     /// The daemon link is live.
@@ -71,6 +73,9 @@ pub struct AddAccountState {
     pub phase: String,
     /// Browser URL to open.
     pub url: String,
+    /// Loopback port the sign-in page returns to on the
+    /// connected machine (`handoff.port`; 0 = none reported).
+    pub handoff_port: u64,
     /// Device/paste code.
     pub user_code: String,
     /// Paste-code field.

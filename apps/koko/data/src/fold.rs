@@ -28,6 +28,14 @@ impl Koko {
                         .features
                         .iter()
                         .any(|feature| feature == crate::requests::LOGIN_HANDOFF_FEATURE);
+                    self.accounts_login_handoff_feature = info.features.iter().any(|feature| {
+                        feature == crate::account_login::ACCOUNTS_LOGIN_HANDOFF_FEATURE
+                    });
+                    // No endpoint yet reads as local, matching
+                    // the reference client.
+                    self.daemon_remote = self.endpoint.as_ref().is_some_and(|ep| {
+                        !ep.ws_url.contains("127.0.0.1") && !ep.ws_url.contains("localhost")
+                    });
                     if !info.hostname.is_empty() {
                         // Loopback keeps the reference "This computer"
                         // label; remote machines show their hostname.

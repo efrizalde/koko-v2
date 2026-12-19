@@ -208,7 +208,7 @@ type SettingsSection = { id: string, title: string, accessory: string, accessory
 
 type SettingsTabRow = { id: string, title: string, subtitle: string, group: string, selected: bool, headerAction: string, icon: string }
 
-type SettingsStateView = { open: bool, tabId: string, title: string, subtitle: string, headerAction: string, backLabel: string, search: string, searchPlaceholder: string, noMatch: string, clearSearchLabel: string, loading: bool, problem: string, retryLabel: string, writeInFlight: bool, anchor: string, envName: string, envConnected: bool, appearanceProblem: string, addAccountOpen: bool, pairingOpen: bool, pairingCode: string, pairingExpiryHint: string, pairingAddress: string, pairingRole: string, pairingElevated: bool, pairingCreateDisabled: bool, pairingProblem: string, removeAccountOpen: bool, acpInstallConfirm: string, acpRemoveConfirm: string, addAccountKind: string, addAccountProviders: string[], addAccountName: string, addAccountFolder: string, addAccountAdvanced: bool, addAccountMode: string, addAccountPhase: string, addAccountUrl: string, addAccountUserCode: string, addAccountPasteCode: string, addAccountProblem: string, addAccountMakeDefault: bool, removeAccountSignOut: bool }
+type SettingsStateView = { open: bool, tabId: string, title: string, subtitle: string, headerAction: string, backLabel: string, search: string, searchPlaceholder: string, noMatch: string, clearSearchLabel: string, loading: bool, problem: string, retryLabel: string, writeInFlight: bool, anchor: string, envName: string, envConnected: bool, appearanceProblem: string, addAccountOpen: bool, pairingOpen: bool, pairingCode: string, pairingExpiryHint: string, pairingAddress: string, pairingRole: string, pairingElevated: bool, pairingCreateDisabled: bool, pairingProblem: string, removeAccountOpen: bool, acpInstallConfirm: string, acpRemoveConfirm: string, addAccountKind: string, addAccountProviders: string[], addAccountName: string, addAccountFolder: string, addAccountAdvanced: bool, addAccountMode: string, addAccountPhase: string, addAccountUrl: string, addAccountLoginNote: string, addAccountUserCode: string, addAccountPasteCode: string, addAccountProblem: string, addAccountMakeDefault: bool, removeAccountSignOut: bool }
 
 type SettingsToast = { id: string, title: string, detail: string }
 
@@ -4827,6 +4827,8 @@ component Koko
                     if settingsState.addAccountUrl != ""
                       link href=settingsState.addAccountUrl testId="add-account-url" height="28px" border-radius="8px" background-color="fill.hover" padding="0 10px" display="flex" align-items="center"
                         text "Open sign-in page" font-size="12px"
+                    if settingsState.addAccountLoginNote != ""
+                      text settingsState.addAccountLoginNote color="text.secondary" font-size="12px" testId="add-account-login-note"
                     if settingsState.addAccountUserCode != ""
                       text settingsState.addAccountUserCode font-family="family.mono" font-size="20px" testId="add-account-code"
                     row display="flex" align-items="center" gap=8

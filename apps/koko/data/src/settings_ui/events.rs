@@ -524,6 +524,11 @@ impl Koko {
         add.login_id = json_str(result, "id");
         add.phase = json_str(result, "phase");
         add.url = json_str(result, "url");
+        add.handoff_port = result
+            .get("handoff")
+            .and_then(|handoff| handoff.get("port"))
+            .and_then(Json::as_u64)
+            .unwrap_or(0);
         add.user_code = json_str(result, "user_code");
         if let Some(instance) = result.get("instance").and_then(Json::as_str) {
             add.instance = instance.to_string();

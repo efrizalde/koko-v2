@@ -22,6 +22,7 @@ fn ctx() -> SettingsCtx {
         projects: vec![("p1".to_string(), "Alpha".to_string(), "/alpha".to_string())],
         machine_name: "This computer".to_string(),
         local_daemon: true,
+        accounts_login_handoff: false,
         editors: vec!["Code".to_string()],
         connected: true,
         app_version: "1.0".to_string(),
@@ -249,4 +250,32 @@ fn pairing_and_device_codes_mask_when_privacy_on() {
     assert_eq!(ui.pairing.code, "123 456");
     assert_eq!(ui.state_view(&ctx()).pairing_code, "123 456");
     assert_eq!(ui.state_view(&ctx()).add_account_user_code, "WXYZ-9876");
+}
+
+#[test]
+fn remote_login_page_is_not_linked_while_return_is_owed() {
+    let mut ui = loaded_ui();
+    ui.add_account.open = true;
+    ui.add_account.kind = "claude-code".to_string();
+    ui.add_account.phase = "waiting".to_string();
+    ui.add_account.url = "https://example.com/authorize".to_string();
+    ui.add_account.handoff_port = 4317;
+    let mut remote = ctx();
+    remote.local_daemon = false;
+    remote.machine_name = "desk".to_string();
+    let view = ui.state_view(&remote);
+    assert_eq!(view.add_account_url, "");
+    assert!(
+        view.add_account_login_note.contains("localhost:4317"),
+        "{}",
+        view.add_account_login_note
+    );
+    assert!(view.add_account_login_note.contains("desk"));
+    // Locally the same progress links the page as before.
+    let local = ui.state_view(&ctx());
+    assert_eq!(local.add_account_url, "https://example.com/authorize");
+    assert_eq!(local.add_account_login_note, "");
+    // A settled login no longer owes a return.
+    ui.add_account.phase = "signed_in".to_string();
+    assert_eq!(ui.state_view(&remote).add_account_login_note, "");
 }

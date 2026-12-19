@@ -76,9 +76,20 @@ impl Koko {
                 let add = self.settings_page.add_account.clone();
                 self.settings_page.add_account.phase = "starting".to_string();
                 self.settings_page.add_account.problem.clear();
+                self.settings_page.add_account.handoff_port = 0;
+                // No mode picker in the dialog: the default
+                // browser mode becomes the code fallback on a
+                // remote daemon (see `account_login`).
+                let mode = if add.mode == "browser" {
+                    crate::account_login::account_login_mode(&add.kind, self.daemon_remote)
+                        .to_string()
+                } else {
+                    add.mode.clone()
+                };
+                self.settings_page.add_account.mode = mode.clone();
                 let mut params = json!({
                     "kind": add.kind,
-                    "mode": add.mode,
+                    "mode": mode,
                     "named": !add.name.is_empty(),
                 });
                 if !add.folder.is_empty() {
@@ -234,12 +245,15 @@ impl Koko {
             }
             "accountSignIn" => {
                 let kind = arg_str(args, 0);
+                let mode = crate::account_login::account_login_mode(&kind, self.daemon_remote);
                 self.surface_call(
                     store,
                     "settings.login",
                     "providers.accounts.login.start",
-                    json!({ "kind": kind, "mode": "browser" }),
+                    json!({ "kind": kind, "mode": mode }),
                 );
+                self.settings_page.add_account.mode = mode.to_string();
+                self.settings_page.add_account.handoff_port = 0;
                 self.settings_page.add_account.open = true;
                 self.settings_page.add_account.kind = kind;
                 self.settings_page.add_account.phase = "starting".to_string();

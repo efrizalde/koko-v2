@@ -379,6 +379,9 @@ pub struct SettingsStateView {
     pub add_account_phase: String,
     /// Add-account browser URL.
     pub add_account_url: String,
+    /// Why the sign-in page is not linked (remote loopback
+    /// return; "" when the page can be offered).
+    pub add_account_login_note: String,
     /// Add-account device/paste code.
     pub add_account_user_code: String,
     /// Add-account paste-code field.
@@ -439,6 +442,7 @@ impl SettingsStateView {
             text(&self.add_account_mode),
             text(&self.add_account_phase),
             text(&self.add_account_url),
+            text(&self.add_account_login_note),
             text(&self.add_account_user_code),
             text(&self.add_account_paste_code),
             text(&self.add_account_problem),

@@ -83,7 +83,8 @@ impl Koko {
                 })
                 .collect(),
             machine_name: self.machine_name.clone(),
-            local_daemon: true,
+            local_daemon: !self.daemon_remote,
+            accounts_login_handoff: self.accounts_login_handoff_feature,
             editors: Vec::new(),
             connected: self.link.is_live(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
