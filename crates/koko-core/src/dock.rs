@@ -141,15 +141,33 @@ impl Default for PreviewControls {
     }
 }
 
+/// Direction of a preview zoom step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomDirection {
+    /// One ladder step larger.
+    In,
+    /// One ladder step smaller.
+    Out,
+}
+
+/// Direction of a preview find step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindDirection {
+    /// Next match, wrapping.
+    Forward,
+    /// Previous match, wrapping.
+    Backward,
+}
+
 impl PreviewControls {
     /// Step zoom through the usual ladder, clamped.
-    pub fn zoom_step(&mut self, up: bool) {
+    pub fn zoom_step(&mut self, direction: ZoomDirection) {
         const LADDER: [u32; 9] = [25, 50, 75, 100, 125, 150, 200, 300, 400];
         let cur = LADDER
             .iter()
             .position(|z| *z >= self.zoom_percent)
             .unwrap_or(3);
-        let next = if up {
+        let next = if direction == ZoomDirection::In {
             (cur + 1).min(LADDER.len() - 1)
         } else {
             cur.saturating_sub(1)
@@ -158,12 +176,12 @@ impl PreviewControls {
     }
 
     /// Advance find selection, wrapping.
-    pub fn find_next(&mut self, forward: bool) {
+    pub fn find_next(&mut self, direction: FindDirection) {
         if self.find_total == 0 {
             self.find_index = 0;
             return;
         }
-        self.find_index = if forward {
+        self.find_index = if direction == FindDirection::Forward {
             (self.find_index + 1) % self.find_total
         } else {
             (self.find_index + self.find_total - 1) % self.find_total
@@ -834,7 +852,11 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::PreviewZoom(up) => {
-            state.preview.zoom_step(up);
+            state.preview.zoom_step(if up {
+                ZoomDirection::In
+            } else {
+                ZoomDirection::Out
+            });
             Vec::new()
         }
         DockIntent::PreviewToggleDark => {
@@ -848,7 +870,11 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::PreviewFindStep(forward) => {
-            state.preview.find_next(forward);
+            state.preview.find_next(if forward {
+                FindDirection::Forward
+            } else {
+                FindDirection::Backward
+            });
             Vec::new()
         }
         DockIntent::PullsLoaded(pulls) => {

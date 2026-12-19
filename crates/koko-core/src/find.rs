@@ -11,6 +11,27 @@ use koko_protocol::surfaces::{ThreadFindHit, ThreadsFindResult};
 
 use crate::transcript::Block;
 
+/// Whether find matching distinguishes letter case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CaseSensitivity {
+    /// `Todo` matches `todo` (the find-bar default).
+    #[default]
+    Insensitive,
+    /// Only exact-case matches count.
+    Sensitive,
+}
+
+impl From<bool> for CaseSensitivity {
+    /// From the find bar's match-case toggle.
+    fn from(case_sensitive: bool) -> Self {
+        if case_sensitive {
+            Self::Sensitive
+        } else {
+            Self::Insensitive
+        }
+    }
+}
+
 /// Find-bar state for the open thread.
 #[derive(Debug, Clone, Default)]
 pub struct FindState {
@@ -199,8 +220,8 @@ fn fold_char(ch: char) -> char {
     ch.to_lowercase().next().unwrap_or(ch)
 }
 
-fn chars_match(a: char, b: char, case_sensitive: bool) -> bool {
-    if case_sensitive {
+fn chars_match(a: char, b: char, case: CaseSensitivity) -> bool {
+    if case == CaseSensitivity::Sensitive {
         a == b
     } else {
         fold_char(a) == fold_char(b)
@@ -210,7 +231,7 @@ fn chars_match(a: char, b: char, case_sensitive: bool) -> bool {
 /// Non-overlapping highlight ranges of `query` in `text`, as
 /// character offsets `(start, end)`.
 #[must_use]
-pub fn highlight_ranges(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize)> {
+pub fn highlight_ranges(text: &str, query: &str, case: CaseSensitivity) -> Vec<(usize, usize)> {
     let haystack: Vec<char> = text.chars().collect();
     let needle: Vec<char> = query.chars().collect();
     if needle.is_empty() || needle.len() > haystack.len() {
@@ -222,7 +243,7 @@ pub fn highlight_ranges(text: &str, query: &str, case_sensitive: bool) -> Vec<(u
         let matched = needle
             .iter()
             .enumerate()
-            .all(|(j, &want)| chars_match(haystack[i + j], want, case_sensitive));
+            .all(|(j, &want)| chars_match(haystack[i + j], want, case));
         if matched {
             ranges.push((i, i + needle.len()));
             i += needle.len();
@@ -241,7 +262,7 @@ pub fn highlight_ranges(text: &str, query: &str, case_sensitive: bool) -> Vec<(u
 pub fn hit_range(
     text: &str,
     query: &str,
-    case_sensitive: bool,
+    case: CaseSensitivity,
     hit: &ThreadFindHit,
 ) -> Option<(usize, usize)> {
     let haystack: Vec<char> = text.chars().collect();
@@ -257,7 +278,7 @@ pub fn hit_range(
     let matched = needle
         .iter()
         .enumerate()
-        .all(|(j, &want)| chars_match(haystack[start + j], want, case_sensitive));
+        .all(|(j, &want)| chars_match(haystack[start + j], want, case));
     matched.then_some((start, end))
 }
 
@@ -322,26 +343,54 @@ mod tests {
     #[test]
     fn highlight_ranges_are_char_offsets() {
         assert_eq!(
-            highlight_ranges("Todo todo TODO", "todo", false),
+            highlight_ranges("Todo todo TODO", "todo", CaseSensitivity::Insensitive),
             vec![(0, 4), (5, 9), (10, 14)]
         );
-        assert_eq!(highlight_ranges("Todo todo", "todo", true), vec![(5, 9)]);
+        assert_eq!(
+            highlight_ranges("Todo todo", "todo", CaseSensitivity::Sensitive),
+            vec![(5, 9)]
+        );
         // Non-overlapping.
-        assert_eq!(highlight_ranges("aaaa", "aa", false), vec![(0, 2), (2, 4)]);
+        assert_eq!(
+            highlight_ranges("aaaa", "aa", CaseSensitivity::Insensitive),
+            vec![(0, 2), (2, 4)]
+        );
         // Character (not byte) offsets with multibyte text.
         assert_eq!(
-            highlight_ranges("héllo héllo", "héllo", false),
+            highlight_ranges("héllo héllo", "héllo", CaseSensitivity::Insensitive),
             vec![(0, 5), (6, 11)]
         );
-        assert_eq!(highlight_ranges("abc", "", false), Vec::new());
+        assert_eq!(
+            highlight_ranges("abc", "", CaseSensitivity::Insensitive),
+            Vec::new()
+        );
     }
 
     #[test]
     fn hit_range_validates_daemon_offset() {
         let h = hit(1, 5);
-        assert_eq!(hit_range("Todo todo", "todo", false, &h), Some((5, 9)));
-        assert_eq!(hit_range("Todo todo", "todo", false, &hit(1, 1)), None);
-        assert_eq!(hit_range("Todo todo", "todo", false, &hit(1, 99)), None);
+        assert_eq!(
+            hit_range("Todo todo", "todo", CaseSensitivity::Insensitive, &h),
+            Some((5, 9))
+        );
+        assert_eq!(
+            hit_range(
+                "Todo todo",
+                "todo",
+                CaseSensitivity::Insensitive,
+                &hit(1, 1)
+            ),
+            None
+        );
+        assert_eq!(
+            hit_range(
+                "Todo todo",
+                "todo",
+                CaseSensitivity::Insensitive,
+                &hit(1, 99)
+            ),
+            None
+        );
     }
 
     #[test]
