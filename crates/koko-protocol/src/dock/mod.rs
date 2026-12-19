@@ -110,4 +110,58 @@ mod tests {
             .unwrap();
         assert_eq!(n.kind, TerminalActivityKind::CommandFinished);
     }
+
+    #[test]
+    fn git_writes_pause_on_operation_or_conflicts() {
+        let clean = GitStatus {
+            is_git: true,
+            ..GitStatus::default()
+        };
+        assert!(!clean.writes_paused());
+        let merging = GitStatus {
+            operation: Some("merge".into()),
+            ..GitStatus::default()
+        };
+        assert!(merging.writes_paused());
+        let conflicted = GitStatus {
+            conflicted_files: 1,
+            ..GitStatus::default()
+        };
+        assert!(conflicted.writes_paused());
+    }
+
+    #[test]
+    fn git_file_stage_unstage_gates() {
+        let file = |staged, unstaged, untracked, conflicted| GitFileStatus {
+            path: "a.rs".into(),
+            staged,
+            unstaged,
+            untracked,
+            conflicted,
+            ..GitFileStatus::default()
+        };
+        // Both sides changed: stage and unstage both offered.
+        let both = file(true, true, false, false);
+        assert!(both.can_stage() && both.can_unstage());
+        // Untracked only stages; staged only unstages; clean neither.
+        assert!(file(false, false, true, false).can_stage());
+        assert!(!file(false, false, true, false).can_unstage());
+        assert!(!file(true, false, false, false).can_stage());
+        assert!(file(true, false, false, false).can_unstage());
+        let clean = file(false, false, false, false);
+        assert!(!clean.can_stage() && !clean.can_unstage());
+        // A conflict blocks both directions until resolved.
+        let conflict = file(true, true, false, true);
+        assert!(!conflict.can_stage() && !conflict.can_unstage());
+    }
+
+    #[test]
+    fn future_file_and_activity_kinds_decode_as_unknown() {
+        let entry: FileEntry =
+            serde_json::from_value(json!({"path": "a", "kind": "socket"})).unwrap();
+        assert_eq!(entry.kind, FileEntryKind::Other);
+        let n: TerminalActivityNotification =
+            serde_json::from_value(json!({"terminal_id": "t", "kind": "bell_rang"})).unwrap();
+        assert_eq!(n.kind, TerminalActivityKind::Other);
+    }
 }

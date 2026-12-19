@@ -684,6 +684,34 @@ mod tests {
         assert_eq!(PREDOWNLOADED_PACKS.len(), 6);
     }
 
+    #[test]
+    fn icon_selection_resolve_and_delete_edges() {
+        // A saved downloadable pack resolves when installed.
+        let installed = BTreeSet::from(["bauhaus".to_string()]);
+        let selection = IconSelection::resolve(Some("bauhaus"), installed);
+        assert_eq!(selection.selected(), "bauhaus");
+        assert!(selection.can_draw("bauhaus"));
+        assert!(selection.can_draw("line"), "predownloaded always draws");
+        assert!(!selection.can_draw("nope"));
+        // No saved value and an empty saved value both read default.
+        assert_eq!(
+            IconSelection::resolve(None, BTreeSet::new()).selected(),
+            "anime"
+        );
+        assert_eq!(
+            IconSelection::resolve(Some(""), BTreeSet::new()).selected(),
+            "anime"
+        );
+        // Deleting a non-active pack keeps the selection; deleting a
+        // predownloaded id cannot blank it either (not deletable).
+        let mut selection = IconSelection::resolve(Some("line"), BTreeSet::new());
+        selection.mark_deleted("bauhaus");
+        assert_eq!(selection.selected(), "line");
+        selection.mark_deleted("line");
+        assert_eq!(selection.selected(), "line");
+        assert_eq!(selection.installed().len(), 0);
+    }
+
     fn limits(provider: &str, used: f64) -> ProviderLimits {
         ProviderLimits {
             provider: provider.to_string(),

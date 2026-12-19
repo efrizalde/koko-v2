@@ -523,3 +523,201 @@ fn export_markdown_names_turns_and_tools() {
     );
     assert!(!md.contains("secret reasoning"));
 }
+
+fn user_block(turn: &str, seq: i64) -> Block {
+    Block::User {
+        id: format!("u{seq}"),
+        turn_id: turn.to_string(),
+        seq,
+        at: format!("2026-12-09T06:00:{seq:02}Z"),
+        message: UserMessage::default(),
+    }
+}
+
+fn assistant_block(turn: &str, seq: i64, id: &str, text: &str, thinking: Option<&str>) -> Block {
+    Block::Assistant {
+        id: id.to_string(),
+        segment: 0,
+        turn_id: turn.to_string(),
+        seq,
+        at: String::new(),
+        text: text.to_string(),
+        thinking: thinking.map(str::to_string),
+        thinking_complete: true,
+        complete: true,
+    }
+}
+
+fn end_block(turn: &str, seq: i64, reason: StopReason, terminal: Option<&str>) -> Block {
+    Block::TurnEnd {
+        turn_id: turn.to_string(),
+        seq,
+        at: String::new(),
+        stop_reason: reason,
+        usage: Usage::default(),
+        cost_usd: None,
+        duration_ms: 0,
+        terminal_message_id: terminal.map(str::to_string),
+        error: None,
+        problem: None,
+    }
+}
+
+#[test]
+fn group_turns_empty_and_running() {
+    assert_eq!(group_turns(&[]).len(), 0);
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "working", None),
+    ];
+    let groups = group_turns(&blocks);
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].running);
+    assert_eq!(groups[0].prompt, Some(0));
+    assert_eq!(groups[0].started_at, "2026-12-09T06:00:01Z");
+    assert!(groups[0].answer.is_none());
+    assert_eq!(groups[0].work, vec![1]);
+    // No prompt loaded (history page): not running, no start time.
+    let orphan = vec![assistant_block("t9", 1, "a1", "hi", None)];
+    let groups = group_turns(&orphan);
+    assert!(!groups[0].running);
+    assert_eq!(groups[0].prompt, None);
+    assert_eq!(groups[0].started_at, "");
+}
+
+#[test]
+fn group_turns_completed_fallback_picks_last_nonempty() {
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "first", None),
+        assistant_block("t1", 3, "a2", "final", Some("thinking")),
+        assistant_block("t1", 4, "a3", "   ", None),
+        end_block("t1", 5, StopReason::Completed, None),
+    ];
+    let groups = group_turns(&blocks);
+    let answer = groups[0].answer.as_ref().expect("fallback answer");
+    assert_eq!(answer.message_id, "a2", "blank tail segment skipped");
+    assert_eq!(answer.text, "final");
+    assert_eq!(answer.thinking.as_deref(), Some("thinking"));
+    assert_eq!(answer.first_index, 2);
+    // Interim + blank segments stay work; the answer leaves it.
+    assert_eq!(groups[0].work, vec![1, 3]);
+    assert!(!groups[0].running);
+}
+
+#[test]
+fn group_turns_no_fallback_when_not_completed() {
+    for reason in [
+        StopReason::Interrupted,
+        StopReason::Error,
+        StopReason::MaxTurns,
+    ] {
+        let blocks = vec![
+            user_block("t1", 1),
+            assistant_block("t1", 2, "a1", "partial", None),
+            end_block("t1", 3, reason, None),
+        ];
+        let groups = group_turns(&blocks);
+        assert!(groups[0].answer.is_none(), "{reason:?}");
+        assert_eq!(groups[0].work, vec![1], "partial stays chronological");
+    }
+    // A terminal id naming no loaded message yields no answer, and
+    // does not fall back to another message.
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "text", None),
+        end_block("t1", 3, StopReason::Completed, Some("missing")),
+    ];
+    let groups = group_turns(&blocks);
+    assert!(groups[0].answer.is_none());
+    assert_eq!(groups[0].work, vec![1]);
+}
+
+#[test]
+fn group_turns_answer_segments_join_in_order() {
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "Hello ", Some("first ")),
+        assistant_block("t1", 3, "a2", "interim", None),
+        assistant_block("t1", 4, "a1", "world", Some("second")),
+        end_block("t1", 5, StopReason::Completed, Some("a1")),
+    ];
+    let groups = group_turns(&blocks);
+    let answer = groups[0].answer.as_ref().expect("answer");
+    assert_eq!(answer.text, "Hello world");
+    assert_eq!(answer.thinking.as_deref(), Some("first second"));
+    assert_eq!(answer.first_index, 1);
+    assert_eq!(groups[0].work, vec![2]);
+    // No thinking anywhere reads as None, not an empty string.
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "done", Some("")),
+        end_block("t1", 3, StopReason::Completed, Some("a1")),
+    ];
+    assert!(
+        group_turns(&blocks)[0]
+            .answer
+            .as_ref()
+            .expect("answer")
+            .thinking
+            .is_none()
+    );
+}
+
+#[test]
+fn group_turns_images_gallery_only_once_settled() {
+    let image = Block::Image {
+        id: "img1".to_string(),
+        turn_id: "t1".to_string(),
+        seq: 2,
+        at: String::new(),
+        source: "file:///x.png".to_string(),
+        media: None,
+    };
+    // While running the image stays in sequence as work.
+    let running = vec![user_block("t1", 1), image.clone()];
+    let groups = group_turns(&running);
+    assert_eq!(groups[0].work, vec![1]);
+    assert_eq!(groups[0].images, Vec::<usize>::new());
+    // Settled with an answer: the image moves to the gallery.
+    let settled = vec![
+        user_block("t1", 1),
+        image,
+        assistant_block("t1", 3, "a1", "done", None),
+        end_block("t1", 4, StopReason::Completed, Some("a1")),
+    ];
+    let groups = group_turns(&settled);
+    assert_eq!(groups[0].images, vec![1]);
+    assert_eq!(groups[0].work, Vec::<usize>::new());
+}
+
+#[test]
+fn group_turns_interleaved_order_markers_and_second_prompt() {
+    let marker = Block::Marker {
+        turn_id: "t2".to_string(),
+        seq: 6,
+        at: String::new(),
+        kind: MarkerKind::SessionCleared,
+    };
+    let blocks = vec![
+        user_block("t1", 1),
+        user_block("t2", 2),
+        assistant_block("t1", 3, "a1", "one", None),
+        user_block("t1", 4),
+        assistant_block("t2", 5, "a2", "two", None),
+        marker,
+        end_block("t2", 7, StopReason::Completed, Some("a2")),
+    ];
+    let groups = group_turns(&blocks);
+    // First-appearance order, indices stay global.
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].turn_id, "t1");
+    assert_eq!(groups[1].turn_id, "t2");
+    assert!(groups[0].running, "t1 never settled");
+    // The second user block in a turn is work, not the prompt.
+    assert_eq!(groups[0].prompt, Some(0));
+    assert_eq!(groups[0].work, vec![2, 3]);
+    assert_eq!(groups[1].markers, vec![5]);
+    assert_eq!(groups[1].end, Some(6));
+    assert_eq!(groups[1].work, Vec::<usize>::new());
+}

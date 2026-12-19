@@ -390,4 +390,87 @@ mod tests {
             RootAccess::ReadOnly
         );
     }
+
+    #[test]
+    fn unknown_kind_and_access_serialize_as_safe_fallbacks() {
+        // A future daemon value decodes as Unknown; saving it back
+        // (projects.add / roots.apply) must emit the documented
+        // fallback, never the literal "unknown".
+        let kind: ProjectKind = serde_json::from_value(json!("workspace")).unwrap();
+        assert_eq!(kind, ProjectKind::Unknown);
+        assert_eq!(serde_json::to_value(kind).unwrap(), json!("single"));
+        assert!(!kind.is_single());
+        assert!(ProjectKind::Single.is_single());
+        assert_eq!(
+            serde_json::to_value(ProjectKind::Group).unwrap(),
+            json!("group")
+        );
+        let access: RootAccess = serde_json::from_value(json!("admin")).unwrap();
+        assert_eq!(serde_json::to_value(access).unwrap(), json!("read_only"));
+        assert_eq!(
+            serde_json::to_value(RootAccess::ReadWrite).unwrap(),
+            json!("read_write")
+        );
+        let draft = RootDraft {
+            id: Some("r1".into()),
+            path: "/x".into(),
+            alias: None,
+            access,
+        };
+        assert_eq!(serde_json::to_value(&draft).unwrap()["access"], "read_only");
+    }
+
+    #[test]
+    fn narrowest_never_widens_access() {
+        use RootAccess::{ReadOnly, ReadWrite, Unknown};
+        for (a, b, want) in [
+            (ReadWrite, ReadWrite, ReadWrite),
+            (ReadWrite, ReadOnly, ReadOnly),
+            (ReadOnly, ReadWrite, ReadOnly),
+            (ReadOnly, ReadOnly, ReadOnly),
+            (Unknown, ReadWrite, ReadOnly),
+            (ReadWrite, Unknown, ReadOnly),
+            (Unknown, Unknown, ReadOnly),
+        ] {
+            assert_eq!(a.narrowest(b), want, "{a:?} + {b:?}");
+            assert_eq!(b.narrowest(a), want, "commutative {a:?} + {b:?}");
+        }
+    }
+
+    #[test]
+    fn task_status_wire_and_user_settable_tables() {
+        for (status, wire, settable) in [
+            (TaskStatus::Inbox, "inbox", true),
+            (TaskStatus::Todo, "todo", true),
+            (TaskStatus::Running, "running", false),
+            (TaskStatus::NeedsReview, "needs_review", false),
+            (TaskStatus::Done, "done", true),
+            (TaskStatus::Canceled, "canceled", true),
+            (TaskStatus::Unknown, "unknown", false),
+        ] {
+            assert_eq!(status.as_str(), wire);
+            assert_eq!(status.is_user_settable(), settable, "{wire}");
+            if status != TaskStatus::Unknown {
+                let back: TaskStatus = serde_json::from_value(json!(wire)).unwrap();
+                assert_eq!(back, status);
+            }
+        }
+    }
+
+    #[test]
+    fn task_run_state_live_table() {
+        for (state, live) in [
+            (TaskRunState::Running, true),
+            (TaskRunState::Waiting, true),
+            (TaskRunState::Completed, false),
+            (TaskRunState::Failed, false),
+            (TaskRunState::Interrupted, false),
+            (TaskRunState::Unknown, false),
+        ] {
+            assert_eq!(state.is_live(), live, "{state:?}");
+        }
+        let future: TaskRunState = serde_json::from_value(json!("paused")).unwrap();
+        assert_eq!(future, TaskRunState::Unknown);
+        assert!(!future.is_live());
+    }
 }
