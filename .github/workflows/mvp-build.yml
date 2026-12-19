@@ -8,6 +8,11 @@ name: MVP build (unsigned dev artifacts)
 # macOS build refuses on the rust.module store binding, and the
 # Tauri Windows shell has no web site to embed because the static
 # web build refuses too. See docs/packaging-status.md. Not a release.
+# Every staged artifact passes scripts/verify-mvp-artifact.sh before
+# upload: real payloads must be present and non-trivial (a partial or
+# stub payload fails the job, nothing uploads), refusals are renamed
+# *-REFUSAL-NOT-A-BUILD-<sha> and carry NOT-A-BUILD.txt + MANIFEST.txt
+# + SHA256SUMS.txt, mirrored in the job summary.
 
 on:
   workflow_dispatch:
@@ -15,6 +20,8 @@ on:
     branches: [feat/integration-m5-m11]
     paths:
       - ".github/workflows/mvp-build.yml"
+      - "scripts/verify-mvp-artifact.sh"
+      - "docs/packaging-status.md"
       - "apps/koko/**"
       - "crates/**"
       - "docs/framework-pin.md"
@@ -75,10 +82,12 @@ jobs:
             printf 'No macOS .app in this artifact.\nThe Exact macOS build refused; macos-build.log records the refusal verbatim.\nKnown blocker: rust.module binding needs host.macos.store with store.rs (docs/packaging-status.md).\nUnsigned dev MVP workflow; not a release.\n' > dist/README.txt
           fi
           ls -lh dist
-          shasum -a 256 dist/* > dist/SHA256SUMS.txt; cat dist/SHA256SUMS.txt
+      - name: Verify artifact (real .app zip or labelled refusal)
+        id: verify
+        run: bash scripts/verify-mvp-artifact.sh macos dist koko-mvp-macos-unsigned
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-mvp-macos-unsigned-${{ github.sha }}
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: dist/
           if-no-files-found: error
 
@@ -129,11 +138,14 @@ jobs:
           cp "$RUNNER_TEMP/web-build.log" "$GITHUB_WORKSPACE/dist-web/"
           if [ "$code" = "0" ]; then cp -R "$RUNNER_TEMP/koko-web" "$GITHUB_WORKSPACE/dist-web/site"; fi
           exit 0
+      - name: Verify artifact (real site or labelled refusal)
+        id: verify
+        run: bash scripts/verify-mvp-artifact.sh web dist-web koko-mvp-web
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-mvp-web-${{ github.sha }}
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-web/
-          if-no-files-found: warn
+          if-no-files-found: error
 
   attempts:
     name: Attempt ${{ matrix.host }} (record refusal)
@@ -194,11 +206,15 @@ jobs:
             cp -R "$RUNNER_TEMP/koko-${{ matrix.host }}" "$GITHUB_WORKSPACE/dist-${{ matrix.host }}/output" || true
           fi
           exit 0
+      - name: Verify artifact (non-trivial output or labelled refusal)
+        id: verify
+        shell: bash
+        run: bash scripts/verify-mvp-artifact.sh attempt "dist-${{ matrix.host }}" "koko-mvp-${{ matrix.host }}-attempt"
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-mvp-${{ matrix.host }}-attempt-${{ github.sha }}
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-${{ matrix.host }}/
-          if-no-files-found: warn
+          if-no-files-found: error
 
   windows-exe:
     name: Windows .exe (Tauri shell, unsigned dev MVP, fallback)
@@ -211,8 +227,11 @@ jobs:
           toolchain: 1.100.1
       - uses: actions/download-artifact@v4
         with:
-          name: koko-mvp-web-${{ github.sha }}
+          # Real: koko-mvp-web-<sha>; refused:
+          # koko-mvp-web-REFUSAL-NOT-A-BUILD-<sha>. Match either.
+          pattern: koko-mvp-web-*${{ github.sha }}
           path: web-artifact
+          merge-multiple: true
       - name: Stage web output as Tauri frontend (or record refusal)
         id: stage
         shell: bash
@@ -244,10 +263,14 @@ jobs:
         run: |
           mkdir -p dist-win
           cp mvp/tauri/src-tauri/target/release/koko-mvp.exe "dist-win/Koko-MVP-windows-unsigned-${{ github.sha }}.exe"
-          cd dist-win && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -lh
+          ls -lh dist-win
+      - name: Verify artifact (real exe or labelled refusal)
+        id: verify
+        shell: bash
+        run: bash scripts/verify-mvp-artifact.sh windows-tauri dist-win koko-mvp-windows-exe-unsigned
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-mvp-windows-exe-unsigned-${{ github.sha }}
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-win/
           if-no-files-found: error
 
@@ -297,16 +320,24 @@ jobs:
           cat "$RUNNER_TEMP/windows-plan.log"
           echo "contract build exit: $code" >> "$RUNNER_TEMP/windows-plan.log"
           mkdir -p "$GITHUB_WORKSPACE/dist-win-exact"
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/exact/apps/hello/app.contract" --target windows -o "$GITHUB_WORKSPACE/dist-win-exact/hello.plan" >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
           cp "$RUNNER_TEMP/windows-plan.log" "$GITHUB_WORKSPACE/dist-win-exact/"
           cp ~/exact-windows-form.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
           cp ~/exact-windows.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
-          EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/exact/apps/hello/app.contract" --target windows -o "$GITHUB_WORKSPACE/dist-win-exact/hello.plan" >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
           if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
-          printf 'Koko Windows MVP (Exact fork, degradation slice 125e1d80a7).\r\nRun from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows-form.exe .\\app.plan\r\nPlain runner alternative:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nDegrade mode opens the plan with unsupported features degraded instead of refusing. Unsigned dev MVP.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
+            printf 'Koko Windows MVP (Exact fork, degradation slice 125e1d80a7).\r\nRun from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows-form.exe .\\app.plan\r\nPlain runner alternative:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nDegrade mode opens the plan with unsupported features degraded instead of refusing (inputs/images inert; not yet a usable app, docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          else
+            printf 'No app.plan in this artifact: contract build refused (see windows-plan.log).\r\nThe host exes alone are not Koko; do not try to run this as the app.\r\nUnsigned dev MVP workflow; not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          fi
           ls -lh "$GITHUB_WORKSPACE/dist-win-exact"
           exit 0
+      - name: Verify artifact (real preview or labelled refusal)
+        id: verify
+        shell: bash
+        run: bash scripts/verify-mvp-artifact.sh windows-exact dist-win-exact koko-mvp-windows-exact-preview
       - uses: actions/upload-artifact@v4
         with:
-          name: koko-mvp-windows-exact-preview-${{ github.sha }}
+          name: ${{ steps.verify.outputs.artifact_name }}
           path: dist-win-exact/
-          if-no-files-found: warn
+          if-no-files-found: error
