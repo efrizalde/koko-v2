@@ -185,3 +185,139 @@ fn import_lines_are_verbatim() {
         "Couldn\u{2019}t import"
     );
 }
+
+fn tile(kind: &str, state: AgentTileState) -> AgentTile {
+    AgentTile {
+        kind: kind.to_string(),
+        label: "Agent".to_string(),
+        state,
+    }
+}
+
+#[test]
+fn tile_state_words_cover_every_state() {
+    let words = [
+        (AgentTileState::Checking, "checking"),
+        (AgentTileState::Ready, "ready"),
+        (AgentTileState::SignIn, "sign-in"),
+        (AgentTileState::CheckSignIn, "check-sign-in"),
+        (AgentTileState::NoModels, "no-models"),
+        (AgentTileState::NotInstalled, "not-installed"),
+        (AgentTileState::WaitingForBrowser, "waiting-for-browser"),
+        (AgentTileState::Installing, "installing"),
+        (AgentTileState::NeedsUpdate, "needs-update"),
+        (AgentTileState::Disabled, "disabled"),
+    ];
+    for (state, word) in words {
+        assert_eq!(tile_state_word(state), word, "{state:?}");
+    }
+}
+
+#[test]
+fn tile_popover_signin_and_check_states() {
+    let (lead, _, actions) =
+        tile_popover(&tile("codex", AgentTileState::SignIn), AgentDefault::Other);
+    assert_eq!(lead, "Sign in to Agent");
+    let ids: Vec<&str> = actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["signin-browser", "signin-terminal"]);
+    assert!(actions.iter().all(|a| a.enabled));
+    // Installed-but-unverified states offer sign-in, works, recheck.
+    for state in [AgentTileState::CheckSignIn, AgentTileState::NoModels] {
+        let (lead, _, actions) = tile_popover(&tile("codex", state), AgentDefault::Other);
+        assert_eq!(lead, "Agent is installed", "{state:?}");
+        let ids: Vec<&str> = actions.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["signin-browser", "works", "recheck"], "{state:?}");
+    }
+}
+
+#[test]
+fn tile_popover_not_installed_variants() {
+    // Cursor installs its SDK in one step; no terminal wording.
+    let (_, body, actions) = tile_popover(
+        &tile("cursor", AgentTileState::NotInstalled),
+        AgentDefault::Other,
+    );
+    assert!(body.contains("SDK"), "{body}");
+    assert_eq!(actions[0].label, "Install");
+    // Provider-config harnesses mention setting up a provider.
+    for kind in ["omp", "opencode", "pi"] {
+        let (_, body, actions) = tile_popover(
+            &tile(kind, AgentTileState::NotInstalled),
+            AgentDefault::Other,
+        );
+        assert!(body.contains("set up a provider"), "{kind}: {body}");
+        assert_eq!(actions[0].label, "Install in terminal");
+    }
+    // The rest install then sign in.
+    let (lead, body, _) = tile_popover(
+        &tile("codex", AgentTileState::NotInstalled),
+        AgentDefault::Other,
+    );
+    assert_eq!(lead, "Agent isn\u{2019}t installed");
+    assert!(body.contains("then sign in"), "{body}");
+}
+
+#[test]
+fn tile_popover_transient_and_update_states() {
+    let (lead, _, actions) = tile_popover(
+        &tile("codex", AgentTileState::NeedsUpdate),
+        AgentDefault::Other,
+    );
+    assert_eq!(lead, "Agent needs an update");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].id, "update");
+    // In-flight and disabled states offer no actions to double-fire.
+    for (state, lead) in [
+        (AgentTileState::WaitingForBrowser, "Signing in to Agent"),
+        (AgentTileState::Installing, "Installing Agent"),
+        (AgentTileState::Disabled, "Agent is disabled"),
+        (AgentTileState::Checking, "Looking for Agent"),
+    ] {
+        let (got, _, actions) = tile_popover(&tile("codex", state), AgentDefault::Default);
+        assert_eq!(got, lead, "{state:?}");
+        assert!(actions.is_empty(), "{state:?}");
+    }
+}
+
+#[test]
+fn captions_and_remaining_import_lines() {
+    assert!(window_caption(WindowChoice::Solid).contains("opaque"));
+    assert!(window_caption(WindowChoice::TranslucentSidebar).contains("sidebar"));
+    assert!(window_caption(WindowChoice::FullTranslucency).contains("whole window"));
+    assert!(import_caption(ImportMode::Latest50).contains("50 most recent"));
+    assert!(import_caption(ImportMode::AllChats).contains("every chat"));
+    assert!(import_caption(ImportMode::DontImport).contains("without their chats"));
+    assert_eq!(import_line(ImportRowState::Waiting), "Waiting");
+    assert_eq!(
+        import_line(ImportRowState::Importing { done: 3, total: 9 }),
+        "Importing 3 of 9"
+    );
+    assert_eq!(
+        import_line(ImportRowState::Skipped { count: 2 }),
+        "2 skipped"
+    );
+    assert_eq!(import_line(ImportRowState::Added), "Added");
+}
+
+#[test]
+fn json_accessors_and_unknown_install_kinds() {
+    let value = json!({"name": "alpha", "count": 7, "ratio": 1.5, "flag": true});
+    assert_eq!(json_str(&value, "name"), "alpha");
+    assert_eq!(json_str(&value, "count"), "");
+    assert_eq!(json_str(&value, "missing"), "");
+    assert_eq!(json_u64(&value, "count"), 7);
+    // Floats, bools, and missing keys read as zero, never a cast.
+    assert_eq!(json_u64(&value, "ratio"), 0);
+    assert_eq!(json_u64(&value, "flag"), 0);
+    assert_eq!(json_u64(&value, "missing"), 0);
+    assert_eq!(json_u64(&json!({"n": -3}), "n"), 0);
+    // Every installable kind names a package; others refuse.
+    for kind in ["claude-code", "codex", "opencode", "pi", "omp"] {
+        assert!(install_package(kind).is_some(), "{kind}");
+    }
+    assert!(install_package("cursor").is_none());
+    assert!(install_package("").is_none());
+    assert!(install_command("unknown", InstallMode::Update).is_none());
+    assert_eq!(sign_in_command("codex"), Some("codex login"));
+    assert!(sign_in_command("pi").is_none());
+}

@@ -726,4 +726,214 @@ mod tests {
         );
         assert!(follow_up_effect(&LinkEvent::Lagged).is_none());
     }
+
+    #[test]
+    fn typed_intent_files_read_forces_read_only_when_unsafe_to_save() {
+        use koko_client::dock::DockResult;
+        use koko_protocol::dock::FilesReadResult;
+        let read = |result: FilesReadResult| match typed_intent(
+            Some("src/a.rs"),
+            &DockResult::FilesRead(Box::new(result)),
+        ) {
+            Some(DockIntent::EditorOpened(tab)) => tab,
+            other => panic!("expected EditorOpened, got {other:?}"),
+        };
+        let plain = read(FilesReadResult {
+            content: "hi".into(),
+            version: Some("v1".into()),
+            ..Default::default()
+        });
+        assert_eq!(plain.path, "src/a.rs");
+        assert_eq!(plain.content, "hi");
+        assert!(!plain.read_only);
+        // Binary, truncated, or daemon-flagged reads must never
+        // autosave back over the real file.
+        for result in [
+            FilesReadResult {
+                binary: true,
+                ..Default::default()
+            },
+            FilesReadResult {
+                truncated: true,
+                ..Default::default()
+            },
+            FilesReadResult {
+                read_only: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(read(result).read_only);
+        }
+        // No pending context: the tab path is empty, not invented.
+        match typed_intent(None, &DockResult::FilesRead(Box::default())) {
+            Some(DockIntent::EditorOpened(tab)) => assert_eq!(tab.path, ""),
+            other => panic!("expected EditorOpened, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn typed_intent_lists_draft_terminal_and_acks() {
+        use koko_client::dock::DockResult;
+        use koko_protocol::dock::{
+            FilesListResult, GitCommitDraftResult, GitStashListResult, TerminalInfo,
+        };
+        // Folder comes from the pending context echo.
+        assert_eq!(
+            typed_intent(
+                Some("src"),
+                &DockResult::FilesList(Box::<FilesListResult>::default())
+            ),
+            Some(DockIntent::EntriesLoaded {
+                folder: "src".into(),
+                entries: Vec::new(),
+            })
+        );
+        assert_eq!(
+            typed_intent(
+                None,
+                &DockResult::GitStashes(Box::<GitStashListResult>::default())
+            ),
+            Some(DockIntent::StashesLoaded(Vec::new()))
+        );
+        assert_eq!(
+            typed_intent(
+                None,
+                &DockResult::GitCommitDraft(Box::new(GitCommitDraftResult {
+                    message: "fix: thing".into(),
+                }))
+            ),
+            Some(DockIntent::EditCommitDraft("fix: thing".into()))
+        );
+        let created = TerminalInfo {
+            id: "term-1".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            typed_intent(None, &DockResult::TerminalCreated(Box::new(created))),
+            Some(DockIntent::SelectTerminal("term-1".into()))
+        );
+        // Acks and commit results carry no reducer intent.
+        assert!(typed_intent(None, &DockResult::Ack(json!({"ok": true}))).is_none());
+        assert!(typed_intent(None, &DockResult::GitCommit(Box::default())).is_none());
+        assert!(typed_intent(None, &DockResult::GitPush(Box::default())).is_none());
+    }
+
+    #[test]
+    fn effect_calls_files_stash_create_and_empty_thread_omission() {
+        let state = DockState::default();
+        let c = effect_call(&DockEffect::ListFiles("src".into()), &state, &ctx()).unwrap();
+        assert_eq!(c.method, "files.list");
+        assert_eq!(c.params["project_id"], "p1");
+        assert_eq!(c.params["path"], "src");
+        assert_eq!(c.params["thread_id"], "t1");
+        let c = effect_call(&DockEffect::ReadFile("src/a.rs".into()), &state, &ctx()).unwrap();
+        assert_eq!(c.method, "files.read");
+        assert_eq!(c.params["path"], "src/a.rs");
+        assert_eq!(c.params["max_bytes"], 512 * 1024);
+        let c = effect_call(
+            &DockEffect::StashCreate {
+                include_untracked: true,
+            },
+            &state,
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(c.method, "git.stash_create");
+        assert_eq!(c.params["include_untracked"], true);
+        assert!(c.params.get("message").is_none(), "{}", c.params);
+        // No selected thread: thread-scoped listings omit the id
+        // instead of sending an empty string the daemon would
+        // treat as a real thread.
+        let anonymous = DockContext {
+            thread_id: String::new(),
+            ..ctx()
+        };
+        for effect in [
+            DockEffect::ListFiles(String::new()),
+            DockEffect::ListTerminals,
+            DockEffect::ListPreviewServers,
+        ] {
+            let c = effect_call(&effect, &state, &anonymous).unwrap();
+            assert!(
+                c.params.get("thread_id").is_none(),
+                "{effect:?}: {}",
+                c.params
+            );
+        }
+        // Stash apply/drop name their methods like pop does.
+        for (action, method) in [
+            (StashAction::Apply, "git.stash_apply"),
+            (StashAction::Drop, "git.stash_drop"),
+        ] {
+            let c = effect_call(
+                &DockEffect::StashAction { index: 0, action },
+                &state,
+                &ctx(),
+            )
+            .unwrap();
+            assert_eq!(c.method, method);
+        }
+    }
+
+    #[test]
+    fn effect_call_push_and_shell_side_effects() {
+        let state = DockState {
+            git: Some(GitStatus {
+                is_git: true,
+                branch: Some("main".into()),
+                remote: Some("origin".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        // A plain push must not carry force-confirm fields.
+        let c = effect_call(&DockEffect::Push { force: false }, &state, &ctx()).unwrap();
+        assert_eq!(c.method, "git.push");
+        assert!(c.params.get("confirm_branch").is_none(), "{}", c.params);
+        assert!(c.params.get("confirm_remote").is_none(), "{}", c.params);
+        // Terminal notifications are shell-side, never daemon calls.
+        assert!(
+            effect_call(
+                &DockEffect::NotifyTerminal {
+                    terminal_id: "term-1".into(),
+                    badge: koko_core::dock::TerminalBadge::Finished,
+                },
+                &state,
+                &ctx(),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn follow_up_effects_for_stash_verbs_and_pr_ack() {
+        use koko_client::dock::DockResult;
+        let dock = |method: &'static str, result: DockResult| LinkEvent::Dock {
+            method,
+            context: Some(format!("{}\u{1f}", ctx().key())),
+            result: Box::new(result),
+        };
+        for method in ["git.stash_apply", "git.stash_pop", "git.stash_drop"] {
+            assert_eq!(
+                follow_up_effect(&dock(method, DockResult::GitStatus(Box::default()))),
+                Some((ctx().key(), DockEffect::RefreshStashes)),
+                "{method}"
+            );
+        }
+        assert_eq!(
+            follow_up_effect(&dock("github.pr.action", DockResult::Ack(json!({})))),
+            Some((ctx().key(), DockEffect::ListPulls))
+        );
+        // An ack from any other method triggers no re-list.
+        assert!(follow_up_effect(&dock("git.stage", DockResult::Ack(json!({})))).is_none());
+        // Failures never trigger follow-ups.
+        assert!(
+            follow_up_effect(&LinkEvent::DockFailed {
+                method: "git.commit",
+                context: None,
+                message: "boom".into(),
+            })
+            .is_none()
+        );
+    }
 }
