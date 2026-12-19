@@ -7,12 +7,13 @@
 
 use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
-    NotesPinParams, NotesUpdateParams, ProjectRefParams, ProjectsBrowseParams,
-    ProjectsMembersRetryParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
-    ProjectsScanReposParams, ProjectsScanReposResult, ProjectsUpdateParams, RootDraft,
-    ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams,
-    SchedulesPreviewParams, SchedulesSetEnabledParams, SchedulesUpdateParams,
-    TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams, methods,
+    NotesPinParams, NotesSearchParams, NotesTidyParams, NotesUpdateParams, ProjectRefParams,
+    ProjectsBrowseParams, ProjectsMembersRetryParams, ProjectsRootsApplyParams,
+    ProjectsRootsPreviewParams, ProjectsScanReposParams, ProjectsScanReposResult,
+    ProjectsUpdateParams, RootDraft, ScheduleDraft, ScheduleRef, SchedulesDeleteParams,
+    SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams,
+    SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams,
+    methods,
 };
 use serde_json::Value;
 
@@ -99,12 +100,8 @@ pub fn schedules_list(project_id: Option<String>) -> Option<Request> {
     req!(methods::SCHEDULES_LIST, &SchedulesListParams { project_id })
 }
 
-/// `schedules.get` with run history.
+/// `schedules.get` with run history (Runs panel).
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "editor prefills from folded list; get kept for run history surface"
-)]
 pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
     req!(
         methods::SCHEDULES_GET,
@@ -226,6 +223,53 @@ pub fn notes_pin(id: &str, pinned: bool) -> Option<Request> {
 #[must_use]
 pub fn notes_delete(id: &str) -> Option<Request> {
     req!(methods::NOTES_DELETE, &NotesIdParams { id: id.to_string() })
+}
+
+/// `notes.search` for the notes page; the link drops stale
+/// answers, so only the latest query folds.
+#[must_use]
+pub fn notes_search(query: &str) -> Option<Request> {
+    req!(
+        methods::NOTES_SEARCH,
+        &NotesSearchParams {
+            query: query.to_string(),
+            limit: None,
+            machine: None,
+        },
+    )
+}
+
+/// `notes.tidy_offer` for one project's stale notes.
+#[must_use]
+pub fn notes_tidy_offer(project_id: &str) -> Option<Request> {
+    req!(
+        methods::NOTES_TIDY_OFFER,
+        &NotesTidyParams {
+            project_id: project_id.to_string(),
+        },
+    )
+}
+
+/// `notes.tidy_snooze` (7 days); answers the updated offer.
+#[must_use]
+pub fn notes_tidy_snooze(project_id: &str) -> Option<Request> {
+    req!(
+        methods::NOTES_TIDY_SNOOZE,
+        &NotesTidyParams {
+            project_id: project_id.to_string(),
+        },
+    )
+}
+
+/// `notes.tidy_start`: ask the Coordinator to tidy stale notes.
+#[must_use]
+pub fn notes_tidy_start(project_id: &str) -> Option<Request> {
+    req!(
+        methods::NOTES_TIDY_START,
+        &NotesTidyParams {
+            project_id: project_id.to_string(),
+        },
+    )
 }
 
 /// `tasks.items.list`, optionally federated.
@@ -408,6 +452,16 @@ mod tests {
         assert!(dock.get("all_branches").is_none());
         assert!(dock.get("offset").is_none());
         assert_eq!(notes_get("n1").unwrap().method, "notes.get");
+        let get = schedules_get("s1", 20).unwrap();
+        assert_eq!(get.method, "schedules.get");
+        assert_eq!(get.params["run_limit"], 20);
+        let search = notes_search("rent").unwrap();
+        assert_eq!(search.method, "notes.search");
+        assert_eq!(search.params["query"], "rent");
+        assert!(search.params.get("limit").is_none());
+        assert_eq!(notes_tidy_offer("p1").unwrap().method, "notes.tidy_offer");
+        assert_eq!(notes_tidy_snooze("p1").unwrap().params["project_id"], "p1");
+        assert_eq!(notes_tidy_start("p1").unwrap().method, "notes.tidy_start");
         let browse = projects_browse(None).unwrap();
         assert_eq!(browse.method, "projects.browse");
         assert!(browse.params.get("path").is_none());

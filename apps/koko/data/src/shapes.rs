@@ -3028,6 +3028,14 @@ pub struct M8State {
     pub detail_summary: ::std::string::String,
     pub detail_can_retry: ::core::primitive::bool,
     pub detail_retry_confirm: ::core::primitive::bool,
+    pub schedule_detail_id: ::std::string::String,
+    pub schedule_detail_title: ::std::string::String,
+    pub schedule_runs_empty: ::std::string::String,
+    pub note_search_query: ::std::string::String,
+    pub note_search_empty: ::std::string::String,
+    pub tidy_project_name: ::std::string::String,
+    pub tidy_summary: ::std::string::String,
+    pub tidy_offer: ::core::primitive::bool,
 }
 impl ContractValue for M8State {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -3074,6 +3082,14 @@ impl ContractValue for M8State {
                 self.detail_summary.to_value(),
                 self.detail_can_retry.to_value(),
                 self.detail_retry_confirm.to_value(),
+                self.schedule_detail_id.to_value(),
+                self.schedule_detail_title.to_value(),
+                self.schedule_runs_empty.to_value(),
+                self.note_search_query.to_value(),
+                self.note_search_empty.to_value(),
+                self.tidy_project_name.to_value(),
+                self.tidy_summary.to_value(),
+                self.tidy_offer.to_value(),
             ]
             .into(),
         )
@@ -3082,7 +3098,7 @@ impl ContractValue for M8State {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 41 {
+        if fields.len() != 49 {
             return None;
         }
         Some(Self {
@@ -3127,6 +3143,14 @@ impl ContractValue for M8State {
             detail_summary: ContractValue::from_value(&fields[38])?,
             detail_can_retry: ContractValue::from_value(&fields[39])?,
             detail_retry_confirm: ContractValue::from_value(&fields[40])?,
+            schedule_detail_id: ContractValue::from_value(&fields[41])?,
+            schedule_detail_title: ContractValue::from_value(&fields[42])?,
+            schedule_runs_empty: ContractValue::from_value(&fields[43])?,
+            note_search_query: ContractValue::from_value(&fields[44])?,
+            note_search_empty: ContractValue::from_value(&fields[45])?,
+            tidy_project_name: ContractValue::from_value(&fields[46])?,
+            tidy_summary: ContractValue::from_value(&fields[47])?,
+            tidy_offer: ContractValue::from_value(&fields[48])?,
         })
     }
 }
@@ -3531,6 +3555,53 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for NoteRow {
     type Error = &'static ::core::primitive::str;
     fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
         Self::from_value(v).ok_or("not a NoteRow")
+    }
+}
+
+/// Contract `shape NoteSearchRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NoteSearchRow {
+    pub key: ::std::string::String,
+    pub id: ::std::string::String,
+    pub title: ::std::string::String,
+    pub snippet: ::std::string::String,
+}
+impl ContractValue for NoteSearchRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.id.to_value(),
+                self.title.to_value(),
+                self.snippet.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 4 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            id: ContractValue::from_value(&fields[1])?,
+            title: ContractValue::from_value(&fields[2])?,
+            snippet: ContractValue::from_value(&fields[3])?,
+        })
+    }
+}
+impl ::core::convert::From<&NoteSearchRow> for ::exact_data_seam::Value {
+    fn from(v: &NoteSearchRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for NoteSearchRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a NoteSearchRow")
     }
 }
 
@@ -5049,6 +5120,59 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for ScheduleRow {
     type Error = &'static ::core::primitive::str;
     fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
         Self::from_value(v).ok_or("not a ScheduleRow")
+    }
+}
+
+/// Contract `shape ScheduleRunRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScheduleRunRow {
+    pub key: ::std::string::String,
+    pub id: ::std::string::String,
+    pub outcome: ::std::string::String,
+    pub trigger: ::std::string::String,
+    pub started_at: ::std::string::String,
+    pub detail: ::std::string::String,
+}
+impl ContractValue for ScheduleRunRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record(
+            [
+                self.key.to_value(),
+                self.id.to_value(),
+                self.outcome.to_value(),
+                self.trigger.to_value(),
+                self.started_at.to_value(),
+                self.detail.to_value(),
+            ]
+            .into(),
+        )
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 6 {
+            return None;
+        }
+        Some(Self {
+            key: ContractValue::from_value(&fields[0])?,
+            id: ContractValue::from_value(&fields[1])?,
+            outcome: ContractValue::from_value(&fields[2])?,
+            trigger: ContractValue::from_value(&fields[3])?,
+            started_at: ContractValue::from_value(&fields[4])?,
+            detail: ContractValue::from_value(&fields[5])?,
+        })
+    }
+}
+impl ::core::convert::From<&ScheduleRunRow> for ::exact_data_seam::Value {
+    fn from(v: &ScheduleRunRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for ScheduleRunRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a ScheduleRunRow")
     }
 }
 

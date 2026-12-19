@@ -144,16 +144,25 @@ pub struct Koko {
     /// Last `git.log` failure, shown on the graph surface.
     git_graph_error: String,
     m8_editor: M8Editor,
-    /// Last `schedules.get` run history (detail surface).
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    /// Last `schedules.get` run history (Runs panel) and the
+    /// schedule it was asked for; the result's runs carry their
+    /// schedule id, but an empty history needs its owner too.
     m8_schedule_runs: Vec<koko_protocol::projects::ScheduleRun>,
+    m8_schedule_runs_for: String,
+    /// Schedule whose Runs panel is open ("" = closed).
+    m8_schedule_detail_id: String,
     /// Last `notes.search` hits (latest query only; link drops
-    /// stale answers).
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    /// stale answers), the query text, and whether its answer
+    /// is still in flight (empty text waits for the answer).
     m8_note_search: Vec<koko_protocol::projects::NoteSearchHit>,
-    /// Last notes tidy offer, when asked.
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_note_search_query: String,
+    m8_note_search_pending: bool,
+    /// Last notes tidy offer and the project it was asked for
+    /// (the result carries no project id); `m8_tidy_note` is a
+    /// local outcome line (tidy started) shown instead.
     m8_tidy_offer: Option<koko_protocol::projects::TidyOffer>,
+    m8_tidy_project: String,
+    m8_tidy_note: String,
     /// Last `projects.browse` listing (folders-editor picker).
     m8_browse: Option<koko_protocol::projects::ProjectsBrowseResult>,
     /// Last `projects.scan_repos` result (folders-editor scan).
@@ -299,8 +308,14 @@ impl Default for Koko {
             git_graph_error: String::new(),
             m8_editor: M8Editor::default(),
             m8_schedule_runs: Vec::new(),
+            m8_schedule_runs_for: String::new(),
+            m8_schedule_detail_id: String::new(),
             m8_note_search: Vec::new(),
+            m8_note_search_query: String::new(),
+            m8_note_search_pending: false,
             m8_tidy_offer: None,
+            m8_tidy_project: String::new(),
+            m8_tidy_note: String::new(),
             m8_browse: None,
             m8_scan: None,
             m8_scan_selected: Vec::new(),
@@ -1636,6 +1651,153 @@ impl Koko {
         rows
     }
 
+    /// Runs panel rows: only the open schedule's folded history;
+    /// a previous schedule's runs never show under a new title.
+    fn schedule_run_rows(&self) -> Vec<shapes::ScheduleRunRow> {
+        use koko_protocol::projects::{ScheduleRunOutcome as O, ScheduleRunTrigger as T};
+        if self.m8_schedule_detail_id.is_empty()
+            || self.m8_schedule_runs_for != self.m8_schedule_detail_id
+        {
+            return Vec::new();
+        }
+        self.m8_schedule_runs
+            .iter()
+            .map(|run| {
+                let mut detail: Vec<String> = Vec::new();
+                if run.occurrences > 1 {
+                    detail.push(format!("{} occurrences", run.occurrences));
+                }
+                if run.queued {
+                    detail.push("queued".to_string());
+                }
+                if !run.machine_name.is_empty() {
+                    detail.push(run.machine_name.clone());
+                }
+                if let Some(reason) = &run.reason {
+                    detail.push(reason.clone());
+                }
+                if let Some(late) = &run.late_note {
+                    detail.push(late.clone());
+                }
+                if run.after_sleep {
+                    detail.push("after sleep".to_string());
+                }
+                shapes::ScheduleRunRow {
+                    key: run.id.clone(),
+                    id: run.id.clone(),
+                    outcome: match run.outcome {
+                        O::Starting => "Starting",
+                        O::Started => "Running",
+                        O::Skipped => "Skipped",
+                        O::Succeeded => "Succeeded",
+                        O::Failed => "Failed",
+                        O::Unknown => "Unknown",
+                    }
+                    .to_string(),
+                    trigger: match run.trigger {
+                        T::Scheduled => "scheduled",
+                        T::CatchUp => "catch-up",
+                        T::Manual => "manual",
+                        T::Unknown => "unknown trigger",
+                    }
+                    .to_string(),
+                    started_at: run.started_at.clone(),
+                    detail: detail.join(" \u{b7} "),
+                }
+            })
+            .collect()
+    }
+
+    fn schedule_runs_empty(&self) -> String {
+        if self.m8_schedule_detail_id.is_empty() {
+            return String::new();
+        }
+        if self.m8_schedule_runs_for != self.m8_schedule_detail_id {
+            return "Loading run history\u{2026}".to_string();
+        }
+        if self.m8_schedule_runs.is_empty() {
+            return "No runs recorded yet.".to_string();
+        }
+        String::new()
+    }
+
+    /// Notes search hits with the loaded note's title when known
+    /// (a hit outside the loaded list keeps its id as title).
+    fn note_search_rows(&self) -> Vec<shapes::NoteSearchRow> {
+        if self.m8_note_search_query.trim().is_empty() {
+            return Vec::new();
+        }
+        self.m8_note_search
+            .iter()
+            .map(|hit| shapes::NoteSearchRow {
+                key: hit.id.clone(),
+                id: hit.id.clone(),
+                title: self
+                    .m8
+                    .notes
+                    .iter()
+                    .find(|n| n.id == hit.id)
+                    .map_or_else(|| hit.id.clone(), |n| n.title.clone()),
+                snippet: hit.snippet.clone(),
+            })
+            .collect()
+    }
+
+    fn note_search_empty(&self) -> String {
+        if self.m8_note_search_query.trim().is_empty() {
+            return String::new();
+        }
+        if self.m8_note_search_pending {
+            return "Searching\u{2026}".to_string();
+        }
+        if self.m8_note_search.is_empty() {
+            return "No notes match.".to_string();
+        }
+        String::new()
+    }
+
+    fn tidy_project_name(&self) -> String {
+        if self.m8_tidy_project.is_empty() {
+            return String::new();
+        }
+        self.m8
+            .projects
+            .iter()
+            .find(|p| p.id == self.m8_tidy_project)
+            .map_or_else(|| self.m8_tidy_project.clone(), |p| p.name.clone())
+    }
+
+    /// Tidy banner line; "" hides the banner. The offer buttons
+    /// show only while the daemon says `offer`.
+    fn tidy_summary(&self) -> String {
+        if !self.m8_tidy_note.is_empty() {
+            return self.m8_tidy_note.clone();
+        }
+        if self.m8_tidy_project.is_empty() {
+            return String::new();
+        }
+        let name = self.tidy_project_name();
+        match &self.m8_tidy_offer {
+            None => format!("Checking stale notes in {name}\u{2026}"),
+            Some(offer) if offer.offer => format!(
+                "{} stale notes in {name} \u{2014} tidy them up?",
+                offer.stale.len()
+            ),
+            Some(offer) => match &offer.snoozed_until {
+                Some(until) => {
+                    format!("Tidy for {name} snoozed until {until}.")
+                }
+                None if offer.stale.is_empty() => {
+                    format!("No stale notes in {name}.")
+                }
+                None => format!(
+                    "{} stale notes in {name}; no tidy offered yet.",
+                    offer.stale.len()
+                ),
+            },
+        }
+    }
+
     fn detail_title(&self) -> String {
         if self.m8_detail_kind.is_empty() {
             return String::new();
@@ -1799,6 +1961,25 @@ impl Koko {
             detail_summary: self.detail_summary(),
             detail_can_retry: self.detail_can_retry(),
             detail_retry_confirm: self.m8_retry_confirm && self.detail_can_retry(),
+            schedule_detail_id: self.m8_schedule_detail_id.clone(),
+            schedule_detail_title: if self.m8_schedule_detail_id.is_empty() {
+                String::new()
+            } else {
+                let name = self
+                    .m8
+                    .schedules
+                    .iter()
+                    .find(|sc| sc.id == self.m8_schedule_detail_id)
+                    .map_or_else(|| self.m8_schedule_detail_id.clone(), |sc| sc.name.clone());
+                format!("{name} runs")
+            },
+            schedule_runs_empty: self.schedule_runs_empty(),
+            note_search_query: self.m8_note_search_query.clone(),
+            note_search_empty: self.note_search_empty(),
+            tidy_project_name: self.tidy_project_name(),
+            tidy_summary: self.tidy_summary(),
+            tidy_offer: self.m8_tidy_note.is_empty()
+                && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer),
         }
         .to_value()
     }
@@ -2219,6 +2400,7 @@ impl Koko {
                     self.m8.schedules.push(detail.schedule.clone());
                 }
                 self.m8_schedule_runs = detail.runs.clone();
+                self.m8_schedule_runs_for = detail.schedule.id.clone();
             }
             LinkEvent::TaskDetail(detail) => {
                 if let Some(task) = &detail.task {
@@ -2231,6 +2413,7 @@ impl Koko {
             }
             LinkEvent::NotesSearch(hits) => {
                 self.m8_note_search = hits.results.clone();
+                self.m8_note_search_pending = false;
             }
             LinkEvent::NotesTidyOffer(offer) => {
                 self.m8_tidy_offer = Some((**offer).clone());
@@ -2415,6 +2598,16 @@ impl Koko {
                             frames.extend(self.link.call_m8(req.method, req.params).send);
                         }
                     }
+                    if method == koko_protocol::projects::methods::NOTES_TIDY_START {
+                        // Started: the Coordinator thread id is in
+                        // the untyped answer, so claim no more
+                        // than that the tidy was handed over.
+                        self.m8_tidy_offer = None;
+                        self.m8_tidy_note = format!(
+                            "Tidy started for {} \u{2014} the Coordinator has the stale notes.",
+                            self.tidy_project_name()
+                        );
+                    }
                     if method == "threads.update" && self.m8_editor.kind == "tags" {
                         self.m8_editor = M8Editor::default();
                     }
@@ -2452,6 +2645,23 @@ impl Koko {
                         // load-more affordance retries the page.
                         self.shell.find.state.fail(message);
                     } else {
+                        // A failed detail/search/tidy ask must not
+                        // leave a loading line up forever.
+                        match method.as_str() {
+                            m if m == koko_protocol::projects::methods::NOTES_SEARCH => {
+                                self.m8_note_search_pending = false;
+                            }
+                            m if m == koko_protocol::projects::methods::SCHEDULES_GET => {
+                                if self.m8_schedule_runs_for != self.m8_schedule_detail_id {
+                                    self.m8_schedule_detail_id.clear();
+                                }
+                            }
+                            m if m == koko_protocol::projects::methods::NOTES_TIDY_OFFER => {
+                                self.m8_tidy_project.clear();
+                                self.m8_tidy_offer = None;
+                            }
+                            _ => {}
+                        }
                         self.m8_error = message;
                     }
                     self.announce();
@@ -4101,7 +4311,9 @@ impl DataSource for Koko {
             | "branchRows" | "quoteRows" | "contextRows" | "stashRows" | "scheduleRows"
             | "projectRows" | "noteRows" | "taskRows" | "gitGraphRows" | "editorProjectRows"
             | "editorProviderRows" | "editorModelRows" | "rootsRows" | "browseRows"
-            | "scanRows" | "memberRows" | "mapRows" => Ok(Value::list(vec![])),
+            | "scanRows" | "memberRows" | "mapRows" | "scheduleRunRows" | "noteSearchRows" => {
+                Ok(Value::list(vec![]))
+            }
             // M6 settings panel bake: unloaded, mask off, Anime icons.
             "settingsPanel" => Ok(self.settings_panel_value()),
             "railUsageRows" | "usageSummaryRows" | "accountListRows" | "settingsSearchRows"
@@ -4716,6 +4928,24 @@ impl DataSource for Koko {
                     self.map_rows().iter().map(|r| r.to_value()).collect(),
                 )))
             }
+            "scheduleRunRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(Value::list(
+                    self.schedule_run_rows()
+                        .iter()
+                        .map(|r| r.to_value())
+                        .collect(),
+                )))
+            }
+            "noteSearchRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(Value::list(
+                    self.note_search_rows()
+                        .iter()
+                        .map(|r| r.to_value())
+                        .collect(),
+                )))
+            }
             "gitGraphRows" => {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.git_graph_rows_value()))
@@ -4789,6 +5019,63 @@ impl DataSource for Koko {
             "scheduleDelete" => {
                 let req = projects::schedules_delete(&arg_str(args, 0));
                 self.send_m8(store, req);
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "scheduleRuns" => {
+                let id = arg_str(args, 0);
+                if self.m8_schedule_detail_id == id {
+                    self.m8_schedule_detail_id.clear();
+                } else if !id.is_empty() {
+                    self.m8_schedule_detail_id = id.clone();
+                    // A reopened panel re-asks; rows gate on the
+                    // owner, so the old history never flashes.
+                    let req = projects::schedules_get(&id, 20);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "noteSearch" => {
+                self.m8_note_search_query = arg_str(args, 0);
+                if self.m8_note_search_query.trim().is_empty() {
+                    self.m8_note_search.clear();
+                    self.m8_note_search_pending = false;
+                } else {
+                    self.m8_note_search_pending = true;
+                    let req = projects::notes_search(&self.m8_note_search_query.clone());
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "tidyCheck" => {
+                let id = arg_str(args, 0);
+                if !id.is_empty() {
+                    self.m8_tidy_project = id.clone();
+                    self.m8_tidy_offer = None;
+                    self.m8_tidy_note.clear();
+                    let req = projects::notes_tidy_offer(&id);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "tidyStart" => {
+                if !self.m8_tidy_project.is_empty()
+                    && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
+                {
+                    let req = projects::notes_tidy_start(&self.m8_tidy_project.clone());
+                    self.send_m8(store, req);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "tidySnooze" => {
+                if !self.m8_tidy_project.is_empty()
+                    && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
+                {
+                    let req = projects::notes_tidy_snooze(&self.m8_tidy_project.clone());
+                    self.send_m8(store, req);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "notePin" => {
@@ -6562,6 +6849,98 @@ mod m8_detail_fold_tests {
         assert_eq!(koko.m8_note_search[0].id, "n1");
         // Non-detail events are not claimed.
         assert!(!koko.fold_m8_detail(&LinkEvent::Lagged));
+    }
+
+    fn schedule_detail(id: &str, runs: serde_json::Value) -> LinkEvent {
+        let detail: koko_protocol::projects::ScheduleDetail =
+            serde_json::from_value(json!({"schedule": {
+                "id": id, "name": "Daily", "prompt": "p",
+                "project_id": "p1",
+                "provider": {"kind": "codex", "instance": "default"},
+                "machine": {"kind": "home"},
+                "timing": {"kind": "daily", "time": "09:00"},
+                "enabled": true
+            }, "runs": runs}))
+            .unwrap();
+        LinkEvent::ScheduleDetail(Box::new(detail))
+    }
+
+    #[test]
+    fn schedule_runs_mount_only_for_the_open_schedule() {
+        let mut koko = Koko {
+            m8_schedule_detail_id: "s1".to_string(),
+            ..Koko::default()
+        };
+        // Asked, not answered: loading, no rows.
+        assert_eq!(koko.schedule_runs_empty(), "Loading run history\u{2026}");
+        assert!(koko.schedule_run_rows().is_empty());
+        assert!(koko.fold_m8_detail(&schedule_detail(
+            "s1",
+            json!([{"id": "r1", "schedule_id": "s1", "trigger": "manual",
+                    "started_at": "2026-12-19T09:00:00Z",
+                    "outcome": "failed", "reason": "boom"}])
+        )));
+        let rows = koko.schedule_run_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "Failed");
+        assert_eq!(rows[0].trigger, "manual");
+        assert_eq!(rows[0].detail, "boom");
+        assert!(koko.schedule_runs_empty().is_empty());
+        // Opening another schedule hides s1's history until its
+        // own answer folds; an empty history says so.
+        koko.m8_schedule_detail_id = "s2".to_string();
+        assert!(koko.schedule_run_rows().is_empty());
+        assert!(koko.fold_m8_detail(&schedule_detail("s2", json!([]))));
+        assert_eq!(koko.schedule_runs_empty(), "No runs recorded yet.");
+    }
+
+    #[test]
+    fn note_search_mounts_hits_with_titles_and_pending() {
+        let mut koko = Koko::default();
+        koko.m8.notes = vec![
+            serde_json::from_value(json!({
+                "id": "n1", "scope": "global", "title": "Rent",
+                "preview": "due", "checklist": {"done": 0, "total": 0}
+            }))
+            .unwrap(),
+        ];
+        koko.m8_note_search_query = "rent".to_string();
+        koko.m8_note_search_pending = true;
+        assert_eq!(koko.note_search_empty(), "Searching\u{2026}");
+        let hits: koko_protocol::projects::NotesSearchResult =
+            serde_json::from_value(json!({"results": [
+                {"id": "n1", "snippet": "rent due"},
+                {"id": "n9", "snippet": "elsewhere"}]}))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::NotesSearch(Box::new(hits))));
+        assert!(!koko.m8_note_search_pending);
+        let rows = koko.note_search_rows();
+        assert_eq!(rows[0].title, "Rent");
+        // A hit outside the loaded list keeps its id, not a guess.
+        assert_eq!(rows[1].title, "n9");
+        assert!(koko.note_search_empty().is_empty());
+        // Clearing the query unmounts the hits.
+        koko.m8_note_search_query.clear();
+        assert!(koko.note_search_rows().is_empty());
+    }
+
+    #[test]
+    fn tidy_offer_mounts_summary_and_snooze() {
+        let mut koko = Koko::default();
+        assert!(koko.tidy_summary().is_empty());
+        koko.m8_tidy_project = "p1".to_string();
+        assert!(koko.tidy_summary().starts_with("Checking stale notes"));
+        let offer: koko_protocol::projects::TidyOffer =
+            serde_json::from_value(json!({"stale": ["a", "b", "c", "d", "e"], "offer": true}))
+                .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::NotesTidyOffer(Box::new(offer))));
+        assert!(koko.tidy_summary().contains("5 stale notes"));
+        let snoozed: koko_protocol::projects::TidyOffer =
+            serde_json::from_value(json!({"stale": ["a"], "offer": false,
+                   "snoozed_until": "2026-12-26T00:00:00Z"}))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::NotesTidyOffer(Box::new(snoozed))));
+        assert!(koko.tidy_summary().contains("snoozed until"));
     }
 
     fn roots_editor_koko() -> Koko {
