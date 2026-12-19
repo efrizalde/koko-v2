@@ -75,6 +75,27 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    selection), field paint is single-line (long composer text
    scrolls left), no IME composition, paste fires the input
    handler not the paste handler (no image paste).
+6. Inline Svg + host commands: SLICE LANDED on fork (4515e5c130).
+   Inline svg subtrees lower from the plan catalogue
+   (exact_vector::lower::lower_catalogue, the packager's route)
+   and rasterize in the shared painter; bound/theme paint draws
+   in neutral ink (the provider sees the site, not the resolved
+   row colour), so the logo and context ring read mid-tone on
+   both schemes. copyText writes the system clipboard (press
+   activation only), showOpenFilePicker opens the system dialog
+   and delivers each chosen path to the named field's change
+   handler, setSelectionRange/selectText/setRangeText apply to
+   a field selection that typing and paste replace and the caret
+   paints at. Admission gains a Windows presenter
+   (AdmissionHost::Windows) so these constructs admit without
+   degrade at admit and at boot. Proven by
+   commands_tests::svg_and_host_commands_run_without_degrade.
+   Still degrade-gated on the real koko plan: declared plan
+   fetches (no declared-fetch HTTP executor; module carrier
+   HTTP is separate), drop/pan/paste/selectionchange handlers,
+   prop.decorations, list row-percentage insets and
+   window-policy. Measured by --check-plan in the MVP workflow
+   log each run.
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.
@@ -85,7 +106,8 @@ now build against): staged daemon HTTP/WebSocket/storage work runs
 watching resources with no input turn. Images landed after that
 (51c82860d2): data:/symbol: sources decode and render. Text
 fields landed after that (0c4f4db4cc): composer typing reaches
-the module. Still not usable-complete: the Windows preview is
+the module. Inline svg + host commands landed after that
+(4515e5c130): logo/ring render, copy/picker/selection work. Still not usable-complete: the Windows preview is
 untested by Grope on a real Windows machine, and parity,
 installer/signing, and the gaps named per slice remain. Retest
 upstream pin monthly; keep fork diff minimal for rebase.
