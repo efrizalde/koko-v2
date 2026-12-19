@@ -87,5 +87,10 @@ watching resources with no input turn. Images landed after that
 fields landed after that (0c4f4db4cc): composer typing reaches
 the module. Still not usable-complete: the Windows preview is
 untested by Grope on a real Windows machine, and parity,
-installer/signing, and the gaps named per slice remain. Retest
-upstream pin monthly; keep fork diff minimal for rebase.
+installer/signing, and the gaps named per slice remain. The
+Svg/host-commands slice is in flight on `feat/windows-commands`
+(`990e28b`, MVP run 50537049526) and has not landed on
+integration; degrade mode stays required for inline Svg,
+declared plan fetches, and host commands until it does and is
+verified. Retest upstream pin monthly; keep fork diff minimal
+for rebase.

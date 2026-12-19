@@ -54,7 +54,8 @@ below is unreleased development, summarized from git history
   preview via the `efrizalde/exact` fork (degrade slice, native
   `koko_logic.dll` module, daemon HTTP/WebSocket/storage
   carrier, live daemon-event refresh, `data:`/`symbol:` image
-  rendering; text inputs still inert);
+  rendering, routed text fields — degrade mode still required
+  for inline Svg, declared plan fetches, and host commands);
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
   Every MVP artifact passes `scripts/verify-mvp-artifact.sh`
@@ -78,13 +79,13 @@ below is unreleased development, summarized from git history
 ### Known gaps (not shipped, not faked)
 
 - No Windows packager in the Exact toolchain; the fork preview
-  host still lacks text fields (native module, HTTP/WebSocket
-  carrier, live refresh, and `data:`/`symbol:` image rendering
-  have landed — http(s) image sources and symbol tint have
-  not — and the degrade slice is meant to open the plan with
-  text inputs inert, but no run on a real Windows machine has
-  confirmed it opens Koko's UI yet). Text fields are in flight
-  on `feat/windows-fields-mvp`, not landed.
+  host has the native module, HTTP/WebSocket carrier, live
+  refresh, `data:`/`symbol:` image rendering, and routed text
+  fields (caret at text end, single-line paint, no IME), but
+  degrade mode is still required for inline Svg, declared plan
+  fetches, and host commands, http(s) image sources and symbol
+  tint do not render, and no run on a real Windows machine has
+  confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is
   `0.1.0`, koko main is at 0.3.2; which line v2 releases on is a
   human decision (`docs/release-checklist.md`).
