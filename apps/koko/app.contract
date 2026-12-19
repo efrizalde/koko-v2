@@ -1535,7 +1535,7 @@ component Koko
               column flex=1
             if shell.phase == "thread" && !settingsState.open
               if shellCoordinator.isCoordinator && shellCoordinator.chip != ""
-                text shellCoordinator.chip color="status.warning" font-size="12px" testId="coordinator-chip"
+                text shellCoordinator.chip line-clamp=1 max-width="240px" color="status.warning" font-size="12px" testId="coordinator-chip"
               if shellCoordinator.isCoordinator
                 button press=coordinatorRefresh testId="coordinator-refresh" disabled=!shellCoordinator.refreshEnabled height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
                   text shellCoordinator.refreshLabel font-size="13px"
@@ -2533,7 +2533,7 @@ component Koko
                                     button press=stashDelete(entry.id) testId=`stash-delete-${entry.id}` aria-label="Delete stashed prompt" width="24px" height="24px" background-color="transparent" border="none"
                                       image "symbol:close"
                         if addMenuOpen
-                          column position="absolute" left="0" bottom="calc(100% + 8px)" width="260px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="add-menu"
+                          column position="absolute" left="0" bottom="calc(100% + 8px)" width="260px" max-width="100%" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="add-menu"
                             button press=addFiles testId="add-files" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
                               image "symbol:document"
                               text "Add files" font-size="13px"
@@ -2546,7 +2546,7 @@ component Koko
                               image "symbol:history"
                               text composer.stashLabel font-size="13px"
                         if permissionOpen
-                          column position="absolute" left="80px" bottom="calc(100% + 8px)" width="416px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="permission-menu"
+                          column position="absolute" left="80px" bottom="calc(100% + 8px)" width="416px" max-width="calc(100% - 80px)" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="permission-menu"
                             for perm in permissions key=perm.mode
                               button press=pickPermission(perm.mode) testId=`mode-${perm.mode}` disabled=perm.disabled min-height="44px" border-radius="8px" border="none" padding="6px 8px" background-color="transparent" display="flex" align-items="center" gap=10
                                 column width="20px" height="20px" display="flex" align-items="center" justify-content="center"
@@ -2611,14 +2611,14 @@ component Koko
                                       button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                         column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if effortOpen
-                          column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
+                          column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" max-width="calc(100% - 120px)" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
                             text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
                             row display="flex" align-items="center" gap=4
                               for level, li in composer.effortLevels.split(",") key=level
                                 button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                   column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if contextOpen
-                          column position="absolute" right="60px" bottom="calc(100% + 8px)" width="304px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=8 testId="context-popover"
+                          column position="absolute" right="60px" bottom="calc(100% + 8px)" width="304px" max-width="calc(100% - 60px)" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=8 testId="context-popover"
                             for line in contextRows key=line.key
                               column gap=4
                                 row display="flex" align-items="center" gap=8
@@ -2655,9 +2655,9 @@ component Koko
                                     text requestStack.badge color="text.tertiary" font-size="12px" testId="request-badge"
                                   column flex=1
                                   if requestCard.chip != ""
-                                    row display="flex" align-items="center" gap=5 background-color="fill.hover" border-radius="999px" padding="3px 9px" testId="request-chip"
+                                    row display="flex" align-items="center" gap=5 max-width="100%" min-width=0 background-color="fill.hover" border-radius="999px" padding="3px 9px" testId="request-chip"
                                       image "symbol:document" aria-hidden=true
-                                      text requestCard.chip color="text.secondary" font-size="12px"
+                                      text requestCard.chip line-clamp=1 max-width="240px" color="text.secondary" font-size="12px"
                                   if requestCard.stepLabel != ""
                                     text requestCard.stepLabel color="text.tertiary" font-size="12px" testId="question-step"
                                   button press=requestToggleCollapsed height="24px" background-color="transparent" border="none" padding="0 2px" testId="request-collapse"
@@ -2956,13 +2956,13 @@ component Koko
                               text (composer.branchLabel == "" ? "Branch" : composer.branchLabel) font-size="13px" testId="branch-label"
                               text "▾" color="text.tertiary" font-size="11px"
                         if checkoutOpen
-                          column position="absolute" left="24px" top="36px" width="220px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="checkout-menu"
+                          column position="absolute" left="24px" top="36px" width="220px" max-width="calc(100% - 24px)" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="checkout-menu"
                             button press=pickCheckout(false) testId="checkout-pick" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
                               text "Checkout" font-size="13px"
                             button press=pickCheckout(true) testId="worktree-pick" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
                               text "Worktree" font-size="13px"
                         if branchOpen
-                          column position="absolute" left="180px" top="36px" width="280px" max-height="300px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="branch-menu"
+                          column position="absolute" left="180px" top="36px" width="280px" max-width="calc(100% - 180px)" max-height="300px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="branch-menu"
                             scroll max-height="280px"
                               column display="flex" flex-direction="column"
                                 for b in branches key=b.name
@@ -3065,7 +3065,7 @@ component Koko
                                     button press=stashDelete(entry.id) testId=`stash-delete-${entry.id}` aria-label="Delete stashed prompt" width="24px" height="24px" background-color="transparent" border="none"
                                       image "symbol:close"
                         if addMenuOpen
-                          column position="absolute" left="0" bottom="calc(100% + 8px)" width="260px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="add-menu"
+                          column position="absolute" left="0" bottom="calc(100% + 8px)" width="260px" max-width="100%" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="add-menu"
                             button press=addFiles testId="add-files" height="32px" border-radius="8px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center" gap=8
                               image "symbol:document"
                               text "Add files" font-size="13px"
@@ -3078,7 +3078,7 @@ component Koko
                               image "symbol:history"
                               text composer.stashLabel font-size="13px"
                         if permissionOpen
-                          column position="absolute" left="80px" bottom="calc(100% + 8px)" width="416px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="permission-menu"
+                          column position="absolute" left="80px" bottom="calc(100% + 8px)" width="416px" max-width="calc(100% - 80px)" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="6px" gap=2 testId="permission-menu"
                             for perm in permissions key=perm.mode
                               button press=pickPermission(perm.mode) testId=`mode-${perm.mode}` disabled=perm.disabled min-height="44px" border-radius="8px" border="none" padding="6px 8px" background-color="transparent" display="flex" align-items="center" gap=10
                                 column width="20px" height="20px" display="flex" align-items="center" justify-content="center"
@@ -3143,14 +3143,14 @@ component Koko
                                       button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                         column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if effortOpen
-                          column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
+                          column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" max-width="calc(100% - 120px)" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
                             text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
                             row display="flex" align-items="center" gap=4
                               for level, li in composer.effortLevels.split(",") key=level
                                 button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                   column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if contextOpen
-                          column position="absolute" right="60px" bottom="calc(100% + 8px)" width="304px" max-width="100%" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=8 testId="context-popover"
+                          column position="absolute" right="60px" bottom="calc(100% + 8px)" width="304px" max-width="calc(100% - 60px)" background-color="surface.popover" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="12px" gap=8 testId="context-popover"
                             for line in contextRows key=line.key
                               column gap=4
                                 row display="flex" align-items="center" gap=8
@@ -4560,11 +4560,11 @@ component Koko
                         if onboardingChips.length > 0
                           row display="flex" flex-wrap="wrap" align-items="center" gap=6
                             for chip in onboardingChips key=chip.kind
-                              row height="26px" border-radius="999px" background-color="surface.panel" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6 testId=`harness-chip-${chip.kind}`
-                                text chip.label font-size="12px"
+                              row height="26px" max-width="100%" border-radius="999px" background-color="surface.panel" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6 testId=`harness-chip-${chip.kind}`
+                                text chip.label line-clamp=1 max-width="180px" font-size="12px"
                                 text `${chip.sessions}` color="text.secondary" font-size="12px"
                                 if chip.error != ""
-                                  text chip.error color="status.red" font-size="11px"
+                                  text chip.error line-clamp=1 max-width="240px" color="status.red" font-size="11px"
                         if onboardingState.scanState == "scanning"
                           row display="flex" align-items="center" gap=8
                             progress
