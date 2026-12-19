@@ -6,14 +6,13 @@
 //! [`git_log_params`] through core paging from the Changes panel.
 
 use koko_protocol::projects::{
-    FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
-    NotesPinParams, NotesSearchParams, NotesTidyParams, NotesUpdateParams, ProjectRefParams,
-    ProjectsBrowseParams, ProjectsMembersRetryParams, ProjectsRootsApplyParams,
-    ProjectsRootsPreviewParams, ProjectsScanReposParams, ProjectsScanReposResult,
-    ProjectsUpdateParams, RootDraft, ScheduleDraft, ScheduleRef, SchedulesDeleteParams,
-    SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams,
-    SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams,
-    methods,
+    GitLogParams, NotesCreateParams, NotesIdParams, NotesPinParams, NotesSearchParams,
+    NotesTidyParams, NotesUpdateParams, ProjectRefParams, ProjectsBrowseParams,
+    ProjectsMembersRetryParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
+    ProjectsScanReposParams, ProjectsScanReposResult, ProjectsUpdateParams, RootDraft,
+    ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams, SchedulesPreviewParams,
+    SchedulesSetEnabledParams, SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams,
+    TaskItemsUpdateParams, methods,
 };
 use serde_json::Value;
 
@@ -65,16 +64,6 @@ macro_rules! req {
     };
 }
 
-/// `threads.search` page (palette/history).
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn history_search(params: &HistorySearchParams) -> Option<Request> {
-    req!(methods::THREADS_SEARCH, params)
-}
-
 /// Commits per `git.log` graph page.
 pub const GIT_LOG_LIMIT: u32 = 100;
 
@@ -115,16 +104,6 @@ pub fn dock_git_log_params(thread_id: &str) -> GitLogParams {
         all_branches: false,
         query: None,
     }
-}
-
-/// `schedules.list`, optionally one project.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn schedules_list(project_id: Option<String>) -> Option<Request> {
-    req!(methods::SCHEDULES_LIST, &SchedulesListParams { project_id })
 }
 
 /// `schedules.get` with run history (Runs panel).
@@ -198,16 +177,6 @@ pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
             count: Some(5),
         },
     )
-}
-
-/// `notes.list`, optionally federated (`machine: "all"`).
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn notes_list(machine: Option<String>) -> Option<Request> {
-    req!(methods::NOTES_LIST, &FederatedListParams { machine })
 }
 
 /// `notes.create`.
@@ -297,16 +266,6 @@ pub fn notes_tidy_start(project_id: &str) -> Option<Request> {
             project_id: project_id.to_string(),
         },
     )
-}
-
-/// `tasks.items.list`, optionally federated.
-#[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
-pub fn tasks_list(machine: Option<String>) -> Option<Request> {
-    req!(methods::TASKS_ITEMS_LIST, &FederatedListParams { machine })
 }
 
 /// `tasks.items.create`.
@@ -456,11 +415,6 @@ mod tests {
 
     #[test]
     fn request_builders_name_the_wire_methods() {
-        assert_eq!(schedules_list(None).unwrap().method, "schedules.list");
-        assert_eq!(
-            notes_list(Some("all".to_string())).unwrap().params["machine"],
-            "all"
-        );
         assert_eq!(tasks_delete("k1").unwrap().method, "tasks.items.delete");
         let graph = serde_json::to_value(git_log_params("t1", "  fix ")).unwrap();
         assert_eq!(graph["thread_id"], "t1");
@@ -561,16 +515,6 @@ mod tests {
         let delete = schedules_delete("s1").unwrap();
         assert_eq!(delete.method, "schedules.delete");
         assert_eq!(delete.params["sessions"], "keep");
-
-        let list = schedules_list(Some("p1".to_string())).unwrap();
-        assert_eq!(list.params["project_id"], "p1");
-        assert!(
-            schedules_list(None)
-                .unwrap()
-                .params
-                .get("project_id")
-                .is_none()
-        );
     }
 
     #[test]
@@ -628,8 +572,6 @@ mod tests {
         assert_eq!(updated.params["expected_revision"], 7);
 
         assert_eq!(notes_delete("n1").unwrap().method, "notes.delete");
-        assert!(notes_list(None).unwrap().params.get("machine").is_none());
-
         let task: TaskItemsCreateParams = serde_json::from_value(serde_json::json!({
             "scope": "global", "title": "ship it"
         }))
@@ -646,7 +588,6 @@ mod tests {
         let updated = tasks_update(&task_update).unwrap();
         assert_eq!(updated.method, "tasks.items.update");
         assert_eq!(updated.params["expected_revision"], 3);
-        assert!(tasks_list(None).unwrap().params.get("machine").is_none());
     }
 
     #[test]
@@ -697,18 +638,5 @@ mod tests {
         }))
         .unwrap();
         assert!(projects_add_group(&existing, &["api".into(), "web".into()]).is_none());
-    }
-
-    #[test]
-    fn history_search_passes_params_through() {
-        let params: HistorySearchParams = serde_json::from_value(serde_json::json!({
-            "query": "login", "all_projects": true
-        }))
-        .unwrap();
-        let search = history_search(&params).unwrap();
-        assert_eq!(search.method, "threads.search");
-        assert_eq!(search.params["query"], "login");
-        assert_eq!(search.params["all_projects"], true);
-        assert!(search.params.get("project_id").is_none());
     }
 }
