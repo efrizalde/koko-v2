@@ -463,7 +463,7 @@ pub fn decode_entry(v: &Value) -> TranscriptEntry {
             seq,
             level: decode(v, "level"),
             text: get_str(v, "text"),
-            data: v.get("data").cloned(),
+            data: v.get("data").filter(|x| !x.is_null()).cloned(),
             problem: decode_opt(v, "problem"),
             at,
         },
@@ -548,5 +548,104 @@ fn decode_marker_entry(v: &Value, turn_id: String, seq: i64, at: String) -> Tran
             at,
         },
         _ => TranscriptEntry::Unknown { raw: v.clone() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unknown_role_preserves_raw_identity() {
+        let e = decode_entry(&json!({"role": "future", "seq": -3, "turn_id": "t9"}));
+        assert!(matches!(e, TranscriptEntry::Unknown { .. }));
+        assert_eq!(e.seq(), -3);
+        assert_eq!(e.turn_id(), "t9");
+        // Non-object / mistyped identity reads as empty, not panic.
+        for v in [json!(null), json!("user"), json!({"role": "x", "seq": "9"})] {
+            let e = decode_entry(&v);
+            assert_eq!(e.seq(), 0, "{v}");
+            assert_eq!(e.turn_id(), "", "{v}");
+        }
+    }
+
+    #[test]
+    fn negative_counts_clamp_to_zero() {
+        match decode_entry(&json!({
+            "role": "assistant", "segment": -1, "text": "hi", "complete": "yes"
+        })) {
+            TranscriptEntry::Assistant {
+                segment, complete, ..
+            } => {
+                assert_eq!(segment, 0);
+                assert!(!complete);
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({"role": "turn_summary", "duration_ms": -100})) {
+            TranscriptEntry::TurnSummary { duration_ms, .. } => assert_eq!(duration_ms, 0),
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({"role": "history", "omitted": -2, "items": "nope"})) {
+            TranscriptEntry::History { omitted, items, .. } => {
+                assert_eq!(omitted, 0);
+                assert_eq!(items, [] as [serde_json::Value; 0]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn rotation_window_tokens_reject_negative() {
+        for (window, expected) in [(json!(-1), None), (json!(0), Some(0)), (json!("x"), None)] {
+            match decode_entry(&json!({
+                "role": "rotation", "used_tokens": -5, "window_tokens": window
+            })) {
+                TranscriptEntry::Rotation {
+                    used_tokens,
+                    window_tokens,
+                    ..
+                } => {
+                    assert_eq!(used_tokens, 0);
+                    assert_eq!(window_tokens, expected);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_entries_default_every_field() {
+        match decode_entry(&json!({"role": "tool_call"})) {
+            TranscriptEntry::ToolCall {
+                output,
+                mcp_app,
+                complete,
+                ..
+            } => {
+                assert_eq!(output, None);
+                assert_eq!(mcp_app, None);
+                assert!(!complete);
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({"role": "outside_repo_changed", "repos": {"a": 1}})) {
+            TranscriptEntry::OutsideRepoChanged { repos, .. } => {
+                assert_eq!(repos, [] as [serde_json::Value; 0])
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({"role": "browser_open"})) {
+            TranscriptEntry::BrowserOpen {
+                request,
+                resolution,
+                ..
+            } => {
+                assert_eq!(request, Value::Null);
+                assert_eq!(resolution, None);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

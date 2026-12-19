@@ -590,13 +590,17 @@ impl ThreadsDiffResult {
     /// Total additions across files.
     #[must_use]
     pub fn total_additions(&self) -> u64 {
-        self.files.iter().map(|f| f.additions).sum()
+        self.files
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.additions))
     }
 
     /// Total deletions across files.
     #[must_use]
     pub fn total_deletions(&self) -> u64 {
-        self.files.iter().map(|f| f.deletions).sum()
+        self.files
+            .iter()
+            .fold(0u64, |acc, f| acc.saturating_add(f.deletions))
     }
 }
 
@@ -654,5 +658,20 @@ mod tests {
         .unwrap();
         assert_eq!(diff.total_additions(), 10);
         assert_eq!(diff.total_deletions(), 9);
+    }
+
+    #[test]
+    fn diff_totals_saturate_instead_of_overflowing() {
+        // A malformed daemon payload must not panic (debug) or wrap
+        // to a small total (release).
+        let diff: ThreadsDiffResult = serde_json::from_value(json!({
+            "files": [
+                {"path": "a", "additions": u64::MAX, "deletions": u64::MAX},
+                {"path": "b", "additions": 1, "deletions": 2}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(diff.total_additions(), u64::MAX);
+        assert_eq!(diff.total_deletions(), u64::MAX);
     }
 }
