@@ -1384,7 +1384,9 @@ impl Koko {
         match settings_store.apply_patch(path, value) {
             Ok(params) => self.queue_settings_write(store, params),
             Err(problem) => {
-                self.settings_page.row_status.insert(path.to_string(), problem);
+                self.settings_page
+                    .row_status
+                    .insert(path.to_string(), problem);
             }
         }
         self.announce();
@@ -1447,7 +1449,12 @@ impl Koko {
         if self.settings_page.network_machines.len() <= 1 {
             return;
         }
-        let Some(current) = self.settings_page.store.as_ref().map(|s| s.confirmed().clone()) else {
+        let Some(current) = self
+            .settings_page
+            .store
+            .as_ref()
+            .map(|s| s.confirmed().clone())
+        else {
             return;
         };
         let mut fields = serde_json::Map::new();
@@ -1758,7 +1765,9 @@ impl Koko {
                     for entry in list {
                         let kind = json_str(entry, "kind");
                         if !kind.is_empty() {
-                            self.settings_page.harness_updates.insert(kind, entry.clone());
+                            self.settings_page
+                                .harness_updates
+                                .insert(kind, entry.clone());
                         }
                     }
                 }
@@ -6395,8 +6404,11 @@ impl Koko {
                 } else {
                     self.settings_page.prefs.light_material
                 };
-                let defaults = VariantMaterial::defaults(variant == "dark", self.settings_page.platform);
-                let open = self.settings_page.advanced_open(variant, &material, &defaults);
+                let defaults =
+                    VariantMaterial::defaults(variant == "dark", self.settings_page.platform);
+                let open = self
+                    .settings_page
+                    .advanced_open(variant, &material, &defaults);
                 if variant == "dark" {
                     self.settings_page.advanced_dark = Some(!open);
                 } else {
@@ -6407,7 +6419,11 @@ impl Koko {
                 let choice = window_from_wire(text);
                 let platform = self.settings_page.platform;
                 choice.apply(&mut self.settings_page.prefs.dark_material, true, platform);
-                choice.apply(&mut self.settings_page.prefs.light_material, false, platform);
+                choice.apply(
+                    &mut self.settings_page.prefs.light_material,
+                    false,
+                    platform,
+                );
                 self.settings_page.dirty.appearance = true;
             }
             _ => {}
@@ -7625,7 +7641,8 @@ impl Koko {
                 self.settings_page.prefs.dark_material = material_from_json(dark, platform, true);
             }
             if let Some(light) = window.get("light") {
-                self.settings_page.prefs.light_material = material_from_json(light, platform, false);
+                self.settings_page.prefs.light_material =
+                    material_from_json(light, platform, false);
             }
         }
         self.settings_page.backdrop_dark = json_str(parsed, "backdropDark");
@@ -7697,7 +7714,8 @@ impl Koko {
             body = json!({});
         }
         body["ui.zoom"] = json!(self.settings_page.prefs.ui_zoom);
-        body["transcript.density"] = json!(density_wire(self.settings_page.prefs.transcript_density));
+        body["transcript.density"] =
+            json!(density_wire(self.settings_page.prefs.transcript_density));
         body.to_string()
     }
 
@@ -7719,7 +7737,8 @@ impl Koko {
     /// The notes-home file body.
     #[must_use]
     pub fn notes_home_body(&self) -> String {
-        json!({ "globalHome": notes_home_wire(self.settings_page.prefs.global_notes_home) }).to_string()
+        json!({ "globalHome": notes_home_wire(self.settings_page.prefs.global_notes_home) })
+            .to_string()
     }
 
     /// Marks onboarding completed (finish + returning-user marker).
@@ -7970,13 +7989,15 @@ mod tests {
     fn account_rows_mask_email_when_privacy_on() {
         let mut ui = SettingsUi::default();
         ui.accounts_loaded = true;
-        ui.accounts = vec![serde_json::from_value(json!({
-            "provider": {"kind": "claude-code", "instance": "default"},
-            "name": "Claude",
-            "identity": {"email": "grope@example.com", "plan": "Max"},
-            "status": "signed_in",
-        }))
-        .expect("account summary")];
+        ui.accounts = vec![
+            serde_json::from_value(json!({
+                "provider": {"kind": "claude-code", "instance": "default"},
+                "name": "Claude",
+                "identity": {"email": "grope@example.com", "plan": "Max"},
+                "status": "signed_in",
+            }))
+            .expect("account summary"),
+        ];
         let mut masked = ctx();
         masked.privacy.set(true);
         let sections = ui.accounts_sections(&masked);

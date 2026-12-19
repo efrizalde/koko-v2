@@ -1327,7 +1327,11 @@ impl Koko {
     #[must_use]
     pub fn onboarding_prefs_view(&self) -> PrefsView {
         let prefs = self.onboarding.prefs;
-        let dark = self.settings_page.prefs.theme.is_dark(self.settings_page.system_dark);
+        let dark = self
+            .settings_page
+            .prefs
+            .theme
+            .is_dark(self.settings_page.system_dark);
         let material = if dark {
             self.settings_page.prefs.dark_material
         } else {
@@ -1374,7 +1378,8 @@ impl Koko {
             .filter(|project| !is_free_chat_project(&project.id))
             .count();
         let failed = self.failure.is_some() || self.fatal;
-        let done_or_open = self.settings_page.prefs.onboarding_completed || self.onboarding.visible();
+        let done_or_open =
+            self.settings_page.prefs.onboarding_completed || self.onboarding.visible();
         let state = welcome_state(
             self.lists_loaded,
             failed,
@@ -1676,7 +1681,11 @@ impl Koko {
                 self.onboarding.prefs.window = choice;
                 let platform = self.settings_page.platform;
                 choice.apply(&mut self.settings_page.prefs.dark_material, true, platform);
-                choice.apply(&mut self.settings_page.prefs.light_material, false, platform);
+                choice.apply(
+                    &mut self.settings_page.prefs.light_material,
+                    false,
+                    platform,
+                );
                 self.settings_page.dirty.appearance = true;
                 self.announce();
             }
@@ -1687,7 +1696,11 @@ impl Koko {
             "prefsSlider" => {
                 let name = arg_str(args, 0).to_string();
                 let value = arg_f64(args, 1);
-                let dark = self.settings_page.prefs.theme.is_dark(self.settings_page.system_dark);
+                let dark = self
+                    .settings_page
+                    .prefs
+                    .theme
+                    .is_dark(self.settings_page.system_dark);
                 let variant = if dark { "dark" } else { "light" };
                 let key = format!("{name}:{variant}");
                 self.settings_local(&key, "", value, false);

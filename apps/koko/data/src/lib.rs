@@ -1336,7 +1336,23 @@ impl Koko {
                         || self.selected_id.as_deref() == Some(thread_id.as_str())
                     {
                         let reading = self.shell.find.reading;
-                        self.shell.find.state.apply_result(*result, reading);
+                        // Link events carry the projects-module result;
+                        // find state folds the surfaces-module shape.
+                        let result = koko_protocol::surfaces::ThreadsFindResult {
+                            hits: result
+                                .hits
+                                .iter()
+                                .map(|hit| koko_protocol::surfaces::ThreadFindHit {
+                                    seq: hit.seq,
+                                    part: format!("{:?}", hit.part).to_lowercase(),
+                                    item_id: hit.item_id.clone(),
+                                    offset: hit.offset,
+                                })
+                                .collect(),
+                            truncated: result.truncated,
+                            through_seq: result.through_seq,
+                        };
+                        self.shell.find.state.apply_result(result, reading);
                         frames.extend(self.shell_find_jump());
                         self.announce();
                     }
@@ -1376,25 +1392,7 @@ impl Koko {
         let effects = koko_core::dock::reduce(&mut self.dock, intent);
         for effect in &effects {
             match effect {
-                DockEffect::SendDiffCommentsToComposer(comments) if !comments.is_empty() => {
-                    let text = comments
-                        .iter()
-                        .map(koko_core::dock::DiffComment::composer_text)
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    let draft = self.draft_mut();
-                    if !draft.text.is_empty() && !draft.text.ends_with('\n') {
-                        draft.text.push_str("\n\n");
-                    }
-                    draft.text.push_str(&text);
-                    let restored = draft.text.clone();
-                    let caret = koko_core::composer::utf16_len(&restored);
-                    self.restore_editor(restored, caret);
-                }
-                DockEffect::NotifyTerminal {
-                    terminal_id,
-                    badge,
-                } => {
+                DockEffect::NotifyTerminal { terminal_id, badge } => {
                     let title = self
                         .dock
                         .terminals
@@ -1402,15 +1400,9 @@ impl Koko {
                         .find(|t| &t.info.id == terminal_id)
                         .map_or_else(|| "Terminal".to_string(), |t| t.info.title.clone());
                     let (kind, body) = match badge {
-                        TerminalBadge::Finished => {
-                            (shell_ui::ToastKind::Done, "Command finished")
-                        }
-                        TerminalBadge::Failed => {
-                            (shell_ui::ToastKind::Failed, "Command failed")
-                        }
-                        TerminalBadge::Exited => {
-                            (shell_ui::ToastKind::Notice, "Terminal exited")
-                        }
+                        TerminalBadge::Finished => (shell_ui::ToastKind::Done, "Command finished"),
+                        TerminalBadge::Failed => (shell_ui::ToastKind::Failed, "Command failed"),
+                        TerminalBadge::Exited => (shell_ui::ToastKind::Notice, "Terminal exited"),
                     };
                     self.shell_push_toast(
                         store,
@@ -2967,7 +2959,8 @@ impl DataSource for Koko {
                     .iter()
                     .any(|t| t.save == koko_core::dock::SaveState::Dirty)
                 {
-                    let frames = self.apply_dock_intent(store, koko_core::dock::DockIntent::EditorTick);
+                    let frames =
+                        self.apply_dock_intent(store, koko_core::dock::DockIntent::EditorTick);
                     self.send_frames(store, &frames);
                 }
                 if self.shell_tick(store) {
