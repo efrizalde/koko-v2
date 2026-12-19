@@ -655,4 +655,158 @@ mod tests {
         assert_eq!(dialog.empty_body().as_deref(), Some(EMPTY_BODY_SCOPED));
         assert_eq!(dialog.empty_action(), Some(SHOW_ALL_PROJECTS_LABEL));
     }
+
+    #[test]
+    fn visible_projects_match_on_path_boundaries() {
+        let paths = vec!["/work/alpha".to_string()];
+        let mut row = session("codex", "a", "2026-12-01T00:00:00Z");
+        assert!(session_in_visible_projects(&row, &paths));
+        row.cwd = "/work/alpha/sub/dir".to_string();
+        assert!(session_in_visible_projects(&row, &paths));
+        // A sibling sharing the prefix string is not inside.
+        row.cwd = "/work/alpha2".to_string();
+        assert!(!session_in_visible_projects(&row, &paths));
+        // No visible-project restriction shows everything.
+        assert!(session_in_visible_projects(&row, &[]));
+    }
+
+    #[test]
+    fn filter_matches_title_folder_and_id_case_insensitively() {
+        let mut row = session("codex", "AbC-123", "2026-12-01T00:00:00Z");
+        row.title = "Fix Login".to_string();
+        row.cwd = "/Work/Beta".to_string();
+        let rows = vec![row];
+        for query in ["login", "BETA", "abc-1", "  "] {
+            assert_eq!(filter_sessions(&rows, &[], query).len(), 1, "{query}");
+        }
+        assert_eq!(filter_sessions(&rows, &[], "gamma").len(), 0);
+    }
+
+    #[test]
+    fn scope_queries_cover_provider_scopes_and_cursor() {
+        // Canonical kind order wins over status order; unavailable
+        // and non-session kinds never fan out.
+        let statuses = vec![
+            status("cursor", true),
+            status("acp", true),
+            status("codex", true),
+            status("pi", false),
+            status("claude-code", true),
+        ];
+        assert_eq!(
+            all_agents_kinds(&statuses),
+            vec!["claude-code", "codex", "cursor"]
+        );
+        assert!(is_session_provider("omp"));
+        assert!(!is_session_provider("acp"));
+        let one = scope_queries(
+            &SessionScope::Provider("pi".to_string()),
+            &statuses,
+            " q ",
+            Some("cur"),
+        );
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].provider, "pi");
+        assert_eq!(one[0].query.as_deref(), Some("q"));
+        assert_eq!(one[0].cursor.as_deref(), Some("cur"));
+        assert!(one[0].project_id.is_none());
+        let scoped = scope_queries(
+            &SessionScope::ProviderInProject {
+                provider: "codex".to_string(),
+                project_id: "p9".to_string(),
+            },
+            &statuses,
+            "",
+            None,
+        );
+        assert_eq!(scoped[0].project_id.as_deref(), Some("p9"));
+        assert!(scoped[0].query.is_none());
+        assert!(scoped[0].cursor.is_none());
+    }
+
+    #[test]
+    fn dialog_selection_clamps_and_shrinks() {
+        let mut dialog = SessionsDialog::default();
+        dialog.move_selection(1);
+        assert_eq!(dialog.selected, 0);
+        assert!(!dialog.primary_enabled());
+        dialog.set_rows(
+            vec![
+                session("codex", "a", "2026-12-01T00:00:00Z"),
+                session("codex", "b", "2026-12-01T00:00:00Z"),
+            ],
+            None,
+        );
+        dialog.move_selection(10);
+        assert_eq!(dialog.selected, 1);
+        dialog.move_selection(-10);
+        assert_eq!(dialog.selected, 0);
+        dialog.move_selection(i64::MAX);
+        assert_eq!(dialog.selected, 1);
+        // Shrinking under the selection pulls it back in range.
+        dialog.set_rows(vec![session("codex", "a", "2026-12-01T00:00:00Z")], None);
+        assert_eq!(dialog.selected, 0);
+        dialog.set_rows(Vec::new(), None);
+        assert_eq!(dialog.selected, 0);
+        assert!(dialog.selected_session().is_none());
+    }
+
+    #[test]
+    fn dialog_paging_walks_the_cursor_stack() {
+        let mut dialog = SessionsDialog::default();
+        assert_eq!(dialog.next_page(), None);
+        assert_eq!(dialog.previous_page(), None);
+        dialog.set_rows(Vec::new(), Some("c2".to_string()));
+        assert_eq!(dialog.footer_buttons(), vec![NEXT_LABEL, LOAD_MORE_LABEL]);
+        assert_eq!(dialog.next_page().as_deref(), Some("c2"));
+        dialog.set_rows(Vec::new(), Some("c3".to_string()));
+        assert_eq!(dialog.next_page().as_deref(), Some("c3"));
+        dialog.set_rows(Vec::new(), None);
+        assert_eq!(dialog.footer_buttons(), vec![PREVIOUS_LABEL]);
+        // Back to page two (cursor c2), then the first page.
+        assert_eq!(dialog.previous_page(), Some(Some("c2".to_string())));
+        assert_eq!(dialog.previous_page(), Some(None));
+        assert_eq!(dialog.previous_page(), None);
+    }
+
+    #[test]
+    fn dialog_empty_states_and_row_copy() {
+        let mut dialog = SessionsDialog {
+            query: "fix".to_string(),
+            ..SessionsDialog::default()
+        };
+        assert_eq!(dialog.empty_title().as_deref(), Some(LOADING_LINE));
+        assert_eq!(dialog.empty_body(), None);
+        assert_eq!(dialog.empty_action(), None);
+        dialog.set_failed("daemon offline");
+        assert_eq!(dialog.empty_title().as_deref(), Some(ERROR_TITLE));
+        assert_eq!(dialog.empty_body().as_deref(), Some(ERROR_BODY));
+        assert_eq!(dialog.empty_action(), None);
+        let mut row = session("claude-code", "a", "2026-12-01T00:00:00Z");
+        dialog.set_rows(vec![row.clone()], None);
+        assert_eq!(dialog.empty_title(), None);
+        assert_eq!(dialog.empty_body(), None);
+        assert_eq!(session_subtitle(&row), "Claude Code \u{b7} /work/alpha");
+        row.cwd = String::new();
+        assert_eq!(session_subtitle(&row), "Claude Code");
+        assert!(!session_imported(&row));
+        assert_eq!(
+            resume_decision(&row, Some("p1")),
+            ResumeDecision::Resume {
+                provider: "claude-code".to_string(),
+                session_id: "a".to_string(),
+                project_id: Some("p1".to_string()),
+            }
+        );
+        let page = SessionsPage {
+            rows: Vec::new(),
+            next_cursor: Some("c".to_string()),
+            has_previous: true,
+        };
+        assert!(page.has_more());
+        assert_eq!(
+            page.footer_buttons(),
+            vec![PREVIOUS_LABEL, NEXT_LABEL, LOAD_MORE_LABEL]
+        );
+    }
 }
