@@ -65,7 +65,11 @@ type Reply = { ok: bool }
 
 type Clock = { epochAtZero: number, utcOffset: number }
 
-type TranscriptRow = { kind: string, key: string, text: string, detail: string, meta: string, toggle: string, expanded: bool, live: bool, error: bool, icon: string, extra: string, tone: string, indent: bool, actionId: string, actionParams: string, secondaryId: string, detailText: string, hoverOnly: bool, canCopy: bool, canSave: bool, clamped: bool, depth: number, findSegs: string, height: number }
+type SegRow = { text: string, mark: string }
+
+type CellRow = { text: string }
+
+type TranscriptRow = { kind: string, key: string, text: string, detail: string, meta: string, toggle: string, expanded: bool, live: bool, error: bool, icon: string, extra: string, tone: string, indent: bool, actionId: string, actionParams: string, secondaryId: string, detailText: string, hoverOnly: bool, canCopy: bool, canSave: bool, clamped: bool, depth: number, findSegs: SegRow[], cells: CellRow[], height: number }
 
 type ComposerState = { restoreText: string, restoreCaret: number, restoreRev: number, attachRev: number, placeholder: string, sendEnabled: bool, sendReason: string, sending: bool, running: bool, canSteer: bool, feedback: string, decorations: string, budgetLine: string, completionOpen: bool, completionEmpty: string, atFilter: string, showAtChips: bool, modelLabel: string, providerKind: string, effortLabel: string, effortLevels: string, effortIndex: number, permissionLabel: string, permissionMode: string, permissionTone: string, contextPercent: number, contextTone: string, hasContext: bool, branchLabel: string, checkoutLabel: string, isDraft: bool, queueCount: number, workspaceLine: string, editingQueue: bool, stashOpen: bool, stashCount: number, stashLabel: string }
 
@@ -2271,10 +2275,10 @@ component Koko
                                           image "symbol:document"
                                           text name font-size="12px"
                                   column max-width="80%" background-color="surface.composer" border-radius="12.8px" padding="6px 12px" testId="user-bubble"
-                                    if r.findSegs != ""
+                                    if r.findSegs.length > 0
                                       row display="flex" flex-wrap="wrap" testId="user-text"
-                                        for seg, si in r.findSegs.split("\u0001") key=si
-                                          text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap"
+                                        for seg, si in r.findSegs key=si
+                                          text seg.text markup="markdown" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                     else
                                       text r.text testId="user-text"
                               elif r.kind == "userfooter"
@@ -2454,14 +2458,14 @@ component Koko
                                 text r.text font-family="family.mono" font-size="12px" padding="0 10px" background-color=(r.extra == "added" ? "diff.addedBg" : r.extra == "removed" ? "diff.removedBg" : "surface.code") color=(r.extra == "added" ? "status.green" : r.extra == "removed" ? "status.red" : r.extra == "hunk" ? "text.tertiary" : "text.primary") testId="diff-run"
                               elif r.kind == "tablerow"
                                 row display="flex" align-items="stretch" border-bottom="0.6px solid" border-color="border.hairline" testId="table-row"
-                                  for cell in r.text.split("\t") key=cell
+                                  for cell, ci in r.cells key=ci
                                     column flex=1 padding="6px 10px 6px 0"
-                                      text cell markup="markdown" font-size="14px" font-weight=(r.extra == "header" ? 600 : 400)
+                                      text cell.text markup="markdown" font-size="14px" font-weight=(r.extra == "header" ? 600 : 400)
                               elif r.kind == "prose"
-                                if r.findSegs != ""
+                                if r.findSegs.length > 0
                                   row display="flex" flex-wrap="wrap" padding="4px 0" testId="prose"
-                                    for seg, si in r.findSegs.split("\u0001") key=si
-                                      text seg.slice(1) markup="markdown" background-color=(seg.slice(0, 1) == "2" ? "light-dark(#a9affd, #6066b5)" : seg.slice(0, 1) == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.slice(0, 1) == "0" ? "0" : "0 1px") white-space="pre-wrap"
+                                    for seg, si in r.findSegs key=si
+                                      text seg.text markup="markdown" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                 else
                                   text r.text markup="markdown" padding="4px 0" testId="prose"
                               elif r.kind == "image"

@@ -664,6 +664,39 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for BrowseRow {
     }
 }
 
+/// Contract `shape CellRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CellRow {
+    pub text: ::std::string::String,
+}
+impl ContractValue for CellRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record([self.text.to_value()].into())
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 1 {
+            return None;
+        }
+        Some(Self {
+            text: ContractValue::from_value(&fields[0])?,
+        })
+    }
+}
+impl ::core::convert::From<&CellRow> for ::exact_data_seam::Value {
+    fn from(v: &CellRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for CellRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a CellRow")
+    }
+}
+
 /// Contract `shape ChangesState`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChangesState {
@@ -5172,6 +5205,41 @@ impl ::core::convert::TryFrom<&::exact_data_seam::Value> for SecretCatchView {
     }
 }
 
+/// Contract `shape SegRow`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SegRow {
+    pub text: ::std::string::String,
+    pub mark: ::std::string::String,
+}
+impl ContractValue for SegRow {
+    fn to_value(&self) -> ::exact_data_seam::Value {
+        ::exact_data_seam::Value::Record([self.text.to_value(), self.mark.to_value()].into())
+    }
+    fn from_value(value: &::exact_data_seam::Value) -> ::core::option::Option<Self> {
+        let ::exact_data_seam::Value::Record(fields) = value else {
+            return None;
+        };
+        if fields.len() != 2 {
+            return None;
+        }
+        Some(Self {
+            text: ContractValue::from_value(&fields[0])?,
+            mark: ContractValue::from_value(&fields[1])?,
+        })
+    }
+}
+impl ::core::convert::From<&SegRow> for ::exact_data_seam::Value {
+    fn from(v: &SegRow) -> Self {
+        v.to_value()
+    }
+}
+impl ::core::convert::TryFrom<&::exact_data_seam::Value> for SegRow {
+    type Error = &'static ::core::primitive::str;
+    fn try_from(v: &::exact_data_seam::Value) -> ::core::result::Result<Self, Self::Error> {
+        Self::from_value(v).ok_or("not a SegRow")
+    }
+}
+
 /// Contract `shape SessionFilterRow`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionFilterRow {
@@ -6756,7 +6824,8 @@ pub struct TranscriptRow {
     pub can_save: ::core::primitive::bool,
     pub clamped: ::core::primitive::bool,
     pub depth: ::core::primitive::f64,
-    pub find_segs: ::std::string::String,
+    pub find_segs: ::std::vec::Vec<SegRow>,
+    pub cells: ::std::vec::Vec<CellRow>,
     pub height: ::core::primitive::f64,
 }
 impl ContractValue for TranscriptRow {
@@ -6786,6 +6855,7 @@ impl ContractValue for TranscriptRow {
                 self.clamped.to_value(),
                 self.depth.to_value(),
                 self.find_segs.to_value(),
+                self.cells.to_value(),
                 self.height.to_value(),
             ]
             .into(),
@@ -6795,7 +6865,7 @@ impl ContractValue for TranscriptRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 24 {
+        if fields.len() != 25 {
             return None;
         }
         Some(Self {
@@ -6822,7 +6892,8 @@ impl ContractValue for TranscriptRow {
             clamped: ContractValue::from_value(&fields[20])?,
             depth: ContractValue::from_value(&fields[21])?,
             find_segs: ContractValue::from_value(&fields[22])?,
-            height: ContractValue::from_value(&fields[23])?,
+            cells: ContractValue::from_value(&fields[23])?,
+            height: ContractValue::from_value(&fields[24])?,
         })
     }
 }

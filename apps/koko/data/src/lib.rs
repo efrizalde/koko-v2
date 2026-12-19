@@ -64,7 +64,10 @@ mod onboarding_ui;
 mod requests;
 mod settings_ui;
 mod shell_ui;
-use shapes::{ContractValue, LinkState, Reply, ShellState, SidebarRow as RowShape, TranscriptRow};
+use shapes::{
+    CellRow, ContractValue, LinkState, Reply, SegRow, ShellState, SidebarRow as RowShape,
+    TranscriptRow,
+};
 pub mod settings;
 // M7 dock translation + dispatch (typed link pendings); Contract
 // rendering of the dock surface is the remaining UI slice.
@@ -3126,10 +3129,20 @@ impl Koko {
                             find_cursors.insert(seq, base + r.text.chars().count());
                             segs
                         }
-                        _ => String::new(),
+                        _ => Vec::new(),
                     }
                 } else {
-                    String::new()
+                    Vec::new()
+                };
+                let cells = if r.kind == "tablerow" {
+                    r.text
+                        .split('\t')
+                        .map(|cell| CellRow {
+                            text: cell.to_string(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
                 };
                 TranscriptRow {
                     kind: r.kind.to_string(),
@@ -3155,6 +3168,7 @@ impl Koko {
                     clamped: r.clamped,
                     depth: r.depth as f64,
                     find_segs,
+                    cells,
                     height: if r.kind == "spacer" {
                         spacer_height
                     } else {
@@ -3296,9 +3310,9 @@ impl Koko {
 /// range whose absolute start equals `current_offset` is the
 /// current hit. Ranges inside backtick code spans or holding
 /// link syntax are left plain.
-/// Word segments for find highlighting: pieces joined by
-/// `\u{1}`, each prefixed by its kind digit (`0` plain, `1`
-/// hit, `2` current hit). Pieces break after spaces and at
+/// Word segments for find highlighting: each piece carries its
+/// kind digit as `mark` (`0` plain, `1` hit, `2` current hit)
+/// so Contract markdown text reads a direct row field. Pieces break after spaces and at
 /// hit boundaries so a wrapping row of pieces flows like the
 /// paragraph. Matches inside backtick code spans stay plain.
 fn find_segments(
@@ -3307,24 +3321,30 @@ fn find_segments(
     case_sensitive: bool,
     current_offset: Option<usize>,
     base_offset: usize,
-) -> String {
+) -> Vec<SegRow> {
     let ranges = koko_core::find::highlight_ranges(text, query, case_sensitive.into());
     if ranges.is_empty() {
-        return String::new();
+        return Vec::new();
     }
     let chars: Vec<char> = text.chars().collect();
-    let mut pieces: Vec<String> = Vec::new();
-    let push_run = |pieces: &mut Vec<String>, run: &[char], kind: char| {
+    let mut pieces: Vec<SegRow> = Vec::new();
+    let push_run = |pieces: &mut Vec<SegRow>, run: &[char], kind: char| {
         let mut piece = String::new();
         for c in run {
             piece.push(*c);
             if *c == ' ' || *c == '\n' {
-                pieces.push(format!("{kind}{piece}"));
+                pieces.push(SegRow {
+                    text: piece.clone(),
+                    mark: kind.to_string(),
+                });
                 piece = String::new();
             }
         }
         if !piece.is_empty() {
-            pieces.push(format!("{kind}{piece}"));
+            pieces.push(SegRow {
+                text: piece.clone(),
+                mark: kind.to_string(),
+            });
         }
     };
     let mut cursor = 0usize;
@@ -3347,7 +3367,7 @@ fn find_segments(
     if cursor < chars.len() {
         push_run(&mut pieces, &chars[cursor..], '0');
     }
-    pieces.join("\u{1}")
+    pieces
 }
 
 fn glyph_name(g: GlyphState) -> &'static str {
