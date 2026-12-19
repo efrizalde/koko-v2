@@ -234,7 +234,11 @@ impl DataSource for Koko {
                     let resolved = match outcome {
                         Outcome::Response(resp) if resp.status == 200 => {
                             if resp.body.len() > 8 * 1024 * 1024 {
-                                "error:413".to_string()
+                                // Local display cap, not the
+                                // daemon's 413 (50 MB): keep the
+                                // markers distinct so the copy
+                                // stays true for both.
+                                "error:toobig".to_string()
                             } else {
                                 format!(
                                     "data:{};base64,{}",
