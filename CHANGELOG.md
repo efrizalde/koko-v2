@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to Koko v2. Format follows
+[Keep a Changelog](https://keepachangelog.com/); versions follow
+SemVer once the first release is cut. The version lives in
+`[workspace.package]` in the root `Cargo.toml`
+(`scripts/release/check-version.sh` enforces tag equality).
+
+No release has been cut yet: there are no tags, no installer, no
+signed artifacts (see `docs/release-checklist.md`). Everything
+below is unreleased development, summarized from git history
+(2026-12-09 onward); `git log` is the detailed record.
+
+## [Unreleased]
+
+### Added
+
+- Workspace scaffold: `koko-protocol`, `koko-client`, `koko-core`,
+  `koko-ui`, `koko-platform` crates plus the Exact app shell in
+  `apps/koko` (contract UI, Rust data/logic crates, zero
+  JavaScript/TypeScript app code). (M1)
+- Shell, sidebar, transcript, and composer matching the reference
+  app, with screenshot-parity tracking under `parity/`. (M1–M4)
+- Requests, settings (incl. privacy masking of pairing/device
+  codes and account identity, icon packs), dock (diff comments to
+  composer, git history, terminal notifications), and projects
+  (org controls, group scan/creation, schedule runs, note search,
+  tidy offer, schedule/note/task editor). (M5–M8)
+- Transcript/composer polish: compact attachment chips, chip
+  truncation with popover guards, search palette, transcript
+  export. (M9)
+- Exact 3 migration: contract syntax, `app.json`, data/logic seam
+  at framework pin `23ac7cd` (`docs/framework-pin.md`).
+- CI: workspace fmt/clippy/test, no-JS check, commit-message
+  check, Exact contract check, desktop cargo-check matrix
+  (Windows/macOS/Linux), perf gate.
+- Unsigned dev MVP artifacts (`mvp-build.yml`): Windows Exact
+  preview plan via the `efrizalde/exact` fork degrade slice;
+  macOS/web/Linux/Android/Tauri jobs record framework refusals
+  verbatim instead of faking apps (`docs/packaging-status.md`).
+- Release scaffolding: single-sourced workspace version,
+  `release.yml` unsigned dev artifacts with checksums and a
+  tag/version guard, this changelog. (M11)
+
+### Known gaps (not shipped, not faked)
+
+- No Windows packager in the Exact toolchain; preview host lacks
+  text fields/images/HTTP/native modules (fork degrade slice
+  opens the plan with those inert).
+- No macOS `.app`: `exact build macos` refuses on the
+  `host.macos.store` binding for the Rust logic module.
+- No Linux build: clipboard `copyText` forces the Rust query
+  worker alongside module calls; no in-repo seam at the pin.
+- No web build: static emitter cannot carry the live daemon link
+  source; the Tauri Windows shell therefore has no site to embed.
+- No signed APK/AAB; mobile is deferred (desktop first,
+  `docs/desktop-first.md`), Android plan currently refused.
+- No installer, Authenticode signing, or notarization anywhere.
+- Parity re-capture against current koko main and painted
+  scroll/idle perf measurement still owed before any 1:1 or
+  release claim.

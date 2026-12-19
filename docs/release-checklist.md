@@ -1,222 +1,108 @@
-# Release checklist — Windows + Android (M11 support)
+# Release checklist (M11)
 
-What Exact at the framework pin (`docs/framework-pin.md`,
-`b80c346`) can and cannot produce, and what a release still
-needs from a human. Evidence is from Exact's own docs at the pin:
-`README.md` (platform status), `docs/recipes/mobile-build.md`
-(phone release builds), `docs/reference.md` (Windows painter,
-native CI preparation, Android artifacts without a device), and
-`apps/koko/AGENTS.md` (native verbs, `setup --check`).
+State at 2026-12-19, Exact pin `23ac7cd` (`docs/framework-pin.md`).
+**Not release-ready.** No tag has been cut, no installer exists, and
+nothing is signed. This file replaces the earlier checklist written
+against pin `b80c346` and the old `exact.mjs` native verbs; those
+verbs, the PR #10 / workflow-permission blocker, and the
+`app.json`-platforms blocker no longer apply (workflow files now
+push fine, `app.json` declares linux/macos/web/windows with
+`deploy.store` `"0"`).
 
-## Artifact reality at the pin
+Per-platform build reality lives in `docs/packaging-status.md`;
+this file is the release gate on top of it.
 
-| Target | Verb | Artifact | Signing | Host |
-| :--- | :--- | :--- | :--- | :--- |
-| Windows x64 | `bun exact.mjs windows --release --json` | Production executable; standalone when the app has no runtime `assets/`/`deck/`/`shaders/`/GPU `.dll` beside it, otherwise those ship beside the `.exe`. No MSI/MSIX/installer, no update store. | None from Exact. Unsigned unless we Authenticode-sign it ourselves. | Windows 11 x64 (Exact: "Early"; x64/ARM64 cross-compile exists in Exact's hourly lane, but the supported build/run/drive path is on Windows). CI: `windows-latest`. |
-| Android APK | `EXACT_UPDATE_TRUST=production bun exact.mjs android --release --no-install --json` | `target/android/app/outputs/apk/release/app-release.apk` under the app dir; `--json` reports the absolute path. | Upload key when all four `EXACT_KEYSTORE*`/`EXACT_KEY_*` vars are set; otherwise Android debug key (sideload smoke only, not Play-submittable). | Linux/macOS/Windows with Android SDK + NDK, JDK 17+, Rust target `aarch64-linux-android`. CI: `ubuntu-24.04`. |
-| Android AAB | `bun exact.mjs android --bundle --json` | `target/android/app/outputs/bundle/release/app-release.aab`. Release + production trust, no install. | Upload key required (all four vars; partial credentials fail before compiling). With Play App Signing, Google holds the app signing key. Exact uploads nothing; Play submission is unverified by Exact. | Same as APK. |
+## What exists today
 
-Both verbs print one JSON object with the artifact `path`,
-`target`, and `trust` on stdout (`--json`); build logs go to
-stderr. `.github/workflows/release.yml` uses that path for
-Windows and collects by extension for Android, then writes
-`SHA256SUMS.txt`. A missing artifact fails the job — there is no
-placeholder output.
+- Version: single source `[workspace.package] version` in the root
+  `Cargo.toml` (currently `0.1.0`); every workspace crate inherits
+  it, the Tauri MVP shell matches by hand, `app.json`/`package.json`
+  carry no version field at the pin.
+  `scripts/release/check-version.sh [vX.Y.Z]` enforces consistency
+  and tag equality; `release.yml` runs it, so a tag cannot name
+  different bits than the crates.
+- `CHANGELOG.md`: Keep-a-Changelog scaffold, everything under
+  Unreleased, known gaps listed. Move entries under a version
+  heading when a tag is cut.
+- `.github/workflows/release.yml` (dispatch + `v*` tags): builds the
+  Rust workspace in release mode on Windows/macOS/Linux, uploads
+  the logic cdylib (or any produced library/executable) +
+  `CHANGELOG.md` + unsigned-dev README + `SHA256SUMS.txt`, and
+  fails if the build produced nothing. Its macOS job attempts
+  `exact build macos --unsigned` and records the framework refusal
+  verbatim until the store binding lands. `contents: read`; it
+  publishes nothing.
+- `.github/workflows/mvp-build.yml`: unsigned dev MVP artifacts for
+  device testing, same record-the-refusal discipline.
+- CI gates: fmt/clippy/test, no-JS, commit messages, Exact contract
+  check, desktop cargo-check matrix, perf gate
+  (`docs/release-perf-gate.md`).
 
-## Blockers before the first real release build
+## Blockers before a first real release
 
-1. **Platforms not yet named in `app.json`.** Today
-   `apps/koko/app.json` declares only `host.web`/`host.linux`
-   and `deploy.store` `"0"` for those two. A native verb names
-   its platform on first use and builds in a generated
-   workspace, and the Windows host requires
-   `deploy.store.windows` to be `"0"` (no update store yet);
-   Android likewise takes `"0"` (absent means `"0"`) until OTA
-   updates are wanted, at which point production builds need
-   `deploy.signing.keys` plus `EXACT_UPDATE_RECEIPT` or
-   `EXACT_UPDATE_GENESIS=1`. The release workflow uploads the
-   resulting `app.json` diff as `app-json.diff`; commit that
-   diff deliberately (shell owner) instead of letting every CI
-   run re-derive it. If the app gains Maven modules, the first
-   Android build also needs `bun exact.mjs android
-   --write-locks` once and the generated Gradle lock files
-   committed.
-2. **No Windows installer.** Exact ships a bare executable (plus
-   sidecars). Koko main ships an NSIS setup executable
-   (`apps/gpuix/packaging/windows/` in koko) with shortcuts,
-   uninstall entry, and an updater. v2 needs its own packaging
-   decision: NSIS/MSIX wrapper around the Exact executable, or
-   a zip/portable download for the first release. Until then
-   the Windows artifact is a portable build, and the release
-   notes must say so.
-3. **Windows signing.** Koko main's installer has no
-   Authenticode signature: Windows shows **Unknown Publisher** /
-   SmartScreen, and users verify the SHA-256 against the
-   release inventory; the detached minisign signature only
-   authenticates the installer to the in-app updater
-   (koko `apps/gpuix/packaging/README.md#unsigned`). v2 starts
-   from the same place. Options, in order of effort: ship
-   unsigned + checksums + the same Unknown Publisher note;
-   buy an OV/EV Authenticode certificate (EV clears SmartScreen
-   reputation immediately, OV builds it); or Azure Trusted
-   Signing. Signing is a release-workflow step after the verb,
-   before checksums, once a certificate exists — do not sign
-   with a self-signed cert and call it publisher identity.
-4. **Android upload key.** Create the keystore once, back it up
-   outside the repo, and configure the four GitHub secrets the
-   workflow reads: `ANDROID_KEYSTORE_BASE64`,
+Framework (upstream or Exact fork, cannot fake in-repo):
+
+1. **Windows**: no `exact build windows` packager in the toolchain.
+   Preview host (`exact-windows`/`exact-windows-form`) lacks text
+   fields/images/HTTP/native modules; the `efrizalde/exact` fork
+   degrade slice (`EXACT_WINDOWS_DEGRADE=1`) opens the plan with
+   those inert. A usable Windows app needs the fork slices
+   (native module → HTTP carrier → images → text fields,
+   `docs/exact-fork-plan.md`) or an upstream packager.
+2. **macOS**: `exact build macos` refuses — `Use
+   host.macos.store with store.rs to call koko-logic on the Mac,
+   or supply app.ts.` No `.app` until the store shim/binding lands.
+3. **Linux**: `exact build linux --plan` refuses — module calls
+   cannot combine with the Rust query worker, forced by clipboard
+   `copyText`; verified no in-repo seam at the pin
+   (`docs/linux-gesture-transfer.md`). Deleting copy/drop/resize
+   to go green is not acceptable.
+4. **Web / Tauri**: static emitter cannot carry the live daemon
+   link source (`web.rust-bake-carrier`), so no site to embed and
+   no Tauri `.exe`. Needs a runtime carrier.
+5. **Android**: plan refused (`scrollIntoView`), no signed APK.
+   Mobile is deferred (desktop first); keystore work waits with it.
+
+Release engineering (human decisions, in order):
+
+6. **Version line**: decide the first v2 version against koko main
+   (0.3.2 at the 2026-12-19 audit) — never reuse a main version
+   number for different bits — then bump `[workspace.package]`
+   version, date the changelog section, tag `vX.Y.Z`.
+7. **Windows packaging + signing**: Exact ships no installer.
+   Choose portable zip vs NSIS/MSIX wrapper; choose unsigned +
+   checksums + Unknown Publisher/SmartScreen note (koko main's
+   current posture) vs OV/EV Authenticode vs Azure Trusted
+   Signing. Never self-sign and call it publisher identity.
+   Signing, once a certificate exists, is a `release.yml` step
+   after the build and before checksums; it needs repo secrets,
+   so it cannot land before the decision.
+8. **macOS signing/notarization**: once a `.app` exists, Developer
+   ID signing + notarization need an Apple account and secrets;
+   until then artifacts stay unsigned (right-click > Open) and
+   must say so.
+9. **Android upload key** (when mobile starts): create the
+   keystore once on a trusted machine, back it up outside the
+   repo, configure `ANDROID_KEYSTORE_BASE64`,
    `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
-   `ANDROID_KEY_PASSWORD`. Tag builds refuse to run without
-   them; manual dispatch without them produces a debug-signed
-   APK for smoke testing only. Losing the upload key means a
-   Play support reset; losing it before Play App Signing
-   enrollment means a new package id.
-5. **Versioning.** `EXACT_VERSION` sets `versionName` (default
-   `0.1.0`), `EXACT_BUILD_NUMBER` sets `versionCode` (default
-   `1`, range 1–2100000000, must rise per Play upload). The
-   workflow takes the version from the `vX.Y.Z` tag (or the
-   dispatch input) and the build number from the input or the
-   workflow run number. Decide the v2 version line against
-   koko main (0.3.2 at the 2026-12-19 audit): parity releases
-   should not reuse a main version number for different bits.
-   Crate versions are still `0.1.0` everywhere; align them when
-   the first tag is cut.
-6. **Parity re-capture.** Reference captures are kokod
-   0.1.6-era; `docs/alignment-2026-12-19.md` requires
-   re-capture against koko main v0.3.2 (or then-current)
-   before claiming 1:1 on any surface. A Windows/Android
-   release before M5–M10 land is a shell preview, not parity,
-   and must be labeled as such.
-7. **Perf gate.** ADR 0001 budgets (zero dropped frames
-   scrolling a 1,000-message transcript, effectively zero idle
-   CPU) are gated for CPU-side work by
-   `crates/koko-core/examples/perf_gate.rs` in the release
-   workflow; painted scroll and windowed idle still need a
-   real host measurement (`docs/release-perf-gate.md`).
+   `ANDROID_KEY_PASSWORD` as Actions secrets, enroll in Play App
+   Signing. Losing it before enrollment means a new package id.
+10. **Parity + perf proof**: re-capture parity against then-current
+    koko main (current captures predate it; "still ugly, not pure
+    1:1"), and measure painted scroll / windowed idle on a real
+    host — the CI perf gate covers CPU-side budgets only. No 1:1
+    or release claim before both.
 
-## Toolchain facts (CI and local)
+## Cutting a release (once blockers clear)
 
-- Bun `>=1.4.2` (Exact pins 1.4.2); Rust `1.100.1` for the
-  framework/app build (Exact's `rust-toolchain.toml` at the
-  pin), `1.99.1` for the workspace crates. Native builds need
-  Rust; a machine without it can only check Contract and build
-  web.
-- Exact has no packaged release: every build clones
-  `expo/exact` at the pin, runs
-  `bun install --frozen-lockfile` in the checkout, and seeds
-  the Cargo registry (`cargo fetch --locked`) because Exact's
-  tools build offline. The workflow does exactly this, the
-  same way `ci.yml`'s contract job fetches the pin.
-- `bun <exact>/scripts/exact.mjs setup --check --platform
-  windows|android` (from `apps/koko`) names what a native
-  build lacks and fails when a prerequisite is missing; native
-  scopes are check-only. Android's check covers JDK 17+ and
-  the NDK's actual compiler paths. The workflow runs it before
-  building so a missing SDK piece fails fast with Exact's own
-  message. SDK levels in the workflow (`android-35`,
-  build-tools `35.0.0`, NDK `27.2.12479018`) are provisional
-  until the first green run; the check is the authority.
-- Windows Ink painter needs the Windows SDK's `fxc`; without
-  it the build names the SDK and the CPU-painter option.
-  `windows-latest` runners include the SDK.
-- Local Linux VM (2026-12-19, updated): Bun 1.4.4 present.
-  Rust 1.99.1 is available worker-locally (not on PATH), which
-  compiles and runs the perf gate: all budgets PASS
-  (`docs/release-perf-gate.md`). Exact's Contract/forma/data
-  checks need Rust 1.100.1 (the framework pin), which is not
-  installed here — `contract build` and `forma check` both
-  fail locally with `rust-missing` naming 1.100.1, so they
-  remain CI-verified only until that toolchain exists here.
-- Local cross-build verdict (2026-12-19): no Java/JDK, no
-  Android SDK/NDK, no `aarch64-linux-android` Rust target, no
-  Windows MSVC/GNU target, no MinGW/Zig, no Windows SDK
-  (`fxc`). Android could in principle be built on this VM
-  after installing JDK 17+, SDK platform 35 + build-tools
-  35.0.0 + NDK 27.2.12479018, Rust 1.100.1 and the Android
-  target (multi-GB, slow on this shared VM), and the result
-  would still be debug-signed without the upload keystore.
-  Windows has no supported local path here: Exact's supported
-  Windows build is a Windows host (cross-compile exists only
-  in Exact's own hourly lane). CI (`windows-latest` +
-  `ubuntu-24.04`) is the release build path; do not claim a
-  local `.exe`/APK from this VM.
-
-## Master actions to unblock (exact, in order)
-
-State at 2026-12-19: PR #10 (`ci/release-windows-android`)
-carries the docs, scripts, and perf harness, but not
-`.github/workflows/release.yml` — pushing it failed with
-`403 Resource not accessible by integration` because the
-GitHub App used for pushes lacks the `workflows` permission.
-No `.exe`/APK exists yet. These steps need the repo owner:
-
-1. **Reconnect GitHub** for this workspace (the connector is
-   currently disconnected), so pushes/PR updates can resume.
-2. **Grant the `workflows` permission**: in GitHub, open the
-   Muse GitHub App's settings (Settings → Applications →
-   installed app → Configure, or the app's permission request
-   if one is pending) and approve **Workflows: Read and
-   write** for `efrizalde/koko-v2`. Alternative that needs no
-   App change: add `.github/workflows/release.yml` yourself
-   via the GitHub web UI (the validated file is on branch
-   `ci/release-windows-android` locally / in PR #10's
-   companion staging) — either way the file must land on the
-   branch, then on `main` via merge, before
-   `workflow_dispatch` can run it.
-3. **Merge PR #10** (after the workflow file is on it), then
-   dispatch **Release (Windows + Android)** from the Actions
-   tab with a dev version (e.g. `0.0.0-dev`). Expect the first
-   run to iterate on `setup --check` / SDK levels / `app.json`
-   platform naming; commit the uploaded `app-json.diff`
-   deliberately (blocker 1).
-4. **Android upload keystore** (before any `v*.*.*` tag; tag
-   runs refuse debug signing): create it once on a trusted
-   machine and back it up outside the repo, e.g.
-   `keytool -genkeypair -v -keystore upload.keystore -alias upload -keyalg RSA -keysize 2048 -validity 10000`
-   (JDK 17+), then set four repo Actions secrets
-   (Settings → Secrets and variables → Actions):
-   `ANDROID_KEYSTORE_BASE64` (`base64 -w0 upload.keystore`),
-   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`
-   (`upload` above), `ANDROID_KEY_PASSWORD`. Enroll in Play
-   App Signing with this as the upload key when submitting.
-5. **Windows installer + Authenticode decision** (blockers
-   2–3), pick one before calling a Windows build a release:
-   (a) portable zip, unsigned, SHA-256 + Unknown Publisher
-   note (koko main's current posture, zero cost);
-   (b) NSIS/MSIX installer wrapper, still unsigned;
-   (c) installer + OV/EV Authenticode certificate or Azure
-   Trusted Signing (cost + identity verification; EV/Azure
-   clears SmartScreen reputation fastest). Signing, if
-   chosen, is a workflow step after the `windows` verb and
-   before checksums.
-6. **Version line**: confirm the first v2 version against
-   koko main 0.3.2 (never reuse a main version for different
-   bits) and align crate versions from `0.1.0` at that tag.
-
-## Cutting a release
-
-1. Land the milestone PRs; re-capture parity vs current koko
-   main; record perf numbers (`docs/release-perf-gate.md`).
-2. Commit the `app.json` platform entries (blocker 1) and any
-   Gradle locks.
-3. Dispatch **Release (Windows + Android)** manually with the
-   intended version; download both artifacts; smoke-test the
-   `.exe` on a real Windows 11 machine (SmartScreen prompt,
-   sidecars present, daemon pairing) and the APK on a real
-   Android device (`bun exact.mjs verify android` against a
-   device/emulator where possible).
-4. Verify `SHA256SUMS.txt` against the downloaded files.
-5. Tag `vX.Y.Z`. The tag run rebuilds with signing enforced
-   for Android; Windows stays unsigned until blocker 3 is
-   resolved, and the notes carry the Unknown Publisher +
-   checksum guidance copied from koko main.
-6. Promote the tag run's artifacts to a GitHub Release by
-   hand (the workflow deliberately has `contents: read` and
-   publishes nothing), with the parity/perf summary and known
-   gaps. Sideload APK and portable Windows zip are the
-   distribution channels until Play submission (AAB upload is
-   manual; Exact does not submit) and a Windows installer
-   exist.
-7. Post-release: bump `EXACT_BUILD_NUMBER` discipline (never
-   reuse a versionCode), archive the artifact JSON + checksums
-   with the release notes.
+1. Land milestones; record parity + perf evidence.
+2. Bump workspace version, finalize `CHANGELOG.md` section, run
+   `scripts/release/check-version.sh vX.Y.Z`.
+3. Dispatch **Release artifacts (unsigned, dev)**; download
+   artifacts; smoke-test on real Windows/macOS/Linux machines;
+   verify `SHA256SUMS.txt`.
+4. Tag `vX.Y.Z` (guard re-checks version equality); promote the
+   tag run's artifacts to a GitHub Release by hand with parity/
+   perf summary, known gaps, and signing posture stated plainly.
+5. Archive artifact checksums with the release notes; never reuse
+   a version or Android `versionCode`.
