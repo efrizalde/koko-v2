@@ -225,7 +225,7 @@ jobs:
           if-no-files-found: error
 
   windows-exact:
-    name: Windows Exact preview (exact-windows + app.plan)
+    name: Windows Exact preview (exact-windows-form + app.plan)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -241,20 +241,22 @@ jobs:
         run: |
           git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
           git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
-      - name: Cache contract + exact-windows
+      - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/bin/contract.exe
-            ~/.cargo/bin/exact-windows.exe
-          key: exact-windows-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
-      - name: Install contract CLI + Windows host
+            ~/exact-windows-form.exe
+          key: exact-windows-form-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install contract CLI + combined Windows preview
         if: steps.win-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           cargo install --locked --path "$RUNNER_TEMP/exact/contract/cli"
-          cargo install --locked --path "$RUNNER_TEMP/exact/host/windows"
+          cd "$RUNNER_TEMP/exact"
+          cargo build --release -p exact-windows-form --features apps,exact-windows/directwrite
+          cp target/release/exact-windows-form.exe ~/exact-windows-form.exe
       - name: Build app.plan for Windows (capture refusal verbatim)
         shell: bash
         working-directory: apps/koko
@@ -266,9 +268,10 @@ jobs:
           echo "contract build exit: $code" >> "$RUNNER_TEMP/windows-plan.log"
           mkdir -p "$GITHUB_WORKSPACE/dist-win-exact"
           cp "$RUNNER_TEMP/windows-plan.log" "$GITHUB_WORKSPACE/dist-win-exact/"
-          cp ~/.cargo/bin/exact-windows.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          cp ~/exact-windows-form.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/exact/apps/hello/app.contract" --target windows -o "$GITHUB_WORKSPACE/dist-win-exact/hello.plan" >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
           if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
-          printf 'Run: exact-windows.exe app.plan\r\nUnsigned dev MVP preview. Windows preview limits: no text fields/images/HTTP/native modules yet (see docs/packaging-status.md).\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          printf 'Run from a terminal (PowerShell) in this folder so refusals are visible:\r\n  .\\exact-windows-form.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nCombined preview: routed apps + native text fields. HTTP/native module may still refuse; paste the exact error.\r\nUnsigned dev MVP.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           ls -lh "$GITHUB_WORKSPACE/dist-win-exact"
           exit 0
       - uses: actions/upload-artifact@v4
