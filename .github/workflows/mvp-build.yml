@@ -236,11 +236,11 @@ jobs:
         id: pin
         shell: bash
         run: echo "pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)" >> "$GITHUB_OUTPUT"
-      - name: Clone exact at pin
+      - name: Clone exact fork (koko-windows-host degradation slice)
         shell: bash
         run: |
-          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
-          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          git clone --filter=blob:none --branch koko-windows-host https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" rev-parse HEAD
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@v4
@@ -248,7 +248,8 @@ jobs:
           path: |
             ~/.cargo/bin/contract.exe
             ~/exact-windows-form.exe
-          key: exact-windows-form-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+            ~/exact-windows.exe
+          key: exact-windows-form-fork-125e1d80a7-${{ runner.os }}-${{ runner.arch }}
       - name: Install contract CLI + combined Windows preview
         if: steps.win-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -257,6 +258,8 @@ jobs:
           cd "$RUNNER_TEMP/exact"
           cargo build --release -p exact-windows-form --features apps,exact-windows/directwrite
           cp target/release/exact-windows-form.exe ~/exact-windows-form.exe
+          cargo build --release -p exact-windows || true
+          cp target/release/exact-windows.exe ~/exact-windows.exe || true
       - name: Build app.plan for Windows (capture refusal verbatim)
         shell: bash
         working-directory: apps/koko
@@ -269,9 +272,10 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist-win-exact"
           cp "$RUNNER_TEMP/windows-plan.log" "$GITHUB_WORKSPACE/dist-win-exact/"
           cp ~/exact-windows-form.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          cp ~/exact-windows.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
           EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/exact/apps/hello/app.contract" --target windows -o "$GITHUB_WORKSPACE/dist-win-exact/hello.plan" >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
           if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
-          printf 'Run from a terminal (PowerShell) in this folder so refusals are visible:\r\n  .\\exact-windows-form.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nCombined preview: routed apps + native text fields. HTTP/native module may still refuse; paste the exact error.\r\nUnsigned dev MVP.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          printf 'Koko Windows MVP (Exact fork, degradation slice 125e1d80a7).\r\nRun from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows-form.exe .\\app.plan\r\nPlain runner alternative:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nDegrade mode opens the plan with unsupported features degraded instead of refusing. Unsigned dev MVP.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           ls -lh "$GITHUB_WORKSPACE/dist-win-exact"
           exit 0
       - uses: actions/upload-artifact@v4
