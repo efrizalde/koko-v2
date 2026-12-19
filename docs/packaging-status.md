@@ -10,11 +10,14 @@ No installer, no signing, no notarization, no signed APK.
 
 ### macOS — plan passes, build refuses on logic binding
 `exact build macos --plan` passes, but the real build on
-macos-latest refuses: `error[cli.internal] Use host.macos.store
-with store.rs to call koko-logic on the Mac, or supply app.ts.`
-The rust.module binding needs the macOS store shim; until that
-lands there is no .app. CI job stays wired so it produces
-`Koko-macos-unsigned-<sha>.zip` once the binding exists.
+macos-latest refuses (exit 4, confirmed run 50465730274):
+`error[cli.internal] Use host.macos.store with store.rs to call
+koko-logic on the Mac, or supply app.ts.` The rust.module binding
+needs the macOS store shim; until that lands there is no .app.
+The CI job records the refusal log (+ README) as the
+`koko-mvp-macos-unsigned-<sha>` artifact and succeeds, like the
+web/attempt jobs; once the binding exists the same job produces
+`Koko-macos-unsigned-<sha>.zip` instead.
 
 ### Web — blocked by static emitter
 `exact --static-web build . --out dist` refuses:
@@ -62,7 +65,11 @@ forms runner (`exact-windows-form`, host/windows README) adds native
 text fields for form-shaped plans; it does not add HTTP/native
 modules. This is not yet a usable Windows MVP; it proves the plan
 path. Tauri wrapper around the web build is the fallback test
-vehicle, also not the Exact Windows packager.
+vehicle, also not the Exact Windows packager. While the static
+web build refuses (above) there is no site to embed, so the Tauri
+job records the web refusal log (+ README) as its artifact and
+succeeds rather than shipping the placeholder page as a fake exe;
+it builds the real shell only when `web-artifact/site` exists.
 
 ### Linux — module calls vs Rust query worker
 `exact build linux --plan`:
@@ -83,6 +90,9 @@ records current state only. No APK, signed or otherwise.
 ## How to get the MVP
 
 Actions > "MVP build (unsigned dev artifacts)" > latest run >
-Artifacts > `koko-mvp-macos-unsigned-<sha>`. Unzip, right-click
-Koko.app > Open. Other platform artifacts currently contain build
-logs proving the refusal, not apps.
+Artifacts. Currently every artifact except
+`koko-mvp-windows-exact-preview-<sha>` contains a build log proving
+the framework refusal, not an app — including macOS (no .app until
+the store binding lands) and the Tauri Windows job (no .exe until
+the static web build passes). When a macOS .app does appear in
+`koko-mvp-macos-unsigned-<sha>`: unzip, right-click Koko.app > Open.

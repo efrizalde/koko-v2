@@ -1,10 +1,13 @@
 name: MVP build (unsigned dev artifacts)
 
 # Downloadable MVP for device testing. Honest scope: unsigned dev
-# builds only. macOS .app is unsigned (Gatekeeper: right-click > Open).
-# Windows/Linux/Android jobs attempt the Exact build and record the
-# current framework refusal instead of faking an artifact.
-# See docs/packaging-status.md. Not a release.
+# builds only. Every job attempts its build and, when the framework
+# refuses, records the refusal log as the artifact and succeeds
+# instead of faking an app or failing red. A produced macOS .app
+# would be unsigned (Gatekeeper: right-click > Open); currently the
+# macOS build refuses on the rust.module store binding, and the
+# Tauri Windows shell has no web site to embed because the static
+# web build refuses too. See docs/packaging-status.md. Not a release.
 
 on:
   workflow_dispatch:
@@ -50,18 +53,27 @@ jobs:
           git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
           git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
           cargo install --locked --path "$RUNNER_TEMP/exact/cli"
-      - name: Build macOS app (unsigned)
+      - name: Build macOS app (unsigned, capture result either way)
         working-directory: apps/koko
         run: |
-          exact build macos --unsigned --out "$RUNNER_TEMP/koko-macos" 2>&1 | tee "$RUNNER_TEMP/macos-build.log"
-          find "$RUNNER_TEMP/koko-macos" -maxdepth 3 | head -50
-      - name: Zip .app
+          set +e
+          exact build macos --unsigned --out "$RUNNER_TEMP/koko-macos" > "$RUNNER_TEMP/macos-build.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/macos-build.log"
+          echo "macos build exit: $code" >> "$RUNNER_TEMP/macos-build.log"
+          find "$RUNNER_TEMP/koko-macos" -maxdepth 3 2>/dev/null | head -50
+          exit 0
+      - name: Zip .app or record refusal
         run: |
           mkdir -p dist
-          app=$(find "$RUNNER_TEMP/koko-macos" -maxdepth 3 -name '*.app' | head -1)
-          if [ -z "$app" ]; then echo "No .app produced"; ls -R "$RUNNER_TEMP/koko-macos"; exit 1; fi
-          ditto -c -k --keepParent "$app" "dist/Koko-macos-unsigned-${{ github.sha }}.zip"
-          cp "$RUNNER_TEMP/macos-build.log" dist/ || true
+          cp "$RUNNER_TEMP/macos-build.log" dist/
+          app=$(find "$RUNNER_TEMP/koko-macos" -maxdepth 3 -name '*.app' 2>/dev/null | head -1)
+          if [ -n "$app" ]; then
+            ditto -c -k --keepParent "$app" "dist/Koko-macos-unsigned-${{ github.sha }}.zip"
+          else
+            echo "No .app produced: exact build macos refused (see macos-build.log)."
+            printf 'No macOS .app in this artifact.\nThe Exact macOS build refused; macos-build.log records the refusal verbatim.\nKnown blocker: rust.module binding needs host.macos.store with store.rs (docs/packaging-status.md).\nUnsigned dev MVP workflow; not a release.\n' > dist/README.txt
+          fi
           ls -lh dist
           shasum -a 256 dist/* > dist/SHA256SUMS.txt; cat dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
@@ -191,7 +203,6 @@ jobs:
   windows-exe:
     name: Windows .exe (Tauri shell, unsigned dev MVP, fallback)
     needs: web
-    continue-on-error: true
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -202,17 +213,33 @@ jobs:
         with:
           name: koko-mvp-web-${{ github.sha }}
           path: web-artifact
-      - name: Stage web output as Tauri frontend
+      - name: Stage web output as Tauri frontend (or record refusal)
+        id: stage
         shell: bash
         run: |
           ls -R web-artifact | head -40
-          rm -rf mvp/tauri/dist
-          cp -R web-artifact/site mvp/tauri/dist
-          ls mvp/tauri/dist | head
+          if [ -d web-artifact/site ]; then
+            rm -rf mvp/tauri/dist
+            cp -R web-artifact/site mvp/tauri/dist
+            ls mvp/tauri/dist | head
+            echo "staged=true" >> "$GITHUB_OUTPUT"
+          else
+            # Static web build refused, so there is no site to embed.
+            # Record that honestly instead of shipping the placeholder
+            # page as a fake MVP exe.
+            echo "No web-artifact/site: static web build refused (see web-build.log)."
+            mkdir -p dist-win
+            cp web-artifact/web-build.log dist-win/ || true
+            printf 'No Windows .exe in this artifact.\r\nThe Tauri shell embeds the Exact static web build, which refused; web-build.log records the refusal verbatim.\r\nKnown blocker: static emitter cannot carry the live daemon link source (docs/packaging-status.md).\r\nUnsigned dev MVP workflow; not a release.\r\n' > dist-win/README.txt
+            ls -lh dist-win
+            echo "staged=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build Tauri shell (release, unsigned)
+        if: steps.stage.outputs.staged == 'true'
         working-directory: mvp/tauri/src-tauri
         run: cargo build --release
       - name: Package exe
+        if: steps.stage.outputs.staged == 'true'
         shell: bash
         run: |
           mkdir -p dist-win
