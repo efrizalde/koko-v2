@@ -104,6 +104,16 @@ check_state() { # <state> <when>
       # it is actually running/sleeping normally.
       echo "error: process $pid is $2 in state D (uninterruptible sleep); not measurable" >&2
       exit 1 ;;
+    R|S)
+      # Running / interruptible sleep: the only states a live
+      # user process idles in. Everything else (W paging,
+      # K wakekill, P parked, or a state letter this script
+      # does not know) burns no CPU by construction or is not
+      # understood, so it proves nothing about idle.
+      ;;
+    *)
+      echo "error: process $pid is $2 in state $1 (not running/sleeping); not measurable" >&2
+      exit 1 ;;
   esac
 }
 

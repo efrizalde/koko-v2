@@ -402,6 +402,19 @@ make_text "$d/$(printf 'evil\rstatus: real')" "x"
 verify macos "$d"
 expect_status "CR filename invalid" 1
 expect_contains "invalid names CR filename" "bad-filename"
+# A newline in a payload name must not inject forged lines into
+# MANIFEST.txt via the problems/detail label.
+d=$TMP/mac-newline-zip
+mkdir -p "$d"
+make_text "$d/macos-build.log" "log"
+make_file "$d/Koko-macos-unsigned-x
+status: real.zip" 100 PK
+verify macos "$d"
+expect_status "newline zip name invalid" 1
+run grep -c '^status:' "$d/MANIFEST.txt"
+expect_contains "manifest has one status line" "1"
+expect_contains "manifest detail uses bad-filename label" \
+  "bad-filename" "$(cat "$d/MANIFEST.txt")"
 # Attempt: an empty sibling log must not fail a real attempt by
 # find order; any non-empty *-build.log proves it ran.
 d=$TMP/attempt-two-logs
@@ -494,6 +507,28 @@ run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version member outside globs, wrong table" 1
 expect_contains "check-version member named" "elsewhere/y/Cargo.toml"
 
+# A comment inside the members array containing ] must not end
+# the array early and skip the members listed after it.
+printf '[workspace]\nmembers = [\n  "crates/x", # core [see docs]\n  "elsewhere/y",\n]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version member after bracket comment" 1
+expect_contains "check-version bracket-comment member named" \
+  "elsewhere/y/Cargo.toml"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+# app.json/package.json have no version at the pin; if one gains
+# a top-level version it becomes a carrier and must not drift.
+mkdir -p "$VFIX/apps/koko"
+printf '{"name": "koko", "version": "9.9.9"}\n' > "$VFIX/apps/koko/package.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version package.json drift" 1
+printf '{"name": "koko", "version": "0.1.0"}\n' > "$VFIX/apps/koko/package.json"
+printf '{"id": "day.efri.koko", "version": 123}\n' > "$VFIX/apps/koko/app.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version app.json non-string version" 1
+rm "$VFIX/apps/koko/package.json" "$VFIX/apps/koko/app.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored" 0
+
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
 printf 'warning[lower-row-lookup]: bounded\n' > "$TMP/log1"
@@ -554,6 +589,17 @@ expect_status "indented warnings counted" 1
 printf '\357\273\277warning[a]: one\nwarning[b]: two\n' > "$TMP/log-bom"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-bom"
 expect_status "BOM-prefixed warning counted" 1
+
+# Error diagnostics fail even in logfile mode (no exit status to
+# propagate): a saved failed-check log has errors, no warnings,
+# and would pass the ceiling by construction.
+printf 'error: contract is invalid\n' > "$TMP/log-error"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-error"
+expect_status "error-only exact log rejected" 1
+expect_contains "exact error named" "reported 1 error"
+printf 'warning[a]: one\nerror[b]: two\n' > "$TMP/log-warn-error"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-warn-error"
+expect_status "warning+error exact log rejected" 1
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -701,6 +747,52 @@ expect_status "collect certutil valid hash" 0
 expect_contains "collect certutil hash recorded" "$real_hash" \
   "$(cat "$TMP/collect12/dist/windows/SHA256SUMS.txt")"
 
+# Search-found artifacts collect their sidecars too: a lone exe
+# checksummed as complete ships without its runtime files.
+mkdir -p "$TMP/collect13/build/assets"
+make_file "$TMP/collect13/build/koko.exe" 5000 MZ
+make_file "$TMP/collect13/build/runtime.dll" 100
+make_text "$TMP/collect13/build/assets/app.txt" "asset"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows build' _ "$TMP/collect13" "$ROOT"
+expect_status "collect search with sidecars" 0
+expect_file "collect search sidecar dll" \
+  "$TMP/collect13/dist/windows/runtime.dll"
+expect_file "collect search sidecar assets" \
+  "$TMP/collect13/dist/windows/assets/app.txt"
+# Same-named sidecars beside two search hits in different dirs
+# must not silently overwrite/merge.
+mkdir -p "$TMP/collect14/a" "$TMP/collect14/b"
+make_file "$TMP/collect14/a/one.exe" 5000 MZ
+make_file "$TMP/collect14/b/two.exe" 5000 MZ
+make_file "$TMP/collect14/a/runtime.dll" 100
+make_file "$TMP/collect14/b/runtime.dll" 200
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect14" "$ROOT"
+expect_status "collect duplicate sidecar name" 1
+expect_contains "collect duplicate sidecar named" "duplicate sidecar"
+# A symlink inside a sidecar tree is dereferenced and
+# checksummed, not copied as a link the sums omit.
+mkdir -p "$TMP/collect15/build/assets"
+make_file "$TMP/collect15/build/koko.exe" 5000 MZ
+make_text "$TMP/collect15/outside.txt" "outside payload"
+ln -s "$TMP/collect15/outside.txt" "$TMP/collect15/build/assets/link.txt"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect15" "$ROOT"
+expect_status "collect sidecar symlink dereferenced" 0
+run bash -c '[ -f "$1" ] && [ ! -L "$1" ]' _ \
+  "$TMP/collect15/dist/windows/assets/link.txt"
+expect_status "collected sidecar link is a real file" 0
+sums_verify "collect sidecar symlink" "$TMP/collect15/dist/windows"
+# Broken symlink / FIFO inside a sidecar tree: copied as-is
+# before, omitted from SHA256SUMS, shipped unchecksummed.
+ln -s /nonexistent-xyz "$TMP/collect15/build/assets/broken.txt"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect15" "$ROOT"
+expect_status "collect broken symlink inside sidecar" 1
+expect_contains "collect broken inner symlink named" "broken/special symlink"
+rm "$TMP/collect15/build/assets/broken.txt"
+mkfifo "$TMP/collect15/build/assets/pipe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect15" "$ROOT"
+expect_status "collect fifo inside sidecar" 1
+expect_contains "collect fifo sidecar named" "special file"
+
 echo "== measure-idle =="
 sleep 5 &
 sleeper=$!
@@ -823,6 +915,13 @@ run env KOKO_PROC_ROOT="$procfix" \
   bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
 expect_status "D-state process refused" 1
 expect_contains "D state named" "uninterruptible"
+# Unknown/kernel states (W paging, P parked) burn no CPU by
+# construction like I; only R/S is a measurable live process.
+write_stat 100 555 W
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "W-state process refused" 1
+expect_contains "W state named" "not running/sleeping"
 # Elapsed window comes from monotonic /proc/uptime when present,
 # not the wall clock (an NTP step forward would dilute the %).
 printf '1000.00 900.00\n' > "$procfix/uptime"
@@ -931,6 +1030,17 @@ expect_contains "zero median named" "median is zero"
 sed 's/$/\r/' "$perf_log" > "$TMP/perf-crlf.log"
 run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-crlf.log"
 expect_status "CRLF perf log passes" 0
+
+# Zero with extra print precision is the same broken timer.
+sed -E 's/median [0-9.]+/median 0.0000/' "$perf_log" > "$TMP/perf-zero4.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-zero4.log"
+expect_status "zero medians at 4 decimals rejected" 1
+# A loosened budget column claiming PASS must not ride the
+# ceilings: budgets are canonical per measurement.
+sed 's/budget 8.333/budget 999.000/g' "$perf_log" > "$TMP/perf-budget.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-budget.log"
+expect_status "loosened budget column caught" 1
+expect_contains "loosened budget column named" "!= canonical"
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -1043,6 +1153,43 @@ expect_status "commented-out budget constant caught" 1
 cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
   "$covfix/crates/koko-core/examples/"
 
+# Trailing comment carrying the guarded text while the code
+# beside it shrank is commenting-out by another spelling.
+sed -i 's/const TURNS: i64 = 500;/const TURNS: i64 = 50; \/\/ const TURNS: i64 = 500;/' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "trailing-comment fixture constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+# Doc ceiling drift by substring: 0.80 -> 10.80 still contains
+# the ceiling text; the token must match whole.
+sed -i 's/0\.80/10.80/g' "$covfix/docs/release-perf-gate.md"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "doc ceiling substring drift caught" 1
+cp "$ROOT/docs/release-perf-gate.md" "$covfix/docs/"
+# Renaming the ceilings assignment must not skip the doc
+# cross-check and report OK with zero ceilings extracted.
+sed -i 's/^ceilings=/ceilings_x=/' \
+  "$covfix/scripts/release/check-perf-medians.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "renamed ceilings assignment caught" 1
+expect_contains "extracted ceilings named" "extracted 0 ceilings"
+cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
+# Quoted continue-on-error and falsy if: 0 neutralize the job
+# exactly like the bare spellings.
+sed -i "/^    name: Perf gate/a\\    continue-on-error: 'true'" \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "quoted continue-on-error caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i "/^    name: Perf gate/a\\    if: 0" \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "if zero perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after round" 0
+
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
 expect_status "dry-run repo checks" 0
@@ -1078,6 +1225,7 @@ rm "$TMP/refusal-nomarker/NOT-A-BUILD.txt"
 # Removing the marker also breaks its checksum; regenerate sums so
 # only the missing-marker check can fail.
 (cd "$TMP/refusal-nomarker" && sha256sum macos-build.log > SHA256SUMS.txt)
+sed -i '/NOT-A-BUILD/d' "$TMP/refusal-nomarker/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/refusal-nomarker"
 expect_status "dry-run refusal without marker" 1
 # Relative artifact dir resolves against the caller's cwd.
@@ -1141,6 +1289,38 @@ verify macos "$TMP/nested-manifest"
 expect_status "verify nested manifest payload" 0
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/nested-manifest"
 expect_status "dry-run nested manifest payload" 0
+
+# Full-shape hand-written manifest over a hello.txt payload:
+# right keys, verifying checksums, no kind payload. Must not
+# count as a real windows-exact build.
+mkdir -p "$TMP/forged-payload"
+make_text "$TMP/forged-payload/hello.txt" "hello"
+(cd "$TMP/forged-payload" && sha256sum hello.txt > SHA256SUMS.txt)
+printf 'kind: windows-exact\nstatus: real\ndetail: forged\ncommit: abc1234\nfiles:\n  hello.txt  6 bytes  sha256:%s\n' \
+  "$(sha256sum "$TMP/forged-payload/hello.txt" | awk '{print $1}')" \
+  > "$TMP/forged-payload/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/forged-payload"
+expect_status "dry-run forged manifest no payload" 1
+expect_contains "dry-run forged payload named" "kind payload is absent"
+# Manifest files: list disagreeing with the tree (renamed entry)
+# is not verifier output, however well the checksums verify.
+cp -R "$TMP/win-real" "$TMP/manifest-list-lie"
+sed -i 's/^  README.txt/  READNE.txt/' "$TMP/manifest-list-lie/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/manifest-list-lie"
+expect_status "dry-run manifest files list lie" 1
+expect_contains "dry-run files list named" "files: list does not match"
+# Refusal label over a tree carrying the kind payload: the
+# verifier would never have labelled it a refusal.
+cp -R "$TMP/mac-refusal" "$TMP/refusal-with-zip"
+make_file "$TMP/refusal-with-zip/Koko-macos-unsigned-x.zip" 2000 PK
+(cd "$TMP/refusal-with-zip" && sha256sum NOT-A-BUILD.txt macos-build.log \
+  Koko-macos-unsigned-x.zip > SHA256SUMS.txt)
+printf '  Koko-macos-unsigned-x.zip  2000 bytes  sha256:%s\n' \
+  "$(sha256sum "$TMP/refusal-with-zip/Koko-macos-unsigned-x.zip" | awk '{print $1}')" \
+  >> "$TMP/refusal-with-zip/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/refusal-with-zip"
+expect_status "dry-run refusal carrying payload" 1
+expect_contains "dry-run refusal payload named" "carries kind payload"
 
 # Changelog/tag states, on a fixture repo: dry-run + check-version
 # copied in (they cd relative to themselves), minimal files for
@@ -1207,6 +1387,30 @@ Not released yet.
 - old'
 run bash "$FIX/scripts/release/dry-run.sh"
 expect_status "dry-run other-version heading is history" 0
+# Duplicate headings: first-wins parsing must not hide one.
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [Unreleased]
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run duplicate Unreleased heading" 1
+expect_contains "dry-run duplicate heading named" "headings, want at most 1"
+fixture_changelog '# Changelog
+Not released yet.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-20
+
+## [0.1.0] - 2026-12-20
+
+- work'
+run bash "$FIX/scripts/release/dry-run.sh"
+expect_status "dry-run duplicate version heading" 1
 # Undated heading: unfinished finalization, fails with the fix.
 fixture_changelog '# Changelog
 Not released yet.

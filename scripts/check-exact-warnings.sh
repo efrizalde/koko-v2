@@ -72,9 +72,20 @@ fi
 # rather than silently counting zero of a new spelling.
 esc=$(printf '\033')
 bom=$(printf '\357\273\277')
-count=$(printf '%s\n' "$out" \
+clean=$(printf '%s\n' "$out" \
   | sed -e "s/^$bom//" -e "s/$esc\[[0-9;?]*[A-Za-z]//g" \
-        -e "s/$esc[()][A-Za-z0-9]//g" \
+        -e "s/$esc[()][A-Za-z0-9]//g")
+# Error diagnostics fail the gate even in logfile mode, where
+# there is no exit status to propagate: a saved log of a failed
+# check (errors, no warnings) would otherwise pass the ceiling
+# with zero warnings by construction.
+errors=$(printf '%s\n' "$clean" \
+  | grep -ciE '^[[:space:]]*error(\[|:)' || true)
+if [ "$errors" -gt 0 ]; then
+  echo "error: exact check reported $errors error(s)" >&2
+  exit 1
+fi
+count=$(printf '%s\n' "$clean" \
   | grep -ciE '^[[:space:]]*warning(\[|:)' || true)
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then

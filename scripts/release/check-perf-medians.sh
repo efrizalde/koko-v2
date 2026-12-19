@@ -48,17 +48,21 @@ if [ $# -eq 1 ] && { [ ! -r "$input" ] || [ -d "$input" ]; }; then
   exit 2
 fi
 
-# Canonical ceilings, ms: perf_gate label|ceiling.
+# Canonical ceilings, ms: perf_gate label|ceiling|budget.
+# The budget column is perf_gate's own printed budget (fold
+# 50 ms, per-frame 8.333 ms): a log whose budget column was
+# loosened must not pass on ceilings alone while claiming
+# PASS against a budget nobody calibrated.
 # Keep in sync with docs/release-perf-gate.md (coverage-guarded).
-ceilings='snapshot fold (1000 messages)|0.80
-group_turns (all blocks)|0.80
-scroll window derive (80 blocks)|0.05
-build_rows (all blocks, live announce)|4.50
-prepend 40-turn page|4.20'
+ceilings='snapshot fold (1000 messages)|0.80|50.000
+group_turns (all blocks)|0.80|8.333
+scroll window derive (80 blocks)|0.05|8.333
+build_rows (all blocks, live announce)|4.50|8.333
+prepend 40-turn page|4.20|8.333'
 
-ceiling_for() { # <label> -> ceiling or empty
+ceiling_for() { # <label> -> "ceiling budget" or empty
   printf '%s\n' "$ceilings" | awk -F'|' -v l="$1" \
-    '$1 == l { print $2; exit }'
+    '$1 == l { print $2, $3; exit }'
 }
 
 fail=0
@@ -77,16 +81,19 @@ while IFS= read -r line || [ -n "$line" ]; do
     *": median "*" ms, budget "*" ms, "*) ;;
     *) continue ;;
   esac
-  if [[ $line =~ ^(.+):\ median\ ([0-9]+(\.[0-9]+)?)\ ms,\ budget\ [0-9]+(\.[0-9]+)?\ ms,\ (PASS|FAIL)$ ]]; then
+  if [[ $line =~ ^(.+):\ median\ ([0-9]+(\.[0-9]+)?)\ ms,\ budget\ ([0-9]+(\.[0-9]+)?)\ ms,\ (PASS|FAIL)$ ]]; then
     label="${BASH_REMATCH[1]}"
     median="${BASH_REMATCH[2]}"
-    verdict="${BASH_REMATCH[5]}"
+    budget="${BASH_REMATCH[4]}"
+    verdict="${BASH_REMATCH[6]}"
   else
     echo "perf medians: unparseable median line: $line" >&2
     fail=1
     continue
   fi
-  ceiling=$(ceiling_for "$label")
+  ceiling_line=$(ceiling_for "$label")
+  ceiling=${ceiling_line%% *}
+  want_budget=${ceiling_line##* }
   if [ -z "$ceiling" ]; then
     # A measurement perf_gate gained but nobody calibrated:
     # fail loudly instead of letting it ride ungated.
@@ -106,12 +113,16 @@ while IFS= read -r line || [ -n "$line" ]; do
   # measurement (1,000-message fold down to an 80-block derive)
   # is orders of magnitude above 0.5 us. Zeroes would pass every
   # ceiling by construction, so they are a broken run, not speed.
-  case "$median" in
-    0|0.0|0.00|0.000)
-      echo "perf medians: '$label' median is zero (broken timer/fixture)" >&2
-      fail=1
-      ;;
-  esac
+  # Numeric, not spelling: 0.0000 is the same zero with one more
+  # decimal of print-precision drift.
+  if LC_ALL=C awk -v m="$median" 'BEGIN { exit !(m == 0) }'; then
+    echo "perf medians: '$label' median is zero (broken timer/fixture)" >&2
+    fail=1
+  fi
+  if [ "$budget" != "$want_budget" ]; then
+    echo "perf medians: '$label' budget $budget ms != canonical $want_budget ms" >&2
+    fail=1
+  fi
   if [ "$verdict" != "PASS" ]; then
     echo "perf medians: '$label' blew its perf_gate budget" >&2
     fail=1

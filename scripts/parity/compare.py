@@ -166,6 +166,9 @@ def decode_png(path):
     trns = None
     idat = bytearray()
     seen_iend = False
+    seen_idat = False
+    idat_ended = False
+    first_chunk = True
     while pos + 8 <= len(data):
         length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
         chunk = data[pos + 8:pos + 8 + length]
@@ -181,21 +184,54 @@ def decode_png(path):
                 zlib.crc32(ctype + chunk) & 0xFFFFFFFF:
             raise PngError("%s: bad CRC in %s chunk"
                            % (path, ctype.decode("latin-1")))
+        # Chunk structure is part of the evidence: IHDR first and
+        # exactly 13 bytes, one PLTE/tRNS before the (consecutive)
+        # IDATs, empty IEND with nothing after it. A decoder that
+        # quietly takes the last PLTE, ignores trailing garbage,
+        # or accepts PLTE before IHDR compares a file no other
+        # PNG reader would render the same way.
+        if first_chunk and ctype != b"IHDR":
+            raise PngError("%s: first chunk is %s, not IHDR"
+                           % (path, ctype.decode("latin-1")))
+        first_chunk = False
         if ctype == b"IHDR":
             if ihdr is not None:
                 raise PngError("%s: duplicate IHDR chunk" % path)
-            if len(chunk) < 13:
-                raise PngError("%s: short IHDR chunk" % path)
-            ihdr = struct.unpack(">IIBBBBB", chunk[:13])
+            if len(chunk) != 13:
+                raise PngError("%s: IHDR chunk is %d bytes, want 13"
+                               % (path, len(chunk)))
+            ihdr = struct.unpack(">IIBBBBB", chunk)
         elif ctype == b"PLTE":
+            if palette is not None:
+                raise PngError("%s: duplicate PLTE chunk" % path)
+            if seen_idat:
+                raise PngError("%s: PLTE after IDAT" % path)
+            if not chunk or len(chunk) % 3 or len(chunk) > 768:
+                raise PngError("%s: bad PLTE length %d"
+                               % (path, len(chunk)))
             palette = chunk
         elif ctype == b"tRNS":
+            if trns is not None:
+                raise PngError("%s: duplicate tRNS chunk" % path)
+            if seen_idat:
+                raise PngError("%s: tRNS after IDAT" % path)
+            if ihdr[3] == 3 and palette is None:
+                raise PngError("%s: tRNS before PLTE" % path)
             trns = chunk
         elif ctype == b"IDAT":
+            if idat_ended:
+                raise PngError("%s: non-consecutive IDAT chunks" % path)
+            seen_idat = True
             idat += chunk
         elif ctype == b"IEND":
+            if length != 0:
+                raise PngError("%s: non-empty IEND chunk" % path)
             seen_iend = True
+            if pos + 12 + length != len(data):
+                raise PngError("%s: trailing data after IEND" % path)
             break
+        if seen_idat and ctype != b"IDAT":
+            idat_ended = True
         pos += 12 + length
     if ihdr is None:
         raise PngError("%s: missing IHDR" % path)
@@ -221,6 +257,26 @@ def decode_png(path):
         raise PngError("%s: unsupported compression/filter method" % path)
     if color_type == 3 and not palette:
         raise PngError("%s: palette image without PLTE" % path)
+    if trns is not None:
+        # tRNS shape per colour type; values are in sample range.
+        # Gray/RGB transparency is applied in _pass_rgba -- it
+        # used to be ignored, so images differing only in which
+        # colour is transparent compared as identical.
+        max_sample = (1 << bit_depth) - 1
+        if color_type == 3:
+            if len(trns) > len(palette) // 3:
+                raise PngError("%s: tRNS longer than palette" % path)
+        elif color_type == 0:
+            if len(trns) != 2 or struct.unpack(">H", trns)[0] > max_sample:
+                raise PngError("%s: bad gray tRNS" % path)
+        elif color_type == 2:
+            if len(trns) != 6 or any(
+                    v > max_sample
+                    for v in struct.unpack(">HHH", trns)):
+                raise PngError("%s: bad RGB tRNS" % path)
+        else:
+            raise PngError("%s: tRNS with alpha colour type %d"
+                           % (path, color_type))
     channels = CHANNELS[color_type]
     if interlace not in (0, 1):
         raise PngError("%s: unsupported interlace %d" % (path, interlace))
@@ -294,7 +350,24 @@ def _pass_rgba(rows, pw, ph, color_type, bit_depth, palette, trns, path):
     """Convert one unfiltered pass (packed rows) to RGBA bytes."""
     channels = CHANNELS[color_type]
     count = pw * ph
+    alpha16 = None
     if bit_depth == 16:
+        if trns and color_type in (0, 2):
+            # tRNS compares full 16-bit samples; the high-byte
+            # reduction below would call 0x1234 transparent for
+            # tRNS 0x1200. Compute alpha before reducing.
+            samples = struct.unpack(
+                ">%dH" % (count * channels),
+                bytes(rows[:count * channels * 2]))
+            want = struct.unpack(">H" if color_type == 0 else ">HHH",
+                                 trns)
+            if color_type == 0:
+                alpha16 = bytes(0 if v == want[0] else 255
+                                for v in samples)
+            else:
+                alpha16 = bytes(
+                    0 if samples[i:i + 3] == want else 255
+                    for i in range(0, len(samples), 3))
         # Stride is even (channels*2 per pixel); high bytes are the
         # 8-bit image.
         rows = rows[0::2]
@@ -308,7 +381,22 @@ def _pass_rgba(rows, pw, ph, color_type, bit_depth, palette, trns, path):
             out[0::4] = data[0::3]
             out[1::4] = data[1::3]
             out[2::4] = data[2::3]
-            out[3::4] = b"\xff" * count
+            if alpha16 is not None:
+                out[3::4] = alpha16
+            elif trns:
+                # 0xFF where a channel equals its tRNS value;
+                # transparent only where all three do.
+                flags = None
+                for c, want in enumerate(struct.unpack(">HHH", trns)):
+                    table = bytes(0xFF if i == want else 0
+                                  for i in range(256))
+                    chan = int.from_bytes(
+                        data[c::3].translate(table), "little")
+                    flags = chan if flags is None else flags & chan
+                full = int.from_bytes(b"\xff" * count, "little")
+                out[3::4] = (full ^ flags).to_bytes(count, "little")
+            else:
+                out[3::4] = b"\xff" * count
             return bytes(out)
         if color_type == 4:
             out[0::4] = data[0::2]
@@ -320,7 +408,15 @@ def _pass_rgba(rows, pw, ph, color_type, bit_depth, palette, trns, path):
             out[0::4] = data
             out[1::4] = data
             out[2::4] = data
-            out[3::4] = b"\xff" * count
+            if alpha16 is not None:
+                out[3::4] = alpha16
+            elif trns:
+                want = struct.unpack(">H", trns)[0]
+                table = bytes(0 if i == want else 255
+                              for i in range(256))
+                out[3::4] = data.translate(table)
+            else:
+                out[3::4] = b"\xff" * count
             return bytes(out)
         # Palette: one translate table per channel.
         if data and max(data) * 3 + 3 > len(palette):
@@ -343,7 +439,11 @@ def _pass_rgba(rows, pw, ph, color_type, bit_depth, palette, trns, path):
             dst = (py * pw + px) * 4
             if color_type == 0:
                 g = samples[px]
-                out[dst:dst + 4] = bytes((g, g, g, 255))
+                # tRNS holds the unscaled sample value.
+                raw = g // (255 // ((1 << bit_depth) - 1))
+                alpha = 0 if trns and raw == struct.unpack(
+                    ">H", trns)[0] else 255
+                out[dst:dst + 4] = bytes((g, g, g, alpha))
             else:
                 # Palette indices are not scaled values; recover.
                 idx = samples[px] // (255 // ((1 << bit_depth) - 1))

@@ -502,6 +502,66 @@ def main():
     check("non-UTF-8 manifest exits 2 without traceback",
           code == 2 and "Traceback" not in out, out)
 
+    # Gray/RGB tRNS transparency is part of the image: differing
+    # only in which colour is transparent is a real diff, not a
+    # 100% pass. (Palette tRNS was already applied.)
+    def hand_png(name, width, height, bit_depth, color_type, raw,
+                 before_idat=b"", after=b""):
+        png = compare.PNG_SIG + _chunk(
+            b"IHDR", struct.pack(">IIBBBBB", width, height, bit_depth,
+                                 color_type, 0, 0, 0)) \
+            + before_idat \
+            + _chunk(b"IDAT", zlib.compress(raw)) \
+            + _chunk(b"IEND", b"") + after
+        with open(path(name), "wb") as fh:
+            fh.write(png)
+        return path(name)
+
+    gray = hand_png("gray.png", 2, 1, 8, 0, b"\x00\x0a\x14")
+    gray_trns = hand_png("gray-trns.png", 2, 1, 8, 0, b"\x00\x0a\x14",
+                         _chunk(b"tRNS", struct.pack(">H", 10)))
+    code, out = run_cli("pair", gray, gray_trns)
+    check("gray tRNS transparency differs",
+          code == 1 and "similarity 50.00%" in out, out)
+    rgb = hand_png("rgb.png", 1, 1, 8, 2, b"\x00\x0a\x14\x1e")
+    rgb_trns = hand_png("rgb-trns.png", 1, 1, 8, 2, b"\x00\x0a\x14\x1e",
+                        _chunk(b"tRNS", struct.pack(">HHH", 10, 20, 30)))
+    code, out = run_cli("pair", rgb, rgb_trns)
+    check("RGB tRNS transparency differs",
+          code == 1 and "similarity 0.00%" in out, out)
+    # tRNS beside an alpha channel is malformed, not ignorable.
+    rgba_trns = hand_png("rgba-trns.png", 1, 1, 8, 6,
+                         b"\x00\x0a\x14\x1e\xff",
+                         _chunk(b"tRNS", struct.pack(">H", 10)))
+    code, out = run_cli("pair", rgba_trns, path("base.png"))
+    check("tRNS with alpha type exits 2",
+          code == 2 and "tRNS" in out, out)
+    # Chunk structure: trailing garbage, duplicate PLTE (last
+    # used to win silently), PLTE before IHDR.
+    trailing = hand_png("trailing.png", 1, 1, 8, 0, b"\x00\x0a",
+                        after=b"GARBAGE")
+    code, out = run_cli("pair", trailing, gray)
+    check("trailing data after IEND exits 2",
+          code == 2 and "trailing data" in out, out)
+    dup_plte = hand_png(
+        "dup-plte.png", 1, 1, 8, 3, b"\x00\x00",
+        _chunk(b"PLTE", bytes([255, 0, 0]))
+        + _chunk(b"PLTE", bytes([0, 0, 255])))
+    code, out = run_cli("pair", dup_plte, gray)
+    check("duplicate PLTE exits 2",
+          code == 2 and "duplicate PLTE" in out, out)
+    plte_first = path("plte-first.png")
+    with open(plte_first, "wb") as fh:
+        fh.write(compare.PNG_SIG
+                 + _chunk(b"PLTE", bytes([255, 0, 0]))
+                 + _chunk(b"IHDR", struct.pack(
+                     ">IIBBBBB", 1, 1, 8, 3, 0, 0, 0))
+                 + _chunk(b"IDAT", zlib.compress(b"\x00\x00"))
+                 + _chunk(b"IEND", b""))
+    code, out = run_cli("pair", plte_first, gray)
+    check("PLTE before IHDR exits 2",
+          code == 2 and "first chunk" in out, out)
+
     print("test_parity: %d passed, %d failed" % (pass_count, fail_count))
     return 0 if fail_count == 0 else 1
 
