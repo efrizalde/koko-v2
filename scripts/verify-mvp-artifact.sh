@@ -37,7 +37,7 @@ base="${3:-koko-mvp-$kind}"
 
 MIN_EXE=1048576    # 1 MiB: real preview/Tauri exes are several MB
 MIN_PLAN=102400    # 100 KiB: verified app.plan is 537 KB
-MIN_HELLO=512      # hello.plan sanity plan, small but not empty
+MIN_HELLO=128      # hello.plan sanity plan; real build is 257B (run 50496857731)
 MIN_ZIP=1048576    # 1 MiB: a real .app zip is well above this
 MIN_SITE=10240     # 10 KiB total static site payload
 MIN_HTML=512
