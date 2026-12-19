@@ -8,12 +8,13 @@ No installer, no signing, no notarization, no signed APK.
 
 ## Per platform
 
-### macOS — buildable in CI
-`exact build macos --plan` passes; `macos-latest` runners have Apple
-Silicon + Xcode. CI runs `exact build macos --unsigned` and uploads
-`Koko-macos-unsigned-<sha>.zip` + SHA256SUMS as artifact
-`koko-mvp-macos-unsigned-<sha>`. Gatekeeper: right-click the .app >
-Open (unsigned, not notarized).
+### macOS — plan passes, build refuses on logic binding
+`exact build macos --plan` passes, but the real build on
+macos-latest refuses: `error[cli.internal] Use host.macos.store
+with store.rs to call koko-logic on the Mac, or supply app.ts.`
+The rust.module binding needs the macOS store shim; until that
+lands there is no .app. CI job stays wired so it produces
+`Koko-macos-unsigned-<sha>.zip` once the binding exists.
 
 ### Web — blocked by static emitter
 `exact --static-web build . --out dist` refuses:
@@ -34,6 +35,15 @@ clone, `contract build app.contract --target windows -o app.plan`,
 run `exact-windows app.plan`. CI `windows-exact` job does this on
 windows-latest and uploads `exact-windows.exe` + `app.plan` (or the
 refusal log) as `koko-mvp-windows-exact-preview-<sha>`.
+
+Verified 2026-12-19 (run 50458429468): `contract build
+--target windows` succeeds — app.plan 537 KB, 94 slots, 99
+resources, 367 actions — artifact
+`koko-mvp-windows-exact-preview-<sha>` (4.5 MB) contains
+exact-windows.exe (8.9 MB) + app.plan. Whether the host opens it
+is the open question: it checks the whole plan and refuses
+unsupported features, and Koko uses text fields/images/HTTP/native
+module throughout.
 
 Honest limits: preview runs views/text/scroll/lists/buttons/routes
 with a bitmap font, state in memory. Not yet: text fields, images,
