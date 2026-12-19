@@ -1288,33 +1288,83 @@ impl Koko {
         (project.kind == ProjectKind::Group && same).then_some(project)
     }
 
+    /// Whether this scan can create a new group project:
+    /// the folder is not already a project (daemon-reported or
+    /// a known project path) and has at least two member
+    /// candidates. Single-to-group conversion has no wire
+    /// call, so an existing single project's folder never
+    /// qualifies.
+    fn scan_can_create_group(&self) -> bool {
+        if self.m8_editor.kind != "roots" {
+            return false;
+        }
+        let Some(scan) = &self.m8_scan else {
+            return false;
+        };
+        let known =
+            self.m8.projects.iter().any(|project| {
+                project.path.trim_end_matches('/') == scan.path.trim_end_matches('/')
+            });
+        !known && koko_core::projects::scan_can_create_group(scan)
+    }
+
+    /// Member selection is live for a group project's own scan
+    /// (apply replaces members) and for a new-folder scan
+    /// (confirm creates the group project).
+    fn scan_selection_eligible(&self) -> bool {
+        self.scan_group_project().is_some() || self.scan_can_create_group()
+    }
+
     fn scan_members_note(&self) -> String {
         use koko_protocol::projects::ProjectKind;
         if self.m8_editor.kind != "roots" || self.m8_scan.is_none() {
             return String::new();
         }
+        let scan = self.m8_scan.as_ref().expect("checked above");
+        let count = self.m8_scan_selected.len();
+        let need = if count < 2 {
+            " Select at least 2 members."
+        } else {
+            ""
+        };
         if self.scan_group_project().is_some() {
-            let count = self.m8_scan_selected.len();
-            let need = if count < 2 {
-                " Select at least 2 members."
-            } else {
-                ""
-            };
             return format!(
                 "{count} selected \u{b7} applying replaces the member list; \
                  current members outside this scan stay selected.{need}"
             );
         }
-        match self.m8.projects.iter().find(|p| p.id == self.m8_editor.id) {
+        if self.scan_can_create_group() {
+            return format!(
+                "{count} selected \u{b7} confirming creates a new group \
+                 project at {} with these members.{need}",
+                scan.path
+            );
+        }
+        let existing = self.m8.projects.iter().find(|project| {
+            scan.existing_project_id.as_deref() == Some(project.id.as_str())
+                || project.path.trim_end_matches('/') == scan.path.trim_end_matches('/')
+        });
+        match existing {
             Some(project) if project.kind == ProjectKind::Group => format!(
-                "Scan the group folder itself ({}) to select members; \
-                 picks here only fill the folder path.",
-                project.path
+                "This folder is already the group project {}; open its \
+                 folders editor to change members. Picks here only fill \
+                 the folder path.",
+                project.name
             ),
-            Some(_) => "Member selection needs a group project; \
-                        picks here only fill the folder path."
+            Some(_) => "This folder is already a single project; converting \
+                        it to a group is not supported by the daemon \
+                        protocol. Picks here only fill the folder path."
                 .to_string(),
-            None => String::new(),
+            None if scan.existing_project_id.is_some() => {
+                "This folder is already a project; converting a single \
+                 project to a group is not supported by the daemon \
+                 protocol. Picks here only fill the folder path."
+                    .to_string()
+            }
+            None => "Fewer than 2 member candidates here, so no group \
+                     project can be created from this scan. Picks only \
+                     fill the folder path."
+                .to_string(),
         }
     }
 
@@ -1322,10 +1372,14 @@ impl Koko {
         self.scan_group_project().is_some() && self.m8_scan_selected.len() >= 2
     }
 
+    fn scan_can_confirm_group(&self) -> bool {
+        self.scan_can_create_group() && self.m8_scan_selected.len() >= 2
+    }
+
     /// Toggles one scan candidate in the member selection.
     /// Submodules and ineligible scans never toggle.
     fn toggle_scan_member(&mut self, path: &str) {
-        if self.scan_group_project().is_none() {
+        if !self.scan_selection_eligible() {
             return;
         }
         let Some(scan) = &self.m8_scan else { return };
@@ -1363,6 +1417,38 @@ impl Koko {
             }
         }
         projects::projects_update_members(&self.m8_editor.id, members)
+    }
+
+    /// Create-group request for a new-folder scan selection
+    /// (`projects.add {kind: group, members}`).
+    fn scan_create_group_request(&self) -> Option<projects::Request> {
+        if !self.scan_can_confirm_group() {
+            return None;
+        }
+        let scan = self.m8_scan.as_ref()?;
+        projects::projects_add_group(scan, &self.m8_scan_selected)
+    }
+
+    /// Confirm request for the scan selection: replace a group
+    /// project's members, or create the group project.
+    fn scan_confirm_request(&self) -> Option<projects::Request> {
+        self.scan_apply_members_request()
+            .or_else(|| self.scan_create_group_request())
+    }
+
+    /// Folds a `projects.add` answer: upserts the project row
+    /// and clears the scan that created it, so the same
+    /// selection cannot be confirmed twice.
+    fn fold_project_added(&mut self, project: koko_protocol::projects::ProjectDetail) {
+        if let Some(existing) = self.m8.projects.iter_mut().find(|p| p.id == project.id) {
+            *existing = project;
+        } else {
+            self.m8.projects.push(project);
+        }
+        self.m8_scan = None;
+        self.m8_scan_selected.clear();
+        self.m8_error.clear();
+        self.announce();
     }
 
     /// Retry request; copy-large only after the confirm step.
@@ -1701,8 +1787,8 @@ impl Koko {
             },
             scan_summary: self.scan_summary(),
             scan_members_note: self.scan_members_note(),
-            scan_members_eligible: self.scan_group_project().is_some(),
-            scan_can_apply_members: self.scan_can_apply_members(),
+            scan_members_eligible: self.scan_selection_eligible(),
+            scan_can_apply_members: self.scan_can_apply_members() || self.scan_can_confirm_group(),
             scan_selected_count: self.m8_scan_selected.len() as f64,
             detail_kind: self.m8_detail_kind.clone(),
             detail_title: self.detail_title(),
@@ -2294,6 +2380,10 @@ impl Koko {
                         self.m8_editor.loading = false;
                     }
                     self.announce();
+                }
+                LinkEvent::ProjectAdded(project) => {
+                    self.fold_project_added(*project);
+                    frames.extend(self.link.refresh_projects().send);
                 }
                 LinkEvent::M8CallDone { method } => {
                     // A saved editor closes; preview/get answer via
@@ -5021,7 +5111,7 @@ impl DataSource for Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "rootsScanApplyMembers" => {
-                let req = self.scan_apply_members_request();
+                let req = self.scan_confirm_request();
                 self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -6647,21 +6737,79 @@ mod m8_detail_fold_tests {
 
     #[test]
     fn scan_member_apply_needs_group_folder_scan() {
-        // Single project: no conversion via projects.update.
+        // Single project folder: no conversion exists on the
+        // wire, so selection stays off and the note says why.
         let mut koko = group_koko("single", "/home/u/group");
         fold_scan(&mut koko, "/home/u/group");
         assert!(koko.m8_scan_selected.is_empty());
         assert!(!koko.scan_can_apply_members());
-        assert!(koko.scan_members_note().contains("group project"));
+        assert!(!koko.scan_can_create_group());
+        assert!(koko.scan_members_note().contains("converting"));
         koko.toggle_scan_member("web");
         assert!(koko.m8_scan_selected.is_empty());
-        // Group project but a different folder scanned.
+        assert!(koko.scan_confirm_request().is_none());
+        // Group project but a different, new folder scanned:
+        // members cannot apply to this project, but the scan
+        // can create a new group project there.
         let mut koko = group_koko("group", "/home/u/group");
         fold_scan(&mut koko, "/home/u/elsewhere");
         assert!(koko.m8_scan_selected.is_empty());
         assert!(!koko.scan_can_apply_members());
-        assert!(koko.scan_members_note().contains("/home/u/group"));
+        assert!(koko.scan_can_create_group());
+        assert!(koko.scan_members_note().contains("new group"));
         assert!(koko.scan_apply_members_request().is_none());
+    }
+
+    #[test]
+    fn scan_creates_group_project_and_folds_answer() {
+        // Single project editor, new folder scanned: selecting
+        // two candidates confirms via projects.add group.
+        let mut koko = group_koko("single", "/home/u/single");
+        fold_scan(&mut koko, "/home/u/elsewhere");
+        assert!(koko.scan_can_create_group());
+        koko.toggle_scan_member("api/vendor");
+        assert!(koko.m8_scan_selected.is_empty());
+        koko.toggle_scan_member("api");
+        assert!(koko.scan_confirm_request().is_none());
+        koko.toggle_scan_member("web");
+        let req = koko.scan_confirm_request().unwrap();
+        assert_eq!(req.method, "projects.add");
+        assert_eq!(req.params["path"], "/home/u/elsewhere");
+        assert_eq!(req.params["kind"], "group");
+        // Scan order first: web is primary.
+        assert_eq!(req.params["members"], json!(["web", "api"]));
+        // The typed answer upserts the group and clears the
+        // scan so it cannot confirm twice.
+        let project: koko_protocol::projects::ProjectDetail = serde_json::from_value(json!({
+            "id": "p9", "name": "elsewhere", "path": "/home/u/elsewhere",
+            "kind": "group",
+            "members": [{"path": "web", "name": "web"},
+                        {"path": "api", "name": "api"}]
+        }))
+        .unwrap();
+        koko.fold_project_added(project);
+        assert!(koko.m8.projects.iter().any(|p| p.id == "p9"
+            && p.kind == koko_protocol::projects::ProjectKind::Group
+            && p.members.len() == 2));
+        assert!(koko.m8_scan.is_none());
+        assert!(koko.m8_scan_selected.is_empty());
+        // A scan the daemon says is already a project never
+        // offers creation, even for an unknown project id.
+        let scan: koko_protocol::projects::ProjectsScanReposResult =
+            serde_json::from_value(json!({
+                "path": "/home/u/taken", "name": "taken", "is_git": false,
+                "existing_project_id": "p-other",
+                "candidates": [
+                    {"path": "web", "name": "web"},
+                    {"path": "api", "name": "api"}
+                ]
+            }))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::ScanRepos(Box::new(scan))));
+        assert!(!koko.scan_can_create_group());
+        assert!(koko.scan_members_note().contains("converting"));
+        koko.toggle_scan_member("web");
+        assert!(koko.m8_scan_selected.is_empty());
     }
 
     #[test]

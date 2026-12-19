@@ -41,14 +41,22 @@ toggle as members (submodules never selectable) and Apply
 replaces the member list via `projects.update {members}`
 (primary first, at least 2), with status re-asked after.
 `members.retry` copy-large sits behind an explicit confirm
-(plain retry still omits `copy_large`). Still missing: converting a single project to a group
-or creating a group from a scan — `projects.update` replaces
-members for groups only and has no kind field, and the
-add-project group flow (`projects.add {kind: group, members}`)
-is not mounted on this surface, so scan picks on a single
-project or a non-group folder still only fill the
-folders-editor path (the editor says why). The slice notes
-below are history.
+(plain retry still omits `copy_large`). Creating a group from
+a scan is mounted in the folders editor: scanning a folder
+that is not already a project lets candidates toggle as
+members (submodules never selectable, at least 2, scan order
+primary first) and confirming issues
+`projects.add {path, kind: group, members}` through the typed
+M8 link; the answer folds as a typed `ProjectAdded` event
+(upsert + scan cleared + project list refreshed) and failures
+surface in the editor. Converting a single project to a group
+is still not possible and is not faked: `projects.update`
+replaces members for groups only and has no kind field, and
+`projects.add` is idempotent per path, so scanning an existing
+single project's folder keeps selection off and the editor
+says why. The add-project picker's group mode remains
+title-only (no scan step there); group creation lives on the
+folders-editor scan. The slice notes below are history.
 
 Paging beyond the first page now exists at core+client level
 for all three paged reads. `git.log` and `threads.find` page

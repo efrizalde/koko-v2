@@ -437,6 +437,9 @@ pub enum LinkEvent {
     MembersStatus(Box<koko_protocol::projects::ProjectsMembersStatusResult>),
     /// `projects.map` answer.
     ProjectMap(Box<koko_protocol::projects::ProjectsMapResult>),
+    /// `projects.add` answer: the created (or existing) project
+    /// row, group members included when kind is group.
+    ProjectAdded(Box<koko_protocol::projects::ProjectDetail>),
     /// An M8 mutation answered; the driver re-lists its surface
     /// (changed notifications also fold when they arrive).
     M8CallDone {
@@ -2720,6 +2723,10 @@ fn on_m8_detail_response(method: &str, result: Value, out: &mut LinkOutput) {
             let map = decode!(m8::ProjectsMapResult);
             out.events.push(LinkEvent::ProjectMap(Box::new(map)));
         }
+        m8::methods::PROJECTS_ADD => {
+            let project = decode!(m8::ProjectDetail);
+            out.events.push(LinkEvent::ProjectAdded(Box::new(project)));
+        }
         _ => out.events.push(LinkEvent::M8CallDone {
             method: method.to_string(),
         }),
@@ -3039,6 +3046,36 @@ mod tests {
         );
         assert!(matches!(&out.events[0], LinkEvent::HistorySearch(page)
             if page.next_cursor.as_deref() == Some("c2")));
+    }
+
+    #[test]
+    fn projects_add_group_answer_folds_typed() {
+        let mut link = live_link();
+        link.call_m8(
+            "projects.add",
+            json!({"path": "/home/u/group", "kind": "group",
+                   "members": ["api", "web"]}),
+        );
+        let out = link.on_frame(
+            &json!({"id": 5, "result": {
+                "id": "p9", "name": "group", "path": "/home/u/group",
+                "kind": "group",
+                "members": [{"path": "api", "name": "api"},
+                            {"path": "web", "name": "web"}]
+            }})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0], LinkEvent::ProjectAdded(project)
+            if project.id == "p9"
+                && project.kind == koko_protocol::projects::ProjectKind::Group
+                && project.members.len() == 2));
+        // A malformed add answer surfaces, never drops silently.
+        link.call_m8("projects.add", json!({"path": "/x"}));
+        let out = link.on_frame(&json!({"id": 6, "result": {"nope": true}}).to_string());
+        assert!(
+            matches!(&out.events[0], LinkEvent::M8CallFailed { method, .. }
+            if method == "projects.add")
+        );
     }
 
     #[test]
