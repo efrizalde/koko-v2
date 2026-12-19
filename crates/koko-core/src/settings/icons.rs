@@ -147,7 +147,9 @@ impl IconSelection {
     /// default immediately.
     pub fn mark_deleted(&mut self, id: &str) {
         self.installed.remove(id);
-        if self.selected == id {
+        // Fall back only when the active set can no longer draw; a
+        // predownloaded set is not deletable and stays selected.
+        if self.selected == id && !self.can_draw(id) {
             self.selected = DEFAULT_ICON_SET.to_string();
         }
     }

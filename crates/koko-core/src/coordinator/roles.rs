@@ -327,7 +327,11 @@ pub fn effective_settings(
     let mut role_defaults = defaults.role_defaults.clone();
     if let Some(project) = project {
         for (role, value) in &project.role_defaults {
-            role_defaults.insert(*role, value.clone());
+            // An empty role default is unset (the chip reads it as
+            // inherited), so it must not wipe the global default.
+            if let Some(cleaned) = value.cleaned() {
+                role_defaults.insert(*role, cleaned);
+            }
         }
     }
     EffectiveCoordinatorSettings {

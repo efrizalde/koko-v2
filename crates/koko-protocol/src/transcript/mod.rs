@@ -599,3 +599,60 @@ impl ThreadsDiffResult {
         self.files.iter().map(|f| f.deletions).sum()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn runtime_task_active_statuses() {
+        for (status, active) in [
+            ("pending", true),
+            ("running", true),
+            ("waiting", true),
+            ("stopping", true),
+            ("completed", false),
+            ("failed", false),
+            ("", false),
+            ("future_state", false),
+        ] {
+            let task = RuntimeTask {
+                status: status.to_string(),
+                ..RuntimeTask::default()
+            };
+            assert_eq!(task.is_active(), active, "{status}");
+        }
+    }
+
+    #[test]
+    fn event_origin_root_only_for_root() {
+        let root: EventOrigin = serde_json::from_value(json!({"kind": "root"})).unwrap();
+        assert!(root.is_root());
+        let agent: EventOrigin =
+            serde_json::from_value(json!({"kind": "agent", "task_id": "t1"})).unwrap();
+        assert!(!agent.is_root());
+        // A future origin kind is metadata, never the root answer.
+        let future: EventOrigin = serde_json::from_value(json!({"kind": "swarm"})).unwrap();
+        assert_eq!(future, EventOrigin::Unknown);
+        assert!(!future.is_root());
+        assert!(EventOrigin::default().is_root());
+    }
+
+    #[test]
+    fn diff_totals_sum_across_files() {
+        let empty = ThreadsDiffResult::default();
+        assert_eq!(empty.total_additions(), 0);
+        assert_eq!(empty.total_deletions(), 0);
+        let diff: ThreadsDiffResult = serde_json::from_value(json!({
+            "files": [
+                {"path": "a.rs", "additions": 10, "deletions": 2},
+                {"path": "b.rs", "additions": 0, "deletions": 7, "binary": true},
+                {"path": "c.rs"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(diff.total_additions(), 10);
+        assert_eq!(diff.total_deletions(), 9);
+    }
+}

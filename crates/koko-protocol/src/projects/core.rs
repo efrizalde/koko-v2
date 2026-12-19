@@ -8,7 +8,7 @@ pub struct Empty {}
 // ---- projects ----
 
 /// Whether a project is one folder or a group of repositories.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectKind {
     /// One folder.
@@ -37,8 +37,16 @@ impl ProjectKind {
     }
 }
 
+impl Serialize for ProjectKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // `Unknown` reads as single, so it must never go back on the
+        // wire as the literal "unknown" a derive would emit.
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// What an agent may do in an additional folder.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootAccess {
     /// Read only (the default for new folders).
@@ -68,6 +76,15 @@ impl RootAccess {
         } else {
             Self::ReadOnly
         }
+    }
+}
+
+impl Serialize for RootAccess {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // `Unknown` is treated as read-only, so it must never go back
+        // on the wire as the literal "unknown" a derive would emit
+        // (roots.apply re-saves decoded access).
+        serializer.serialize_str(self.as_str())
     }
 }
 
