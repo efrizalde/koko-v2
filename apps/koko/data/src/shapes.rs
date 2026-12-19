@@ -2766,6 +2766,15 @@ pub struct M8State {
     pub git_graph_branch: ::std::string::String,
     pub git_graph_has_more: ::core::primitive::bool,
     pub git_graph_empty: ::std::string::String,
+    pub editor_kind: ::std::string::String,
+    pub editor_id: ::std::string::String,
+    pub editor_title: ::std::string::String,
+    pub editor_body: ::std::string::String,
+    pub editor_time: ::std::string::String,
+    pub editor_project_id: ::std::string::String,
+    pub editor_preview: ::std::string::String,
+    pub editor_problems: ::std::string::String,
+    pub editor_loading: ::core::primitive::bool,
 }
 impl ContractValue for M8State {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -2784,6 +2793,15 @@ impl ContractValue for M8State {
                 self.git_graph_branch.to_value(),
                 self.git_graph_has_more.to_value(),
                 self.git_graph_empty.to_value(),
+                self.editor_kind.to_value(),
+                self.editor_id.to_value(),
+                self.editor_title.to_value(),
+                self.editor_body.to_value(),
+                self.editor_time.to_value(),
+                self.editor_project_id.to_value(),
+                self.editor_preview.to_value(),
+                self.editor_problems.to_value(),
+                self.editor_loading.to_value(),
             ]
             .into(),
         )
@@ -2792,7 +2810,7 @@ impl ContractValue for M8State {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 13 {
+        if fields.len() != 22 {
             return None;
         }
         Some(Self {
@@ -2809,6 +2827,15 @@ impl ContractValue for M8State {
             git_graph_branch: ContractValue::from_value(&fields[10])?,
             git_graph_has_more: ContractValue::from_value(&fields[11])?,
             git_graph_empty: ContractValue::from_value(&fields[12])?,
+            editor_kind: ContractValue::from_value(&fields[13])?,
+            editor_id: ContractValue::from_value(&fields[14])?,
+            editor_title: ContractValue::from_value(&fields[15])?,
+            editor_body: ContractValue::from_value(&fields[16])?,
+            editor_time: ContractValue::from_value(&fields[17])?,
+            editor_project_id: ContractValue::from_value(&fields[18])?,
+            editor_preview: ContractValue::from_value(&fields[19])?,
+            editor_problems: ContractValue::from_value(&fields[20])?,
+            editor_loading: ContractValue::from_value(&fields[21])?,
         })
     }
 }

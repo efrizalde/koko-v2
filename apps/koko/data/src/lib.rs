@@ -73,6 +73,25 @@ const TOPIC: &str = "daemon";
 const SIDEBAR_STATE_PATH: &str = "app:/data/sidebar.json";
 
 /// The shell's data source.
+/// M8 item editor draft (schedule/note/task). One at a time;
+/// `kind` empty means closed. Schedule-only fields keep the
+/// folded provider/machine/timing so an edit never silently
+/// rewrites them; only name/prompt/daily-time/project change.
+#[derive(Default)]
+struct M8Editor {
+    kind: String,
+    id: String,
+    title: String,
+    body: String,
+    time: String,
+    project_id: String,
+    revision: i64,
+    preview: String,
+    problems: String,
+    loading: bool,
+    schedule_base: Option<koko_protocol::projects::ScheduleDraft>,
+}
+
 pub struct Koko {
     link: Link,
     /// Resource index owning the daemon socket (captured from the
@@ -106,6 +125,7 @@ pub struct Koko {
     git_graph_loading: bool,
     /// Last `git.log` failure, shown on the graph surface.
     git_graph_error: String,
+    m8_editor: M8Editor,
     activity: HashMap<String, ThreadActivitySummary>,
     archived_counts: HashMap<String, u32>,
     omitted: HashMap<String, u32>,
@@ -215,6 +235,7 @@ impl Default for Koko {
             git_graph_query: String::new(),
             git_graph_loading: false,
             git_graph_error: String::new(),
+            m8_editor: M8Editor::default(),
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
             omitted: HashMap::new(),
@@ -830,8 +851,125 @@ impl Koko {
                 .unwrap_or_default(),
             git_graph_has_more: self.git_graph_page().is_some_and(|page| page.has_more),
             git_graph_empty: self.git_graph_empty_text(),
+            editor_kind: self.m8_editor.kind.clone(),
+            editor_id: self.m8_editor.id.clone(),
+            editor_title: self.m8_editor.title.clone(),
+            editor_body: self.m8_editor.body.clone(),
+            editor_time: self.m8_editor.time.clone(),
+            editor_project_id: self.m8_editor.project_id.clone(),
+            editor_preview: self.m8_editor.preview.clone(),
+            editor_problems: self.m8_editor.problems.clone(),
+            editor_loading: self.m8_editor.loading,
         }
         .to_value()
+    }
+
+    /// Schedule draft from the editor: base (edit) or defaults
+    /// (create), with name/prompt/project/daily-time applied.
+    /// Non-daily timing on an existing schedule is preserved.
+    fn schedule_editor_draft(&self) -> Option<koko_protocol::projects::ScheduleDraft> {
+        use koko_protocol::projects as m8p;
+        if self.m8_editor.kind != "schedule" {
+            return None;
+        }
+        let mut draft = self
+            .m8_editor
+            .schedule_base
+            .clone()
+            .unwrap_or(m8p::ScheduleDraft {
+                name: String::new(),
+                prompt: String::new(),
+                pre_run_check: None,
+                script: None,
+                project_id: String::new(),
+                provider: koko_protocol::model::ProviderInstance {
+                    kind: String::new(),
+                    instance: String::new(),
+                },
+                model: None,
+                effort: None,
+                permission_mode: None,
+                machine: m8p::ScheduleMachine::Home,
+                timing: m8p::ScheduleTiming::Daily {
+                    time: self.m8_editor.time.clone(),
+                },
+                time_zone: String::new(),
+                thread_policy: m8p::ScheduleThreadPolicy::default(),
+                delivery: m8p::ScheduleDelivery::default(),
+                missed: m8p::ScheduleMissed::default(),
+                enabled: true,
+            });
+        draft.name = self.m8_editor.title.trim().to_string();
+        draft.prompt = self.m8_editor.body.clone();
+        draft.project_id = self.m8_editor.project_id.trim().to_string();
+        if matches!(draft.timing, m8p::ScheduleTiming::Daily { .. }) {
+            draft.timing = m8p::ScheduleTiming::Daily {
+                time: self.m8_editor.time.trim().to_string(),
+            };
+        }
+        Some(draft)
+    }
+
+    /// Saves the open editor through its update/create method.
+    /// Validation problems surface in the editor, nothing sends.
+    fn save_m8_editor(&mut self, store: &mut Store) {
+        use koko_protocol::projects as m8p;
+        self.m8_editor.problems.clear();
+        match self.m8_editor.kind.as_str() {
+            "schedule" => {
+                let Some(draft) = self.schedule_editor_draft() else {
+                    return;
+                };
+                let problems = koko_core::projects::schedule_draft_problems(&draft);
+                if !problems.is_empty() {
+                    self.m8_editor.problems = problems.join(" ");
+                    return;
+                }
+                let req = if self.m8_editor.id.is_empty() {
+                    projects::schedules_create(&draft)
+                } else {
+                    projects::schedules_update(&self.m8_editor.id.clone(), draft)
+                };
+                self.send_m8(store, req);
+            }
+            "note" => {
+                if self.m8_editor.title.trim().is_empty() {
+                    self.m8_editor.problems = "Give the note a title.".to_string();
+                    return;
+                }
+                let req = projects::notes_update(&m8p::NotesUpdateParams {
+                    id: Some(self.m8_editor.id.clone()),
+                    thread_id: None,
+                    expected_revision: self.m8_editor.revision,
+                    title: Some(self.m8_editor.title.trim().to_string()),
+                    body: Some(self.m8_editor.body.clone()),
+                    category: None,
+                    clear_category: false,
+                });
+                self.send_m8(store, req);
+            }
+            "task" => {
+                if self.m8_editor.title.trim().is_empty() {
+                    self.m8_editor.problems = "Give the task a title.".to_string();
+                    return;
+                }
+                let req = projects::tasks_update(&m8p::TaskItemsUpdateParams {
+                    id: self.m8_editor.id.clone(),
+                    expected_revision: Some(self.m8_editor.revision),
+                    title: Some(self.m8_editor.title.trim().to_string()),
+                    body: Some(self.m8_editor.body.clone()),
+                    status: None,
+                    priority: None,
+                    scope: None,
+                    project_id: None,
+                    note_ids: None,
+                    before_id: None,
+                    pending_followup: None,
+                });
+                self.send_m8(store, req);
+            }
+            _ => {}
+        }
     }
 
     /// Issues one M8 request-builder call through the typed link.
@@ -1146,7 +1284,40 @@ impl Koko {
                     self.m8.fold_task_changed(*note);
                     self.announce();
                 }
+                LinkEvent::SchedulePreview(preview) => {
+                    if self.m8_editor.kind == "schedule" {
+                        self.m8_editor.preview = match &preview.error {
+                            Some(err) => err.clone(),
+                            None if preview.times.is_empty() => "No upcoming runs.".to_string(),
+                            None => format!("Next runs: {}", preview.times.join(", ")),
+                        };
+                    }
+                    self.announce();
+                }
+                LinkEvent::NoteDetail(result) => {
+                    if self.m8_editor.kind == "note"
+                        && let Some(note) = &result.note
+                        && note.summary.id == self.m8_editor.id
+                    {
+                        self.m8_editor.title = note.summary.title.clone();
+                        self.m8_editor.body = note.body.clone();
+                        self.m8_editor.revision = note.summary.revision;
+                        self.m8_editor.loading = false;
+                    }
+                    self.announce();
+                }
                 LinkEvent::M8CallDone { method } => {
+                    // A saved editor closes; preview/get answer via
+                    // their own events, never here.
+                    if matches!(
+                        method.as_str(),
+                        "schedules.create"
+                            | "schedules.update"
+                            | "notes.update"
+                            | "tasks.items.update"
+                    ) {
+                        self.m8_editor = M8Editor::default();
+                    }
                     self.m8_error.clear();
                     // Re-list the mutated surface for exactness.
                     let list_method = if method.starts_with("schedules.") {
@@ -3331,6 +3502,108 @@ impl DataSource for Koko {
                         });
                     self.send_m8(store, req);
                 }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8EditorOpen" => {
+                let kind = arg_str(args, 0);
+                let id = arg_str(args, 1);
+                self.m8_editor = M8Editor {
+                    kind: kind.clone(),
+                    id: id.clone(),
+                    time: "09:00".to_string(),
+                    ..M8Editor::default()
+                };
+                match kind.as_str() {
+                    "schedule" if !id.is_empty() => {
+                        if let Some(sc) = self.m8.schedules.iter().find(|sc| sc.id == id) {
+                            self.m8_editor.title = sc.name.clone();
+                            self.m8_editor.body = sc.prompt.clone();
+                            self.m8_editor.project_id = sc.project_id.clone();
+                            if let koko_protocol::projects::ScheduleTiming::Daily { time } =
+                                &sc.timing
+                            {
+                                self.m8_editor.time = time.clone();
+                            }
+                            self.m8_editor.schedule_base =
+                                Some(koko_protocol::projects::ScheduleDraft {
+                                    name: sc.name.clone(),
+                                    prompt: sc.prompt.clone(),
+                                    pre_run_check: sc.pre_run_check.clone(),
+                                    script: sc.script.clone(),
+                                    project_id: sc.project_id.clone(),
+                                    provider: sc.provider.clone(),
+                                    model: sc.model.clone(),
+                                    effort: sc.effort.clone(),
+                                    permission_mode: sc.permission_mode,
+                                    machine: sc.machine.clone(),
+                                    timing: sc.timing.clone(),
+                                    time_zone: sc.time_zone.clone(),
+                                    thread_policy: sc.thread_policy,
+                                    delivery: sc.delivery,
+                                    missed: sc.missed,
+                                    enabled: sc.enabled,
+                                });
+                        }
+                    }
+                    "schedule" => {
+                        // New schedule defaults to the first project;
+                        // provider/machine stay daemon defaults via
+                        // empty provider + home machine.
+                        self.m8_editor.project_id = self
+                            .m8
+                            .projects
+                            .first()
+                            .map(|p| p.id.clone())
+                            .unwrap_or_default();
+                    }
+                    "note" => {
+                        if let Some(note) = self.m8.notes.iter().find(|n| n.id == id) {
+                            self.m8_editor.title = note.title.clone();
+                            self.m8_editor.revision = note.revision;
+                        }
+                        self.m8_editor.loading = true;
+                        let req = projects::notes_get(&id);
+                        self.send_m8(store, req);
+                    }
+                    "task" => {
+                        if let Some(task) = self.m8.tasks.iter().find(|t| t.id == id) {
+                            self.m8_editor.title = task.title.clone();
+                            self.m8_editor.body = task.body.clone();
+                            self.m8_editor.revision = task.revision;
+                        }
+                    }
+                    _ => self.m8_editor = M8Editor::default(),
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8EditorEdit" => {
+                let value = arg_str(args, 1);
+                match arg_str(args, 0).as_str() {
+                    "title" => self.m8_editor.title = value,
+                    "body" => self.m8_editor.body = value,
+                    "time" => self.m8_editor.time = value,
+                    "project" => self.m8_editor.project_id = value,
+                    _ => {}
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8EditorClose" => {
+                self.m8_editor = M8Editor::default();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8SchedulePreview" => {
+                if let Some(draft) = self.schedule_editor_draft() {
+                    let req = projects::schedules_preview(&draft);
+                    self.send_m8(store, req);
+                }
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "m8EditorSave" => {
+                self.save_m8_editor(store);
+                self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "loadMoreSearch" => {

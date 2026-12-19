@@ -10,9 +10,10 @@
 
 use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
-    NotesPinParams, ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams,
-    SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams, SchedulesUpdateParams,
-    TaskItemsCreateParams, TaskItemsIdParams, methods,
+    NotesPinParams, NotesUpdateParams, ScheduleDraft, ScheduleRef, SchedulesDeleteParams,
+    SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams,
+    SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams,
+    methods,
 };
 use serde_json::Value;
 
@@ -82,7 +83,7 @@ pub fn schedules_list(project_id: Option<String>) -> Option<Request> {
 #[must_use]
 #[allow(
     dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
+    reason = "editor prefills from folded list; get kept for run history surface"
 )]
 pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
     req!(
@@ -96,20 +97,12 @@ pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
 
 /// `schedules.create` from an editor draft.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_create(draft: &ScheduleDraft) -> Option<Request> {
     req!(methods::SCHEDULES_CREATE, draft)
 }
 
 /// `schedules.update` from an editor draft.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_update(id: &str, draft: ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_UPDATE,
@@ -152,10 +145,6 @@ pub fn schedules_delete(id: &str) -> Option<Request> {
 
 /// `schedules.preview` for the editor as the person types.
 #[must_use]
-#[allow(
-    dead_code,
-    reason = "daemon request builder awaiting its surface wiring"
-)]
 pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_PREVIEW,
@@ -181,6 +170,24 @@ pub fn notes_list(machine: Option<String>) -> Option<Request> {
 #[must_use]
 pub fn notes_create(params: &NotesCreateParams) -> Option<Request> {
     req!(methods::NOTES_CREATE, params)
+}
+
+/// `notes.get` (full body for the editor).
+#[must_use]
+pub fn notes_get(id: &str) -> Option<Request> {
+    req!(
+        methods::NOTES_GET,
+        &koko_protocol::projects::NotesGetParams {
+            id: Some(id.to_string()),
+            thread_id: None,
+        },
+    )
+}
+
+/// `notes.update` (revision-guarded).
+#[must_use]
+pub fn notes_update(params: &NotesUpdateParams) -> Option<Request> {
+    req!(methods::NOTES_UPDATE, params)
 }
 
 /// `notes.pin`.
@@ -217,6 +224,12 @@ pub fn tasks_create(params: &TaskItemsCreateParams) -> Option<Request> {
     req!(methods::TASKS_ITEMS_CREATE, params)
 }
 
+/// `tasks.items.update` (revision-guarded).
+#[must_use]
+pub fn tasks_update(params: &TaskItemsUpdateParams) -> Option<Request> {
+    req!(methods::TASKS_ITEMS_UPDATE, params)
+}
+
 /// `tasks.items.delete` (soft; restore exists).
 #[must_use]
 pub fn tasks_delete(id: &str) -> Option<Request> {
@@ -245,5 +258,6 @@ mod tests {
         assert_eq!(graph.params["limit"], GIT_LOG_LIMIT);
         assert_eq!(graph.params["query"], "fix");
         assert!(git_log("t1", "   ").unwrap().params.get("query").is_none());
+        assert_eq!(notes_get("n1").unwrap().method, "notes.get");
     }
 }

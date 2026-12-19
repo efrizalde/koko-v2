@@ -393,6 +393,10 @@ pub enum LinkEvent {
     NotesChanged(Box<koko_protocol::projects::NotesChangedNotification>),
     /// `tasks.items.changed` upsert/delete.
     TasksChanged(Box<koko_protocol::projects::TaskItemsChangedNotification>),
+    /// `schedules.preview` answer for the editor.
+    SchedulePreview(Box<koko_protocol::projects::SchedulesPreviewResult>),
+    /// `notes.get` answer (full body for the editor).
+    NoteDetail(Box<koko_protocol::projects::NotesGetResult>),
     /// An M8 mutation answered; the driver re-lists its surface
     /// (changed notifications also fold when they arrive).
     M8CallDone {
@@ -2511,6 +2515,15 @@ fn on_m8_response(method: &str, thread_id: Option<String>, result: Value, out: &
                 thread_id: thread_id.unwrap_or_default(),
                 result: Box::new(page),
             });
+        }
+        m8::methods::SCHEDULES_PREVIEW => {
+            let preview = decode!(m8::SchedulesPreviewResult);
+            out.events
+                .push(LinkEvent::SchedulePreview(Box::new(preview)));
+        }
+        m8::methods::NOTES_GET => {
+            let note = decode!(m8::NotesGetResult);
+            out.events.push(LinkEvent::NoteDetail(Box::new(note)));
         }
         _ => out.events.push(LinkEvent::M8CallDone {
             method: method.to_string(),
