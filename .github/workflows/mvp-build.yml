@@ -299,7 +299,7 @@ jobs:
             ~/.cargo/bin/contract.exe
             ~/exact-windows-form.exe
             ~/exact-windows.exe
-          key: exact-windows-form-fork-553095a996-${{ runner.os }}-${{ runner.arch }}
+          key: exact-windows-form-fork-module-v1-${{ runner.os }}-${{ runner.arch }}
       - name: Install contract CLI + combined Windows preview
         if: steps.win-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -324,9 +324,11 @@ jobs:
           cp "$RUNNER_TEMP/windows-plan.log" "$GITHUB_WORKSPACE/dist-win-exact/"
           cp ~/exact-windows-form.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
           cp ~/exact-windows.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          cargo build --release -p koko-logic >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
+          cp ../../target/release/koko_logic.dll "$GITHUB_WORKSPACE/dist-win-exact/" || true
           if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
           if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
-            printf 'Koko Windows MVP (Exact fork, degradation slice 125e1d80a7).\r\nRun from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows-form.exe .\\app.plan\r\nPlain runner alternative:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nDegrade mode opens the plan with unsupported features degraded instead of refusing (inputs/images inert; not yet a usable app, docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+            printf 'Koko Windows MVP (Exact fork, native module slice).\r\nFirst check the module loads (no window):\r\n  .\\exact-windows.exe --check-module .\\koko_logic.dll .\\app.plan\r\nThen run from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_DEGRADE=1\r\n  $env:EXACT_WINDOWS_MODULE="$PWD\\koko_logic.dll"\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nThe module answers app-source calls; staged HTTP/socket work is refused by name until the carrier slice (inputs/images still inert; not yet a usable app, docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           else
             printf 'No app.plan in this artifact: contract build refused (see windows-plan.log).\r\nThe host exes alone are not Koko; do not try to run this as the app.\r\nUnsigned dev MVP workflow; not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           fi
