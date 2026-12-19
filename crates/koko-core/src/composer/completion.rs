@@ -307,6 +307,15 @@ fn local_row(query: &str, scope: ChatScope, cmd: LocalCommand) -> Option<(i64, C
     })
 }
 
+/// Which rows the `/` completion menu offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandScope {
+    /// Local/native commands plus skills.
+    All,
+    /// Skills only (the `$` trigger).
+    SkillsOnly,
+}
+
 /// `/` completion: local commands in fixed order, native
 /// commands filtered/renamed, skills merged; with a query,
 /// commands and skills rank together (cap 16), the
@@ -323,10 +332,10 @@ pub fn command_items(
     provider_kind: &str,
     skills: &[SkillInfo],
     synthetic: &[SkillInfo],
-    skills_only: bool,
+    scope: CommandScope,
 ) -> Vec<CompletionItem> {
     let mut command_rows: Vec<(i64, CompletionItem)> = Vec::new();
-    if !skills_only {
+    if scope == CommandScope::All {
         let locals: Vec<LocalCommand> = if ctx.draft {
             vec![
                 LocalCommand::Resume,
@@ -442,7 +451,7 @@ pub fn command_items(
         }
     }
     let skill_rows = skill_items_scored(query, skills, synthetic);
-    if query.is_empty() && !skills_only {
+    if query.is_empty() && scope == CommandScope::All {
         // Fixed order: local commands (with natives interleaved),
         // then skills. The popover scrolls; no rank cap applies.
         let mut out: Vec<CompletionItem> = command_rows.into_iter().map(|(_, item)| item).collect();
@@ -462,7 +471,7 @@ pub fn command_items(
     };
     let mut skills_sorted: Vec<CompletionItem> =
         skill_rows.into_iter().map(|(_, item)| item).collect();
-    let skills_first = skills_only || best_skill > best_command;
+    let skills_first = scope == CommandScope::SkillsOnly || best_skill > best_command;
     let mut out = if skills_first {
         skills_sorted.append(&mut commands);
         skills_sorted

@@ -163,11 +163,15 @@ impl Koko {
             TriggerKind::Command => {
                 let target = self.active_target();
                 let thread = self.selected_thread();
-                let has_session = thread.is_some_and(|t| t.provider_session_id.is_some());
+                let session = if thread.is_some_and(|t| t.provider_session_id.is_some()) {
+                    ProviderSession::Present
+                } else {
+                    ProviderSession::Absent
+                };
                 let ctx = CommandContext {
                     draft: self.selected_id.is_none(),
                     free_chat: self.composer_project().is_none(),
-                    can_compact: can_compact(&target.provider.kind, has_session),
+                    can_compact: can_compact(&target.provider.kind, session),
                     can_clear: self
                         .link
                         .info
@@ -182,7 +186,11 @@ impl Koko {
                     &target.provider.kind,
                     &self.composer.skills,
                     &self.synthetic_skills(),
-                    trigger.skills_only,
+                    if trigger.skills_only {
+                        CommandScope::SkillsOnly
+                    } else {
+                        CommandScope::All
+                    },
                 )
             }
         }

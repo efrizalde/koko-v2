@@ -230,10 +230,19 @@ impl SecretTargetCheck {
     }
 }
 
+/// Whether storing a secret also updated `.gitignore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitignoreUpdate {
+    /// The file was added to `.gitignore`.
+    Updated,
+    /// `.gitignore` already covered the file.
+    Unchanged,
+}
+
 /// Feedback line after a secret is stored.
 #[must_use]
-pub fn secret_stored_feedback(name: &str, file: &str, gitignore_updated: bool) -> String {
-    if gitignore_updated {
+pub fn secret_stored_feedback(name: &str, file: &str, gitignore: GitignoreUpdate) -> String {
+    if gitignore == GitignoreUpdate::Updated {
         format!("Stored {name} in {file} and added it to .gitignore")
     } else {
         format!("Stored {name} in {file}")

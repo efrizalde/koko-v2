@@ -11,8 +11,8 @@ use super::tool_line::{ThinkingState, TurnActivity};
 use super::turns::{TurnGroup, group_turns};
 use super::work::emit_work_chunks;
 use super::{
-    ApprovalDecision, ApprovalOrigin, Block, ContentPart, NoticeLevel, StopReason, TranscriptState,
-    UserMessage,
+    ApprovalDecision, ApprovalOrigin, Block, ContentPart, DisclosureDefault, NoticeLevel,
+    StopReason, TranscriptState, UserMessage,
 };
 
 // ---------------------------------------------------------------------------
@@ -222,7 +222,7 @@ pub fn build_rows(state: &TranscriptState, ctx: &RowContext) -> Vec<TranscriptRo
     for r in &mut rows {
         if r.kind == "code" {
             let key = format!("wrap:{}", r.key);
-            r.expanded = state.disclosure(&key, false);
+            r.expanded = state.disclosure(&key, DisclosureDefault::Closed);
             r.toggle = key;
         }
     }
@@ -269,7 +269,7 @@ fn build_turn_rows(
             _ => None,
         });
         let key = format!("work:{}", group.turn_id);
-        let expanded = state.disclosure(&key, false);
+        let expanded = state.disclosure(&key, DisclosureDefault::Closed);
         let mut r = row("work", key.clone());
         r.text = match duration {
             Some(ms) => format!(
@@ -441,7 +441,7 @@ fn push_prompt_rows(
     let full_text = user_text(message);
     let clamp_key = prompt_clamp_key(block);
     let needs_clamp = ctx.thread_is_subagent && prompt_needs_clamp(&full_text);
-    let expanded = state.disclosure(&clamp_key, false);
+    let expanded = state.disclosure(&clamp_key, DisclosureDefault::Closed);
     let clamped = needs_clamp && !expanded;
     let mut r = row("user", key.clone());
     r.text = if clamped {
@@ -612,7 +612,7 @@ fn settlement_rows(
             }
             r.detail_text.clone_from(&card.detail);
             r.toggle = format!("details:{}", group.turn_id);
-            r.expanded = state.disclosure(&r.toggle, false);
+            r.expanded = state.disclosure(&r.toggle, DisclosureDefault::Closed);
             r.error = true;
             rows.push(r);
         } else if *stop_reason == StopReason::Interrupted {
@@ -648,7 +648,7 @@ pub(super) fn thinking_row(
 ) -> TranscriptRow {
     let live = thinking_state == ThinkingState::Live;
     let key = format!("thinking:{message_id}");
-    let expanded = state.disclosure(&key, false);
+    let expanded = state.disclosure(&key, DisclosureDefault::Closed);
     let mut r = row("thinking", key.clone());
     r.text = if live {
         "Thinking".to_string()

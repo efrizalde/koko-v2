@@ -304,7 +304,10 @@ impl Koko {
                         if let Some(turn_id) = key.strip_prefix("files:") {
                             let all_key = format!("files-all:{turn_id}");
                             if let Some(state) = &mut self.transcript {
-                                let current = state.disclosure(&all_key, false);
+                                let current = state.disclosure(
+                                    &all_key,
+                                    koko_core::transcript::DisclosureDefault::Closed,
+                                );
                                 state.disclosures.insert(all_key, !current);
                             }
                         }

@@ -732,13 +732,16 @@ impl TranscriptState {
 
     /// Disclosure lookup with a default.
     #[must_use]
-    pub fn disclosure(&self, key: &str, default: bool) -> bool {
-        self.disclosures.get(key).copied().unwrap_or(default)
+    pub fn disclosure(&self, key: &str, default: DisclosureDefault) -> bool {
+        self.disclosures
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| default.is_open())
     }
 
     /// Toggles a disclosure.
     pub fn toggle_disclosure(&mut self, key: &str, default: DisclosureDefault) {
-        let next = !self.disclosure(key, default.is_open());
+        let next = !self.disclosure(key, default);
         self.disclosures.insert(key.to_string(), next);
     }
 }

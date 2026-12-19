@@ -10,9 +10,10 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 
 use exact_data_seam::{Answer, DataError, Outcome, Request, Store, Value};
 use koko_core::composer::{
-    AtFilter, CommandContext, CompletionAction, CompletionItem, ComposerDraft, ComposerTarget,
-    Delivery, DraftAttachment, DraftRefs, LARGE_PASTE_BYTES, LocalCommand, MentionRef, PendingSend,
-    PendingState, QueueState, SendGateInputs, ThreadRef, Trigger, TriggerKind, UsageProjection,
+    AtFilter, CommandContext, CommandScope, CompletionAction, CompletionItem, ComposerDraft,
+    ComposerTarget, Delivery, DraftAttachment, DraftRefs, LARGE_PASTE_BYTES, LocalCommand,
+    MentionRef, PendingSend, PendingState, ProviderSession, QueueState, SendGateInputs,
+    SteerRequest, ThreadRef, Trigger, TriggerKind, TurnState, UsageProjection,
     agent_command_skills, assemble_parts, can_compact, can_steer, clamp_permission_mode,
     command_items, default_model, delivery_for, detect_trigger, draft_from_parts, effort_label,
     effort_options, find_model, insert_token, mention_items, mention_token, next_attachment_label,

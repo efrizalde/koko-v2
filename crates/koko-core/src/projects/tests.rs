@@ -598,7 +598,7 @@ fn notes_tasks_sorting_and_state_folds() {
         note("n2", true, "2026-12-01T00:00:00Z"),
     ];
     let mut refs: Vec<&NoteSummary> = notes.iter().collect();
-    sort_notes(&mut refs, false);
+    sort_notes(&mut refs, DeletedNotes::Exclude);
     assert_eq!(refs[0].id, "n2", "pinned gallery first");
 
     let mut state = ProjectsState::default();

@@ -194,7 +194,11 @@ impl Koko {
             }
         }
         let find_query = find.state.query.clone();
-        let find_case = find.state.case_sensitive;
+        let find_case = if find.state.case_sensitive {
+            koko_core::find::CaseSensitivity::Sensitive
+        } else {
+            koko_core::find::CaseSensitivity::Insensitive
+        };
         let mut find_cursors: HashMap<i64, usize> = HashMap::new();
         let rows = build_transcript_rows(state, &ctx)
             .into_iter()
@@ -265,7 +269,7 @@ impl Koko {
                             let segs = find_segments(
                                 &r.text,
                                 &find_query,
-                                find_case.into(),
+                                find_case,
                                 current_offset,
                                 base,
                             );

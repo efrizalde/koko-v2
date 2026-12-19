@@ -64,11 +64,20 @@ impl std::fmt::Debug for SecretMatch {
     }
 }
 
+/// Whether a workspace project can store a caught secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspacePresence {
+    /// A project workspace is open.
+    Present,
+    /// No project workspace is open.
+    Absent,
+}
+
 impl SecretMatch {
     /// Detection strip second line.
     #[must_use]
-    pub fn detected_line(&self, has_workspace: bool) -> String {
-        if has_workspace {
+    pub fn detected_line(&self, workspace: WorkspacePresence) -> String {
+        if workspace == WorkspacePresence::Present {
             let mut provider = self.provider.to_string();
             if let Some(first) = provider.get_mut(0..1) {
                 first.make_ascii_uppercase();

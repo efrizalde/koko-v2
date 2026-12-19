@@ -165,10 +165,22 @@ fn insert_and_remove_tokens() {
 
 #[test]
 fn delivery_routes() {
-    assert_eq!(delivery_for(false, false, "codex"), Delivery::Send);
-    assert_eq!(delivery_for(true, false, "codex"), Delivery::Queue);
-    assert_eq!(delivery_for(true, true, "codex"), Delivery::Steer);
-    assert_eq!(delivery_for(true, true, "acp"), Delivery::Queue);
+    assert_eq!(
+        delivery_for(TurnState::Idle, SteerRequest::NotRequested, "codex"),
+        Delivery::Send
+    );
+    assert_eq!(
+        delivery_for(TurnState::Running, SteerRequest::NotRequested, "codex"),
+        Delivery::Queue
+    );
+    assert_eq!(
+        delivery_for(TurnState::Running, SteerRequest::Requested, "codex"),
+        Delivery::Steer
+    );
+    assert_eq!(
+        delivery_for(TurnState::Running, SteerRequest::Requested, "acp"),
+        Delivery::Queue
+    );
 }
 
 #[test]
@@ -314,7 +326,7 @@ fn command_list_filters_natives() {
         "claude-code",
         &[],
         &[],
-        false,
+        CommandScope::All,
     );
     let names: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
     assert!(!names.contains(&"Model"));
