@@ -30,14 +30,54 @@ esac
 
 # The staging dir is wiped below; refuse inputs inside it rather
 # than deleting the very artifact/search tree we were handed.
-case "$artifact" in
-  "$out"|"$out"/*)
-    echo "error: artifact $artifact is inside staging dir $out" >&2
-    exit 2 ;;
-esac
-case "$root" in
-  "$out"|"$out"/*)
-    echo "error: search root $root is inside staging dir $out" >&2
+# Compare canonical paths: "./dist/windows", an absolute path,
+# "dist/../dist/windows", or a symlinked parent must not slip
+# past a prefix check on the spelling the caller happened to use.
+canon() { # <path> -> absolute, ./.. resolved, symlinks resolved
+  # for the part that exists (the leaf may not exist yet).
+  local path=$1 dir base
+  case "$path" in
+    /*) ;;
+    *) path="$PWD/$path" ;;
+  esac
+  if [ -d "$path" ]; then
+    (cd "$path" && pwd -P)
+    return
+  fi
+  dir=$(dirname "$path")
+  base=$(basename "$path")
+  if [ -d "$dir" ]; then
+    printf '%s/%s\n' "$(cd "$dir" && pwd -P)" "$base"
+    return
+  fi
+  # Nothing exists: resolve . and .. lexically.
+  printf '%s\n' "$path" | awk -F/ '{
+    n = 0
+    for (i = 1; i <= NF; i++) {
+      if ($i == "" || $i == ".") continue
+      if ($i == "..") { if (n > 0) n--; continue }
+      parts[++n] = $i
+    }
+    out = ""
+    for (i = 1; i <= n; i++) out = out "/" parts[i]
+    print (out == "" ? "/" : out)
+  }'
+}
+staging_canon=$(canon "$out")
+for input in "$artifact" "$root"; do
+  [ -n "$input" ] || continue
+  case "$(canon "$input")" in
+    "$staging_canon"|"$staging_canon"/*)
+      echo "error: input $input is inside staging dir $out" >&2
+      exit 2 ;;
+  esac
+done
+# Newline/backslash in an artifact name corrupts the checksum
+# listing (and the duplicate-name check below); refuse outright,
+# as verify-mvp-artifact.sh does for staged artifacts.
+case "$(basename "$artifact")" in
+  *$'\n'*|*\\*)
+    echo "error: artifact name has newline/backslash: $artifact" >&2
     exit 2 ;;
 esac
 if [ -z "$artifact" ] && [ ! -d "$root" ]; then
@@ -109,6 +149,17 @@ if [ -z "$artifact" ]; then
     seen="$seen"$'\n'"$name"
   done < "$list"
   while IFS= read -r -d '' file; do
+    # The explicit-artifact path rejects empty files; a search
+    # hit must not get a weaker check and checksum a stub.
+    [ -s "$file" ] || {
+      echo "error: artifact is empty: $file" >&2
+      exit 1
+    }
+    case "$(basename "$file")" in
+      *$'\n'*|*\\*)
+        echo "error: artifact name has newline/backslash: $file" >&2
+        exit 1 ;;
+    esac
     cp "$file" "$out/"
     echo "collected: $file"
     found=$((found + 1))
@@ -133,8 +184,10 @@ fi
     # Git Bash on windows-latest ships sha256sum; this fallback is
     # for a bare MSYS2/MinGW shell without coreutils.
     find . -type f ! -name SHA256SUMS.txt | sort | while IFS= read -r f; do
-      certutil -hashfile "$f" SHA256 | sed -n '2p' | tr -d ' \r' \
-        | sed "s|\$|  $f|"
+      # printf, not sed "s|$|  $f|": a filename containing & or |
+      # would corrupt (or inject into) the checksum line.
+      hash=$(certutil -hashfile "$f" SHA256 | sed -n '2p' | tr -d ' \r')
+      printf '%s  %s\n' "$hash" "$f"
     done > SHA256SUMS.txt
   fi
   cat SHA256SUMS.txt

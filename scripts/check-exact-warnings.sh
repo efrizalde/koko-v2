@@ -56,7 +56,12 @@ if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 
-count=$(printf '%s\n' "$out" | grep -c '^warning\[' || true)
+# Strip ANSI colour escapes before counting: a log saved from a
+# terminal (or a colour-forcing exact) prefixes each warning
+# with ESC[...m, and '^warning' would count none of them.
+esc=$(printf '\033')
+count=$(printf '%s\n' "$out" \
+  | sed "s/$esc\[[0-9;]*m//g" | grep -c '^warning\[' || true)
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then
   echo "error: $count exact warnings exceed ceiling $ceiling;" >&2
