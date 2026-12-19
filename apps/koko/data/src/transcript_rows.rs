@@ -356,9 +356,8 @@ impl Koko {
             )
         };
         Some(
-            Request::get(&url)
-                .header("Authorization", &format!("Bearer {token}"))
-                .timeout(30_000),
+            // Host-owned deadline (see link_state ticket request).
+            Request::get(&url).header("Authorization", &format!("Bearer {token}")),
         )
     }
 
