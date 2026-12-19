@@ -276,4 +276,61 @@ mod tests {
             Err(HandoffError::NotAvailable)
         );
     }
+
+    #[test]
+    fn seed_for_empty_thread_is_preamble_only() {
+        let state = TranscriptState::default();
+        assert_eq!(
+            handoff_seed_for_thread(&state),
+            format!("{}\n", HANDOFF_PREAMBLE.join("\n"))
+        );
+        // Same-provider wins even when the target is also unknown.
+        assert_eq!(
+            validate_handoff_target("codex", "codex", &[]),
+            Err(HandoffError::SameProvider)
+        );
+        assert_eq!(handoff_targets([], "codex").len(), 0);
+        assert_eq!(handoff_targets(["codex"], "codex"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn tool_input_shapes_and_unicode_clip() {
+        // Null input renders as a bare tool line; strings pass
+        // through unquoted; other JSON is compact-serialized.
+        let seed = build_handoff_seed(&[tool_block(Value::Null)]);
+        assert!(seed.contains("\nTool Bash:\n") || seed.ends_with("\nTool Bash:"));
+        let seed = build_handoff_seed(&[tool_block(json!("plain text"))]);
+        assert!(seed.contains("\nTool Bash: plain text"));
+        let seed = build_handoff_seed(&[tool_block(json!(42))]);
+        assert!(seed.contains("\nTool Bash: 42"));
+        // Clipping counts characters, never splitting a
+        // multi-byte character at the boundary.
+        let seed = build_handoff_seed(&[tool_block(json!("\u{1f600}".repeat(300)))]);
+        let line = seed.lines().find(|l| l.starts_with("Tool Bash:")).unwrap();
+        let input = line.strip_prefix("Tool Bash: ").unwrap();
+        assert_eq!(input.chars().count(), HANDOFF_TOOL_INPUT_CHARS);
+        assert!(input.chars().all(|c| c == '\u{1f600}'));
+    }
+
+    #[test]
+    fn thread_message_body_seeds_when_no_text_parts() {
+        let block = Block::User {
+            id: "m2".to_string(),
+            turn_id: "turn1".to_string(),
+            seq: 4,
+            at: String::new(),
+            message: UserMessage {
+                parts: vec![ContentPart::ThreadMessage {
+                    message_id: "tm1".to_string(),
+                    from_thread_id: Some("t9".to_string()),
+                    from_title: "Other".to_string(),
+                    purpose: String::new(),
+                    reply_to: None,
+                    body: "results are in".to_string(),
+                }],
+            },
+        };
+        let seed = build_handoff_seed(&[block]);
+        assert!(seed.contains("\nUser: results are in"));
+    }
 }

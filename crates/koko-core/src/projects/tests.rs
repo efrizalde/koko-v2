@@ -1472,3 +1472,35 @@ fn checklist_label_clamps_malformed_counts() {
     assert_eq!(checklist_label(&note(7, 5)), "5/5");
     assert_eq!(checklist_label(&note(3, 0)), "");
 }
+
+#[test]
+fn scan_group_members_selection_edges() {
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": "/home/u/group", "name": "group", "is_git": false,
+        "candidates": [
+            {"path": "web", "name": "web"},
+            {"path": "api", "name": "api"},
+            {"path": "api/vendor", "name": "vendor", "submodule_of": "api"}
+        ]
+    }))
+    .unwrap();
+    // Nothing selected, only submodules/stale paths selected, and
+    // case-mismatched selections all yield no members.
+    assert_eq!(scan_group_members(&scan, &[]).len(), 0);
+    assert_eq!(
+        scan_group_members(&scan, &["api/vendor".to_string(), "gone".to_string()]).len(),
+        0
+    );
+    assert_eq!(scan_group_members(&scan, &["WEB".to_string()]).len(), 0);
+    // Duplicate selections do not duplicate members; scan order
+    // wins over selection order.
+    let selected = vec!["api".to_string(), "api".to_string(), "web".to_string()];
+    assert_eq!(scan_group_members(&scan, &selected), vec!["web", "api"]);
+    // A scan with no candidates can never form a group.
+    let empty: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": "/home/u/empty", "name": "empty", "is_git": false, "candidates": []
+    }))
+    .unwrap();
+    assert!(!scan_can_create_group(&empty));
+    assert!(group_add_params(&empty, &selected).is_none());
+}

@@ -1060,3 +1060,83 @@ fn admin_calls_wait_for_live_stage() {
     assert_eq!(out.send.len(), 1);
     assert!(out.send[0].contains("skills.list"), "{}", out.send[0]);
 }
+
+#[test]
+fn typed_thread_calls_send_expected_params_when_live() {
+    let mut link = live_link();
+    let out = link.tool_output("t1", "call-9", Some(12));
+    assert_eq!(out.send.len(), 1);
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    assert_eq!(frame["method"], "threads.tool_output");
+    assert_eq!(frame["params"]["thread_id"], "t1");
+    assert_eq!(frame["params"]["tool_call_id"], "call-9");
+    assert_eq!(frame["params"]["start_seq"], 12);
+    assert_eq!(frame["params"]["include_tool_stream"], true);
+
+    let out = link.tool_output("t1", "call-9", None);
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    assert!(frame["params"].get("start_seq").is_none_or(Value::is_null));
+
+    let out = link.revert("t1", "turn-3");
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    assert_eq!(frame["method"], "threads.revert");
+    assert_eq!(
+        frame["params"],
+        json!({"thread_id": "t1", "turn_id": "turn-3"})
+    );
+
+    let out = link.interrupt("t1");
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    assert_eq!(frame["method"], "threads.interrupt");
+    assert_eq!(frame["params"], json!({"thread_id": "t1"}));
+}
+
+#[test]
+fn approval_and_request_actions_send_expected_params_when_live() {
+    let mut link = live_link();
+    let params = koko_protocol::requests::ApprovalsRespondParams {
+        approval_id: "ap-1".to_string(),
+        decision: koko_protocol::transcript::ApprovalDecision::Deny {
+            reason: Some("not now".to_string()),
+        },
+    };
+    let out = link.approval_respond(&params);
+    assert_eq!(out.send.len(), 1);
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    assert_eq!(frame["method"], "approvals.respond");
+    assert_eq!(frame["params"]["approval_id"], "ap-1");
+    assert_eq!(frame["params"]["decision"], "deny");
+    assert_eq!(frame["params"]["reason"], "not now");
+
+    let params = koko_protocol::requests::RequestsActParams {
+        approval_id: "ap-2".to_string(),
+        action: "paste".to_string(),
+        value: Some("code-123".to_string()),
+    };
+    let out = link.requests_act(&params);
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    assert_eq!(frame["method"], "requests.act");
+    assert_eq!(
+        frame["params"],
+        json!({"approval_id": "ap-2", "action": "paste", "value": "code-123"})
+    );
+}
+
+#[test]
+fn typed_thread_calls_are_noops_before_live() {
+    let mut link = Link::new();
+    assert_eq!(link.tool_output("t1", "c1", None).send.len(), 0);
+    assert_eq!(link.revert("t1", "turn-1").send.len(), 0);
+    assert_eq!(link.interrupt("t1").send.len(), 0);
+    let respond = koko_protocol::requests::ApprovalsRespondParams {
+        approval_id: "ap-1".to_string(),
+        decision: koko_protocol::transcript::ApprovalDecision::AllowOnce,
+    };
+    assert_eq!(link.approval_respond(&respond).send.len(), 0);
+    let act = koko_protocol::requests::RequestsActParams {
+        approval_id: "ap-1".to_string(),
+        action: "cancel".to_string(),
+        value: None,
+    };
+    assert_eq!(link.requests_act(&act).send.len(), 0);
+}

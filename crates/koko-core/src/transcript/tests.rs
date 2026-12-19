@@ -869,3 +869,79 @@ fn user_message_part_helpers() {
         vec!["data:image/png;base64,AAAA".to_string()]
     );
 }
+
+#[test]
+fn user_copy_text_prefers_text_parts_and_falls_back_to_rendered() {
+    let message = UserMessage {
+        parts: vec![
+            ContentPart::Text {
+                text: "fix ".to_string(),
+            },
+            ContentPart::FileMention {
+                path: "src/main.rs".to_string(),
+            },
+            ContentPart::Text {
+                text: "please".to_string(),
+            },
+        ],
+    };
+    // Copy is the literal text parts only, mentions excluded.
+    assert_eq!(user_copy_text(&message), "fix please");
+    // No text parts: fall back to the rendered bubble text.
+    let mention_only = UserMessage {
+        parts: vec![
+            ContentPart::FileMention {
+                path: "src/main.rs".to_string(),
+            },
+            ContentPart::Skill {
+                name: "deploy".to_string(),
+                path: "/skills/deploy".to_string(),
+            },
+        ],
+    };
+    assert_eq!(user_copy_text(&mention_only), "@src/main.rs$deploy");
+    // Whitespace-only text parts also fall back.
+    let blank = UserMessage {
+        parts: vec![
+            ContentPart::Text {
+                text: "  \n".to_string(),
+            },
+            ContentPart::FileMention {
+                path: "a.rs".to_string(),
+            },
+        ],
+    };
+    assert_eq!(user_copy_text(&blank), "  \n@a.rs");
+    assert_eq!(user_copy_text(&UserMessage::default()), "");
+}
+
+#[test]
+fn entry_to_block_drops_unknown_and_non_root_content() {
+    let unknown = decode_entry(&json!({"role": "future_thing", "seq": 1}));
+    assert!(entry_to_block(&unknown).is_none());
+    let subagent = decode_entry(&json!({
+        "role": "assistant", "id": "a1", "turn_id": "t", "seq": 2,
+        "segment": 0, "text": "subagent work", "complete": true,
+        "origin": {"kind": "agent", "task_id": "task-1"},
+        "at": "2026-12-09T06:00:01Z"
+    }));
+    assert!(entry_to_block(&subagent).is_none());
+    let root = decode_entry(&json!({
+        "role": "assistant", "id": "a2", "turn_id": "t", "seq": 3,
+        "segment": 0, "text": "root answer", "complete": true,
+        "at": "2026-12-09T06:00:02Z"
+    }));
+    assert!(matches!(
+        entry_to_block(&root),
+        Some(Block::Assistant { text, .. }) if text == "root answer"
+    ));
+    let user = decode_entry(&json!({
+        "role": "user", "id": "m1", "turn_id": "t", "seq": 1,
+        "message": {"parts": [{"type": "text", "text": "hi"}]},
+        "at": "2026-12-09T06:00:00Z"
+    }));
+    assert!(matches!(
+        entry_to_block(&user),
+        Some(Block::User { id, seq: 1, .. }) if id == "m1"
+    ));
+}
