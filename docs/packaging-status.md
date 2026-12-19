@@ -123,14 +123,13 @@ degrade-mode zip was handed over earlier; result pending), and
 the carrier slice has only CI/headless evidence behind it.
 
 Honest limits: preview runs views/text/scroll/lists/buttons/routes
-with a bitmap font. Text inputs and images are still inert in
-degrade mode (composer cannot be typed into; icon/avatar images
-do not render), and daemon-event UI refresh is not wired — rows
-update on interaction turns, not live when the daemon announces
-changes. So this is not yet a usable Windows app even with a
-daemon attached; it is the first build where data can flow at
-all. Remaining fork slices: images, then text fields in routed
-apps (`docs/exact-fork-plan.md` gaps 2 and 5). A separate forms
+with a bitmap font. Text inputs are still inert in degrade mode
+(composer cannot be typed into). Images render for data:/symbol:
+sources (fork 51c82860d2; http(s) sources and symbol tint do not),
+and daemon events refresh the UI live via topic announce. So this
+is not yet a usable-complete Windows app even with a daemon
+attached. Remaining fork slice: text fields in routed apps
+(`docs/exact-fork-plan.md` gap 5). A separate forms
 runner (`exact-windows-form`, host/windows README) adds native
 text fields for form-shaped plans only. Tauri wrapper around the
 web build is the fallback test vehicle, also not the Exact
