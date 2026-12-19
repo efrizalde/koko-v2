@@ -214,7 +214,7 @@ mod tests {
 
 use crate::shapes::{self, ContractValue};
 use crate::{Koko, arg_str};
-use exact_runner::{Answer, DataError, Outcome, Store, Value as ExactValue};
+use exact_data_seam::{Answer, DataError, Outcome, Store, Value as ExactValue};
 use koko_client::link::LinkEvent;
 
 /// App-storage file holding per-device settings UI state.
@@ -275,7 +275,7 @@ impl SettingsUi {
     }
 
     fn persist_prefs(&self) -> Answer {
-        Answer::Later(exact_data::storage::request(
+        Answer::Later(crate::host::storage_request(
             "fs.atomicWriteFile",
             json!({ "path": SETTINGS_UI_STATE_PATH, "text": self.prefs_json() }),
         ))
@@ -295,7 +295,7 @@ impl Koko {
 
     /// Panel reads: rail limits, usage summary,
     /// accounts. Cached-first limits; `refresh` re-reads live.
-    fn settings_open(&mut self, refresh: bool) -> Vec<String> {
+    fn settings_panel_open(&mut self, refresh: bool) -> Vec<String> {
         if !self.link.is_live() {
             self.settings_ui.error = "Not connected to the daemon yet.".to_string();
             return Vec::new();
@@ -379,7 +379,7 @@ impl Koko {
             loading: ui.loading,
             error: ui.error.clone(),
             privacy_mask: ui.privacy.enabled(),
-            notifications: store.map_or(true, |store| store.current().notifications),
+            notifications: store.is_none_or(|store| store.current().notifications),
             dirty: false,
             saving: store.is_some_and(|store| store.write_in_flight()),
             icon_set: ui.icons.selected().to_string(),
@@ -523,7 +523,7 @@ impl Koko {
             "settingsPanel" => {
                 store.observe_topic(crate::TOPIC);
                 if !self.settings_ui.prefs_loaded {
-                    return Ok(Answer::Later(exact_data::storage::request(
+                    return Ok(Answer::Later(crate::host::storage_request(
                         "fs.readFile",
                         json!({ "path": SETTINGS_UI_STATE_PATH }),
                     )));
@@ -551,12 +551,12 @@ impl Koko {
                 Ok(Answer::Now(self.icon_pack_value()))
             }
             "settingsPanelOpen" => {
-                let frames = self.settings_open(false);
+                let frames = self.settings_panel_open(false);
                 self.send_frames(store, &frames);
                 reply()
             }
             "settingsRefresh" => {
-                let frames = self.settings_open(true);
+                let frames = self.settings_panel_open(true);
                 self.send_frames(store, &frames);
                 reply()
             }
@@ -565,7 +565,7 @@ impl Koko {
                 reply()
             }
             "setPrivacyMask" => {
-                let next = matches!(args.get(0), Some(ExactValue::Bool(true)));
+                let next = matches!(args.first(), Some(ExactValue::Bool(true)));
                 if self.settings_ui.privacy.set(next) {
                     return Ok(self.settings_ui.persist_prefs());
                 }
@@ -587,7 +587,7 @@ impl Koko {
     ) -> Result<Answer, DataError> {
         match source {
             "settingsPanel" => {
-                let text = exact_data::storage::response(outcome)
+                let text = crate::host::storage_response(outcome)
                     .ok()
                     .and_then(|result| {
                         result
@@ -601,7 +601,7 @@ impl Koko {
             }
             // Persist write landed (or storage absent; in-memory stands).
             "setPrivacyMask" | "pickIconPack" => {
-                let _ = exact_data::storage::response(outcome);
+                let _ = crate::host::storage_response(outcome);
                 Ok(Answer::Now(shapes::Reply { ok: true }.to_value()))
             }
             _ => Err(DataError::UnknownSource(source.into())),

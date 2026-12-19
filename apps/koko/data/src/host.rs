@@ -1,0 +1,40 @@
+//! Host work Exact 2 exposed as `exact_data::{time,storage}`.
+//!
+//! Exact 3 removed that crate: the runner clock rides on
+//! [`Store::clock_ms`] and storage is a bounded protocol payload
+//! (`Request::storage`, LLP 1027.001 D2) answered by
+//! `Outcome::Storage` bytes. The payload envelope is
+//! `{"version":1,"op":...,"args":{...}}` (logic/abi tests at the
+//! framework pin); the reply envelope is the same JSON shape the
+//! Exact 2 helper returned (a `base64` field for file reads).
+//! That reply shape is unverified against a live Exact 3 host.
+
+use exact_data_seam::{Outcome, Request, Store};
+use serde_json::{Value as Json, json};
+
+/// Runner clock, unix ms (zero in a bake with no runner).
+pub fn unix_ms(store: &Store) -> f64 {
+    store.clock_ms()
+}
+
+/// Runner clock used for elapsed spans. Exact 3 exposes one
+/// clock; differences are what callers read.
+pub fn monotonic_ms(store: &Store) -> f64 {
+    store.clock_ms()
+}
+
+/// One portable storage operation as a host request.
+pub fn storage_request(op: &str, args: Json) -> Request {
+    let payload = json!({ "version": 1, "op": op, "args": args });
+    Request::storage(payload.to_string().into_bytes())
+}
+
+/// The JSON result of a storage operation, or why there is none.
+pub fn storage_response(outcome: Outcome) -> Result<Json, String> {
+    match outcome {
+        Outcome::Storage(bytes) => {
+            serde_json::from_slice(&bytes).map_err(|e| format!("storage reply: {e}"))
+        }
+        other => Err(other.summary()),
+    }
+}

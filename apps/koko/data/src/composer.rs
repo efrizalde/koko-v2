@@ -8,16 +8,16 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 
-use exact_runner::{Answer, DataError, Outcome, Request, Store, Value};
+use exact_data_seam::{Answer, DataError, Outcome, Request, Store, Value};
 use koko_core::composer::{
+    AtFilter, CommandContext, CompletionAction, CompletionItem, ComposerDraft, ComposerTarget,
+    Delivery, DraftAttachment, DraftRefs, LARGE_PASTE_BYTES, LocalCommand, MentionRef, PendingSend,
+    PendingState, QueueState, SendGateInputs, ThreadRef, Trigger, TriggerKind, UsageProjection,
     agent_command_skills, assemble_parts, can_compact, can_steer, clamp_permission_mode,
     command_items, default_model, delivery_for, detect_trigger, draft_from_parts, effort_label,
     effort_options, find_model, insert_token, mention_items, mention_token, next_attachment_label,
-    permission_mode_label, permission_pick, preserved_effort, recall_history, remove_token, send_gate, skill_items,
-    thread_token, token_ranges_utf16, utf16_len, AtFilter, CommandContext, CompletionAction,
-    CompletionItem, ComposerDraft, ComposerTarget, Delivery, DraftAttachment, DraftRefs,
-    LocalCommand, MentionRef, PendingSend, PendingState, QueueState, SendGateInputs, ThreadRef,
-    Trigger, TriggerKind, UsageProjection, LARGE_PASTE_BYTES,
+    permission_mode_label, permission_pick, preserved_effort, recall_history, remove_token,
+    send_gate, skill_items, thread_token, token_ranges_utf16, utf16_len,
 };
 use koko_protocol::composer::{
     BranchInfo, PermissionMode, ProviderCommand, ProviderStatus, QueuedMessage, SessionTarget,
@@ -28,7 +28,7 @@ use koko_protocol::transcript::{ContentPart, UserMessage};
 use serde_json::json;
 
 use crate::shapes::{self, ContractValue};
-use crate::{arg_f64, arg_str, Koko};
+use crate::{Koko, arg_f64, arg_str};
 
 /// App-storage file holding persisted drafts + picker memory.
 pub const COMPOSER_STATE_PATH: &str = "app:/data/composer.json";
@@ -66,7 +66,7 @@ pub struct CreatePending {
 
 /// Current time as an ISO 8601 UTC string (stash timestamps).
 fn iso_now(store: &Store) -> String {
-    let ms = exact_data::time::unix_ms(store) as i64;
+    let ms = crate::host::unix_ms(store) as i64;
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
     let day_secs = secs.rem_euclid(86_400);
@@ -632,13 +632,12 @@ impl Koko {
         if let Some(status) = self.status_for(&target.provider) {
             if let Some(model) =
                 koko_core::composer::resolved_model(status, target.model.as_deref())
+                && !model.display_name.is_empty()
             {
-                if !model.display_name.is_empty() {
-                    if target.provider.kind == "acp" && !status.display_name.is_empty() {
-                        return format!("{} {}", status.display_name, model.display_name);
-                    }
-                    return model.display_name.clone();
+                if target.provider.kind == "acp" && !status.display_name.is_empty() {
+                    return format!("{} {}", status.display_name, model.display_name);
                 }
+                return model.display_name.clone();
             }
             if !status.display_name.is_empty() && target.model.is_none() {
                 return status.display_name.clone();
@@ -1220,19 +1219,19 @@ impl Koko {
                 s
             };
             for fav in self.composer.favorites.clone() {
-                if let Some(model_id) = fav.strip_prefix(&format!("{agent}:")) {
-                    if let Some(model) = status.models.iter().find(|m| m.id == model_id) {
-                        let shortcut = next_shortcut();
-                        push_model(&mut rows, "Favorites", model, shortcut, &mut seen_sections);
-                    }
+                if let Some(model_id) = fav.strip_prefix(&format!("{agent}:"))
+                    && let Some(model) = status.models.iter().find(|m| m.id == model_id)
+                {
+                    let shortcut = next_shortcut();
+                    push_model(&mut rows, "Favorites", model, shortcut, &mut seen_sections);
                 }
             }
             for recent in self.composer.recents.clone() {
-                if let Some(model_id) = recent.strip_prefix(&format!("{agent}:")) {
-                    if let Some(model) = status.models.iter().find(|m| m.id == model_id) {
-                        let shortcut = next_shortcut();
-                        push_model(&mut rows, "Recent", model, shortcut, &mut seen_sections);
-                    }
+                if let Some(model_id) = recent.strip_prefix(&format!("{agent}:"))
+                    && let Some(model) = status.models.iter().find(|m| m.id == model_id)
+                {
+                    let shortcut = next_shortcut();
+                    push_model(&mut rows, "Recent", model, shortcut, &mut seen_sections);
                 }
             }
             let cap = self.composer.model_cap.max(12);
@@ -1513,7 +1512,7 @@ impl Koko {
         let message = UserMessage {
             parts: parts.clone(),
         };
-        let now_ms = exact_data::time::unix_ms(store) as i64;
+        let now_ms = crate::host::unix_ms(store) as i64;
         // Editing a queued message: replace it in place.
         if let Some(editing_id) = self.composer.queue.editing.clone() {
             if let Some(thread_id) = self.selected_id.clone() {
@@ -1641,7 +1640,7 @@ impl Koko {
         let message = UserMessage {
             parts: send.parts.clone(),
         };
-        let now_ms = exact_data::time::unix_ms(store) as i64;
+        let now_ms = crate::host::unix_ms(store) as i64;
         self.pending_sends.add(PendingSend {
             state: PendingState::Sending,
             delivery: Delivery::Send,
@@ -1836,11 +1835,11 @@ impl Koko {
         }
         let job = self.composer.uploads.pop_front()?;
         let request = match job.stage {
-            0 => exact_data::storage::request(
+            0 => crate::host::storage_request(
                 "copyFile",
                 json!({ "from": job.source, "to": job.local_path }),
             ),
-            2 => exact_data::storage::request(
+            2 => crate::host::storage_request(
                 "fs.atomicWriteFile",
                 json!({ "path": job.local_path, "text": job.text }),
             ),
@@ -1871,7 +1870,7 @@ impl Koko {
         let job = self.composer.upload_in_flight.take()?;
         match job.stage {
             0 | 2 => {
-                if exact_data::storage::response(outcome).is_ok() {
+                if crate::host::storage_response(outcome).is_ok() {
                     let mut next = job.clone();
                     next.stage = 1;
                     self.composer.uploads.push_front(next);
@@ -1890,14 +1889,13 @@ impl Koko {
                 };
                 match resolved {
                     Some(asset) => {
-                        if let Some(draft) = self.composer.drafts.get_mut(&job.key) {
-                            if let Some(a) =
+                        if let Some(draft) = self.composer.drafts.get_mut(&job.key)
+                            && let Some(a) =
                                 draft.attachments.iter_mut().find(|a| a.label == job.label)
-                            {
-                                a.asset_id = Some(asset.id.clone());
-                                a.size = asset.size;
-                                a.state = koko_core::composer::AttachmentState::Ready;
-                            }
+                        {
+                            a.asset_id = Some(asset.id.clone());
+                            a.size = asset.size;
+                            a.state = koko_core::composer::AttachmentState::Ready;
                         }
                         // Preview fetch for image tiles.
                         let _ = asset;
@@ -1925,10 +1923,10 @@ impl Koko {
     }
 
     fn fail_attachment(&mut self, job: &UploadJob, message: &str) {
-        if let Some(draft) = self.composer.drafts.get_mut(&job.key) {
-            if let Some(a) = draft.attachments.iter_mut().find(|a| a.label == job.label) {
-                a.state = koko_core::composer::AttachmentState::Failed(message.to_string());
-            }
+        if let Some(draft) = self.composer.drafts.get_mut(&job.key)
+            && let Some(a) = draft.attachments.iter_mut().find(|a| a.label == job.label)
+        {
+            a.state = koko_core::composer::AttachmentState::Failed(message.to_string());
         }
     }
 
@@ -1946,17 +1944,17 @@ impl Koko {
     pub fn reattach(&mut self, label: &str, path: &str, name: &str, size: u64, media: &str) {
         let key = self.composer_key();
         let local_path = format!("app:/data/attachments/{}-{}", label, sanitize_name(name));
-        if let Some(draft) = self.composer.drafts.get_mut(&key) {
-            if let Some(a) = draft.attachments.iter_mut().find(|a| a.label == label) {
-                a.name = name.to_string();
-                a.size = size;
-                if !media.is_empty() {
-                    a.media_type = media.to_string();
-                }
-                a.asset_id = None;
-                a.state = koko_core::composer::AttachmentState::Uploading;
-                a.local_path = Some(local_path.clone());
+        if let Some(draft) = self.composer.drafts.get_mut(&key)
+            && let Some(a) = draft.attachments.iter_mut().find(|a| a.label == label)
+        {
+            a.name = name.to_string();
+            a.size = size;
+            if !media.is_empty() {
+                a.media_type = media.to_string();
             }
+            a.asset_id = None;
+            a.state = koko_core::composer::AttachmentState::Uploading;
+            a.local_path = Some(local_path.clone());
         }
         self.composer.uploads.push_back(UploadJob {
             key,
@@ -2126,7 +2124,7 @@ impl Koko {
             parts: item.message.parts.clone(),
             state: PendingState::Sending,
             delivery: Delivery::Steer,
-            created_ms: exact_data::time::unix_ms(store) as i64,
+            created_ms: crate::host::unix_ms(store) as i64,
         });
         frames.extend(self.link.steer_message(&item).send);
         frames
@@ -2150,15 +2148,15 @@ impl Koko {
             LinkEvent::ThreadCreated { thread, org } => {
                 self.m8.fold_thread_org((**org).clone());
                 frames.extend(self.upsert_thread((**thread).clone(), false));
-                if let Some(create) = self.composer.create_pending.take() {
-                    if create.thread_id == thread.id {
-                        self.selected_id = Some(thread.id.clone());
-                        self.draft_project_id = None;
-                        self.draft_chosen = true;
-                        self.transcript = Some(crate::TranscriptState::new(&thread.id));
-                        frames.extend(self.link.open_thread(&thread.id).send);
-                        frames.extend(self.on_surface_changed());
-                    }
+                if let Some(create) = self.composer.create_pending.take()
+                    && create.thread_id == thread.id
+                {
+                    self.selected_id = Some(thread.id.clone());
+                    self.draft_project_id = None;
+                    self.draft_chosen = true;
+                    self.transcript = Some(crate::TranscriptState::new(&thread.id));
+                    frames.extend(self.link.open_thread(&thread.id).send);
+                    frames.extend(self.on_surface_changed());
                 }
                 self.announce();
             }
@@ -2199,21 +2197,20 @@ impl Koko {
                     .create_pending
                     .as_ref()
                     .is_some_and(|create| create.message_id == *message_id)
+                    && let Some(create) = self.composer.create_pending.take()
                 {
-                    if let Some(create) = self.composer.create_pending.take() {
-                        self.pending_sends.remove(message_id);
-                        let (draft, refs) = draft_from_parts(&create.parts);
-                        let text = draft.text.clone();
-                        let caret = utf16_len(&text);
-                        let key = self.composer_key();
-                        self.composer.drafts.insert(key.clone(), draft);
-                        self.composer.refs.insert(key, refs);
-                        self.restore_editor(text, caret);
-                        self.composer.feedback = format!("{fallback} Your message is saved.");
-                        self.composer.persist_dirty = true;
-                        self.announce();
-                        return frames;
-                    }
+                    self.pending_sends.remove(message_id);
+                    let (draft, refs) = draft_from_parts(&create.parts);
+                    let text = draft.text.clone();
+                    let caret = utf16_len(&text);
+                    let key = self.composer_key();
+                    self.composer.drafts.insert(key.clone(), draft);
+                    self.composer.refs.insert(key, refs);
+                    self.restore_editor(text, caret);
+                    self.composer.feedback = format!("{fallback} Your message is saved.");
+                    self.composer.persist_dirty = true;
+                    self.announce();
+                    return frames;
                 }
                 let _ = thread_id;
                 self.pending_sends.fail(message_id, fallback);
@@ -2397,13 +2394,13 @@ impl Koko {
     /// Periodic composer housekeeping (persist debounce, pending
     /// expiry). Returns a persist request when due.
     pub fn composer_tick(&mut self, store: &Store) -> Option<Request> {
-        let now = exact_data::time::monotonic_ms(store);
+        let now = crate::host::monotonic_ms(store);
         self.pending_sends
-            .expire(exact_data::time::unix_ms(store) as i64);
+            .expire(crate::host::unix_ms(store) as i64);
         if self.composer.persist_dirty && now - self.composer.last_persist_ms >= 400.0 {
             self.composer.persist_dirty = false;
             self.composer.last_persist_ms = now;
-            return Some(exact_data::storage::request(
+            return Some(crate::host::storage_request(
                 "fs.atomicWriteFile",
                 json!({ "path": COMPOSER_STATE_PATH, "text": self.composer_state_json() }),
             ));
@@ -2721,7 +2718,7 @@ impl Koko {
                     .map_or_else(String::new, |draft| draft.text.clone());
                 self.composer.drafts.entry(key).or_default().text = text.clone();
                 self.secret_scan_text(&previous, &text);
-                self.requests_note_typing(exact_data::time::unix_ms(store) as i64);
+                self.requests_note_typing(crate::host::unix_ms(store) as i64);
                 self.composer.caret = caret;
                 self.composer.recall_index = None;
                 self.composer.persist_dirty = true;
@@ -2834,10 +2831,10 @@ impl Koko {
             "removeQuote" => {
                 let index = arg_f64(args, 0) as usize;
                 let key = self.composer_key();
-                if let Some(draft) = self.composer.drafts.get_mut(&key) {
-                    if index < draft.quotes.len() {
-                        draft.quotes.remove(index);
-                    }
+                if let Some(draft) = self.composer.drafts.get_mut(&key)
+                    && index < draft.quotes.len()
+                {
+                    draft.quotes.remove(index);
                 }
                 self.composer.persist_dirty = true;
                 ok()
@@ -2949,19 +2946,17 @@ impl Koko {
                 }
             }
             "composerTick" => {
-                let _ = exact_data::storage::response(outcome);
+                let _ = crate::host::storage_response(outcome);
                 Ok(Answer::Now(crate::shapes::Reply { ok: true }.to_value()))
             }
             "composerState" => {
                 self.composer.loaded = true;
-                if let Ok(result) = exact_data::storage::response(outcome) {
-                    if let Some(b64) = result.get("base64").and_then(|b| b.as_str()) {
-                        if let Ok(bytes) = crate::base64_decode(b64) {
-                            if let Ok(text) = String::from_utf8(bytes) {
-                                self.load_composer_state(&text);
-                            }
-                        }
-                    }
+                if let Ok(result) = crate::host::storage_response(outcome)
+                    && let Some(b64) = result.get("base64").and_then(|b| b.as_str())
+                    && let Ok(bytes) = crate::base64_decode(b64)
+                    && let Ok(text) = String::from_utf8(bytes)
+                {
+                    self.load_composer_state(&text);
                 }
                 self.restore_from_draft();
                 Ok(Answer::Now(self.composer_value()))

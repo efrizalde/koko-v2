@@ -1,0 +1,18 @@
+# The independently linked Koko logic module (Exact 3 rust.module).
+[package]
+name = "koko-logic"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+bench = false
+
+[dependencies]
+koko-data = { path = "../data" }
+exact-logic-abi = { git = "https://github.com/expo/exact.git", rev = "23ac7cdcbe918dff76a00f08fe04482780d008e8" }
+
+[lints]

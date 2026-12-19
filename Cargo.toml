@@ -6,6 +6,8 @@ members = [
     "crates/koko-core",
     "crates/koko-ui",
     "crates/koko-platform",
+    "apps/koko/data",
+    "apps/koko/logic",
 ]
 
 [workspace.package]

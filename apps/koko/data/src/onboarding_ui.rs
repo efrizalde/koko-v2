@@ -13,29 +13,29 @@
 
 use std::collections::BTreeMap;
 
-use exact_runner::{Answer, DataError, Store, Value};
+use exact_data_seam::{Answer, DataError, Store, Value};
 use koko_core::onboarding::{
-    agents_can_continue, agents_continue_label, agents_status_line, build_agent_tiles,
-    default_agent_kind, import_handoff_toast, onboarding_gate, prefs_permission_warning, AgentTile,
-    AgentTileState, AgentTransient, ImportMode, ImportRowState, OnboardingFinish, OnboardingFlow,
-    OnboardingGate, OnboardingGateInputs, OnboardingScene, ProjectCandidate, ProjectsScene,
-    ScanState, DEFAULT_AGENT_SAVE_FAILED, HERO_CTA, HERO_HEADLINE, HERO_HINT, HERO_SECONDARY,
-    HERO_SUBLINE, IMPORT_NO_CLIENT_ERROR, PREFS_HEADING, PREFS_SAVE_FAILED, PREFS_SUBLINE,
-    SCAN_NO_CLIENT_ERROR,
+    AgentTile, AgentTileState, AgentTransient, DEFAULT_AGENT_SAVE_FAILED, HERO_CTA, HERO_HEADLINE,
+    HERO_HINT, HERO_SECONDARY, HERO_SUBLINE, IMPORT_NO_CLIENT_ERROR, ImportMode, ImportRowState,
+    OnboardingFinish, OnboardingFlow, OnboardingGate, OnboardingGateInputs, OnboardingScene,
+    PREFS_HEADING, PREFS_SAVE_FAILED, PREFS_SUBLINE, ProjectCandidate, ProjectsScene,
+    SCAN_NO_CLIENT_ERROR, ScanState, agents_can_continue, agents_continue_label,
+    agents_status_line, build_agent_tiles, default_agent_kind, import_handoff_toast,
+    onboarding_gate, prefs_permission_warning,
 };
 use koko_core::settings_model::WindowChoice;
 use koko_protocol::composer::{AccountSummary, ProviderStatus};
 use koko_protocol::methods;
 use koko_protocol::model::is_free_chat_project;
 use koko_protocol::surfaces::{ProjectsAddParams, ProjectsBrowseParams, ProjectsBrowseResult};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::settings_ui::{
-    arg_bool, parse_permission_mode, theme_from_wire, theme_wire, window_from_wire, window_wire,
-    SettingsToast,
+    SettingsToast, arg_bool, parse_permission_mode, theme_from_wire, theme_wire, window_from_wire,
+    window_wire,
 };
 use crate::shapes::{self, ContractValue};
-use crate::{arg_f64, arg_str, Koko};
+use crate::{Koko, arg_f64, arg_str};
 
 fn text(value: &str) -> Value {
     Value::str(value)
@@ -1383,7 +1383,7 @@ impl Koko {
             self.selected_id.is_some(),
             done_or_open,
         );
-        let connecting_for = exact_data::time::monotonic_ms(store) - self.attempt_started_ms;
+        let connecting_for = crate::host::monotonic_ms(store) - self.attempt_started_ms;
         match state {
             "connecting" => WelcomeView {
                 state: state.to_string(),
@@ -1584,11 +1584,11 @@ impl Koko {
             }
             "onboardingTerminalClose" => {
                 let sheet = self.onboarding.terminal.take();
-                if let Some(sheet) = sheet {
-                    if let Some(transient) = self.onboarding.transients.get_mut(&sheet.kind) {
-                        transient.installing = false;
-                        transient.signing_in = false;
-                    }
+                if let Some(sheet) = sheet
+                    && let Some(transient) = self.onboarding.transients.get_mut(&sheet.kind)
+                {
+                    transient.installing = false;
+                    transient.signing_in = false;
                 }
                 if arg_bool(args, 0) {
                     self.onboarding_detect(store);
@@ -2205,7 +2205,7 @@ impl Koko {
         if !scanning && !importing {
             return;
         }
-        let now = exact_data::time::monotonic_ms(store);
+        let now = crate::host::monotonic_ms(store);
         if now - self.onboarding.last_poll_ms < 1000.0 {
             return;
         }

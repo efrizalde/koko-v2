@@ -24,45 +24,45 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use exact_runner::{Answer, DataError, Store, Value};
+use exact_data_seam::{Answer, DataError, Store, Value};
 use koko_core::composer::{
-    provider_label, DockPanel as CoreDockPanel, LocalCommand, LocalCommandAction, TERMINAL_COLS,
-    TERMINAL_ROWS,
+    DockPanel as CoreDockPanel, LocalCommand, LocalCommandAction, TERMINAL_COLS, TERMINAL_ROWS,
+    provider_label,
 };
 use koko_core::coordinator::{
-    build_open_params, decide_after_open, decide_before_send, edits_not_blocked_chip,
-    effective_settings, harness_switch_block, is_coordinator_thread, refresh_context_available,
-    role_chip, thread_placeholder, validate_target, CoordinatorDraft, CoordinatorOverrides,
-    CoordinatorRole, CoordinatorSendDecision, CoordinatorTarget, DraftPurpose, ProposalCard,
-    ProposalKind, RoleDefault,
+    CoordinatorDraft, CoordinatorOverrides, CoordinatorRole, CoordinatorSendDecision,
+    CoordinatorTarget, DraftPurpose, ProposalCard, ProposalKind, RoleDefault, build_open_params,
+    decide_after_open, decide_before_send, edits_not_blocked_chip, effective_settings,
+    harness_switch_block, is_coordinator_thread, refresh_context_available, role_chip,
+    thread_placeholder, validate_target,
 };
-use koko_core::find::{loaded_seq_range, needs_older_page, FindState};
+use koko_core::find::{FindState, loaded_seq_range, needs_older_page};
 use koko_core::handoff::{handoff_seed_for_thread, validate_handoff_target};
 use koko_core::menus::{
-    app_menu, bell_menu, child_menu, handoff_menu, handoff_model, machine_row, project_menu,
-    thread_menu, titlebar_menu, AppMenuInput, BellMenuInput, ChildMenuInput, HandoffProvider,
-    MachineChoice, MachineMenuInput, MachineRowModel, MenuAction, MenuItem, MenuModel,
-    ProjectMenuInput, SpaceChoice, StopRoute, ThreadMenuInput, TitlebarMenuInput,
+    AppMenuInput, BellMenuInput, ChildMenuInput, HandoffProvider, MachineChoice, MachineMenuInput,
+    MachineRowModel, MenuAction, MenuItem, MenuModel, ProjectMenuInput, SpaceChoice, StopRoute,
+    ThreadMenuInput, TitlebarMenuInput, app_menu, bell_menu, child_menu, handoff_menu,
+    handoff_model, machine_row, project_menu, thread_menu, titlebar_menu,
 };
 use koko_core::sessions::{
-    filter_sessions, merge_sessions, resume_decision, scope_queries, session_imported,
-    session_subtitle, session_title, SessionScope, SessionsDialog, SessionsLoadState,
-    RELEASE_TOAST, SESSIONS_PAGE_SIZE, SESSION_PROVIDER_KINDS,
+    RELEASE_TOAST, SESSION_PROVIDER_KINDS, SESSIONS_PAGE_SIZE, SessionScope, SessionsDialog,
+    SessionsLoadState, filter_sessions, merge_sessions, resume_decision, scope_queries,
+    session_imported, session_subtitle, session_title,
 };
 use koko_core::settings_model::{
-    nearest_zoom_index, zoom_label, CoordinatorAutonomy, CoordinatorWorkspace, ZOOM_STEPS,
+    CoordinatorAutonomy, CoordinatorWorkspace, ZOOM_STEPS, nearest_zoom_index, zoom_label,
 };
 use koko_core::sidebar::{
-    attention_items, bell_kind, dismiss_attention_signals, mark_unread_signals,
-    next_attention_thread_id, AttentionItem,
+    AttentionItem, attention_items, bell_kind, dismiss_attention_signals, mark_unread_signals,
+    next_attention_thread_id,
 };
 use koko_core::transcript::{
-    build_rows as build_transcript_rows, Block, RowContext, TranscriptState,
+    Block, RowContext, TranscriptState, build_rows as build_transcript_rows,
 };
 use koko_protocol::composer::{PermissionMode, ThreadsCreateParams, ThreadsUpdateParams};
 use koko_protocol::methods;
 use koko_protocol::model::{
-    is_free_chat_project, ProjectSummary, ProviderInstance, RawEvent, ThreadStatus, ThreadSummary,
+    ProjectSummary, ProviderInstance, RawEvent, ThreadStatus, ThreadSummary, is_free_chat_project,
 };
 use koko_protocol::requests::ApprovalsRespondParams;
 use koko_protocol::surfaces::{
@@ -75,10 +75,10 @@ use koko_protocol::surfaces::{
 use koko_protocol::transcript::{
     ApprovalDecision, ContentPart, DiffFile, ThreadsDiffResult, UserMessage,
 };
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::shapes::{self, ContractValue};
-use crate::{arg_f64, arg_str, Koko};
+use crate::{Koko, arg_f64, arg_str};
 
 /// Toast lifetime for done/failed/resumed agent toasts.
 pub const TOAST_TTL_MS: f64 = 6_000.0;
@@ -139,14 +139,18 @@ fn u64_f64(value: u64) -> f64 {
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-, reason = "bounded by protocol ranges")]
+    clippy::cast_precision_loss,
+    reason = "bounded by protocol ranges"
+)]
 fn f64_usize(value: f64) -> usize {
     value as usize
 }
 
 /// Contract number to a signed delta.
-#[allow(clippy::cast_possible_truncation, reason = "bounded by protocol ranges")]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "bounded by protocol ranges"
+)]
 fn f64_i64(value: f64) -> i64 {
     value as i64
 }
@@ -652,7 +656,10 @@ pub struct ArchivedRow {
 
 /// The archived dialog (`archived-dialog`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ArchivedUi {
     /// The dialog is open.
     pub open: bool,
@@ -956,7 +963,10 @@ pub struct CoordPending {
 
 /// The resume-sessions dialog (`sessions-dialog`).
 #[derive(Debug, Clone, Default)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct SessionsUi {
     /// The dialog is open.
     pub open: bool,
@@ -1280,7 +1290,10 @@ impl Default for DockThreadState {
 
 /// The right dock (`right-dock`).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct DockUi {
     /// The dock is open.
     pub open: bool,
@@ -1333,10 +1346,10 @@ impl DockUi {
         self.panels.retain(|open| *open != panel);
         if self.panels.is_empty() {
             self.open = false;
-        } else if self.active_panel == panel {
-            if let Some(last) = self.panels.last() {
-                self.active_panel = *last;
-            }
+        } else if self.active_panel == panel
+            && let Some(last) = self.panels.last()
+        {
+            self.active_panel = *last;
         }
     }
 
@@ -1484,7 +1497,10 @@ impl ChangesScope {
 
 /// Changes (Diff) panel state for the selected thread.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct DockChangesUi {
     /// Thread the state answers.
     pub thread_id: String,
@@ -1723,10 +1739,10 @@ pub fn commit_message_from_json(result: &Json) -> String {
     if let Some(message) = pick(result) {
         return message;
     }
-    if let Some(commit) = result.get("commit") {
-        if let Some(message) = pick(commit) {
-            return message;
-        }
+    if let Some(commit) = result.get("commit")
+        && let Some(message) = pick(commit)
+    {
+        return message;
     }
     if let Some(notice) = result.get("notice").and_then(Json::as_str) {
         let notice = notice.trim();
@@ -1854,10 +1870,10 @@ pub fn limits_rows(limits: &Json) -> Vec<(String, String)> {
                     }
                     Json::Array(items) => {
                         for item in items {
-                            if let Json::Object(entry) = item {
-                                if let Some(row) = entry_row(entry) {
-                                    rows.push(row);
-                                }
+                            if let Json::Object(entry) = item
+                                && let Some(row) = entry_row(entry)
+                            {
+                                rows.push(row);
                             }
                         }
                     }
@@ -1871,10 +1887,10 @@ pub fn limits_rows(limits: &Json) -> Vec<(String, String)> {
         }
         Json::Array(items) => {
             for item in items {
-                if let Json::Object(entry) = item {
-                    if let Some(row) = entry_row(entry) {
-                        rows.push(row);
-                    }
+                if let Json::Object(entry) = item
+                    && let Some(row) = entry_row(entry)
+                {
+                    rows.push(row);
                 }
             }
         }
@@ -1965,11 +1981,7 @@ pub fn find_row_seq(row: &koko_core::transcript::TranscriptRow, blocks: &[Block]
             .iter()
             .filter(|block| block.turn_id() == turn)
             .map(|block| block.seq());
-        if last {
-            seqs.max()
-        } else {
-            seqs.min()
-        }
+        if last { seqs.max() } else { seqs.min() }
     };
     if let Some(rest) = row.key.strip_prefix("answer:") {
         let message_id = rest.split(':').next().unwrap_or(rest);
@@ -1980,13 +1992,13 @@ pub fn find_row_seq(row: &koko_core::transcript::TranscriptRow, blocks: &[Block]
             return Some(block.seq());
         }
     }
-    if let Some(message_id) = row.key.strip_prefix("thinking:") {
-        if let Some(block) = blocks.iter().find(|block| match block {
+    if let Some(message_id) = row.key.strip_prefix("thinking:")
+        && let Some(block) = blocks.iter().find(|block| match block {
             Block::Assistant { id, .. } => id == message_id,
             _ => false,
-        }) {
-            return Some(block.seq());
-        }
+        })
+    {
+        return Some(block.seq());
     }
     match row.kind {
         "work" | "thinking" if row.key.starts_with("thinking-live:") => {
@@ -2095,7 +2107,10 @@ pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
 
 /// The add-project folder browser.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct AddProjectUi {
     /// The browser is open.
     pub open: bool,
@@ -2115,7 +2130,10 @@ pub struct AddProjectUi {
 
 /// The fork / move-to-machine sheet.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ForkUi {
     /// `fork` or `move`.
     pub mode: &'static str,
@@ -2141,7 +2159,10 @@ pub struct ForkUi {
 
 /// All shell-surface state (the parent adds one field to `Koko`).
 #[derive(Debug)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ShellUi {
     /// Toast stack (newest last).
     pub toasts: Vec<Toast>,
@@ -2400,7 +2421,10 @@ impl MenuView {
 
 /// Proposed Contract shape `MenuRow` (submenus flattened by depth).
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct MenuRowView {
     /// Item id (menu-local; submenu items are `{parent}/{id}`).
     pub id: String,
@@ -2601,7 +2625,10 @@ impl HandoffView {
 
 /// Proposed Contract shape `WorktreeState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct WorktreeView {
     /// The dialog is open.
     pub open: bool,
@@ -2687,7 +2714,10 @@ impl ArchivedBarView {
 
 /// Proposed Contract shape `ArchivedDialog`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ArchivedView {
     /// The dialog is open.
     pub open: bool,
@@ -2902,7 +2932,10 @@ impl CoordinatorView {
 
 /// Proposed Contract shape `SessionsState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct SessionsView {
     /// The dialog is open.
     pub open: bool,
@@ -3172,7 +3205,10 @@ impl DockRowView {
 
 /// Proposed Contract shape `ChangesState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ChangesView {
     /// Active scope id.
     pub scope: String,
@@ -3527,7 +3563,10 @@ impl AddProjectView {
 
 /// Proposed Contract shape `ForkState`.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct ForkView {
     /// The sheet is open.
     pub open: bool,
@@ -3730,11 +3769,11 @@ impl Koko {
     /// toasts, swaps dock memory, opens the transcript.
     pub fn shell_select_thread(&mut self, thread_id: &str) -> Vec<String> {
         let mut frames = Vec::new();
-        if let Some(previous) = self.selected_id.clone() {
-            if previous != thread_id {
-                self.shell.prev_selected_id = Some(previous.clone());
-                self.shell.dock.save_thread(&previous);
-            }
+        if let Some(previous) = self.selected_id.clone()
+            && previous != thread_id
+        {
+            self.shell.prev_selected_id = Some(previous.clone());
+            self.shell.dock.save_thread(&previous);
         }
         self.unread.remove(thread_id);
         self.shell.toasts.retain(|toast| {
@@ -3837,14 +3876,12 @@ impl Koko {
         self.shell.toast_seq += 1;
         let id = self.shell.toast_seq;
         let os_post = kind.is_agent() && !self.shell.window_focused;
-        if os_post {
-            if let Some(thread_id) = &thread_id {
-                self.shell.os_notice = Some(OsNotice {
-                    thread_id: thread_id.clone(),
-                    title: title.clone(),
-                    body: body.clone(),
-                });
-            }
+        if os_post && let Some(thread_id) = &thread_id {
+            self.shell.os_notice = Some(OsNotice {
+                thread_id: thread_id.clone(),
+                title: title.clone(),
+                body: body.clone(),
+            });
         }
         self.shell.toasts.push(Toast {
             id,
@@ -3853,7 +3890,7 @@ impl Koko {
             body,
             thread_id,
             action,
-            created_ms: exact_data::time::monotonic_ms(store),
+            created_ms: crate::host::monotonic_ms(store),
             ttl_ms,
             os_post,
         });
@@ -3887,7 +3924,7 @@ impl Koko {
     /// Expires toasts by the monotonic clock; true when the
     /// stack changed (the parent announces).
     pub fn shell_tick(&mut self, store: &Store) -> bool {
-        let now = exact_data::time::monotonic_ms(store);
+        let now = crate::host::monotonic_ms(store);
         let before = self.shell.toasts.len();
         self.shell
             .toasts
@@ -3925,7 +3962,10 @@ impl Koko {
 
     /// Folds one daemon event into toasts + unread. The parent
     /// calls this from its event fold (after `upsert_thread`).
-    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     pub fn shell_on_event(&mut self, store: &Store, event: &RawEvent) -> Vec<String> {
         let mut frames = Vec::new();
         let Some(thread_id) = event.thread_id.clone() else {
@@ -4287,7 +4327,10 @@ impl Koko {
 
     /// Builds the open menu's model from live state.
     #[must_use]
-    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     pub fn shell_menu_model(&self) -> Option<MenuModel> {
         match self.shell.menu.clone()? {
             OpenMenu::Thread { thread_id } => {
@@ -4487,7 +4530,10 @@ impl Koko {
     }
 
     /// Dispatches one menu action.
-    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     pub fn shell_dispatch_menu_action(
         &mut self,
         store: &mut Store,
@@ -5216,10 +5262,8 @@ impl Koko {
             "include_archived": true,
             "limit": ARCHIVED_PAGE_SIZE,
         });
-        if !scope_all {
-            if let Some(project_id) = &project_id {
-                params["project_id"] = json!(project_id);
-            }
+        if !scope_all && let Some(project_id) = &project_id {
+            params["project_id"] = json!(project_id);
         }
         if !query.is_empty() {
             params["query"] = json!(query);
@@ -6282,42 +6326,42 @@ impl Koko {
         if rows.is_empty() {
             return None;
         }
-        if !self.transcript_first_key.is_empty() && self.transcript_client_height > 0.0 {
-            if let Some(first) = rows
+        if !self.transcript_first_key.is_empty()
+            && self.transcript_client_height > 0.0
+            && let Some(first) = rows
                 .iter()
                 .position(|row| row.key == self.transcript_first_key)
-            {
-                // The reading position is the row at the viewport
-                // centre: walk estimated row heights from the
-                // first visible row (exact) to the centre. The
-                // composer floats over the port's bottom ~124px
-                // (plus any request-card extra), so the visible
-                // centre sits above the port centre.
-                let visible_height =
-                    self.transcript_client_height - 124.0 - self.composer_overlay_extra();
-                let mut remaining = self.transcript_first_offset + visible_height.max(0.0) / 2.0;
-                let mut centre = first;
-                for (index, row) in rows.iter().enumerate().skip(first) {
-                    let height = find_row_height(row);
-                    if remaining < height {
-                        centre = index;
-                        break;
-                    }
-                    remaining -= height;
+        {
+            // The reading position is the row at the viewport
+            // centre: walk estimated row heights from the
+            // first visible row (exact) to the centre. The
+            // composer floats over the port's bottom ~124px
+            // (plus any request-card extra), so the visible
+            // centre sits above the port centre.
+            let visible_height =
+                self.transcript_client_height - 124.0 - self.composer_overlay_extra();
+            let mut remaining = self.transcript_first_offset + visible_height.max(0.0) / 2.0;
+            let mut centre = first;
+            for (index, row) in rows.iter().enumerate().skip(first) {
+                let height = find_row_height(row);
+                if remaining < height {
                     centre = index;
+                    break;
                 }
-                if let Some(seq) = find_row_seq(&rows[centre], &state.blocks) {
-                    let offset: u32 = rows[..centre]
-                        .iter()
-                        .filter(|row| {
-                            matches!(row.kind, "prose" | "user" | "thinking")
-                                && find_row_seq(row, &state.blocks) == Some(seq)
-                        })
-                        .map(|row| row.text.chars().count() as u32)
-                        .sum();
-                    let _ = remaining;
-                    return Some((seq, offset));
-                }
+                remaining -= height;
+                centre = index;
+            }
+            if let Some(seq) = find_row_seq(&rows[centre], &state.blocks) {
+                let offset: u32 = rows[..centre]
+                    .iter()
+                    .filter(|row| {
+                        matches!(row.kind, "prose" | "user" | "thinking")
+                            && find_row_seq(row, &state.blocks) == Some(seq)
+                    })
+                    .map(|row| row.text.chars().count() as u32)
+                    .sum();
+                let _ = remaining;
+                return Some((seq, offset));
             }
         }
         if self.transcript_scroll_height <= 0.0 || self.transcript_client_height <= 0.0 {
@@ -6693,15 +6737,18 @@ impl Koko {
 
 impl Koko {
     /// Folds a surface-call result for shell tags.
-    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     pub fn shell_on_surface(&mut self, store: &Store, tag: &str, result: &Json) -> Vec<String> {
         let mut frames = Vec::new();
         match tag {
             "threads.archive" => {
-                if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone()) {
-                    if self.selected_id.as_deref() == Some(thread.id.as_str()) {
-                        self.shell.archived_selected = Some(thread);
-                    }
+                if let Ok(thread) = serde_json::from_value::<ThreadSummary>(result.clone())
+                    && self.selected_id.as_deref() == Some(thread.id.as_str())
+                {
+                    self.shell.archived_selected = Some(thread);
                 }
             }
             "threads.unarchive" => {
@@ -6848,10 +6895,10 @@ impl Koko {
                 }
             }
             "projects.update" => {
-                if let Ok(project) = serde_json::from_value::<ProjectSummary>(result.clone()) {
-                    if let Some(existing) = self.projects.iter_mut().find(|p| p.id == project.id) {
-                        *existing = project;
-                    }
+                if let Ok(project) = serde_json::from_value::<ProjectSummary>(result.clone())
+                    && let Some(existing) = self.projects.iter_mut().find(|p| p.id == project.id)
+                {
+                    *existing = project;
                 }
             }
             "projects.remove" => {
@@ -6890,15 +6937,15 @@ impl Koko {
                 let created = serde_json::from_value::<Space>(result.clone()).ok();
                 if let Some(entry) = self.shell.new_space.take() {
                     frames.extend(self.shell_refresh_spaces());
-                    if let Some(space) = created {
-                        if !entry.project_id.is_empty() {
-                            frames.extend(self.shell_move_project_space(
-                                store,
-                                &entry.project_id,
-                                Some(space.id),
-                                true,
-                            ));
-                        }
+                    if let Some(space) = created
+                        && !entry.project_id.is_empty()
+                    {
+                        frames.extend(self.shell_move_project_space(
+                            store,
+                            &entry.project_id,
+                            Some(space.id),
+                            true,
+                        ));
                     }
                 }
             }
@@ -6917,10 +6964,10 @@ impl Koko {
                         .inspection
                         .as_ref()
                         .is_some_and(|inspection| inspection.exists);
-                    if !exists {
-                        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == thread_id) {
-                            thread.worktree = None;
-                        }
+                    if !exists
+                        && let Some(thread) = self.threads.iter_mut().find(|t| t.id == thread_id)
+                    {
+                        thread.worktree = None;
                     }
                 }
             }
@@ -6970,22 +7017,22 @@ impl Koko {
             "terminals.list" => {
                 if let Some(items) = result.get("terminals").and_then(Json::as_array) {
                     for item in items {
-                        if let Ok(info) = serde_json::from_value::<TerminalInfo>(item.clone()) {
-                            if !self.shell.terminals.iter().any(|t| t.id == info.id) {
-                                self.shell.terminals.push(TerminalUi {
-                                    id: info.id.clone(),
-                                    thread_id: info.thread_id.clone(),
-                                    title: if info.command.is_empty() {
-                                        "Terminal".to_string()
-                                    } else {
-                                        info.command.clone()
-                                    },
-                                    lines: Vec::new(),
-                                    partial: String::new(),
-                                    running: info.running,
-                                    input: String::new(),
-                                });
-                            }
+                        if let Ok(info) = serde_json::from_value::<TerminalInfo>(item.clone())
+                            && !self.shell.terminals.iter().any(|t| t.id == info.id)
+                        {
+                            self.shell.terminals.push(TerminalUi {
+                                id: info.id.clone(),
+                                thread_id: info.thread_id.clone(),
+                                title: if info.command.is_empty() {
+                                    "Terminal".to_string()
+                                } else {
+                                    info.command.clone()
+                                },
+                                lines: Vec::new(),
+                                partial: String::new(),
+                                running: info.running,
+                                input: String::new(),
+                            });
                         }
                     }
                 }
@@ -7057,61 +7104,61 @@ impl Koko {
                 }
             }
             "dock.checkpoints" => {
-                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
-                    if let Ok(found) = serde_json::from_value::<CheckpointsResult>(result.clone()) {
-                        self.shell.changes.checkpoints = found.checkpoints;
-                        let known = self
+                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str())
+                    && let Ok(found) = serde_json::from_value::<CheckpointsResult>(result.clone())
+                {
+                    self.shell.changes.checkpoints = found.checkpoints;
+                    let known = self
+                        .shell
+                        .changes
+                        .checkpoints
+                        .iter()
+                        .any(|entry| entry.turn_id == self.shell.changes.turn_id);
+                    if !known {
+                        self.shell.changes.turn_id = self
                             .shell
                             .changes
                             .checkpoints
-                            .iter()
-                            .any(|entry| entry.turn_id == self.shell.changes.turn_id);
-                        if !known {
-                            self.shell.changes.turn_id = self
-                                .shell
-                                .changes
-                                .checkpoints
-                                .last()
-                                .map(|entry| entry.turn_id.clone())
-                                .unwrap_or_default();
-                        }
-                        if self.shell.changes.scope == ChangesScope::Turn {
-                            if self.shell.changes.turn_id.is_empty() {
-                                self.shell.changes.loading = false;
-                                self.shell.changes.loaded = true;
-                            } else {
-                                frames.extend(self.shell_changes_fetch_diff());
-                            }
+                            .last()
+                            .map(|entry| entry.turn_id.clone())
+                            .unwrap_or_default();
+                    }
+                    if self.shell.changes.scope == ChangesScope::Turn {
+                        if self.shell.changes.turn_id.is_empty() {
+                            self.shell.changes.loading = false;
+                            self.shell.changes.loaded = true;
+                        } else {
+                            frames.extend(self.shell_changes_fetch_diff());
                         }
                     }
                 }
             }
             "dock.gitlog" => {
-                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
-                    if let Ok(found) = serde_json::from_value::<GitLogResult>(result.clone()) {
-                        self.shell.changes.commits = found.commits;
-                        let known = self
+                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str())
+                    && let Ok(found) = serde_json::from_value::<GitLogResult>(result.clone())
+                {
+                    self.shell.changes.commits = found.commits;
+                    let known = self
+                        .shell
+                        .changes
+                        .commits
+                        .iter()
+                        .any(|entry| entry.hash == self.shell.changes.commit);
+                    if !known {
+                        self.shell.changes.commit = self
                             .shell
                             .changes
                             .commits
-                            .iter()
-                            .any(|entry| entry.hash == self.shell.changes.commit);
-                        if !known {
-                            self.shell.changes.commit = self
-                                .shell
-                                .changes
-                                .commits
-                                .first()
-                                .map(|entry| entry.hash.clone())
-                                .unwrap_or_default();
-                        }
-                        if self.shell.changes.scope == ChangesScope::Commit {
-                            if self.shell.changes.commit.is_empty() {
-                                self.shell.changes.loading = false;
-                                self.shell.changes.loaded = true;
-                            } else {
-                                frames.extend(self.shell_changes_fetch_diff());
-                            }
+                            .first()
+                            .map(|entry| entry.hash.clone())
+                            .unwrap_or_default();
+                    }
+                    if self.shell.changes.scope == ChangesScope::Commit {
+                        if self.shell.changes.commit.is_empty() {
+                            self.shell.changes.loading = false;
+                            self.shell.changes.loaded = true;
+                        } else {
+                            frames.extend(self.shell_changes_fetch_diff());
                         }
                     }
                 }
@@ -7406,7 +7453,10 @@ impl Koko {
 
     /// Dock content rows for the active panel.
     #[must_use]
-    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     pub fn shell_dock_rows(&self) -> Vec<DockRow> {
         let mut rows: Vec<DockRow> = Vec::new();
         if self.shell.dock.panels.is_empty() {
@@ -7657,7 +7707,10 @@ impl Koko {
     }
 
     /// Coordinator project-pane rows (Project dock panel).
-    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     fn shell_project_panel_rows(&self) -> Vec<DockRow> {
         let mut rows = Vec::new();
         let Some(thread) = self.selected_thread() else {
@@ -8482,13 +8535,15 @@ impl Koko {
     /// Resource `sessionAgentRows`.
     #[must_use]
     pub fn shell_session_agent_rows_value(&self) -> Value {
-        let mut rows = vec![SessionFilterView {
-            id: String::new(),
-            label: "All agents".to_string(),
-            detail: String::new(),
-            selected: self.shell.sessions.agent.is_none(),
-        }
-        .to_value()];
+        let mut rows = vec![
+            SessionFilterView {
+                id: String::new(),
+                label: "All agents".to_string(),
+                detail: String::new(),
+                selected: self.shell.sessions.agent.is_none(),
+            }
+            .to_value(),
+        ];
         for kind in SESSION_PROVIDER_KINDS {
             let installed = self
                 .composer
@@ -8515,13 +8570,15 @@ impl Koko {
     /// Resource `sessionProjectRows`.
     #[must_use]
     pub fn shell_session_project_rows_value(&self) -> Value {
-        let mut rows = vec![SessionFilterView {
-            id: String::new(),
-            label: "All projects".to_string(),
-            detail: String::new(),
-            selected: self.shell.sessions.project.is_none(),
-        }
-        .to_value()];
+        let mut rows = vec![
+            SessionFilterView {
+                id: String::new(),
+                label: "All projects".to_string(),
+                detail: String::new(),
+                selected: self.shell.sessions.project.is_none(),
+            }
+            .to_value(),
+        ];
         for project in &self.projects {
             rows.push(
                 SessionFilterView {
@@ -8986,13 +9043,15 @@ impl Koko {
     /// Resource `spaceRows`.
     #[must_use]
     pub fn shell_spaces_value(&self) -> Value {
-        let mut rows = vec![SpaceRowView {
-            id: String::new(),
-            name: "All spaces".to_string(),
-            color: String::new(),
-            active: self.shell.active_space.is_none(),
-        }
-        .to_value()];
+        let mut rows = vec![
+            SpaceRowView {
+                id: String::new(),
+                name: "All spaces".to_string(),
+                color: String::new(),
+                active: self.shell.active_space.is_none(),
+            }
+            .to_value(),
+        ];
         for space in &self.shell.spaces {
             rows.push(
                 SpaceRowView {
@@ -9193,7 +9252,10 @@ impl Koko {
 
     /// Answers shell-surface actions. `None` = not a shell
     /// source (the parent falls through to other modules).
-    #[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
     pub fn shell_answer(
         &mut self,
         store: &mut Store,
@@ -9381,19 +9443,17 @@ impl Koko {
                 frames.extend(self.shell_sessions_fetch());
             }
             "sessionsRefresh" => frames.extend(self.shell_sessions_fetch()),
-            "sessionsEmptyAction" => {
-                match self.shell.sessions.dialog.empty_action() {
-                    Some(koko_core::sessions::CLEAR_SEARCH_LABEL) => {
-                        self.shell.sessions.dialog.query.clear();
-                        frames.extend(self.shell_sessions_fetch());
-                    }
-                    Some(koko_core::sessions::SHOW_ALL_PROJECTS_LABEL) => {
-                        self.shell.sessions.project = None;
-                        frames.extend(self.shell_sessions_fetch());
-                    }
-                    _ => {}
+            "sessionsEmptyAction" => match self.shell.sessions.dialog.empty_action() {
+                Some(koko_core::sessions::CLEAR_SEARCH_LABEL) => {
+                    self.shell.sessions.dialog.query.clear();
+                    frames.extend(self.shell_sessions_fetch());
                 }
-            }
+                Some(koko_core::sessions::SHOW_ALL_PROJECTS_LABEL) => {
+                    self.shell.sessions.project = None;
+                    frames.extend(self.shell_sessions_fetch());
+                }
+                _ => {}
+            },
             "sessionsMove" => {
                 self.shell
                     .sessions
@@ -9408,10 +9468,10 @@ impl Koko {
             }
             "sessionsResume" => frames.extend(self.shell_sessions_resume()),
             "sessionsNext" => {
-                if let Some(cursor) = self.shell.sessions.dialog.next_page() {
-                    if let Ok(offset) = cursor.parse::<usize>() {
-                        self.shell.sessions.page_to(offset);
-                    }
+                if let Some(cursor) = self.shell.sessions.dialog.next_page()
+                    && let Ok(offset) = cursor.parse::<usize>()
+                {
+                    self.shell.sessions.page_to(offset);
                 }
             }
             "sessionsPrev" => {
@@ -9542,7 +9602,11 @@ impl Koko {
             "spacePickIndex" => {
                 let index = arg_f64(args, 0);
                 if index >= 0.0 {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "bounded by protocol ranges")]
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "bounded by protocol ranges"
+                    )]
                     let index = index as usize;
                     if let Some(space) = self.shell.spaces.get(index) {
                         self.shell.active_space = Some(space.id.clone());
@@ -9615,24 +9679,24 @@ impl Koko {
                 }
             }
             "worktreeRemove" => {
-                if let Some(worktree) = &mut self.shell.worktree {
-                    if worktree_remove_enabled(
+                if let Some(worktree) = &mut self.shell.worktree
+                    && worktree_remove_enabled(
                         worktree.inspection.as_ref(),
                         worktree.force,
                         worktree.busy,
-                    ) {
-                        worktree.busy = true;
-                        let params = json!({
-                            "thread_id": worktree.thread_id,
-                            "force": worktree.force,
-                            "delete_branch": worktree.delete_branch,
-                        });
-                        frames.extend(
-                            self.link
-                                .surface_call("worktree.remove", "threads.worktree.remove", params)
-                                .send,
-                        );
-                    }
+                    )
+                {
+                    worktree.busy = true;
+                    let params = json!({
+                        "thread_id": worktree.thread_id,
+                        "force": worktree.force,
+                        "delete_branch": worktree.delete_branch,
+                    });
+                    frames.extend(
+                        self.link
+                            .surface_call("worktree.remove", "threads.worktree.remove", params)
+                            .send,
+                    );
                 }
             }
             "worktreeClose" => self.shell.worktree = None,
@@ -9867,13 +9931,15 @@ mod tests {
                 .count(),
             1
         );
-        assert!(!DockTab::new(
-            TabKind::Chat,
-            "Chat".to_string(),
-            "t".to_string(),
-            "t".to_string()
-        )
-        .closable());
+        assert!(
+            !DockTab::new(
+                TabKind::Chat,
+                "Chat".to_string(),
+                "t".to_string(),
+                "t".to_string()
+            )
+            .closable()
+        );
     }
 
     #[test]

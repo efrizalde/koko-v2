@@ -14,23 +14,23 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use exact_runner::{Store, Value};
+use exact_data_seam::{Store, Value};
+use koko_core::composer::utf16_len;
 use koko_core::composer::{SecretCatch, SecretCatchPhase, SecretTargetCheck};
 use koko_core::coordinator::{
-    brief_card, git_card, notes_card, proposal_kind_for_tool, settings_card, GitAction,
-    ProposalCard, ProposalChange, ProposalKind,
+    GitAction, ProposalCard, ProposalChange, ProposalKind, brief_card, git_card, notes_card,
+    proposal_kind_for_tool, settings_card,
 };
-use koko_core::composer::utf16_len;
 use koko_core::requests::{
-    agent_name, answer_floor_remaining_ms, approval_card, async_restore_lines, card_kind,
-    is_blocking, merge_restore_text, pending_placeholder, plan_note_blocks_approval,
-    question_restore_lines, typing_hint, ApprovalCard, AsyncState, CardKind, CardWell,
-    QuestionState,
+    ApprovalCard, AsyncState, CardKind, CardWell, QuestionState, agent_name,
+    answer_floor_remaining_ms, approval_card, async_restore_lines, card_kind, is_blocking,
+    merge_restore_text, pending_placeholder, plan_note_blocks_approval, question_restore_lines,
+    typing_hint,
 };
 use koko_protocol::composer::QueuedMessage;
 use koko_protocol::requests::{
-    normalized_submit, ApprovalsRespondParams, AsyncQuestionRequest, RequestPhase, RequestProgress,
-    RequestsActParams, UserInputQuestion,
+    ApprovalsRespondParams, AsyncQuestionRequest, RequestPhase, RequestProgress, RequestsActParams,
+    UserInputQuestion, normalized_submit,
 };
 use koko_protocol::transcript::{ApprovalDecision, ApprovalRequest, ContentPart, UserMessage};
 
@@ -133,7 +133,10 @@ pub struct ExpiredDraft {
 /// All request-stack interaction state. The parent adds one
 /// `requests: RequestsUi` field to `Koko`.
 #[derive(Debug, Default)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct RequestsUi {
     /// Request id the interaction state below belongs to.
     pub active_id: String,
@@ -492,7 +495,10 @@ fn git_action(input: &serde_json::Value) -> GitAction {
 
 /// Stack chrome: visibility, slivers, typing hint, collapse.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct RequestStackView {
     /// The stack renders at all.
     pub visible: bool,
@@ -531,7 +537,10 @@ impl RequestStackView {
 
 /// One numbered option row (`approval-row-N` / `question-option-N`).
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct RequestOptionView {
     /// Stable key.
     pub key: String,
@@ -628,7 +637,10 @@ impl RequestChangeView {
 
 /// The active card, ready to render.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct RequestCardView {
     /// Stack kind word (`approval`/`question`/`async`/`secret`/
     /// `login`/`permission`/`coordinator`/`visual`/`form`/`pick`).
@@ -1360,12 +1372,11 @@ fn review_rows(questions: &[UserInputQuestion], state: &QuestionState) -> Vec<Re
                     texts.push(custom.trim().to_string());
                 }
                 let mut line = texts.join("\n");
-                if let Some(attachments) = state.attachments.get(i) {
-                    if !attachments.is_empty() {
-                        let names: Vec<&str> =
-                            attachments.iter().map(|a| a.name.as_str()).collect();
-                        line = format!("{line}\nWith {}", names.join(", "));
-                    }
+                if let Some(attachments) = state.attachments.get(i)
+                    && !attachments.is_empty()
+                {
+                    let names: Vec<&str> = attachments.iter().map(|a| a.name.as_str()).collect();
+                    line = format!("{line}\nWith {}", names.join(", "));
                 }
                 line
             };
@@ -1473,7 +1484,10 @@ pub fn card_view(
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "single surface builder, splitting scatters it")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single surface builder, splitting scatters it"
+)]
 fn approval_card_view(
     card: &mut RequestCardView,
     ui: &RequestsUi,
@@ -2127,7 +2141,9 @@ impl Koko {
             StackItem::Async(_) => {}
         }
         if let StackItem::Approval(request) = &item {
-            self.requests.expired.retain(|draft| draft.key != request.id);
+            self.requests
+                .expired
+                .retain(|draft| draft.key != request.id);
         }
         self.requests.decline_open = false;
         self.requests.decline_note.clear();
@@ -2207,15 +2223,14 @@ impl Koko {
 
     fn set_cursor(&mut self, item: &StackItem, cursor: usize) {
         self.requests.cursor = cursor;
-        if let StackItem::Approval(request) = item {
-            if matches!(
+        if let StackItem::Approval(request) = item
+            && matches!(
                 card_kind(request),
                 CardKind::Question | CardKind::Select | CardKind::TextForm | CardKind::Elicitation
-            ) {
-                if let Some(state) = &mut self.requests.question {
-                    state.cursor = cursor;
-                }
-            }
+            )
+            && let Some(state) = &mut self.requests.question
+        {
+            state.cursor = cursor;
         }
     }
 
@@ -2481,12 +2496,12 @@ impl Koko {
             self.requests_open();
             return Vec::new();
         }
-        if let Some(state) = &mut self.requests.question {
-            if state.custom_open {
-                state.custom_open = false;
-                self.announce();
-                return Vec::new();
-            }
+        if let Some(state) = &mut self.requests.question
+            && state.custom_open
+        {
+            state.custom_open = false;
+            self.announce();
+            return Vec::new();
         }
         match self.selected_id.clone() {
             Some(thread_id) => self.link.interrupt(&thread_id).send,
@@ -2538,10 +2553,10 @@ impl Koko {
     pub fn question_attach(&mut self, attachment: koko_protocol::requests::UserInputAttachment) {
         if let Some(state) = &mut self.requests.question {
             let step = state.step;
-            if let Some(slot) = state.attachments.get_mut(step) {
-                if slot.len() < koko_protocol::requests::MAX_ANSWER_ATTACHMENTS {
-                    slot.push(attachment);
-                }
+            if let Some(slot) = state.attachments.get_mut(step)
+                && slot.len() < koko_protocol::requests::MAX_ANSWER_ATTACHMENTS
+            {
+                slot.push(attachment);
             }
         }
         self.announce();
@@ -2551,10 +2566,10 @@ impl Koko {
     pub fn question_detach(&mut self, index: usize) {
         if let Some(state) = &mut self.requests.question {
             let step = state.step;
-            if let Some(slot) = state.attachments.get_mut(step) {
-                if index < slot.len() {
-                    slot.remove(index);
-                }
+            if let Some(slot) = state.attachments.get_mut(step)
+                && index < slot.len()
+            {
+                slot.remove(index);
             }
         }
         self.announce();
@@ -2619,12 +2634,12 @@ impl Koko {
 
     /// Back button on a question card.
     pub fn question_back(&mut self) {
-        if let Some(state) = &mut self.requests.question {
-            if state.step > 0 {
-                state.step -= 1;
-                state.cursor = 0;
-                self.requests.cursor = 0;
-            }
+        if let Some(state) = &mut self.requests.question
+            && state.step > 0
+        {
+            state.step -= 1;
+            state.cursor = 0;
+            self.requests.cursor = 0;
         }
         self.announce();
     }
@@ -3005,10 +3020,10 @@ impl Koko {
 
     /// Toggles one coordinator change row.
     pub fn proposal_toggle(&mut self, path: &str) {
-        if let Some(card) = &mut self.requests.proposal {
-            if let Some(change) = card.changes.iter_mut().find(|c| c.path == path) {
-                change.selected = !change.selected;
-            }
+        if let Some(card) = &mut self.requests.proposal
+            && let Some(change) = card.changes.iter_mut().find(|c| c.path == path)
+        {
+            change.selected = !change.selected;
         }
         self.announce();
     }
@@ -3151,7 +3166,9 @@ impl Koko {
     /// Folds `RequestAnswered`.
     pub fn requests_on_answered(&mut self, approval_id: &str) {
         // An answered question's typed draft is settled, not expired.
-        self.requests.expired.retain(|draft| draft.key != approval_id);
+        self.requests
+            .expired
+            .retain(|draft| draft.key != approval_id);
         if self.requests.sending_id == approval_id {
             self.requests.sending_id.clear();
         }

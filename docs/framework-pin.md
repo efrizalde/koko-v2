@@ -7,10 +7,12 @@
 - Checkout discovery: `EXACT` env var, else `apps/koko/.exact/checkout`
   (generated, gitignored), else the framework seed.
 - Update policy: Grope 2026-12-19: upgrade all to latest, breathing room over pin
-  stability. Exact 3 migration in progress: contract syntax and
-  app.json migrated, exact check passes; data crate logic-module
-  wiring and hostless format-7 constructs (paste/drop/decorations/
-  file picker) still owed before driver tests pass.
+  stability. Exact 3 migration: contract syntax, app.json, and
+  the data/logic crates migrated (docs/exact3-data-layer.md);
+  exact check and macOS/web build plans pass. Hostless format-7
+  constructs (paste/drop/decorations/file picker) still owed
+  before driver tests pass; Linux is blocked on module calls
+  vs the Rust query worker (clipboard writer).
 - App lockfile: `apps/koko/Cargo.lock` is committed (captured with
   `bun exact.mjs lock`); re-capture it in the same commit whenever app
   dependencies change.

@@ -16,18 +16,18 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use exact_runner::{Answer, DataError, Outcome, Request, Store, Value};
+use exact_data_seam::{Answer, DataError, Outcome, Request, Store, Value};
 use koko_core::coordinator::{CoordinatorRole, RoleDefault};
 use koko_core::settings_model::{
-    is_shared_field, mixed_mark, mixed_use_items, nearest_zoom_index, no_match_text,
-    older_after_label, permission_mode_name, search_enter_pick, search_settings, settings_value_at,
-    validate_ask_deadline_max, validate_background_value, validate_compaction_threshold,
-    validate_delegation_depth, validate_max_children, validate_rotation_budget, zoom_label,
-    zoom_step_fits, BackgroundField, CoordinatorAutonomy, CoordinatorWorkspace, GlobalNotesHome,
-    LocalPrefs, MaterialKind, MaterialPlatform, NetworkField, NetworkFieldValue, SettingsStore,
-    SettingsTab, ThemePreference, TranscriptDensity, VariantMaterial, WindowChoice,
-    ASK_DEADLINE_CHOICES, OLDER_CHOICES, READ_FAILED_LINE, READ_RETRY_LABEL,
-    ROTATION_BUDGET_CHOICES, SEARCH_PLACEHOLDER, SETTINGS_TABS, ZOOM_FIT_LINE, ZOOM_STEPS,
+    ASK_DEADLINE_CHOICES, BackgroundField, CoordinatorAutonomy, CoordinatorWorkspace,
+    GlobalNotesHome, LocalPrefs, MaterialKind, MaterialPlatform, NetworkField, NetworkFieldValue,
+    OLDER_CHOICES, READ_FAILED_LINE, READ_RETRY_LABEL, ROTATION_BUDGET_CHOICES, SEARCH_PLACEHOLDER,
+    SETTINGS_TABS, SettingsStore, SettingsTab, ThemePreference, TranscriptDensity, VariantMaterial,
+    WindowChoice, ZOOM_FIT_LINE, ZOOM_STEPS, is_shared_field, mixed_mark, mixed_use_items,
+    nearest_zoom_index, no_match_text, older_after_label, permission_mode_name, search_enter_pick,
+    search_settings, settings_value_at, validate_ask_deadline_max, validate_background_value,
+    validate_compaction_threshold, validate_delegation_depth, validate_max_children,
+    validate_rotation_budget, zoom_label, zoom_step_fits,
 };
 use koko_protocol::composer::{AccountSummary, PermissionMode, ProviderStatus};
 use koko_protocol::methods;
@@ -38,10 +38,10 @@ use koko_protocol::settings::{
     Settings, SettingsUpdateParams,
 };
 use koko_protocol::surfaces::{DaemonUpdateStatus, StorageStats};
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::shapes::{self, ContractValue};
-use crate::{arg_f64, arg_str, Koko};
+use crate::{Koko, arg_f64, arg_str};
 
 /// App-storage file holding theme + window materials.
 pub const APPEARANCE_PATH: &str = "app:/data/appearance.json";
@@ -571,7 +571,10 @@ pub struct SettingsCtx {
 
 /// Which local files have unsaved edits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct PrefsDirty {
     /// Appearance file.
     pub appearance: bool,
@@ -680,7 +683,10 @@ pub enum StoragePhase {
 
 /// All settings-side state.
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools, reason = "wire shape mirrors daemon fields")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "wire shape mirrors daemon fields"
+)]
 pub struct SettingsUi {
     /// The page is open.
     pub open: bool,
@@ -1616,20 +1622,20 @@ impl Koko {
 
     /// The integrations project pick (first project by default).
     fn settings_integrations_project(&mut self) -> String {
-        if self.settings.integrations_project.is_empty() {
-            if let Some(project) = self.projects.first() {
-                self.settings.integrations_project = project.id.clone();
-            }
+        if self.settings.integrations_project.is_empty()
+            && let Some(project) = self.projects.first()
+        {
+            self.settings.integrations_project = project.id.clone();
         }
         self.settings.integrations_project.clone()
     }
 
     /// The projects-tab project pick (first project by default).
     fn settings_projects_selected(&mut self) -> String {
-        if self.settings.projects_selected.is_empty() {
-            if let Some(project) = self.projects.first() {
-                self.settings.projects_selected = project.id.clone();
-            }
+        if self.settings.projects_selected.is_empty()
+            && let Some(project) = self.projects.first()
+        {
+            self.settings.projects_selected = project.id.clone();
         }
         self.settings.projects_selected.clone()
     }
@@ -1735,11 +1741,11 @@ impl Koko {
                     self.settings.accounts = list.accounts;
                     self.settings.accounts_loaded = true;
                     self.settings.accounts_problem.clear();
-                    if self.settings.selected_account.is_empty() {
-                        if let Some(first) = self.settings.accounts.first() {
-                            self.settings.selected_account =
-                                format!("{}:{}", first.provider.kind, first.provider.instance);
-                        }
+                    if self.settings.selected_account.is_empty()
+                        && let Some(first) = self.settings.accounts.first()
+                    {
+                        self.settings.selected_account =
+                            format!("{}:{}", first.provider.kind, first.provider.instance);
                     }
                 }
             }
@@ -1833,10 +1839,10 @@ impl Koko {
                     self.settings.pairing.expires_at = created.expires_at;
                     self.settings.pairing.endpoints = created.endpoints;
                     self.settings.pairing.problem.clear();
-                    if self.settings.pairing.address.is_empty() {
-                        if let Some(first) = self.settings.pairing.endpoints.first() {
-                            self.settings.pairing.address = first.clone();
-                        }
+                    if self.settings.pairing.address.is_empty()
+                        && let Some(first) = self.settings.pairing.endpoints.first()
+                    {
+                        self.settings.pairing.address = first.clone();
                     }
                 }
             }
@@ -2519,10 +2525,11 @@ impl SettingsUi {
                 if !row.mixed && !multi_machine {
                     row.shared_path.clear();
                 }
-                if let Some(status) = self.row_status.get(&row.path) {
-                    if row.status.is_empty() && !row.path.is_empty() {
-                        row.status = status.clone();
-                    }
+                if let Some(status) = self.row_status.get(&row.path)
+                    && row.status.is_empty()
+                    && !row.path.is_empty()
+                {
+                    row.status = status.clone();
                 }
             }
         }
@@ -4117,10 +4124,10 @@ impl SettingsUi {
                     koko_protocol::composer::AccountStatus::Unknown => "Unknown",
                 }
                 .to_string();
-                if let Some(percent) = self.account_usage.get(&id) {
-                    if *percent >= 0.0 {
-                        row.value = format!("{}%", percent.round());
-                    }
+                if let Some(percent) = self.account_usage.get(&id)
+                    && *percent >= 0.0
+                {
+                    row.value = format!("{}%", percent.round());
                 }
                 rows.push(row);
             }
@@ -4172,14 +4179,14 @@ impl SettingsUi {
                 )
             });
         let mut rows = vec![note_row("account-detail-summary", &account.name, &detail)];
-        if let Some(percent) = self.account_usage.get(selected) {
-            if *percent >= 0.0 {
-                rows.push(note_row(
-                    "account-usage",
-                    &format!("{}% left", percent.round()),
-                    "",
-                ));
-            }
+        if let Some(percent) = self.account_usage.get(selected)
+            && *percent >= 0.0
+        {
+            rows.push(note_row(
+                "account-usage",
+                &format!("{}% left", percent.round()),
+                "",
+            ));
         }
         let default_key = account_default_key(doc, kind);
         let is_default = default_key == account_cross_key(account);
@@ -6223,18 +6230,18 @@ impl Koko {
             self.announce();
             return;
         }
-        if let Some(rest) = path.strip_prefix("coordinator_mcp_servers.") {
-            if let Some((kind, server)) = rest.split_once('.') {
-                let on = value.as_bool().unwrap_or(false);
-                let params = self
-                    .settings
-                    .store
-                    .as_mut()
-                    .and_then(|s| s.set_coordinator_mcp(kind, server, on));
-                self.queue_settings_write(store, params);
-                self.announce();
-                return;
-            }
+        if let Some(rest) = path.strip_prefix("coordinator_mcp_servers.")
+            && let Some((kind, server)) = rest.split_once('.')
+        {
+            let on = value.as_bool().unwrap_or(false);
+            let params = self
+                .settings
+                .store
+                .as_mut()
+                .and_then(|s| s.set_coordinator_mcp(kind, server, on));
+            self.queue_settings_write(store, params);
+            self.announce();
+            return;
         }
         if path == "providers.omp.env.OMP_PROFILE" {
             let pick = value.as_str().unwrap_or_default().to_string();
@@ -6461,15 +6468,15 @@ impl Koko {
             "accountSelect" => {
                 let id = arg_str(args, 0).to_string();
                 self.settings.selected_account = id.clone();
-                if let Some((kind, instance)) = id.split_once(':') {
-                    if instance != "@agent" {
-                        self.surface_call(
-                            store,
-                            "settings.account.usage",
-                            "providers.accounts.usage",
-                            json!({ "kind": kind, "instance": instance }),
-                        );
-                    }
+                if let Some((kind, instance)) = id.split_once(':')
+                    && instance != "@agent"
+                {
+                    self.surface_call(
+                        store,
+                        "settings.account.usage",
+                        "providers.accounts.usage",
+                        json!({ "kind": kind, "instance": instance }),
+                    );
                 }
                 self.announce();
             }
@@ -7536,7 +7543,7 @@ impl Koko {
             2 => GPUX_UI_PATH,
             _ => NOTES_HOME_PATH,
         };
-        exact_data::storage::request("fs.readFile", json!({ "path": path }))
+        crate::host::storage_request("fs.readFile", json!({ "path": path }))
     }
 
     /// Folds one prefs-file read; returns the next answer, if any.
@@ -7545,7 +7552,7 @@ impl Koko {
             match self.settings.persist_file.as_str() {
                 "appearance" => {
                     self.settings.dirty.appearance = false;
-                    if exact_data::storage::response(outcome).is_err() {
+                    if crate::host::storage_response(outcome).is_err() {
                         self.settings.appearance_problem =
                             "Couldn\u{2019}t save the appearance.".to_string();
                         self.settings.toast(
@@ -7572,7 +7579,7 @@ impl Koko {
         if self.settings.prefs_loaded {
             return None;
         }
-        let text = exact_data::storage::response(outcome)
+        let text = crate::host::storage_response(outcome)
             .ok()
             .and_then(|result| {
                 result
@@ -7717,7 +7724,7 @@ impl Koko {
     /// Settings tick: debounced prefs persist + token polling.
     pub fn settings_tick(&mut self, store: &mut Store) -> Option<Request> {
         if self.settings.pairing.open {
-            let now = exact_data::time::monotonic_ms(store);
+            let now = crate::host::monotonic_ms(store);
             if now - self.settings.last_tokens_poll_ms >= 5000.0 {
                 self.settings.last_tokens_poll_ms = now;
                 self.surface_call(
@@ -7735,7 +7742,7 @@ impl Koko {
         if !(dirty.appearance || dirty.app || dirty.gpuix || dirty.notes) {
             return None;
         }
-        let now = exact_data::time::monotonic_ms(store);
+        let now = crate::host::monotonic_ms(store);
         if now - self.settings.last_persist_ms < 400.0 {
             return None;
         }
@@ -7750,7 +7757,7 @@ impl Koko {
             ("notes", NOTES_HOME_PATH, self.notes_home_body())
         };
         self.settings.persist_file = name.to_string();
-        Some(exact_data::storage::request(
+        Some(crate::host::storage_request(
             "fs.atomicWriteFile",
             json!({ "path": path, "text": body }),
         ))

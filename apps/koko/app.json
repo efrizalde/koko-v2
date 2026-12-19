@@ -26,5 +26,10 @@
   "start_url": "/",
   "grants": [
     "clipboard.write"
-  ]
+  ],
+  "rust": {
+    "module": {
+      "package": "koko-logic"
+    }
+  }
 }

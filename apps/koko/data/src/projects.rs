@@ -9,8 +9,8 @@
 
 use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
-    NotesPinParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams, RootDraft,
-    ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams,
+    NotesPinParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams, RootDraft, ScheduleDraft,
+    ScheduleRef, SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams,
     SchedulesPreviewParams, SchedulesSetEnabledParams, SchedulesUpdateParams,
     TaskItemsCreateParams, TaskItemsIdParams, ThreadsFindParams, methods,
 };
@@ -39,6 +39,10 @@ macro_rules! req {
 
 /// `projects.roots.preview` for picked folders.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn roots_preview(project_id: &str, paths: Vec<String>) -> Option<Request> {
     req!(
         methods::PROJECTS_ROOTS_PREVIEW,
@@ -52,6 +56,10 @@ pub fn roots_preview(project_id: &str, paths: Vec<String>) -> Option<Request> {
 
 /// `projects.roots.apply` with the revision the edit started at.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn roots_apply(
     project_id: &str,
     expected_revision: u64,
@@ -69,12 +77,20 @@ pub fn roots_apply(
 
 /// `threads.search` page (palette/history).
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn history_search(params: &HistorySearchParams) -> Option<Request> {
     req!(methods::THREADS_SEARCH, params)
 }
 
 /// `threads.find` page.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn thread_find(thread_id: &str, query: &str, offset: u32) -> Option<Request> {
     req!(
         methods::THREADS_FIND,
@@ -92,6 +108,10 @@ pub fn thread_find(thread_id: &str, query: &str, offset: u32) -> Option<Request>
 
 /// `git.log` page with optional search.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn git_log(thread_id: &str, query: Option<String>, offset: u32) -> Option<Request> {
     req!(
         methods::GIT_LOG,
@@ -107,12 +127,20 @@ pub fn git_log(thread_id: &str, query: Option<String>, offset: u32) -> Option<Re
 
 /// `schedules.list`, optionally one project.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_list(project_id: Option<String>) -> Option<Request> {
     req!(methods::SCHEDULES_LIST, &SchedulesListParams { project_id })
 }
 
 /// `schedules.get` with run history.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
     req!(
         methods::SCHEDULES_GET,
@@ -125,12 +153,20 @@ pub fn schedules_get(id: &str, run_limit: u32) -> Option<Request> {
 
 /// `schedules.create` from an editor draft.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_create(draft: &ScheduleDraft) -> Option<Request> {
     req!(methods::SCHEDULES_CREATE, draft)
 }
 
 /// `schedules.update` from an editor draft.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_update(id: &str, draft: ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_UPDATE,
@@ -173,6 +209,10 @@ pub fn schedules_delete(id: &str) -> Option<Request> {
 
 /// `schedules.preview` for the editor as the person types.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
     req!(
         methods::SCHEDULES_PREVIEW,
@@ -186,6 +226,10 @@ pub fn schedules_preview(draft: &ScheduleDraft) -> Option<Request> {
 
 /// `notes.list`, optionally federated (`machine: "all"`).
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn notes_list(machine: Option<String>) -> Option<Request> {
     req!(methods::NOTES_LIST, &FederatedListParams { machine })
 }
@@ -216,6 +260,10 @@ pub fn notes_delete(id: &str) -> Option<Request> {
 
 /// `tasks.items.list`, optionally federated.
 #[must_use]
+#[allow(
+    dead_code,
+    reason = "daemon request builder awaiting its surface wiring"
+)]
 pub fn tasks_list(machine: Option<String>) -> Option<Request> {
     req!(methods::TASKS_ITEMS_LIST, &FederatedListParams { machine })
 }
