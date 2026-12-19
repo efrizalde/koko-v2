@@ -110,8 +110,28 @@ fn push_prose(parts: &mut Vec<MarkdownPart>, prose: &str) {
 fn image_line(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix("![")?;
     let (alt, rest) = rest.split_once("](")?;
-    let src = rest.strip_suffix(')')?;
-    Some((alt.to_string(), src.trim().to_string()))
+    let inner = rest.strip_suffix(')')?.trim();
+    // The destination is a bare source, an angle-bracket source
+    // (which may contain spaces), and either may carry a quoted
+    // title after it that is not part of the source.
+    let (src, title) = if let Some(angle) = inner.strip_prefix('<') {
+        let (src, title) = angle.split_once('>')?;
+        (src, title.trim())
+    } else {
+        match inner.split_once(char::is_whitespace) {
+            Some((src, title)) => (src, title.trim()),
+            None => (inner, ""),
+        }
+    };
+    let title_ok = title.is_empty()
+        || (title.len() >= 2
+            && ((title.starts_with('"') && title.ends_with('"'))
+                || (title.starts_with('\'') && title.ends_with('\''))
+                || (title.starts_with('(') && title.ends_with(')'))));
+    if src.is_empty() || !title_ok {
+        return None;
+    }
+    Some((alt.to_string(), src.to_string()))
 }
 
 /// One run of a diff fence.
@@ -322,6 +342,47 @@ mod tests {
         assert_eq!(
             parts,
             vec![("text".to_string(), "```rust\nstill code\n".to_string())]
+        );
+    }
+
+    #[test]
+    fn image_title_and_angle_src_resolve_to_the_source() {
+        // A Markdown title is not part of the source, and an
+        // angle-bracket source may contain spaces.
+        let parts = split_markdown("![cat](cat.png \"A cat\")\n![dog](<my dog.png>)\n");
+        assert_eq!(
+            parts,
+            vec![
+                MarkdownPart::Image {
+                    alt: "cat".to_string(),
+                    src: "cat.png".to_string(),
+                },
+                MarkdownPart::Image {
+                    alt: "dog".to_string(),
+                    src: "my dog.png".to_string(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn image_with_empty_source_stays_prose() {
+        // `![]()` names no image; rendering an empty source
+        // would show a broken-image row.
+        let parts = split_markdown("![]()\n![cat](  )\n");
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(&parts[0], MarkdownPart::Prose(_)));
+    }
+
+    #[test]
+    fn image_alt_may_contain_brackets_and_src_parentheses() {
+        let parts = split_markdown("![a [b] c](x(1).png)\n");
+        assert_eq!(
+            parts,
+            vec![MarkdownPart::Image {
+                alt: "a [b] c".to_string(),
+                src: "x(1).png".to_string(),
+            }]
         );
     }
 }

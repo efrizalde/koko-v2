@@ -518,7 +518,7 @@ fn overrides_json_full_and_with_role() {
     );
     let params = overrides.to_update_params("p1");
     assert_eq!(params.project_id, "p1");
-    assert_eq!(params.coordinator, Some(wire));
+    assert_eq!(params.coordinator, Some(Some(wire)));
 
     // Clearing the only role empties the override back to null.
     let only_role = CoordinatorOverrides::default().with_role(

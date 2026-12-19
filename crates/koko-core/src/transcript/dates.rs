@@ -33,7 +33,9 @@ pub fn day_key(at: &str, utc_offset_min: i64) -> String {
     let Some(ms) = crate::sidebar::parse_rfc3339_ms(at) else {
         return String::new();
     };
-    let days = (ms + utc_offset_min * 60_000).div_euclid(86_400_000);
+    let days = ms
+        .saturating_add(shift_ms(utc_offset_min))
+        .div_euclid(86_400_000);
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
 }
@@ -44,9 +46,9 @@ pub fn date_label(at: &str, now_ms: i64, utc_offset_min: i64) -> String {
     let Some(ms) = crate::sidebar::parse_rfc3339_ms(at) else {
         return String::new();
     };
-    let shift = utc_offset_min * 60_000;
-    let days = (ms + shift).div_euclid(86_400_000);
-    let now_days = (now_ms + shift).div_euclid(86_400_000);
+    let shift = shift_ms(utc_offset_min);
+    let days = ms.saturating_add(shift).div_euclid(86_400_000);
+    let now_days = now_ms.saturating_add(shift).div_euclid(86_400_000);
     let (year, month, day) = civil_from_days(days);
     let weekday = weekday_name(days);
     let month_name = month_name(month);
@@ -64,12 +66,20 @@ pub fn clock_time(at: &str, utc_offset_min: i64) -> String {
     let Some(ms) = crate::sidebar::parse_rfc3339_ms(at) else {
         return String::new();
     };
-    let local = (ms + utc_offset_min * 60_000).rem_euclid(86_400_000);
+    let local = ms
+        .saturating_add(shift_ms(utc_offset_min))
+        .rem_euclid(86_400_000);
     let hour = local / 3_600_000;
     let minute = (local % 3_600_000) / 60_000;
     let suffix = if hour < 12 { "AM" } else { "PM" };
     let hour12 = (hour + 11) % 12 + 1;
     format!("{hour12}:{minute:02} {suffix}")
+}
+
+/// Offset shift in milliseconds, saturating so a corrupt host
+/// offset cannot overflow the label math.
+fn shift_ms(utc_offset_min: i64) -> i64 {
+    utc_offset_min.saturating_mul(60_000)
 }
 
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
@@ -219,5 +229,17 @@ mod tests {
         // Half-hour offsets keep minutes exact.
         assert_eq!(clock_time("2026-12-09T00:00:00Z", 330), "5:30 AM");
         assert_eq!(clock_time("garbage", 0), "");
+    }
+
+    #[test]
+    fn extreme_offsets_do_not_overflow() {
+        // A corrupt offset from the host must not panic the
+        // label math (debug builds overflow-check).
+        assert_ne!(day_key("2026-12-09T00:00:00Z", i64::MAX), "");
+        assert_ne!(day_key("2026-12-09T00:00:00Z", i64::MIN), "");
+        assert!(clock_time("2026-12-09T00:00:00Z", i64::MAX).ends_with('M'));
+        assert!(clock_time("2026-12-09T00:00:00Z", i64::MIN).ends_with('M'));
+        let now = crate::sidebar::parse_rfc3339_ms("2026-12-09T12:00:00Z").unwrap();
+        assert_ne!(date_label("2026-12-09T00:00:00Z", now, i64::MAX), "");
     }
 }
