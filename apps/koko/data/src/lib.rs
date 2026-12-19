@@ -102,6 +102,9 @@ struct M8Editor {
     roots: Vec<koko_protocol::projects::RootDraft>,
     roots_revision: u64,
     roots_problems: Vec<String>,
+    /// Project the in-flight `roots.preview` was asked for; a
+    /// late answer for another editor is dropped, not folded in.
+    roots_preview_project: String,
 }
 
 pub struct Koko {
@@ -148,22 +151,19 @@ pub struct Koko {
     /// Last notes tidy offer, when asked.
     #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
     m8_tidy_offer: Option<koko_protocol::projects::TidyOffer>,
-    /// Last `projects.roots.preview` (candidates + revision for
-    /// the revision-guarded apply).
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
-    m8_roots_preview: Option<koko_protocol::projects::ProjectsRootsPreviewResult>,
-    /// Last `projects.browse` listing (add-project picker).
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    /// Last `projects.browse` listing (folders-editor picker).
     m8_browse: Option<koko_protocol::projects::ProjectsBrowseResult>,
-    /// Last `projects.scan_repos` result (group candidates).
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    /// Last `projects.scan_repos` result (folders-editor scan).
     m8_scan: Option<koko_protocol::projects::ProjectsScanReposResult>,
-    /// Last `projects.members.status` (live group members).
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    /// Last `projects.members.status` (live group members) and
+    /// the project it was asked for; the result carries no id.
     m8_members: Option<koko_protocol::projects::ProjectsMembersStatusResult>,
-    /// Last `projects.map` result.
-    #[allow(dead_code, reason = "folded typed answer; shape extension mounts it")]
+    m8_members_project: String,
+    /// Last `projects.map` result (carries its project id).
     m8_project_map: Option<koko_protocol::projects::ProjectsMapResult>,
+    /// Open project detail panel: "members", "map", or "".
+    m8_detail_kind: String,
+    m8_detail_project: String,
     activity: HashMap<String, ThreadActivitySummary>,
     archived_counts: HashMap<String, u32>,
     omitted: HashMap<String, u32>,
@@ -291,11 +291,13 @@ impl Default for Koko {
             m8_schedule_runs: Vec::new(),
             m8_note_search: Vec::new(),
             m8_tidy_offer: None,
-            m8_roots_preview: None,
             m8_browse: None,
             m8_scan: None,
             m8_members: None,
+            m8_members_project: String::new(),
             m8_project_map: None,
+            m8_detail_kind: String::new(),
+            m8_detail_project: String::new(),
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
             omitted: HashMap::new(),
@@ -1015,6 +1017,375 @@ impl Koko {
         )
     }
 
+    /// Folds a `projects.roots.preview` answer into the open
+    /// folders editor: revision for the guarded apply, the
+    /// candidate appended to the draft at the daemon-suggested
+    /// access, or its problem shown. Answers for a different
+    /// (or closed) editor drop instead of landing in it.
+    fn fold_roots_preview(
+        &mut self,
+        preview: &koko_protocol::projects::ProjectsRootsPreviewResult,
+    ) {
+        if self.m8_editor.kind != "roots"
+            || self.m8_editor.roots_preview_project != self.m8_editor.id
+            || self.m8_editor.id.is_empty()
+        {
+            return;
+        }
+        self.m8_editor.roots_preview_project.clear();
+        self.m8_editor.roots_revision = preview.revision;
+        match preview.candidates.first() {
+            Some(c) if c.problem.is_none() => {
+                let path = c.canonical.clone().unwrap_or_else(|| c.path.clone());
+                // Already drafted (by saved id or path): keep the
+                // draft row, whose access may already be narrower
+                // than the preview suggests. Never widen silently.
+                let drafted = self.m8_editor.roots.iter().any(|r| {
+                    r.path == path || (c.existing_root_id.is_some() && r.id == c.existing_root_id)
+                });
+                if drafted {
+                    self.m8_editor.preview = format!("{} is already in the folder list.", c.alias);
+                } else {
+                    self.m8_editor
+                        .roots
+                        .push(koko_protocol::projects::RootDraft {
+                            id: c.existing_root_id.clone(),
+                            path,
+                            alias: Some(c.alias.clone()),
+                            access: c.access,
+                        });
+                    self.m8_editor.preview = format!(
+                        "Added {} ({}). Save folders to apply.",
+                        c.alias,
+                        if c.is_git { "git" } else { "folder" }
+                    );
+                }
+                self.m8_editor.body.clear();
+                self.m8_editor.problems.clear();
+            }
+            Some(c) => {
+                self.m8_editor.preview.clear();
+                self.m8_editor.problems = c
+                    .problem
+                    .as_ref()
+                    .map(|p| p.message.clone())
+                    .unwrap_or_default();
+            }
+            None => {
+                self.m8_editor.preview.clear();
+                self.m8_editor.problems = "The daemon returned no folder candidate.".to_string();
+            }
+        }
+    }
+
+    fn browse_rows(&self) -> Vec<shapes::BrowseRow> {
+        if self.m8_editor.kind != "roots" {
+            return Vec::new();
+        }
+        match &self.m8_browse {
+            Some(browse) => browse
+                .directories
+                .iter()
+                .enumerate()
+                .map(|(i, d)| shapes::BrowseRow {
+                    key: i.to_string(),
+                    name: d.name.clone(),
+                    path: d.path.clone(),
+                })
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    fn scan_rows(&self) -> Vec<shapes::ScanRow> {
+        if self.m8_editor.kind != "roots" {
+            return Vec::new();
+        }
+        let Some(scan) = &self.m8_scan else {
+            return Vec::new();
+        };
+        let mut rows: Vec<shapes::ScanRow> = scan
+            .candidates
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut detail = c.path.clone();
+                if let Some(branch) = &c.branch {
+                    detail.push_str(&format!(
+                        " \u{b7} {branch}{}",
+                        if c.detached { " (detached)" } else { "" }
+                    ));
+                }
+                let badge = if let Some(parent) = &c.submodule_of {
+                    format!("submodule of {parent}")
+                } else if c.project_id.is_some() {
+                    "already a project".to_string()
+                } else if c.added {
+                    "added".to_string()
+                } else {
+                    String::new()
+                };
+                shapes::ScanRow {
+                    key: i.to_string(),
+                    name: c.name.clone(),
+                    path: c.path.clone(),
+                    detail,
+                    badge,
+                    // Submodules are listed, not selectable.
+                    pickable: c.submodule_of.is_none(),
+                }
+            })
+            .collect();
+        rows.extend(
+            scan.rejected
+                .iter()
+                .enumerate()
+                .map(|(i, r)| shapes::ScanRow {
+                    key: format!("rejected-{i}"),
+                    name: r.path.clone(),
+                    path: r.path.clone(),
+                    detail: r.reason.clone(),
+                    badge: "rejected".to_string(),
+                    pickable: false,
+                }),
+        );
+        rows
+    }
+
+    fn scan_summary(&self) -> String {
+        if self.m8_editor.kind != "roots" {
+            return String::new();
+        }
+        match &self.m8_scan {
+            Some(scan) => {
+                let mut out = format!("{} \u{b7} {}", scan.name, scan.path);
+                if scan.is_git {
+                    out.push_str(" \u{b7} git");
+                }
+                if scan.existing_project_id.is_some() {
+                    out.push_str(" \u{b7} already a project");
+                }
+                if scan.truncated {
+                    out.push_str(" \u{b7} scan truncated");
+                }
+                out
+            }
+            None => String::new(),
+        }
+    }
+
+    fn member_rows(&self) -> Vec<shapes::MemberRow> {
+        use koko_protocol::projects::MemberStatus;
+        if self.m8_detail_kind != "members" || self.m8_members_project != self.m8_detail_project {
+            return Vec::new();
+        }
+        let Some(status) = &self.m8_members else {
+            return Vec::new();
+        };
+        let mut rows: Vec<shapes::MemberRow> = status
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let mut parts: Vec<String> = Vec::new();
+                if let Some(branch) = &m.branch {
+                    parts.push(format!(
+                        "{branch}{}",
+                        if m.detached { " (detached)" } else { "" }
+                    ));
+                }
+                if m.dirty_files > 0 {
+                    parts.push(format!("{} uncommitted", m.dirty_files));
+                }
+                if let Some(remote) = &m.remote_url {
+                    parts.push(remote.clone());
+                }
+                if let Some(instructions) = &m.instructions {
+                    parts.push(instructions.clone());
+                }
+                shapes::MemberRow {
+                    key: i.to_string(),
+                    name: m.name.clone(),
+                    path: m.path.clone(),
+                    status: match m.status {
+                        MemberStatus::Ok => "ok",
+                        MemberStatus::Missing => "missing",
+                        MemberStatus::NotGit => "not a git repo",
+                        MemberStatus::Unknown => "unknown",
+                    }
+                    .to_string(),
+                    detail: parts.join(" \u{b7} "),
+                    pending: false,
+                }
+            })
+            .collect();
+        rows.extend(status.pending.iter().enumerate().map(|(i, m)| {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(remote) = &m.remote_url {
+                parts.push(remote.clone());
+            }
+            if let Some(message) = m
+                .problem
+                .as_ref()
+                .and_then(|p| p.get("message"))
+                .and_then(|v| v.as_str())
+            {
+                parts.push(message.to_string());
+            }
+            shapes::MemberRow {
+                key: format!("pending-{i}"),
+                name: m.name.clone(),
+                path: m.path.clone(),
+                status: "pending".to_string(),
+                detail: parts.join(" \u{b7} "),
+                pending: true,
+            }
+        }));
+        rows
+    }
+
+    /// Cap on rendered map rows; the summary says when it cut.
+    const MAP_ROW_CAP: usize = 80;
+
+    fn map_rows(&self) -> Vec<shapes::MapRow> {
+        if self.m8_detail_kind != "map" {
+            return Vec::new();
+        }
+        let Some(result) = &self.m8_project_map else {
+            return Vec::new();
+        };
+        if result.project_id != self.m8_detail_project {
+            return Vec::new();
+        }
+        let map = &result.map;
+        let mut rows: Vec<shapes::MapRow> = Vec::new();
+        for repo in &map.repos {
+            let mut detail = format!("{} \u{b7} {} files", repo.path, repo.files);
+            if repo.truncated {
+                detail.push_str(" (count truncated)");
+            }
+            if let Some(branch) = &repo.branch {
+                detail.push_str(&format!(" \u{b7} {branch}"));
+            }
+            if let Some(default) = &repo.default_branch
+                && repo.branch.as_deref() != Some(default.as_str())
+            {
+                detail.push_str(&format!(" \u{b7} lands on {default}"));
+            }
+            detail.push_str(&format!(
+                " \u{b7} {}",
+                repo.head.chars().take(7).collect::<String>()
+            ));
+            rows.push(shapes::MapRow {
+                key: format!("repo-{}", rows.len()),
+                title: repo.name.clone(),
+                detail,
+                badge: "repo".to_string(),
+            });
+        }
+        for command in &map.commands {
+            rows.push(shapes::MapRow {
+                key: format!("command-{}", rows.len()),
+                title: command.name.clone(),
+                detail: format!(
+                    "{} \u{b7} {} \u{b7} {}",
+                    command.repo, command.source, command.run
+                ),
+                badge: "command".to_string(),
+            });
+        }
+        for busy in &map.busy {
+            rows.push(shapes::MapRow {
+                key: format!("busy-{}", rows.len()),
+                title: busy.path.clone(),
+                detail: format!("{} \u{b7} {} commits in 30 days", busy.repo, busy.commits),
+                badge: "busy".to_string(),
+            });
+        }
+        rows.truncate(Self::MAP_ROW_CAP);
+        rows
+    }
+
+    fn detail_title(&self) -> String {
+        if self.m8_detail_kind.is_empty() {
+            return String::new();
+        }
+        let name = self
+            .m8
+            .projects
+            .iter()
+            .find(|p| p.id == self.m8_detail_project)
+            .map_or_else(|| self.m8_detail_project.clone(), |p| p.name.clone());
+        format!(
+            "{name} {}",
+            if self.m8_detail_kind == "map" {
+                "map"
+            } else {
+                "members"
+            }
+        )
+    }
+
+    fn detail_summary(&self) -> String {
+        match self.m8_detail_kind.as_str() {
+            "members" => {
+                if self.m8_members_project != self.m8_detail_project {
+                    return "Loading\u{2026}".to_string();
+                }
+                match &self.m8_members {
+                    Some(status) => {
+                        let mut parts: Vec<String> = Vec::new();
+                        if status.agents_md {
+                            parts.push("AGENTS.md".to_string());
+                        }
+                        if status.claude_md {
+                            parts.push("CLAUDE.md".to_string());
+                        }
+                        if !status.copy_candidates.is_empty() {
+                            parts.push(format!(
+                                "{} worktree-copy candidates",
+                                status.copy_candidates.len()
+                            ));
+                        }
+                        if !status.pending.is_empty() {
+                            parts.push(format!("{} pending", status.pending.len()));
+                        }
+                        parts.join(" \u{b7} ")
+                    }
+                    None => "Loading\u{2026}".to_string(),
+                }
+            }
+            "map" => match &self.m8_project_map {
+                Some(result) if result.project_id == self.m8_detail_project => {
+                    let map = &result.map;
+                    let total = map.repos.len() + map.commands.len() + map.busy.len();
+                    let mut out = format!(
+                        "Built {} \u{b7} {} repos \u{b7} {} commands \u{b7} {} busy areas",
+                        map.built_at,
+                        map.repos.len(),
+                        map.commands.len(),
+                        map.busy.len()
+                    );
+                    if total > Self::MAP_ROW_CAP {
+                        out.push_str(&format!(" \u{b7} showing first {} rows", Self::MAP_ROW_CAP));
+                    }
+                    out
+                }
+                _ => "Loading\u{2026}".to_string(),
+            },
+            _ => String::new(),
+        }
+    }
+
+    fn detail_can_retry(&self) -> bool {
+        self.m8_detail_kind == "members"
+            && self.m8_members_project == self.m8_detail_project
+            && self
+                .m8_members
+                .as_ref()
+                .is_some_and(|status| !status.pending.is_empty())
+    }
+
     fn m8_state_value(&self) -> Value {
         shapes::M8State {
             sidebar_view: match self.sidebar_view {
@@ -1055,6 +1426,36 @@ impl Koko {
             editor_days: self.m8_editor.days.clone(),
             editor_provider_kind: self.m8_editor.provider_kind.clone(),
             editor_model: self.m8_editor.model.clone(),
+            editor_roots_revision: self.m8_editor.roots_revision as f64,
+            browse_path: if self.m8_editor.kind == "roots" {
+                self.m8_browse
+                    .as_ref()
+                    .map_or_else(String::new, |b| b.path.clone())
+            } else {
+                String::new()
+            },
+            browse_parent: if self.m8_editor.kind == "roots" {
+                self.m8_browse
+                    .as_ref()
+                    .and_then(|b| b.parent.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            },
+            browse_has_more: self.m8_editor.kind == "roots"
+                && self.m8_browse.as_ref().is_some_and(|b| b.has_more),
+            scan_path: if self.m8_editor.kind == "roots" {
+                self.m8_scan
+                    .as_ref()
+                    .map_or_else(String::new, |scan| scan.path.clone())
+            } else {
+                String::new()
+            },
+            scan_summary: self.scan_summary(),
+            detail_kind: self.m8_detail_kind.clone(),
+            detail_title: self.detail_title(),
+            detail_summary: self.detail_summary(),
+            detail_can_retry: self.detail_can_retry(),
         }
         .to_value()
     }
@@ -1492,7 +1893,7 @@ impl Koko {
                 self.m8_tidy_offer = Some((**offer).clone());
             }
             LinkEvent::RootsPreview(preview) => {
-                self.m8_roots_preview = Some((**preview).clone());
+                self.fold_roots_preview(preview);
             }
             LinkEvent::ProjectsBrowse(browse) => {
                 self.m8_browse = Some((**browse).clone());
@@ -1622,44 +2023,6 @@ impl Koko {
                     }
                     self.announce();
                 }
-                LinkEvent::RootsPreview(preview) => {
-                    if self.m8_editor.kind == "roots" {
-                        self.m8_editor.roots_revision = preview.revision;
-                        match preview.candidates.first() {
-                            Some(c) if c.problem.is_none() => {
-                                self.m8_editor
-                                    .roots
-                                    .push(koko_protocol::projects::RootDraft {
-                                        id: c.existing_root_id.clone(),
-                                        path: c.canonical.clone().unwrap_or_else(|| c.path.clone()),
-                                        alias: Some(c.alias.clone()),
-                                        access: c.access,
-                                    });
-                                self.m8_editor.body.clear();
-                                self.m8_editor.preview = format!(
-                                    "Added {} ({}). Save folders to apply.",
-                                    c.alias,
-                                    if c.is_git { "git" } else { "folder" }
-                                );
-                                self.m8_editor.problems.clear();
-                            }
-                            Some(c) => {
-                                self.m8_editor.preview.clear();
-                                self.m8_editor.problems = c
-                                    .problem
-                                    .as_ref()
-                                    .map(|p| p.message.clone())
-                                    .unwrap_or_default();
-                            }
-                            None => {
-                                self.m8_editor.preview.clear();
-                                self.m8_editor.problems =
-                                    "The daemon returned no folder candidate.".to_string();
-                            }
-                        }
-                    }
-                    self.announce();
-                }
                 LinkEvent::NoteDetail(result) => {
                     if self.m8_editor.kind == "note"
                         && let Some(note) = &result.note
@@ -1684,6 +2047,18 @@ impl Koko {
                             | "projects.roots.apply"
                     ) {
                         self.m8_editor = M8Editor::default();
+                        self.m8_browse = None;
+                        self.m8_scan = None;
+                    }
+                    if method == "projects.members.retry"
+                        && self.m8_detail_kind == "members"
+                        && !self.m8_detail_project.is_empty()
+                    {
+                        let id = self.m8_detail_project.clone();
+                        self.m8_members_project = id.clone();
+                        if let Some(req) = projects::projects_members_status(&id) {
+                            frames.extend(self.link.call_m8(req.method, req.params).send);
+                        }
                     }
                     if method == "threads.update" && self.m8_editor.kind == "tags" {
                         self.m8_editor = M8Editor::default();
@@ -3305,7 +3680,8 @@ impl DataSource for Koko {
             "completionRows" | "attachmentRows" | "queueRows" | "modelRows" | "permissionRows"
             | "branchRows" | "quoteRows" | "contextRows" | "stashRows" | "scheduleRows"
             | "projectRows" | "noteRows" | "taskRows" | "gitGraphRows" | "editorProjectRows"
-            | "editorProviderRows" | "editorModelRows" | "rootsRows" => Ok(Value::list(vec![])),
+            | "editorProviderRows" | "editorModelRows" | "rootsRows" | "browseRows"
+            | "scanRows" | "memberRows" | "mapRows" => Ok(Value::list(vec![])),
             // M6 settings panel bake: unloaded, mask off, Anime icons.
             "settingsPanel" => Ok(self.settings_panel_value()),
             "railUsageRows" | "usageSummaryRows" | "accountListRows" | "settingsSearchRows"
@@ -3896,6 +4272,30 @@ impl DataSource for Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.roots_rows_value()))
             }
+            "browseRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(Value::list(
+                    self.browse_rows().iter().map(|r| r.to_value()).collect(),
+                )))
+            }
+            "scanRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(Value::list(
+                    self.scan_rows().iter().map(|r| r.to_value()).collect(),
+                )))
+            }
+            "memberRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(Value::list(
+                    self.member_rows().iter().map(|r| r.to_value()).collect(),
+                )))
+            }
+            "mapRows" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(Value::list(
+                    self.map_rows().iter().map(|r| r.to_value()).collect(),
+                )))
+            }
             "gitGraphRows" => {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.git_graph_rows_value()))
@@ -4019,6 +4419,8 @@ impl DataSource for Koko {
             "m8EditorOpen" => {
                 let kind = arg_str(args, 0);
                 let id = arg_str(args, 1);
+                self.m8_browse = None;
+                self.m8_scan = None;
                 self.m8_editor = M8Editor {
                     kind: kind.clone(),
                     id: id.clone(),
@@ -4181,6 +4583,8 @@ impl DataSource for Koko {
             }
             "m8EditorClose" => {
                 self.m8_editor = M8Editor::default();
+                self.m8_browse = None;
+                self.m8_scan = None;
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -4201,6 +4605,7 @@ impl DataSource for Koko {
                         .iter()
                         .map(|r| r.path.clone())
                         .collect();
+                    self.m8_editor.roots_preview_project = self.m8_editor.id.clone();
                     let req = projects::roots_preview(&self.m8_editor.id.clone(), &path, draft);
                     self.send_m8(store, req);
                 }
@@ -4227,6 +4632,103 @@ impl DataSource for Koko {
                         _ => RootAccess::ReadWrite,
                     };
                 }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsBrowse" => {
+                if self.m8_editor.kind == "roots" {
+                    let path = self.m8_editor.body.trim().to_string();
+                    let req = projects::projects_browse((!path.is_empty()).then_some(path));
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsBrowsePick" => {
+                let path = arg_str(args, 0);
+                if self.m8_editor.kind == "roots" && !path.is_empty() {
+                    // Picking a directory both fills the path field
+                    // (Check folder previews it) and lists inside it.
+                    self.m8_editor.body = path.clone();
+                    self.m8_editor.problems.clear();
+                    let req = projects::projects_browse(Some(path));
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsScan" => {
+                if self.m8_editor.kind == "roots" {
+                    let path = self.m8_editor.body.trim().to_string();
+                    if path.is_empty() {
+                        self.m8_editor.problems =
+                            "Type or browse to a folder first, then scan it.".to_string();
+                    } else {
+                        self.m8_editor.problems.clear();
+                        let req = projects::projects_scan_repos(&path);
+                        self.send_m8(store, req);
+                    }
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "rootsScanPick" => {
+                let rel = arg_str(args, 0);
+                if self.m8_editor.kind == "roots"
+                    && let Some(scan) = &self.m8_scan
+                {
+                    self.m8_editor.body = if rel == "." {
+                        scan.path.clone()
+                    } else {
+                        format!("{}/{rel}", scan.path.trim_end_matches('/'))
+                    };
+                    self.m8_editor.problems.clear();
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembers" => {
+                let id = arg_str(args, 0);
+                if self.m8_detail_kind == "members" && self.m8_detail_project == id {
+                    self.m8_detail_kind.clear();
+                    self.m8_detail_project.clear();
+                } else if !id.is_empty() {
+                    self.m8_detail_kind = "members".to_string();
+                    self.m8_detail_project = id.clone();
+                    self.m8_members_project = id.clone();
+                    self.m8_members = None;
+                    let req = projects::projects_members_status(&id);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMap" => {
+                let id = arg_str(args, 0);
+                if self.m8_detail_kind == "map" && self.m8_detail_project == id {
+                    self.m8_detail_kind.clear();
+                    self.m8_detail_project.clear();
+                } else if !id.is_empty() {
+                    self.m8_detail_kind = "map".to_string();
+                    self.m8_detail_project = id.clone();
+                    let req = projects::projects_map(&id);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectMembersRetry" => {
+                if self.detail_can_retry() {
+                    let id = self.m8_detail_project.clone();
+                    let req = projects::projects_members_retry(&id);
+                    self.send_m8(store, req);
+                }
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "projectDetailClose" => {
+                self.m8_detail_kind.clear();
+                self.m8_detail_project.clear();
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -5380,5 +5882,168 @@ mod m8_detail_fold_tests {
         assert_eq!(koko.m8_note_search[0].id, "n1");
         // Non-detail events are not claimed.
         assert!(!koko.fold_m8_detail(&LinkEvent::Lagged));
+    }
+
+    fn roots_editor_koko() -> Koko {
+        let mut koko = Koko::default();
+        koko.m8_editor.kind = "roots".to_string();
+        koko.m8_editor.id = "p1".to_string();
+        koko.m8_editor.roots_revision = 3;
+        koko.m8_editor.roots_preview_project = "p1".to_string();
+        koko
+    }
+
+    fn preview(value: serde_json::Value) -> LinkEvent {
+        let result: koko_protocol::projects::ProjectsRootsPreviewResult =
+            serde_json::from_value(value).unwrap();
+        LinkEvent::RootsPreview(Box::new(result))
+    }
+
+    #[test]
+    fn roots_preview_folds_into_editor_with_revision() {
+        // Regression: fold_m8_detail used to swallow the answer
+        // before the editor arm in fold() could see it.
+        let mut koko = roots_editor_koko();
+        koko.m8_editor.body = "/docs".to_string();
+        assert!(koko.fold_m8_detail(&preview(json!({
+            "candidates": [{"path": "/docs", "canonical": "/real/docs",
+                "alias": "docs", "is_git": true, "access": "read_write"}],
+            "revision": 4
+        }))));
+        assert_eq!(koko.m8_editor.roots_revision, 4);
+        assert_eq!(koko.m8_editor.roots.len(), 1);
+        assert_eq!(koko.m8_editor.roots[0].path, "/real/docs");
+        assert_eq!(
+            koko.m8_editor.roots[0].access,
+            koko_protocol::projects::RootAccess::ReadWrite
+        );
+        assert!(koko.m8_editor.body.is_empty());
+        assert!(koko.m8_editor.preview.contains("Added docs"));
+    }
+
+    #[test]
+    fn roots_preview_problem_and_stale_answers_do_not_add() {
+        let mut koko = roots_editor_koko();
+        assert!(koko.fold_m8_detail(&preview(json!({
+            "candidates": [{"path": "/nope", "alias": "nope",
+                "problem": {"kind": "not_found", "message": "No such folder."}}],
+            "revision": 3
+        }))));
+        assert!(koko.m8_editor.roots.is_empty());
+        assert_eq!(koko.m8_editor.problems, "No such folder.");
+        // A late answer for another project's editor drops.
+        koko.m8_editor.roots_preview_project = "other".to_string();
+        assert!(koko.fold_m8_detail(&preview(json!({
+            "candidates": [{"path": "/docs", "alias": "docs"}],
+            "revision": 9
+        }))));
+        assert!(koko.m8_editor.roots.is_empty());
+        assert_eq!(koko.m8_editor.roots_revision, 3);
+    }
+
+    #[test]
+    fn roots_preview_keeps_narrower_drafted_access() {
+        let mut koko = roots_editor_koko();
+        koko.m8_editor
+            .roots
+            .push(koko_protocol::projects::RootDraft {
+                id: Some("r1".to_string()),
+                path: "/docs".to_string(),
+                alias: Some("docs".to_string()),
+                access: koko_protocol::projects::RootAccess::ReadOnly,
+            });
+        assert!(koko.fold_m8_detail(&preview(json!({
+            "candidates": [{"path": "/docs", "alias": "docs",
+                "access": "read_write", "existing_root_id": "r1"}],
+            "revision": 4
+        }))));
+        assert_eq!(koko.m8_editor.roots.len(), 1);
+        assert_eq!(
+            koko.m8_editor.roots[0].access,
+            koko_protocol::projects::RootAccess::ReadOnly
+        );
+    }
+
+    #[test]
+    fn browse_scan_members_map_rows_render_folded_results() {
+        let mut koko = roots_editor_koko();
+        let browse: koko_protocol::projects::ProjectsBrowseResult = serde_json::from_value(json!({
+            "path": "/home/u", "parent": "/home", "has_more": true,
+            "directories": [{"name": "docs", "path": "/home/u/docs"}]
+        }))
+        .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::ProjectsBrowse(Box::new(browse))));
+        let rows = koko.browse_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "/home/u/docs");
+
+        let scan: koko_protocol::projects::ProjectsScanReposResult =
+            serde_json::from_value(json!({
+                "path": "/home/u/group", "name": "group", "is_git": false,
+                "candidates": [
+                    {"path": "api", "name": "api", "branch": "main"},
+                    {"path": "api/vendor", "name": "vendor",
+                     "submodule_of": "api"}
+                ],
+                "rejected": [{"path": "/x", "reason": "not a folder"}]
+            }))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::ScanRepos(Box::new(scan))));
+        let rows = koko.scan_rows();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].pickable && rows[0].detail.contains("main"));
+        assert!(!rows[1].pickable && rows[1].badge.contains("submodule"));
+        assert!(!rows[2].pickable && rows[2].badge == "rejected");
+        assert!(koko.scan_summary().contains("group"));
+
+        koko.m8_detail_kind = "members".to_string();
+        koko.m8_detail_project = "p1".to_string();
+        koko.m8_members_project = "p1".to_string();
+        let members: koko_protocol::projects::ProjectsMembersStatusResult =
+            serde_json::from_value(json!({
+                "members": [{"path": "api", "name": "api", "status": "ok",
+                    "branch": "main", "dirty_files": 2}],
+                "agents_md": true,
+                "pending": [{"path": "web", "name": "web",
+                    "problem": {"message": "clone failed"}}]
+            }))
+            .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::MembersStatus(Box::new(members))));
+        let rows = koko.member_rows();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].status, "ok");
+        assert!(rows[0].detail.contains("2 uncommitted"));
+        assert!(rows[1].pending && rows[1].detail.contains("clone failed"));
+        assert!(koko.detail_can_retry());
+        assert!(koko.detail_summary().contains("AGENTS.md"));
+        // Another project's panel never shows these members.
+        koko.m8_detail_project = "p2".to_string();
+        assert!(koko.member_rows().is_empty());
+        assert!(!koko.detail_can_retry());
+
+        koko.m8_detail_kind = "map".to_string();
+        koko.m8_detail_project = "p1".to_string();
+        let map: koko_protocol::projects::ProjectsMapResult = serde_json::from_value(json!({
+            "project_id": "p1",
+            "map": {"built_at": "2026-12-19T00:00:00Z",
+                "repos": [{"path": ".", "name": "api", "branch": "main",
+                    "default_branch": "main",
+                    "head": "abcdef123456", "files": 42}],
+                "commands": [{"repo": ".", "source": "package.json",
+                    "name": "test", "run": "bun test"}],
+                "busy": [{"repo": ".", "path": "src", "commits": 5}]}
+        }))
+        .unwrap();
+        assert!(koko.fold_m8_detail(&LinkEvent::ProjectMap(Box::new(map))));
+        let rows = koko.map_rows();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].badge, "repo");
+        assert!(rows[0].detail.contains("42 files"));
+        assert!(rows[0].detail.contains("abcdef1"));
+        assert_eq!(rows[1].badge, "command");
+        assert_eq!(rows[2].badge, "busy");
+        assert!(koko.detail_summary().contains("1 repos"));
+        koko.m8_detail_project = "p2".to_string();
+        assert!(koko.map_rows().is_empty());
     }
 }

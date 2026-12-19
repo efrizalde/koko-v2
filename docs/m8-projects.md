@@ -20,9 +20,22 @@ folded commit graph as lane strips with refs/HEAD/merge marks;
 stale graph searches drop in the link like palette searches,
 and a previous thread's page never shows. Lane diagonals are
 not drawn, and paging beyond the first 100 commits is only
-noted (`has_more`), not fetched. Still missing:
-a projects surface for `projectRows`, roots preview/apply UI,
-and search paging. The slice notes below are history.
+noted (`has_more`), not fetched. The folders editor mounts
+roots preview/apply (revision shown, apply revision-guarded,
+preview candidates append at the daemon-suggested access and
+never widen an already-drafted narrower grant), plus
+`projects.browse` directory picking and `projects.scan_repos`
+candidate picking (submodules/rejected listed, not selectable)
+feeding the same path field. Per-project Members/Map buttons
+mount `projects.members.status` (live + pending rows,
+`members.retry` when pending, status re-asked after retry)
+and `projects.map` (repo/command/busy rows, capped at 80
+with the cut noted in the summary); results only render for
+the project they were asked for. Still missing: search
+paging, group-member selection/apply from a scan (scan picks
+only fill the folders-editor path), `members.retry`
+copy-large opt-in, and map layout/removed sections. The
+slice notes below are history.
 
 Typed link events now also cover the remaining read answers
 that used to drop to `M8CallDone`: `schedules.get` (upserts
@@ -31,7 +44,10 @@ the schedule, keeps run history), `tasks.items.get`
 drop in the link like palette search), `notes.tidy_offer`/
 `snooze`, and `projects.roots.preview` / `browse` /
 `scan_repos` / `members.status` / `map` (folded into shell
-state; mounting is shape extension + resource wiring).
+state and mounted: folders editor + project detail panel).
+Preview answers fold in `fold_m8_detail`; an earlier editor
+arm in `fold` was unreachable behind that interception, so
+previewed folders silently never landed until this slice.
 `threads.update` / `threads.fork` issued through `call_m8`
 answer `ThreadUpdated` / `ThreadCreated` with `ThreadOrg`
 decoded from the same payload, so org actions (settle/tags/
