@@ -5,7 +5,14 @@
 # Usage: dry-run.sh [--strict] [artifact-dir ...]
 #
 #   No artifact dirs: version consistency (check-version.sh),
-#   changelog state, and tag state only.
+#   changelog state, and tag state only. Changelog/tag states:
+#   [Unreleased] with no version heading (development), or a
+#   dated "## [X.Y.Z] - YYYY-MM-DD" heading with no tag yet
+#   (pre-tag: changelog finalized, tag not cut -- the state
+#   docs/release-checklist.md step 2 produces) both pass; an
+#   undated version heading, or a tag (this script is the
+#   pre-tag gate and cannot prove verified release artifacts),
+#   fails.
 #   Artifact dirs: each downloaded/extracted artifact directory
 #   must carry MANIFEST.txt + SHA256SUMS.txt (written by
 #   scripts/verify-mvp-artifact.sh), checksums must verify, and
@@ -53,21 +60,49 @@ else
 fi
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
 
-# 2. Changelog: Unreleased section present; a dated version
-#    heading for the workspace version would claim a release
-#    that has not been cut.
+# 2. Changelog/tag state. Development state: [Unreleased], no
+#    version heading. Pre-tag state (checklist step 2): entries
+#    moved under a dated "## [$ws] - YYYY-MM-DD" heading, tag
+#    not cut yet -- legitimate, not a false release claim, and
+#    [Unreleased] may already be gone. An undated heading is an
+#    unfinished finalization. Headings for other versions are
+#    history and ignored.
+heading=""
+if [ -n "$ws" ]; then
+  heading=$(awk -v h="## [$ws]" 'index($0, h) == 1 { print; exit }' CHANGELOG.md)
+fi
+tagged=0
+if [ -n "$ws" ] && git rev-parse -q --verify "refs/tags/v$ws" >/dev/null 2>&1; then
+  tagged=1
+fi
 if grep -q '^## \[Unreleased\]' CHANGELOG.md; then
   note "CHANGELOG.md has an [Unreleased] section"
+elif [ -n "$heading" ]; then
+  note "CHANGELOG.md has no [Unreleased] section (finalized changelog)"
 else
-  bad "CHANGELOG.md has no [Unreleased] section"
+  bad "CHANGELOG.md has neither an [Unreleased] section nor a [$ws] heading"
 fi
-if [ -n "$ws" ] && grep -q "^## \[$ws\]" CHANGELOG.md; then
-  bad "CHANGELOG.md claims [$ws] released; no tag/installer exists"
+if [ -n "$heading" ]; then
+  case "$heading" in
+    *" - "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+      if [ "$tagged" -eq 0 ]; then
+        note "pre-tag state: CHANGELOG.md finalized as [$ws], tag v$ws not cut yet"
+      fi
+      ;;
+    *)
+      bad "CHANGELOG.md heading '$heading' has no date; date it '## [$ws] - YYYY-MM-DD' before tagging"
+      ;;
+  esac
 fi
 
-# 3. Tag state: a v<workspace> tag would claim this version shipped.
-if [ -n "$ws" ] && git rev-parse -q --verify "refs/tags/v$ws" >/dev/null 2>&1; then
-  bad "tag v$ws exists but no verified release artifacts do"
+# 3. Tag state: this script is the pre-tag gate; a v<workspace>
+#    tag claims this version shipped, which no dry-run can prove.
+if [ "$tagged" -eq 1 ]; then
+  if [ -n "$heading" ]; then
+    bad "tag v$ws exists but no verified release artifacts do"
+  else
+    bad "tag v$ws exists but CHANGELOG.md has no [$ws] heading"
+  fi
 else
   note "no v${ws:-?} tag (correct: nothing released)"
 fi

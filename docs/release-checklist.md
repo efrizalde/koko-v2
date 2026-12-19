@@ -60,7 +60,14 @@ this file is the release gate on top of it.
   artifact dirs) manifest presence + checksum verification with
   refusals counted as not-builds. It prints the open blockers
   every run; `--strict` exits 1 while any remain. A green dry-run
-  is not a release claim.
+  is not a release claim. Changelog/tag states it accepts: the
+  development state (everything under `[Unreleased]`) and the
+  pre-tag state (entries finalized under a dated
+  `## [X.Y.Z] - YYYY-MM-DD` heading, tag not cut yet, with or
+  without an `[Unreleased]` section left above it). An undated
+  version heading fails as an unfinished finalization, and an
+  existing `vX.Y.Z` tag fails: the dry-run is the pre-tag gate
+  and cannot prove verified release artifacts.
 - CI gates: fmt/clippy/test, no-JS, commit messages, Exact contract
   check with a warning ceiling of 1
   (`scripts/check-exact-warnings.sh`; the one remaining warning is
@@ -149,11 +156,9 @@ Release engineering (human decisions, in order):
    artifacts; run `scripts/release/dry-run.sh --strict` over the
    extracted artifact dirs (manifests + checksums, refusals must
    be zero); smoke-test on real Windows/macOS/Linux machines.
-   Known script gap: `dry-run.sh` currently flags a dated
-   `## [X.Y.Z]` heading as a false release claim, so it will fail
-   step 2's finalized changelog until the script learns the
-   pre-tag state — fix that in `scripts/` before the first cut,
-   do not work around it by leaving the changelog unfinalized.
+   The dry-run accepts step 2's finalized changelog as the
+   pre-tag state (dated heading, no tag yet); do not work around
+   it by leaving the changelog unfinalized.
 4. Tag `vX.Y.Z` (guard re-checks version equality + changelog
    heading; the run fails if macOS is still a refusal); promote the
    tag run's artifacts to a GitHub Release by hand with parity/
