@@ -4,7 +4,7 @@
 //! harnesses' own saved conversations, not Koko threads;
 //! resuming imports one as a thread.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use koko_protocol::composer::ProviderStatus;
 use koko_protocol::surfaces::SavedSession;
@@ -182,12 +182,14 @@ pub fn session_in_visible_projects(session: &SavedSession, project_paths: &[Stri
 /// first. Ties break by provider then id for a stable order.
 #[must_use]
 pub fn merge_sessions(lists: &[Vec<SavedSession>]) -> Vec<SavedSession> {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
+    // Borrowed pair key: no per-session key allocation, and a
+    // provider/id pair can never collide the way a formatted
+    // "provider:id" string could.
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut merged: Vec<SavedSession> = Vec::new();
     for list in lists {
         for session in list {
-            let key = format!("{}:{}", session.provider, session.id);
-            if seen.insert(key) {
+            if seen.insert((session.provider.as_str(), session.id.as_str())) {
                 merged.push(session.clone());
             }
         }
@@ -573,6 +575,18 @@ mod tests {
         ]);
         let ids: Vec<&str> = merged.iter().map(|entry| entry.id.as_str()).collect();
         assert_eq!(ids, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn merge_dedupe_key_cannot_collide_on_colons() {
+        // "a:b" + "c" and "a" + "b:c" are distinct sessions; a
+        // formatted "provider:id" key would merge them.
+        let merged = merge_sessions(&[vec![
+            session("a:b", "c", "2026-12-01T00:00:00Z"),
+            session("a", "b:c", "2026-12-01T00:00:00Z"),
+            session("a:b", "c", "2026-12-01T00:00:00Z"),
+        ]]);
+        assert_eq!(merged.len(), 2);
     }
 
     #[test]

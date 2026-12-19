@@ -493,6 +493,37 @@ fn stash_round_trip_and_cap() {
 }
 
 #[test]
+fn stash_restore_takes_first_and_drops_duplicate_ids() {
+    let entry = |text: &str| StashEntry {
+        id: "dup".to_string(),
+        at: String::new(),
+        text: text.to_string(),
+        attachments: Vec::new(),
+        quotes: Vec::new(),
+        refs: DraftRefs::default(),
+        thread_id: None,
+        machine: String::new(),
+    };
+    let mut stash = PromptStash::new(vec![entry("first"), entry("second")]);
+    let (restored, _, auto) = stash
+        .restore(
+            "dup",
+            &ComposerDraft::default(),
+            &DraftRefs::default(),
+            StashRestoreContext {
+                thread_id: None,
+                machine: String::new(),
+                auto_id: "auto".to_string(),
+                at: String::new(),
+            },
+        )
+        .expect("restore");
+    assert_eq!(restored.text, "first");
+    assert!(auto.is_none());
+    assert!(stash.is_empty());
+}
+
+#[test]
 fn local_command_surface_routing() {
     assert_eq!(
         LocalCommand::Resume.surface_action(),

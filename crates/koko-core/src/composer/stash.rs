@@ -50,7 +50,7 @@ impl StashEntry {
             return self
                 .attachments
                 .iter()
-                .map(|attachment| attachment.name.clone())
+                .map(|attachment| attachment.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
         }
@@ -194,7 +194,11 @@ impl PromptStash {
         current_refs: &DraftRefs,
         context: StashRestoreContext,
     ) -> Option<(ComposerDraft, DraftRefs, Option<String>)> {
-        let entry = self.get(id)?.clone();
+        // Take the entry out instead of cloning it (and then
+        // cloning its fields again into the draft); any
+        // duplicate-id entries still leave with it, as before.
+        let position = self.entries.iter().position(|entry| entry.id == id)?;
+        let entry = self.entries.remove(position);
         self.remove(id);
         let auto_stashed = if current.is_empty() {
             None
@@ -213,7 +217,12 @@ impl PromptStash {
         } else {
             None
         };
-        Some((entry.draft(), entry.refs, auto_stashed))
+        let draft = ComposerDraft {
+            text: entry.text,
+            attachments: entry.attachments,
+            quotes: entry.quotes,
+        };
+        Some((draft, entry.refs, auto_stashed))
     }
 }
 
