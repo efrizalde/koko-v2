@@ -397,6 +397,24 @@ pub enum LinkEvent {
     SchedulePreview(Box<koko_protocol::projects::SchedulesPreviewResult>),
     /// `notes.get` answer (full body for the editor).
     NoteDetail(Box<koko_protocol::projects::NotesGetResult>),
+    /// `schedules.get` answer (schedule + run history).
+    ScheduleDetail(Box<koko_protocol::projects::ScheduleDetail>),
+    /// `tasks.items.get` answer.
+    TaskDetail(Box<koko_protocol::projects::TaskItemsGetResult>),
+    /// `notes.search` hits for the latest query.
+    NotesSearch(Box<koko_protocol::projects::NotesSearchResult>),
+    /// `notes.tidy_offer` / `notes.tidy_snooze` answer.
+    NotesTidyOffer(Box<koko_protocol::projects::TidyOffer>),
+    /// `projects.roots.preview` answer (candidates + revision).
+    RootsPreview(Box<koko_protocol::projects::ProjectsRootsPreviewResult>),
+    /// `projects.browse` answer (add-project picker).
+    ProjectsBrowse(Box<koko_protocol::projects::ProjectsBrowseResult>),
+    /// `projects.scan_repos` answer (group candidates).
+    ScanRepos(Box<koko_protocol::projects::ProjectsScanReposResult>),
+    /// `projects.members.status` answer (live group members).
+    MembersStatus(Box<koko_protocol::projects::ProjectsMembersStatusResult>),
+    /// `projects.map` answer.
+    ProjectMap(Box<koko_protocol::projects::ProjectsMapResult>),
     /// An M8 mutation answered; the driver re-lists its surface
     /// (changed notifications also fold when they arrive).
     M8CallDone {
@@ -638,6 +656,7 @@ pub struct Link {
     m8_next_seq: u64,
     latest_search_seq: u64,
     latest_git_log_seq: u64,
+    latest_notes_search_seq: u64,
     /// Daemon info once verified.
     pub info: Option<DaemonInfo>,
 }
@@ -663,6 +682,7 @@ impl Link {
             m8_next_seq: 0,
             latest_search_seq: 0,
             latest_git_log_seq: 0,
+            latest_notes_search_seq: 0,
             info: None,
         }
     }
@@ -768,6 +788,9 @@ impl Link {
             if method == koko_protocol::projects::methods::GIT_LOG {
                 self.latest_git_log_seq = seq;
             }
+            if method == koko_protocol::projects::methods::NOTES_SEARCH {
+                self.latest_notes_search_seq = seq;
+            }
             self.call(
                 &mut out,
                 Pending::M8 {
@@ -790,6 +813,8 @@ impl Link {
             && seq != self.latest_search_seq)
             || (method == koko_protocol::projects::methods::GIT_LOG
                 && seq != self.latest_git_log_seq)
+            || (method == koko_protocol::projects::methods::NOTES_SEARCH
+                && seq != self.latest_notes_search_seq)
     }
 
     /// Loads every M8 list surface (project details ride the
@@ -2525,6 +2550,86 @@ fn on_m8_response(method: &str, thread_id: Option<String>, result: Value, out: &
             let note = decode!(m8::NotesGetResult);
             out.events.push(LinkEvent::NoteDetail(Box::new(note)));
         }
+        _ => on_m8_detail_response(method, result, out),
+    }
+}
+
+/// Detail/search M8 answers (split from `on_m8_response`):
+/// schedules/tasks get, notes search/tidy, project roots/
+/// browse/scan/members/map, and thread org answers. Mutations
+/// and unknown methods answer `M8CallDone` so the driver
+/// re-lists.
+fn on_m8_detail_response(method: &str, result: Value, out: &mut LinkOutput) {
+    use koko_protocol::projects as m8;
+    macro_rules! decode {
+        ($t:ty) => {
+            match serde_json::from_value::<$t>(result) {
+                Ok(value) => value,
+                Err(err) => {
+                    out.events.push(LinkEvent::M8CallFailed {
+                        method: method.to_string(),
+                        message: format!("{method} response did not decode: {err}"),
+                    });
+                    return;
+                }
+            }
+        };
+    }
+    match method {
+        m8::methods::THREADS_UPDATE => {
+            // Org actions answer the full thread; fold summary +
+            // org now instead of waiting on `thread_updated`.
+            let org = decode_org(&result);
+            let thread = decode!(koko_protocol::model::ThreadSummary);
+            out.events.push(LinkEvent::ThreadUpdated {
+                thread: Box::new(thread),
+                org: Box::new(org),
+            });
+        }
+        m8::methods::THREADS_FORK => {
+            let org = decode_org(&result);
+            let thread = decode!(koko_protocol::model::ThreadSummary);
+            out.events.push(LinkEvent::ThreadCreated {
+                thread: Box::new(thread),
+                org: Box::new(org),
+            });
+        }
+        m8::methods::SCHEDULES_GET => {
+            let detail = decode!(m8::ScheduleDetail);
+            out.events.push(LinkEvent::ScheduleDetail(Box::new(detail)));
+        }
+        m8::methods::TASKS_ITEMS_GET => {
+            let detail = decode!(m8::TaskItemsGetResult);
+            out.events.push(LinkEvent::TaskDetail(Box::new(detail)));
+        }
+        m8::methods::NOTES_SEARCH => {
+            let hits = decode!(m8::NotesSearchResult);
+            out.events.push(LinkEvent::NotesSearch(Box::new(hits)));
+        }
+        m8::methods::NOTES_TIDY_OFFER | m8::methods::NOTES_TIDY_SNOOZE => {
+            let offer = decode!(m8::TidyOffer);
+            out.events.push(LinkEvent::NotesTidyOffer(Box::new(offer)));
+        }
+        m8::methods::PROJECTS_ROOTS_PREVIEW => {
+            let preview = decode!(m8::ProjectsRootsPreviewResult);
+            out.events.push(LinkEvent::RootsPreview(Box::new(preview)));
+        }
+        m8::methods::PROJECTS_BROWSE => {
+            let browse = decode!(m8::ProjectsBrowseResult);
+            out.events.push(LinkEvent::ProjectsBrowse(Box::new(browse)));
+        }
+        m8::methods::PROJECTS_SCAN_REPOS => {
+            let scan = decode!(m8::ProjectsScanReposResult);
+            out.events.push(LinkEvent::ScanRepos(Box::new(scan)));
+        }
+        m8::methods::PROJECTS_MEMBERS_STATUS => {
+            let status = decode!(m8::ProjectsMembersStatusResult);
+            out.events.push(LinkEvent::MembersStatus(Box::new(status)));
+        }
+        m8::methods::PROJECTS_MAP => {
+            let map = decode!(m8::ProjectsMapResult);
+            out.events.push(LinkEvent::ProjectMap(Box::new(map)));
+        }
         _ => out.events.push(LinkEvent::M8CallDone {
             method: method.to_string(),
         }),
@@ -2903,5 +3008,63 @@ mod tests {
         let out = link
             .on_frame(&json!({"id": 8, "result": {"commits": [], "branch": "old"}}).to_string());
         assert!(out.events.is_empty());
+    }
+
+    #[test]
+    fn m8_detail_and_org_answers_fold_typed() {
+        let mut link = live_link();
+        // schedules.get: detail + runs, not dropped to M8CallDone.
+        link.call_m8("schedules.get", json!({"id": "s1"}));
+        let out = link.on_frame(
+            &json!({"id": 5, "result": {"schedule": {
+                "id": "s1", "name": "Daily", "prompt": "p",
+                "project_id": "p1",
+                "provider": {"kind": "codex", "instance": "default"},
+                "machine": {"kind": "home"},
+                "timing": {"kind": "daily", "time": "09:00"},
+                "enabled": true
+            }, "runs": []}})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0], LinkEvent::ScheduleDetail(d)
+            if d.schedule.name == "Daily"));
+        // threads.update (org action): summary + org fold at once.
+        link.call_m8(
+            "threads.update",
+            json!({"thread_id": "t1", "tags": ["urgent"]}),
+        );
+        let out = link.on_frame(
+            &json!({"id": 6, "result": {
+                "id": "t1", "title": "Work", "tags": ["urgent"],
+                "snoozed_indefinitely": true
+            }})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0],
+            LinkEvent::ThreadUpdated { thread, org }
+            if thread.id == "t1" && org.tags == ["urgent"]
+                && org.snoozed_indefinitely));
+        // notes.search: stale query answer dropped like palette.
+        link.call_m8("notes.search", json!({"query": "a"}));
+        link.call_m8("notes.search", json!({"query": "ab"}));
+        let out = link.on_frame(
+            &json!({"id": 8, "result": {"results": [
+                {"id": "n1", "snippet": "ab"}]}})
+            .to_string(),
+        );
+        assert!(matches!(&out.events[0], LinkEvent::NotesSearch(h)
+            if h.results[0].id == "n1"));
+        let out = link.on_frame(&json!({"id": 7, "result": {"results": []}}).to_string());
+        assert!(out.events.is_empty());
+        // tasks.items.get + roots preview decode typed.
+        link.call_m8("tasks.items.get", json!({"id": "k1"}));
+        let out = link.on_frame(&json!({"id": 9, "result": {"task": null}}).to_string());
+        assert!(matches!(&out.events[0], LinkEvent::TaskDetail(d)
+            if d.task.is_none()));
+        link.call_m8("projects.roots.preview", json!({"project_id": "p1"}));
+        let out = link
+            .on_frame(&json!({"id": 10, "result": {"candidates": [], "revision": 3}}).to_string());
+        assert!(matches!(&out.events[0], LinkEvent::RootsPreview(p)
+            if p.revision == 3));
     }
 }
