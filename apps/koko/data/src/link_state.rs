@@ -128,9 +128,14 @@ impl Koko {
                 self.upsert_thread(t.clone(), ThreadSource::Snapshot);
             }
             // Activity: replace for returned threads, clear when absent.
+            // A thread this page archived was just removed by its
+            // upsert; its activity must not resurrect a glyph.
             let returned: HashSet<&str> = list.threads.iter().map(|t| t.id.as_str()).collect();
+            let live: HashSet<&str> = self.threads.iter().map(|t| t.id.as_str()).collect();
             for a in &list.activity {
-                self.activity.insert(a.thread_id.clone(), a.clone());
+                if live.contains(a.thread_id.as_str()) {
+                    self.activity.insert(a.thread_id.clone(), a.clone());
+                }
             }
             for id in returned {
                 if !list.activity.iter().any(|a| a.thread_id == id) {

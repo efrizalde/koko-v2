@@ -103,6 +103,8 @@ pub(crate) use shell_rows::RowEntry;
 #[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]
+mod link_state_tests;
+#[cfg(test)]
 mod m8_detail_fold_tests;
 
 /// Topic the view resources observe; announced when daemon data changes.
