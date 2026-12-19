@@ -252,6 +252,7 @@ mod tests {
     #[test]
     fn dock_pan_is_inverted_and_clamped() {
         let dock = ResizeTarget::Dock;
+        assert_eq!(dock.width_bounds(), (416.0, 1600.0));
         assert_eq!(dock.panned_width(600.0, 40.0), 560.0);
         assert_eq!(dock.panned_width(600.0, -2000.0), 1600.0);
         assert_eq!(dock.panned_width(600.0, 400.0), 416.0);

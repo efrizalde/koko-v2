@@ -3634,7 +3634,7 @@ component Koko
                           text "Reconnect" font-size="12px"
               if shellDock.open
                 column width="6px" pan=dockResizePan testId="dock-resize" aria-label="Resize panel"
-                column position="relative" width=`${shellDock.width}px` min-width="280px" max-width="1600px" box-sizing="border-box" background-color="surface.sidebar" border-left="0.6px solid" border-color="border.hairline" display="flex" flex-direction="column" testId="dock"
+                column position="relative" width=`${shellDock.width}px` min-width="416px" max-width="1600px" box-sizing="border-box" background-color="surface.sidebar" border-left="0.6px solid" border-color="border.hairline" display="flex" flex-direction="column" testId="dock"
                   row display="flex" align-items="center" gap=2 padding="6px 8px" border-bottom="0.6px solid" border-color="border.hairline" testId="dock-tabs"
                     for p in shellDockPanels key=p.id
                       if p.open

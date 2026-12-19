@@ -129,7 +129,9 @@ pub const PALETTE_EMPTY: &str = "No matches. Try a thread title or a project nam
 pub const PALETTE_PLACEHOLDER: &str = "Search threads, notes, tasks, projects, and commands";
 /// Dock default width in px.
 pub const DOCK_DEFAULT_WIDTH: f64 = 538.0;
-/// Dock minimum width in px.
+/// Dock minimum width in px. Parity floor: matches the
+/// contract dock `min-width` and the platform pan clamp
+/// (docs/m9-transcript-composer.md, dock width decision).
 pub const DOCK_MIN_WIDTH: f64 = 416.0;
 /// Dock maximum width in px.
 pub const DOCK_MAX_WIDTH: f64 = 1600.0;
