@@ -19,6 +19,15 @@ impl Koko {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
                     self.daemon_version = info.version.clone();
+                    self.requests.local_machine_ids =
+                        [info.machine_id.clone(), info.environment_id.clone()]
+                            .into_iter()
+                            .filter(|id| !id.is_empty())
+                            .collect();
+                    self.requests.login_handoff_feature = info
+                        .features
+                        .iter()
+                        .any(|feature| feature == crate::requests::LOGIN_HANDOFF_FEATURE);
                     if !info.hostname.is_empty() {
                         // Loopback keeps the reference "This computer"
                         // label; remote machines show their hostname.
@@ -370,7 +379,7 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::RequestProgress { progress } => {
-                    self.requests_on_progress(*progress);
+                    frames.extend(self.requests_on_progress(*progress));
                     self.announce();
                 }
                 LinkEvent::ApprovalsListed { approvals } => {
@@ -411,7 +420,9 @@ impl Koko {
                             self.visual_urls.insert(visual_id.to_string(), url);
                         }
                         self.announce();
-                    } else if tag.starts_with("secrets.") {
+                    } else if tag.starts_with("secrets.")
+                        || tag == crate::requests::LOGIN_HANDOFF_TAG
+                    {
                         self.requests_on_surface(&tag, &result);
                     } else if tag.starts_with("settings.") {
                         self.settings_surface_event(store, &tag, &result);
@@ -423,7 +434,7 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::SurfaceFailed { tag, message } => {
-                    if tag.starts_with("secrets.") {
+                    if tag.starts_with("secrets.") || tag == crate::requests::LOGIN_HANDOFF_TAG {
                         self.requests_on_surface_failed(&tag, &message);
                     } else if tag.starts_with("settings.") {
                         self.settings_surface_failed(store, &tag, &message);

@@ -96,6 +96,12 @@ fn base_card(item: &StackItem, ui: &RequestsUi, provider_kind: &str) -> RequestC
         footnote: String::new(),
         visual_hint: String::new(),
         visual_draft: ui.visual_draft.clone(),
+        login_url: String::new(),
+        login_remote: String::new(),
+        callback_visible: false,
+        callback_why: String::new(),
+        callback_placeholder: String::new(),
+        callback_text: String::new(),
         hint_line: hint_line(if ui.sending(item.id()) {
             SendState::Sending
         } else {
@@ -431,15 +437,64 @@ fn approval_card_view(
             );
         }
         CardKind::Login => {
-            card.title = "Sign in".to_string();
+            let remote = login_remote(&request.input, &ui.local_machine_ids);
+            let service = request
+                .input
+                .get("service")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            card.title = match (&remote, service.is_empty()) {
+                (Some((_, name)), false) => format!("Sign in to {service} on {name}"),
+                (None, false) => format!("Sign in to {service} to continue"),
+                (Some((_, name)), true) => format!("Sign in on {name}"),
+                (None, true) => "Sign in".to_string(),
+            };
+            let progress = ui.progress.get(&request.id);
+            let port = progress.and_then(callback_port);
+            let state = ui
+                .login
+                .as_ref()
+                .filter(|state| state.approval_id == request.id);
+            if let Some((_, name)) = &remote {
+                card.login_remote.clone_from(name);
+            }
+            // The page link: a caught handoff URL wins; a remote
+            // loopback return with no catch yet must not link to
+            // the raw page (its return would strand there), so
+            // the link waits for the catch or the fallback.
+            card.login_url =
+                if let Some(url) = state.map(|state| &state.url).filter(|u| !u.is_empty()) {
+                    url.clone()
+                } else if remote.is_some()
+                    && port.is_some()
+                    && state.is_none_or(|state| state.fallback.is_none())
+                {
+                    String::new()
+                } else {
+                    card.progress_url.clone()
+                };
+            if let (Some((_, name)), Some(port), Some(fallback)) =
+                (&remote, port, state.and_then(|state| state.fallback))
+                && card.progress_phase == "waiting"
+                && progress.is_some_and(|p| p.method.as_deref() != Some("terminal"))
+            {
+                card.callback_visible = true;
+                card.callback_why = callback_why(port, name, fallback);
+                card.callback_placeholder = format!("http://localhost:{port}/…");
+                card.callback_text = state.map_or_else(String::new, |s| s.callback_text.clone());
+            }
             card.meta = match card.progress_phase.as_str() {
                 "paste_code" => "Paste the code from your browser.".to_string(),
-                "verifying" => "Checking…".to_string(),
+                "waiting" if progress.is_some_and(|p| p.method.as_deref() == Some("terminal")) => {
+                    "Waiting for you to sign in in the terminal…".to_string()
+                }
+                "waiting" => "Waiting for you to finish in the browser…".to_string(),
+                "verifying" => "Checking the sign-in…".to_string(),
                 "done" => format!("Signed in as {}", card.progress_account),
                 "failed" => card.progress_error.clone(),
                 _ => "Choose how to sign in.".to_string(),
             };
-            card.options = login_options(card, ui);
+            card.options = login_options(card, ui, remote.is_some() && port.is_some());
             card.primary_label = if card.progress_phase == "paste_code" {
                 "Continue".to_string()
             } else {
@@ -625,7 +680,11 @@ fn question_card_view(
     }
 }
 
-fn login_options(card: &RequestCardView, ui: &RequestsUi) -> Vec<RequestOptionView> {
+fn login_options(
+    card: &RequestCardView,
+    ui: &RequestsUi,
+    remote_callback: bool,
+) -> Vec<RequestOptionView> {
     let sending = card.sending;
     let mut rows: Vec<RequestOptionView> = Vec::new();
     let mut push = |key: &str, test_id: &str, label: &str, description: &str, decline: bool| {
@@ -652,6 +711,18 @@ fn login_options(card: &RequestCardView, ui: &RequestsUi) -> Vec<RequestOptionVi
         }
         "failed" => {
             push("retry", "login-row-retry", "Try again", "", false);
+            push("cancel", "login-row-cancel", "Cancel", "", true);
+        }
+        "waiting" | "verifying" => {
+            if remote_callback {
+                push(
+                    "open",
+                    "login-row-open",
+                    "Open sign-in page again",
+                    "",
+                    false,
+                );
+            }
             push("cancel", "login-row-cancel", "Cancel", "", true);
         }
         "done" => {

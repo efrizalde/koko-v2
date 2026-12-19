@@ -6,6 +6,7 @@ impl Koko {
     /// Folds a `secrets.*` surface result.
     pub fn requests_on_surface(&mut self, tag: &str, result: &serde_json::Value) {
         match tag {
+            LOGIN_HANDOFF_TAG => self.login_on_handoff(result),
             "secrets.target" => {
                 self.requests.secret_check = Some(SecretTargetCheck {
                     exists: result
@@ -82,7 +83,9 @@ impl Koko {
 
     /// Folds a `secrets.*` surface failure.
     pub fn requests_on_surface_failed(&mut self, tag: &str, message: &str) {
-        if tag == "secrets.store" || tag == "secrets.target" {
+        if tag == LOGIN_HANDOFF_TAG {
+            self.login_on_handoff_failed(message);
+        } else if tag == "secrets.store" || tag == "secrets.target" {
             self.requests.error = message.to_string();
             self.announce();
         }
@@ -283,6 +286,9 @@ impl Koko {
         self.requests.secret_value.clear();
         self.requests.secret_revealed = false;
         self.requests.code_text.clear();
+        if let Some(state) = &mut self.requests.login {
+            state.callback_text.clear();
+        }
         if let Some(state) = &mut self.requests.question {
             state.sending = false;
         }
@@ -359,12 +365,16 @@ impl Koko {
         self.announce();
     }
 
-    /// Folds `RequestProgress`.
-    pub fn requests_on_progress(&mut self, progress: RequestProgress) {
+    /// Folds `RequestProgress`. Returns frames when the update
+    /// completes an armed cross-machine page open (the handoff
+    /// call).
+    pub fn requests_on_progress(&mut self, progress: RequestProgress) -> Vec<String> {
         self.requests
             .progress
             .insert(progress.approval_id.clone(), progress);
+        let frames = self.login_maybe_handoff();
         self.announce();
+        frames
     }
 
     /// Folds `ApprovalsListed`: reconciles the open thread's

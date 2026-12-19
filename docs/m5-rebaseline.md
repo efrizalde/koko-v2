@@ -76,6 +76,24 @@ Checked against koko main `b482d8f` (v0.3.2)
 - Parity captures for request cards are pre-v0.3.2; re-capture
   both themes before marking PR #5 ready. Perf numbers for this
   surface are not yet measured.
-- `requests.login.handoff` / `peer.requests.login.peek` /
-  `peer.requests.login.callback` (cross-machine login) are not
-  wired; `callback` is preserved on progress only.
+- Cross-machine login is wired client-side: a login card whose
+  input names another machine (`machine_id`/`machine_name`)
+  titles itself for that machine; choosing the browser (or
+  retry / open-again) on this client arms the page open, and
+  once progress carries the page URL plus a loopback
+  `callback`, the local daemon is asked to catch the return
+  (`requests.login.handoff`, gated on it advertising
+  `requests.login.handoff.v1` in `daemon.info`) and the card
+  links the URL it answers with. Where the catch is not
+  possible (no feature, busy port, older daemon) the card
+  falls back to pasting the address the page ended on, sent
+  with `requests.act` `callback`; the raw page is never linked
+  while a catch is owed, since its return would strand on the
+  other machine. Exact has no programmatic external-open, so
+  the page is a link click, not an auto-opened window.
+  `peer.requests.login.peek` / `peer.requests.login.callback`
+  are daemon-to-daemon (machine-login scope) and no client
+  calls them. The accounts variant
+  (`providers.accounts.login.handoff` from Settings/onboarding
+  sign-in) is not wired yet; those flows still assume the
+  account signs in on this computer.

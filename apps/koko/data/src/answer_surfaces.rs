@@ -401,6 +401,17 @@ impl Koko {
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
+            "loginCallback" => {
+                self.login_callback_draft(arg_str(args, 0));
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "loginSubmitCallback" => {
+                let frames = self.login_submit_callback(store);
+                self.send_frames(store, &frames);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
             "proposalToggle" => {
                 self.proposal_toggle(&arg_str(args, 0));
                 self.announce();

@@ -33,6 +33,14 @@ impl Koko {
         self.requests
             .progress
             .retain(|id, _| live.contains(id.as_str()));
+        if self
+            .requests
+            .login
+            .as_ref()
+            .is_some_and(|state| !live.contains(state.approval_id.as_str()))
+        {
+            self.requests.login = None;
+        }
         let provider = self.provider_kind();
         let mut toasts = Vec::new();
         for item in &items {
@@ -508,11 +516,49 @@ impl Koko {
                     return Vec::new();
                 };
                 let action = row.key.clone();
+                if action == "open" {
+                    // Re-arm the page open (and the cross-machine
+                    // catch) without re-driving the daemon step.
+                    self.login_arm_page(request);
+                    return self.login_maybe_handoff();
+                }
+                if action == "paste" {
+                    return self.login_submit_code(store);
+                }
                 if action == "cancel" || action == "stop" {
+                    // Asking: the row declines the approval.
+                    // Once a sign-in is running, Cancel stops
+                    // that attempt (`requests.act` cancel) and
+                    // the card returns to its rows.
+                    let running = card_kind(request) == CardKind::Login
+                        && self.requests.progress.get(&request.id).is_some_and(|p| {
+                            matches!(
+                                p.phase,
+                                RequestPhase::Waiting
+                                    | RequestPhase::Verifying
+                                    | RequestPhase::PasteCode
+                                    | RequestPhase::Failed
+                            )
+                        });
+                    if running {
+                        if let Some(state) = &mut self.requests.login {
+                            state.wants_page = false;
+                        }
+                        return self.requests_act(store, "cancel", None);
+                    }
                     return self.requests_decline(store, None);
                 }
                 if action == "done" {
                     return Vec::new();
+                }
+                if action == "browser" || action == "retry" {
+                    // This client chose the browser, so this
+                    // client offers the page (and catches its
+                    // return when it signs in elsewhere).
+                    self.login_arm_page(request);
+                    let mut frames = self.requests_act(store, &action, None);
+                    frames.extend(self.login_maybe_handoff());
+                    return frames;
                 }
                 self.requests_act(store, &action, None)
             }

@@ -54,6 +54,7 @@ pub const TITLE_CAP: usize = 200;
 
 mod actions;
 mod card;
+mod login;
 mod questions;
 mod secret;
 mod stack;
@@ -64,6 +65,7 @@ mod view;
 mod tests;
 
 pub(crate) use card::*;
+pub(crate) use login::*;
 pub(crate) use stack::*;
 pub(crate) use view::*;
 
