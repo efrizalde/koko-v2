@@ -57,13 +57,29 @@ painted verification):
   pending bubbles `max-width:80%`, composer popovers (stash,
   permission, model picker, context) fixed width with
   `max-width:100%`, prose/user text wrap.
+- Fixed (follow-up): request chip (folder path, unbounded) and
+  coordinator titlebar chip now truncate like attachment chips
+  (`line-clamp=1` + `max-width:240px`; request chip row capped
+  at container width, `min-width=0`). Onboarding harness chip
+  label/error truncate the same way (180px/240px, row capped).
+  `line-clamp` is already the contract's truncation pattern, so
+  no host support question remains at contract level; painted
+  ellipsis still needs a live host to confirm.
+- Fixed (follow-up): offset composer popovers in both composer
+  copies guard against their own offset —
+  `max-width:calc(100% - <offset>)` for permission (left 80px),
+  context (right 60px), effort (right 120px, previously no cap
+  at all), draft checkout (left 24px) and branch (left 180px)
+  menus; add-menu (left 0, 260px) gained `max-width:100%` like
+  stash/model-picker. Guards only bite below width+offset, so
+  normal-width layout is unchanged. Residual: popovers are
+  content-box (no `box-sizing`), so padding/border can still
+  overhang by ~13px at the extreme — same as the pre-existing
+  stash/model-picker `max-width:100%` pattern; fixing that
+  would shrink normal-width content, so it waits for parity
+  recapture.
 - Still owed / not fixed blind: content column `min-width:416px`
   plus sidebar `min-width:208px` means windows under ~640px
-  overflow horizontally; popovers with left offsets (permission
-  80px, context right 60px) can clip at very narrow widths.
-  Needs a compact breakpoint decision (collapse sidebar vs
-  shrink content) against v0.3.2 screenshots — parity recapture
-  item, not guessed here.
-- Request/coordinator chips are single-line text with no
-  truncation; long chip labels will push their rows. Needs
-  line-clamp support check on host.
+  overflow horizontally. Needs a compact breakpoint decision
+  (collapse sidebar vs shrink content) against v0.3.2
+  screenshots — parity recapture item, not guessed here.
