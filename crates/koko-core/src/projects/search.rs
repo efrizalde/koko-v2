@@ -76,10 +76,11 @@ impl HistorySearchState {
         }
         self.loading = false;
         self.next_cursor.clone_from(&result.next_cursor);
-        let seen: HashSet<&str> = self.hit_ids.iter().map(String::as_str).collect();
+        let mut seen: HashSet<&str> = self.hit_ids.iter().map(String::as_str).collect();
         let mut added = Vec::new();
         for hit in &result.threads {
-            if !seen.contains(hit.thread.id.as_str()) {
+            // Insert as we go: duplicates inside one page drop too.
+            if seen.insert(hit.thread.id.as_str()) {
                 added.push(hit.thread.id.clone());
             }
         }
@@ -155,6 +156,9 @@ impl FindState {
         // failed first page must not offer a next page at the
         // previous search's offset under the new query.
         self.truncated = false;
+        // The previous total must not offer a next page either:
+        // `next_offset` also fires on `loaded < total`.
+        self.total = None;
         self.expect_offset = Some(0);
         self.exhausted = false;
         Some(effect(
@@ -176,15 +180,16 @@ impl FindState {
         if offset == 0 {
             self.hits.clear();
         }
-        let seen: HashSet<(i64, &str, u32)> = self
+        let mut seen: HashSet<(i64, &str, u32)> = self
             .hits
             .iter()
             .map(|h| (h.seq, h.item_id.as_str(), h.offset))
             .collect();
+        // Insert as we go: duplicates inside one page drop too.
         let fresh: Vec<ThreadFindHit> = result
             .hits
             .iter()
-            .filter(|h| !seen.contains(&(h.seq, h.item_id.as_str(), h.offset)))
+            .filter(|h| seen.insert((h.seq, h.item_id.as_str(), h.offset)))
             .cloned()
             .collect();
         self.hits.extend(fresh);
@@ -315,11 +320,12 @@ impl GitLogState {
         if offset == 0 {
             self.commits.clear();
         }
-        let seen: HashSet<&str> = self.commits.iter().map(|c| c.hash.as_str()).collect();
+        let mut seen: HashSet<&str> = self.commits.iter().map(|c| c.hash.as_str()).collect();
+        // Insert as we go: duplicates inside one page drop too.
         let fresh: Vec<GitLogEntry> = result
             .commits
             .iter()
-            .filter(|c| !seen.contains(c.hash.as_str()))
+            .filter(|c| seen.insert(c.hash.as_str()))
             .cloned()
             .collect();
         self.commits.extend(fresh);

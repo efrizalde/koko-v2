@@ -68,7 +68,7 @@ pub struct FilesListResult {
 }
 
 /// Params of `files.read`; `if_version/encoding` per main (legacy decode #1006).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "wire shape mirrors daemon fields"
@@ -90,6 +90,21 @@ pub struct FilesReadParams {
     /// `encoding`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+}
+
+impl Default for FilesReadParams {
+    /// Matches the serde field defaults, so `..Default::default()`
+    /// construction sends the same params as an empty object.
+    fn default() -> Self {
+        Self {
+            project_id: String::new(),
+            path: String::new(),
+            max_bytes: super::default_read_max(),
+            if_version: None,
+            root_id: None,
+            encoding: None,
+        }
+    }
 }
 
 /// Result of `files.read`.
@@ -168,7 +183,7 @@ pub struct FilesWriteResult {
 }
 
 /// Params of `threads.files.read`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "wire shape mirrors daemon fields"
@@ -187,6 +202,20 @@ pub struct ThreadFileReadParams {
     /// `encoding`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+}
+
+impl Default for ThreadFileReadParams {
+    /// Matches the serde field defaults, so `..Default::default()`
+    /// construction sends the same params as an empty object.
+    fn default() -> Self {
+        Self {
+            thread_id: String::new(),
+            path: String::new(),
+            max_bytes: super::default_read_max(),
+            if_version: None,
+            encoding: None,
+        }
+    }
 }
 
 /// Params of `threads.files.write`.

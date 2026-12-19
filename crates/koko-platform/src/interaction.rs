@@ -49,6 +49,16 @@ impl ResizeTarget {
             Self::Sidebar => width + dx,
             Self::Dock => width - dx,
         };
+        if next.is_nan() {
+            // A NaN gesture delta (or width) must not poison
+            // the layout width; keep the current width, itself
+            // clamped (a NaN width falls back to the minimum).
+            return if width.is_nan() {
+                min
+            } else {
+                width.clamp(min, max)
+            };
+        }
         next.clamp(min, max)
     }
 }
@@ -256,5 +266,25 @@ mod tests {
         assert_eq!(dock.panned_width(600.0, 40.0), 560.0);
         assert_eq!(dock.panned_width(600.0, -2000.0), 1600.0);
         assert_eq!(dock.panned_width(600.0, 400.0), 416.0);
+    }
+
+    #[test]
+    fn pan_nan_and_infinite_deltas_do_not_poison_width() {
+        let sidebar = ResizeTarget::Sidebar;
+        // NaN delta keeps the current (clamped) width.
+        assert_eq!(sidebar.panned_width(300.0, f64::NAN), 300.0);
+        assert_eq!(sidebar.panned_width(100.0, f64::NAN), 208.0);
+        // NaN width falls back to the minimum bound.
+        assert_eq!(sidebar.panned_width(f64::NAN, 10.0), 208.0);
+        assert_eq!(ResizeTarget::Dock.panned_width(f64::NAN, f64::NAN), 416.0);
+        // Infinite deltas clamp to the bound they run into,
+        // respecting the dock's inverted handle.
+        assert_eq!(sidebar.panned_width(300.0, f64::INFINITY), 480.0);
+        assert_eq!(sidebar.panned_width(300.0, f64::NEG_INFINITY), 208.0);
+        assert_eq!(ResizeTarget::Dock.panned_width(600.0, f64::INFINITY), 416.0);
+        assert_eq!(
+            ResizeTarget::Dock.panned_width(600.0, f64::NEG_INFINITY),
+            1600.0
+        );
     }
 }

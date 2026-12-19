@@ -202,7 +202,7 @@ pub struct PullRequest {
 }
 
 /// Params of `github.pr.create`; omit title/body to generate.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "wire shape mirrors daemon fields"
@@ -227,8 +227,23 @@ pub struct PrCreateParams {
     pub commit_first: bool,
 }
 
+impl Default for PrCreateParams {
+    /// Matches the serde field defaults, so `..Default::default()`
+    /// construction sends the same params as an empty object.
+    fn default() -> Self {
+        Self {
+            thread_id: String::new(),
+            title: None,
+            body: None,
+            base: None,
+            draft: false,
+            commit_first: super::default_true(),
+        }
+    }
+}
+
 /// Params of `github.pr.create_group`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "wire shape mirrors daemon fields"
@@ -245,6 +260,19 @@ pub struct PrCreateGroupParams {
     /// `commit_first`.
     #[serde(default = "super::default_true")]
     pub commit_first: bool,
+}
+
+impl Default for PrCreateGroupParams {
+    /// Matches the serde field defaults, so `..Default::default()`
+    /// construction sends the same params as an empty object.
+    fn default() -> Self {
+        Self {
+            thread_id: String::new(),
+            repos: None,
+            draft: false,
+            commit_first: super::default_true(),
+        }
+    }
 }
 
 /// One member's created pull request.
@@ -278,7 +306,7 @@ pub struct PrCreateGroupResult {
 }
 
 /// Params of `github.pr.list`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "wire shape mirrors daemon fields"
@@ -292,6 +320,18 @@ pub struct PrListParams {
     /// `limit`.
     #[serde(default = "super::default_pr_limit")]
     pub limit: u32,
+}
+
+impl Default for PrListParams {
+    /// Matches the serde field defaults, so `..Default::default()`
+    /// construction sends the same params as an empty object.
+    fn default() -> Self {
+        Self {
+            project_id: String::new(),
+            state: super::default_pr_state(),
+            limit: super::default_pr_limit(),
+        }
+    }
 }
 
 /// One member repo in a group `github.pr.list` answer.

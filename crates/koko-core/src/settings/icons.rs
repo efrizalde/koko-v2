@@ -160,3 +160,79 @@ impl IconSelection {
         &self.installed
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|id| (*id).to_string()).collect()
+    }
+
+    #[test]
+    fn catalogue_is_unique_and_default_predownloaded() {
+        let mut ids: Vec<&str> = PREDOWNLOADED_PACKS.iter().map(|p| p.id).collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "pack ids are unique");
+        assert!(PREDOWNLOADED_PACKS.iter().all(|p| p.predownloaded));
+        assert!(ids.contains(&DEFAULT_ICON_SET));
+        assert_eq!(IconSelection::default().selected(), DEFAULT_ICON_SET);
+    }
+
+    #[test]
+    fn resolve_falls_back_when_saved_cannot_draw() {
+        // Predownloaded and installed downloadable sets resolve
+        // as themselves; unknown/deleted/corrupt values and a
+        // missing value read as the default, never blank.
+        assert_eq!(
+            IconSelection::resolve(Some("line"), BTreeSet::new()).selected(),
+            "line"
+        );
+        assert_eq!(
+            IconSelection::resolve(Some("neon"), installed(&["neon"])).selected(),
+            "neon"
+        );
+        assert_eq!(
+            IconSelection::resolve(Some("neon"), BTreeSet::new()).selected(),
+            DEFAULT_ICON_SET
+        );
+        assert_eq!(
+            IconSelection::resolve(Some(""), BTreeSet::new()).selected(),
+            DEFAULT_ICON_SET
+        );
+        assert_eq!(
+            IconSelection::resolve(None, installed(&["neon"])).selected(),
+            DEFAULT_ICON_SET
+        );
+    }
+
+    #[test]
+    fn select_install_delete_transitions() {
+        let mut selection = IconSelection::default();
+        // Selecting a set that cannot draw resolves to default
+        // and reports the effective selection.
+        assert_eq!(selection.select("neon"), DEFAULT_ICON_SET);
+        selection.mark_installed("neon");
+        assert!(selection.can_draw("neon"));
+        assert_eq!(selection.select("neon"), "neon");
+        // Deleting an unrelated pack keeps the selection;
+        // deleting the active downloadable falls back at once.
+        selection.mark_deleted("other");
+        assert_eq!(selection.selected(), "neon");
+        selection.mark_deleted("neon");
+        assert_eq!(selection.selected(), DEFAULT_ICON_SET);
+        assert!(!selection.can_draw("neon"));
+        // A predownloaded set is not deletable: marking it
+        // deleted leaves it selected and drawable.
+        assert_eq!(selection.select("clay"), "clay");
+        selection.mark_deleted("clay");
+        assert_eq!(selection.selected(), "clay");
+        assert!(selection.can_draw("clay"));
+        // Reinstalling after deletion makes it selectable again.
+        selection.mark_installed("neon");
+        assert_eq!(selection.select("neon"), "neon");
+        assert_eq!(selection.installed(), &installed(&["neon"]));
+    }
+}
