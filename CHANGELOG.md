@@ -48,13 +48,21 @@ below is unreleased development, summarized from git history
 - Release scaffolding: single-sourced workspace version,
   `release.yml` unsigned dev artifacts with checksums and a
   tag/version guard, this changelog. (M11)
+- Release pipeline audit: `vX.Y.Z`-only tag trigger, tag runs
+  require a matching changelog version heading and fail on a
+  macOS refusal instead of going green on a not-a-build,
+  `--locked` workspace build, `LICENSE` in release artifacts,
+  framework-pin/fork-HEAD verification and cache keying, and the
+  Windows preview job now fails if `app.plan` ships without
+  `koko_logic.dll`. (M11)
 
 ### Known gaps (not shipped, not faked)
 
 - No Windows packager in the Exact toolchain; preview host lacks
-  text fields/images/HTTP/native modules (fork degrade slice is
-  meant to open the plan with those inert, but no run on a real
-  Windows machine has confirmed it opens Koko's UI yet).
+  text fields/images/HTTP (the native-module slice ships
+  `koko_logic.dll` with the preview, and the fork degrade slice is
+  meant to open the plan with inputs/images inert, but no run on a
+  real Windows machine has confirmed it opens Koko's UI yet).
 - First-release version line undecided: workspace version is
   `0.1.0`, koko main is at 0.3.2; which line v2 releases on is a
   human decision (`docs/release-checklist.md`).
