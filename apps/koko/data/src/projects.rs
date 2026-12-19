@@ -2,15 +2,17 @@
 //! schedules, notes, and tasks. Row derivation lives in
 //! `koko_core::projects` and renders through generated shapes in
 //! `lib.rs`; this file only names wire methods and params.
-//! Roots preview/apply builders serve the folders editor. The git-graph caller issues
+//! Roots preview/apply plus browse/scan builders serve the folders editor; members/map builders serve the project detail panel. The git-graph caller issues
 //! [`git_log`] from the Changes panel.
 
 use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
-    NotesPinParams, NotesUpdateParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
-    RootDraft, ScheduleDraft, ScheduleRef, SchedulesDeleteParams, SchedulesGetParams,
-    SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams, SchedulesUpdateParams,
-    TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams, methods,
+    NotesPinParams, NotesUpdateParams, ProjectRefParams, ProjectsBrowseParams,
+    ProjectsMembersRetryParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
+    ProjectsScanReposParams, RootDraft, ScheduleDraft, ScheduleRef, SchedulesDeleteParams,
+    SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams,
+    SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams,
+    methods,
 };
 use serde_json::Value;
 
@@ -266,6 +268,61 @@ pub fn roots_apply(
     )
 }
 
+/// `projects.browse` for the folders-editor picker; `None`
+/// lists the daemon's home directory.
+#[must_use]
+pub fn projects_browse(path: Option<String>) -> Option<Request> {
+    req!(methods::PROJECTS_BROWSE, &ProjectsBrowseParams { path })
+}
+
+/// `projects.scan_repos` over one folder (group candidates).
+#[must_use]
+pub fn projects_scan_repos(path: &str) -> Option<Request> {
+    req!(
+        methods::PROJECTS_SCAN_REPOS,
+        &ProjectsScanReposParams {
+            path: path.to_string(),
+            include: Vec::new(),
+            depth: None,
+        },
+    )
+}
+
+/// `projects.members.status` for one project.
+#[must_use]
+pub fn projects_members_status(project_id: &str) -> Option<Request> {
+    req!(
+        methods::PROJECTS_MEMBERS_STATUS,
+        &ProjectRefParams {
+            project_id: project_id.to_string(),
+        },
+    )
+}
+
+/// `projects.members.retry` for pending group members. Large
+/// copies stay off; that opt-in belongs to a confirm surface.
+#[must_use]
+pub fn projects_members_retry(project_id: &str) -> Option<Request> {
+    req!(
+        methods::PROJECTS_MEMBERS_RETRY,
+        &ProjectsMembersRetryParams {
+            project_id: project_id.to_string(),
+            copy_large: false,
+        },
+    )
+}
+
+/// `projects.map` for one project.
+#[must_use]
+pub fn projects_map(project_id: &str) -> Option<Request> {
+    req!(
+        methods::PROJECTS_MAP,
+        &ProjectRefParams {
+            project_id: project_id.to_string(),
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +343,26 @@ mod tests {
         assert_eq!(graph.params["query"], "fix");
         assert!(git_log("t1", "   ").unwrap().params.get("query").is_none());
         assert_eq!(notes_get("n1").unwrap().method, "notes.get");
+        let browse = projects_browse(None).unwrap();
+        assert_eq!(browse.method, "projects.browse");
+        assert!(browse.params.get("path").is_none());
+        assert_eq!(
+            projects_browse(Some("/home/u".into())).unwrap().params["path"],
+            "/home/u"
+        );
+        let scan = projects_scan_repos("/home/u/group").unwrap();
+        assert_eq!(scan.method, "projects.scan_repos");
+        assert_eq!(scan.params["path"], "/home/u/group");
+        assert!(scan.params.get("include").is_none());
+        assert_eq!(
+            projects_members_status("p1").unwrap().method,
+            "projects.members.status"
+        );
+        let retry = projects_members_retry("p1").unwrap();
+        assert_eq!(retry.method, "projects.members.retry");
+        assert!(retry.params.get("copy_large").is_none());
+        let map = projects_map("p1").unwrap();
+        assert_eq!(map.method, "projects.map");
+        assert_eq!(map.params["project_id"], "p1");
     }
 }
