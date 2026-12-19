@@ -605,7 +605,14 @@ impl Koko {
                 );
             }
             AddProjectPurpose::Onboarding => {
-                let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+                // Trailing slashes (and the root itself) must
+                // not leave the candidate nameless.
+                let trimmed = path.trim_end_matches('/');
+                let name = if trimmed.is_empty() {
+                    path.clone()
+                } else {
+                    trimmed.rsplit('/').next().unwrap_or(trimmed).to_string()
+                };
                 let candidate = ProjectCandidate {
                     id: path.clone(),
                     name,

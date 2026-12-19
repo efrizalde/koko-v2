@@ -29,6 +29,12 @@ pub(crate) fn json_u64(value: &Json, key: &str) -> u64 {
     value.get(key).and_then(Json::as_u64).unwrap_or(0)
 }
 
+/// A daemon count as `u32`, saturating: corrupt counts past
+/// `u32::MAX` clamp instead of wrapping to a small number.
+pub(crate) fn json_u32(value: &Json, key: &str) -> u32 {
+    u32::try_from(json_u64(value, key)).unwrap_or(u32::MAX)
+}
+
 /// One action in an agent-tile popover.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentActionView {
