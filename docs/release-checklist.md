@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `ed66d54`, Exact pin
+State at 2026-12-20, integration HEAD `faadbc4`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -85,17 +85,20 @@ Framework (upstream or Exact fork, cannot fake in-repo):
 
 1. **Windows**: no `exact build windows` packager in the toolchain.
    The `efrizalde/exact` fork slices for degradation
-   (`EXACT_WINDOWS_DEGRADE=1`, inputs/images inert), the native
+   (`EXACT_WINDOWS_DEGRADE=1`, text inputs inert), the native
    module (`koko_logic.dll` ships in the preview artifact and
    answers app-source calls), the HTTP/WebSocket/storage carrier
    (staged daemon work executes; non-socket streams, surface/
    native/auth, continuations, listeners, and declared plan
    fetches still refused by name), and live daemon-event refresh
-   (topic announce across the logic ABI) have all landed — but no
+   (topic announce across the logic ABI), and image rendering
+   (`data:`/`symbol:` sources, fork `51c82860d2`; http(s) sources
+   and symbol tint still empty) have all landed — but no
    run on a real Windows machine has confirmed the preview opens
    Koko's UI yet, so even the degrade claim is unverified on
-   device. A usable Windows app needs the remaining fork slices
-   (images → text fields, `docs/exact-fork-plan.md`) or an
+   device. A usable Windows app needs the remaining fork slice
+   (text fields, in flight on `feat/windows-fields-mvp`,
+   `docs/exact-fork-plan.md`) or an
    upstream packager. The preview host is built from the fork's
    floating `koko-windows-host` branch: CI records its HEAD in
    the artifact (`FORK.txt`) and keys the host cache on it, but
@@ -149,7 +152,8 @@ Release engineering (human decisions, in order):
     `koko-windows-host` branch HEAD (data/logic already pin a fork
     rev). Decide whether to pin the fork host branch to a SHA
     before a first release. Checkouts no longer persist
-    credentials, and both workflows run `contents: read` only.
+    credentials, and all three workflows run `contents: read`
+    only.
 11. **Parity + perf proof**: re-capture parity against then-current
     koko main (current captures predate it; "still ugly, not pure
     1:1"), and measure painted scroll / windowed idle on a real

@@ -55,7 +55,9 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 5. Text fields in routed apps (after images): exact-windows-form apps already does native
    fields but FormPlan::admit refuses sources/resources/modules. 3+4 have
    landed, so next is relaxing form admission to routed-app admission.
-   Effort: days.
+   Effort: days. In flight on `feat/windows-fields-mvp` (koko-v2
+   branch); not landed, inputs stay inert until it merges and is
+   verified on a real Windows machine.
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.

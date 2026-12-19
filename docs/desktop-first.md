@@ -37,8 +37,10 @@ MVP-build workflow attempts every platform build and records
 framework refusals as `*-REFUSAL-NOT-A-BUILD-*` artifacts
 (`docs/packaging-status.md`): only the Windows Exact preview
 produces a real payload — now with native module, daemon
-HTTP/WebSocket carrier, and live refresh from the Exact fork —
-and it is still untested on a real Windows machine, with
-inputs/images inert. Still owed: hostless driver tests (blocked
+HTTP/WebSocket carrier, live refresh, and `data:`/`symbol:`
+image rendering from the Exact fork — and it is still
+untested on a real Windows machine, with text inputs inert
+(text fields in flight on `feat/windows-fields-mvp`). Still
+owed: hostless driver tests (blocked
 on format-7 constructs — paste/drop/decorations/file picker)
 and parity recapture (needs a running host).
