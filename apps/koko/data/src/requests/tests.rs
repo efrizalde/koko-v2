@@ -503,3 +503,200 @@ fn remote_login_before_catch_hides_raw_page_link() {
     );
     assert_eq!(card.meta, "Waiting for you to finish in the browser…");
 }
+
+fn question_state(steps: usize) -> QuestionState {
+    QuestionState {
+        picked: vec![Vec::new(); steps],
+        custom: vec![String::new(); steps],
+        attachments: vec![Vec::new(); steps],
+        touched: vec![false; steps],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn question_custom_writes_only_current_step() {
+    let mut koko = Koko::default();
+    // No card: nothing to write, and the custom row stays shut.
+    koko.question_custom("orphan".to_string());
+    assert!(koko.requests.question.is_none());
+
+    koko.requests.question = Some(question_state(2));
+    koko.requests.question.as_mut().unwrap().step = 1;
+    koko.question_custom("second".to_string());
+    let state = koko.requests.question.as_ref().unwrap();
+    assert_eq!(state.custom, vec![String::new(), "second".to_string()]);
+    assert_eq!(state.touched, vec![false, true]);
+    assert!(state.custom_open);
+}
+
+#[test]
+fn question_attachments_cap_per_step_and_detach_bounds() {
+    let mut koko = Koko::default();
+    koko.requests.question = Some(question_state(2));
+    let attach = |name: &str| koko_protocol::requests::UserInputAttachment {
+        kind: "file".to_string(),
+        name: name.to_string(),
+        ..Default::default()
+    };
+    for index in 0..8 {
+        koko.question_attach(attach(&format!("f{index}")));
+    }
+    let state = koko.requests.question.as_ref().unwrap();
+    assert_eq!(
+        state.attachments[0].len(),
+        koko_protocol::requests::MAX_ANSWER_ATTACHMENTS
+    );
+    assert!(state.attachments[1].is_empty());
+    // Out-of-range detach is a no-op; in-range removes in place.
+    koko.question_detach(99);
+    koko.question_detach(0);
+    let state = koko.requests.question.as_ref().unwrap();
+    assert_eq!(state.attachments[0][0].name, "f1");
+    assert_eq!(state.attachments[0].len(), 5);
+}
+
+#[test]
+fn question_back_floors_and_edit_step_clamps_to_review() {
+    let mut koko = Koko::default();
+    koko.requests.question = Some(question_state(2));
+    koko.requests.cursor = 3;
+    koko.question_back();
+    let state = koko.requests.question.as_ref().unwrap();
+    assert_eq!(state.step, 0);
+    assert_eq!(koko.requests.cursor, 3, "floor back keeps the cursor");
+
+    // Review is step == len; a contract arg past it (huge f64
+    // saturates to usize::MAX) must not strand the card beyond
+    // review, where custom/attach writes silently vanish.
+    koko.question_edit_step(usize::MAX);
+    let state = koko.requests.question.as_ref().unwrap();
+    assert_eq!(state.step, 2);
+    assert_eq!(koko.requests.cursor, 0);
+    koko.question_back();
+    assert_eq!(koko.requests.question.as_ref().unwrap().step, 1);
+}
+
+#[test]
+fn async_custom_and_back_are_step_scoped() {
+    let mut koko = Koko::default();
+    // No async card: typing must not latch the custom row open
+    // for whatever card arrives next.
+    koko.async_custom("orphan".to_string());
+    assert!(!koko.requests.async_custom_open);
+
+    koko.requests.async_state = Some(AsyncState {
+        picked: vec![None, None],
+        custom: vec![String::new(), String::new()],
+        touched: vec![false, false],
+        ..Default::default()
+    });
+    koko.requests.async_step = 1;
+    koko.async_custom("second".to_string());
+    let state = koko.requests.async_state.as_ref().unwrap();
+    assert_eq!(state.custom, vec![String::new(), "second".to_string()]);
+    assert_eq!(state.touched, vec![false, true]);
+    assert!(koko.requests.async_custom_open);
+
+    koko.requests.cursor = 2;
+    koko.async_back();
+    assert_eq!(koko.requests.async_step, 0);
+    assert_eq!(koko.requests.cursor, 0);
+    assert!(!koko.requests.async_custom_open);
+    koko.async_back();
+    assert_eq!(koko.requests.async_step, 0, "back floors at first step");
+}
+
+#[test]
+fn secret_manual_open_clears_stale_check_and_value() {
+    let mut koko = Koko::default();
+    koko.requests.manual_value = "leftover".to_string();
+    koko.requests.secret_check = Some(SecretTargetCheck {
+        tracked: true,
+        ..Default::default()
+    });
+    koko.secret_manual_open();
+    assert!(koko.requests.manual_secret);
+    assert!(koko.requests.manual_value.is_empty());
+    assert_eq!(koko.requests.secret_file, ".env.local");
+    // A blocked check from an earlier target must not veto the
+    // manual strip before its own target is ever checked.
+    assert!(koko.requests.secret_check.is_none());
+
+    // A file the user already named survives reopening.
+    koko.requests.secret_file = ".env.prod".to_string();
+    koko.secret_manual_value_set("typed".to_string());
+    koko.secret_manual_cancel();
+    assert!(!koko.requests.manual_secret);
+    assert!(koko.requests.manual_value.is_empty());
+    koko.secret_manual_open();
+    assert_eq!(koko.requests.secret_file, ".env.prod");
+}
+
+#[test]
+fn secret_scan_keep_and_store_phases() {
+    // Deterministic fake key in the shape the scanner catches.
+    let key: String = std::iter::repeat_n("aB3x", 22).collect();
+    let secret = format!("sk-ant-api03-{key}");
+    let mut koko = Koko::default();
+    koko.secret_scan_text("use  please", &format!("use {secret} please"));
+    let catch = koko.requests.secret_catch.as_ref().expect("caught");
+    assert_eq!(catch.secret.value, secret);
+    assert!(!koko.requests.secret_name.is_empty());
+
+    // Store privately opens the name form; back returns to it.
+    koko.secret_store_open();
+    assert_eq!(
+        koko.requests.secret_catch.as_ref().unwrap().phase,
+        SecretCatchPhase::Name
+    );
+    assert_eq!(koko.requests.secret_file, ".env.local");
+    koko.secret_store_cancel();
+    assert_eq!(
+        koko.requests.secret_catch.as_ref().unwrap().phase,
+        SecretCatchPhase::Detected
+    );
+
+    // Keep as text remembers the value: the same insert is not
+    // caught again, but a different secret still is.
+    koko.secret_keep();
+    assert!(koko.requests.secret_catch.is_none());
+    koko.secret_scan_text("use  please", &format!("use {secret} please"));
+    assert!(koko.requests.secret_catch.is_none());
+}
+
+#[test]
+fn secret_value_and_reveal_toggle() {
+    let mut koko = Koko::default();
+    assert!(!koko.requests.secret_revealed);
+    koko.secret_value("hunter2".to_string());
+    koko.secret_toggle_reveal();
+    assert!(koko.requests.secret_revealed);
+    assert_eq!(koko.requests.secret_value, "hunter2");
+    koko.secret_toggle_reveal();
+    assert!(!koko.requests.secret_revealed);
+}
+
+#[test]
+fn deadline_pause_dedupes_same_state() {
+    let mut koko = Koko::default();
+    let store = Store::default();
+    // Already counting down: a resume sends nothing.
+    assert!(
+        koko.requests_deadline_pause(&store, DeadlineState::Running)
+            .is_empty()
+    );
+    assert!(!koko.requests.deadline_paused);
+    // Pause flips local state even with no card to act on, and a
+    // repeat pause is deduped instead of re-sending.
+    assert!(
+        koko.requests_deadline_pause(&store, DeadlineState::Paused)
+            .is_empty()
+    );
+    assert!(koko.requests.deadline_paused);
+    assert!(
+        koko.requests_deadline_pause(&store, DeadlineState::Paused)
+            .is_empty()
+    );
+    assert!(koko.requests.deadline_paused);
+}

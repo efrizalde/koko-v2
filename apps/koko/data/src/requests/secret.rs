@@ -73,6 +73,9 @@ impl Koko {
     pub fn secret_manual_open(&mut self) {
         self.requests.manual_secret = true;
         self.requests.manual_value.clear();
+        // A target check from an earlier strip must not veto
+        // this one before its own target is checked.
+        self.requests.secret_check = None;
         if self.requests.secret_file.is_empty() {
             self.requests.secret_file = ".env.local".to_string();
         }
@@ -98,6 +101,7 @@ impl Koko {
         if let Some(catch) = &mut self.requests.secret_catch {
             catch.open_name_form();
         }
+        self.requests.secret_check = None;
         if self.requests.secret_file.is_empty() {
             self.requests.secret_file = ".env.local".to_string();
         }

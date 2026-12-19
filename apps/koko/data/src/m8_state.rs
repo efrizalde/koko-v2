@@ -153,12 +153,19 @@ impl Koko {
         let value = self.m8_editor.time.trim().to_string();
         draft.timing = match self.m8_editor.timing_kind.as_str() {
             "weekly" => m8p::ScheduleTiming::Weekly {
-                days: self
-                    .m8_editor
-                    .days
-                    .split(',')
-                    .filter_map(|d| d.trim().parse::<u8>().ok())
-                    .collect(),
+                days: {
+                    // Toggle order/duplicates in the editor
+                    // string are not schedule meaning.
+                    let mut days: Vec<u8> = self
+                        .m8_editor
+                        .days
+                        .split(',')
+                        .filter_map(|d| d.trim().parse::<u8>().ok())
+                        .collect();
+                    days.sort_unstable();
+                    days.dedup();
+                    days
+                },
                 time: value,
             },
             "cron" => m8p::ScheduleTiming::Cron { expr: value },
@@ -175,6 +182,10 @@ impl Koko {
             "after_finish" => m8p::ScheduleTiming::AfterFinish {
                 minutes: value.parse().unwrap_or(0),
             },
+            // A timing this build cannot represent round-trips
+            // untouched; save refuses it with the newer-app
+            // copy instead of silently rewriting it as daily.
+            "unknown" => draft.timing.clone(),
             _ => m8p::ScheduleTiming::Daily { time: value },
         };
         Some(draft)
