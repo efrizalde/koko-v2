@@ -107,6 +107,14 @@ jobs:
             exit 1
           fi
 
+  scripts:
+    name: Release scripts (self-test)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Script self-tests
+        run: bash scripts/test-scripts.sh
+
   commits:
     name: Commit messages
     if: github.event_name == 'pull_request'
