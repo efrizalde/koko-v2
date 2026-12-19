@@ -60,28 +60,48 @@ Shape/Value conversion (2026-12-19, same VM, release,
 `TranscriptRow::to_value` x1,500 rows median 0.572 ms and
 0.556 ms across two runs (~0.38 us/row), well inside the
 8.33 ms half-frame budget. Conversion is not the bottleneck;
-`build_rows` (2.201 ms) remains the number to watch. Painted
+`build_rows` (2.201 ms) remains the number to watch. Note
+`value_gate` is a manual measurement only — it is not run in CI,
+so conversion cost is ungated and could regress silently;
+only the five `perf_gate` measurements above gate. Painted
 scroll and windowed idle CPU remain unmeasured (below).
 
-All PASS, exit 0. Prepend is the closest to its budget
-(~2.5–3× headroom); fold/group/scroll have >20× headroom.
-This VM is shared and throttled, so treat these as upper
-bounds, not named-hardware absolutes. Painted scroll and
-windowed idle remain unmeasured (below).
+All runs above PASS, exit 0. Against the follow-up medians the
+headroom is: fold ~115×, `group_turns` ~19×, scroll-window
+~400×, `build_rows` ~3.8×, prepend ~4.3×. That makes this gate
+a regression ceiling, not a tight bound: `group_turns` could
+regress 10×, or the fold 100×, and CI would still pass. Only
+`build_rows` and prepend would catch a small multiple. This VM
+is shared and throttled, so treat the absolutes as upper
+bounds, not named-hardware numbers.
 
-The gate runs in CI on every PR (the perf job passed on the
-`a12fd75` run, one of 9 CI jobs); budgets are still provisional — the local
-numbers above predate the Rust 1.100.1 pin — and M11 calibrates
-them from CI medians (tighten to ~2× median,
-never loosen past half a frame without an ADR note). No new
-dependency: std `Instant` only, so the stop-and-ask dependency
-gate is untouched. Criterion can replace the harness later if
-statistical rigor is wanted; that is a dependency decision.
+The gate runs in CI on every PR (perf job, one of 10 CI
+checks). Budgets are still provisional — the local numbers
+above predate the Rust 1.100.1 pin, and no CI medians have
+been recorded anywhere durable (they exist only in workflow
+run logs, untrended) — so M11 calibration (tighten to ~2×
+median, never loosen past half a frame without an ADR note)
+is still owed, not done. Until then, do not read a green gate
+as "perf is at budget"; read it as "no measurement blew past
+half a frame". Coverage itself is guarded:
+`scripts/release/check-perf-coverage.sh` (run by the CI
+scripts job via `scripts/test-scripts.sh`) fails if a
+measurement, budget constant, CI step, or the honesty
+disclaimers in this doc are removed without the others being
+updated — a green perf job cannot silently mean less than
+this table. No new dependency: std `Instant` only, so the
+stop-and-ask dependency gate is untouched. Criterion can
+replace the harness later if statistical rigor is wanted;
+that is a dependency decision.
 
 Honest limits: this measures fold/group/derive CPU on the CI
-runner. It says nothing about Markdown layout, image decode,
-or paint, which is where dropped frames would actually come
-from. A green gate is necessary, not sufficient.
+runner, in-process, on a synthetic fixture. It says nothing
+about Markdown layout, image decode, paint/compositing, the
+data crate's full announce path beyond `build_rows` (row
+conversion is manual-only, above), cold start, or memory
+growth — which is where dropped frames and idle cost would
+actually come from. A green gate is necessary, not
+sufficient.
 
 ## Painted scroll (real host, per release)
 
@@ -115,8 +135,11 @@ over a 30 s settled window, transcript open, no turn running,
 heartbeat (one `daemon.info` per 20 s) included.
 
 - Linux: `bash scripts/release/measure-idle.sh <pid> 30 1`
-  (samples `/proc/<pid>/stat` utime+stime; exits non-zero over
-  budget).
+  (samples `/proc/<pid>/stat` utime+stime over the actual
+  elapsed window; exits non-zero over budget; detects pid
+  reuse via starttime; prints VmRSS at both ends). It counts
+  the named process only — child processes (helpers, a
+  separately spawned daemon) need their own pid measured.
 - Windows (PowerShell): sample `(Get-Process Koko).CPU`
   (total processor seconds) 30 s apart; percent of one core =
   `ΔCPU / 30 × 100`. Repeat with the window minimized and
@@ -125,10 +148,13 @@ heartbeat (one `daemon.info` per 20 s) included.
   the window, or `adb shell top -b -n 2 -d 30 -p <pid>`;
   report with screen on, app foregrounded, then backgrounded.
 
-Also record idle RSS in the same window (perf-m1 baseline:
-47.5 MB host VmRSS on Linux, flat). Any polling regression
-shows up here first: ADR 0001 allows event-driven wakeups
-only, plus the 20 s heartbeat.
+Record idle RSS in the same window (perf-m1 baseline:
+47.5 MB host VmRSS on Linux, flat; on Linux `measure-idle.sh`
+prints it, other platforms read it alongside the CPU sample).
+None of this runs in CI — windowed idle CPU/RSS is a manual
+per-release measurement, unmeasured until a real host runs
+it. Any polling regression shows up here first: ADR 0001
+allows event-driven wakeups only, plus the 20 s heartbeat.
 
 ## Where numbers live
 

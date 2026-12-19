@@ -1,12 +1,26 @@
 #!/usr/bin/env bash
 # Measure idle CPU of a running process on Linux (ADR 0001:
 # effectively zero idle CPU). Samples utime+stime from
-# /proc/<pid>/stat over a window and reports percent of one core.
+# /proc/<pid>/stat over a window and reports percent of one core,
+# plus VmRSS at both ends of the window (the release perf gate
+# asks for idle RSS in the same window; see
+# docs/release-perf-gate.md).
 #
 # Usage: measure-idle.sh <pid> [seconds] [budget-percent]
 # Exit code is non-zero when the measured idle CPU exceeds the
 # budget (default 1% of one core over 30 s). Windows and Android
 # procedures live in docs/release-perf-gate.md.
+#
+# Scope: utime+stime is the named process only. Child processes
+# (helpers, a separately spawned daemon) are not counted --
+# cutime/cstime only cover reaped children and would lump work
+# from before the window into it. Measure each long-lived
+# process by its own pid.
+#
+# KOKO_PROC_ROOT overrides /proc; it exists so the self-tests in
+# scripts/test-scripts.sh can drive stat fixtures (pid reuse,
+# tick deltas, comm parsing) deterministically. It is a local
+# measurement tool, not a trust boundary.
 set -euo pipefail
 
 if [ $# -lt 1 ] || [ $# -gt 3 ]; then
@@ -16,11 +30,15 @@ fi
 pid=$1
 seconds="${2:-30}"
 budget="${3:-1}"
+proc_root="${KOKO_PROC_ROOT:-/proc}"
 
 case "$pid" in
   ''|*[!0-9]*) echo "error: pid '$pid' is not a number" >&2; exit 2 ;;
+  # /proc has no leading-zero entries; "007" would otherwise be
+  # reported as a vanished process instead of a typo.
+  0[0-9]*) echo "error: pid '$pid' has a leading zero" >&2; exit 2 ;;
 esac
-if [ -z "$(printf '%s' "$pid" | tr -d '0')" ]; then
+if [ "$pid" = "0" ]; then
   echo "error: pid '$pid' is not a process id" >&2
   exit 2
 fi
@@ -43,45 +61,93 @@ if ! valid_number "$budget"; then
   exit 2
 fi
 
-ticks() {
-  # Fields 14/15 (utime/stime) sit after the parenthesised comm,
-  # which may contain spaces; strip through the last ')' first.
+# Prints "<utime+stime ticks> <starttime>" for $pid. Starttime
+# (field 22, process start in ticks since boot) identifies the
+# process instance: if it changes across the window the pid was
+# reused and the tick delta belongs to a different process,
+# however plausible it looks.
+sample() {
   local stat rest
-  stat=$(cat "/proc/$pid/stat" 2>/dev/null) || return 1
+  stat=$(cat "$proc_root/$pid/stat" 2>/dev/null) || return 1
+  # Fields 14/15 (utime/stime) and 22 (starttime) sit after the
+  # parenthesised comm, which may contain spaces and parens;
+  # strip through the last ')' first. After that, $1 is field 3
+  # (state), so utime/stime/starttime are $12/$13/$20.
   rest=${stat##*) }
   # shellcheck disable=SC2086
   set -- $rest
-  [ $# -ge 13 ] || return 1
-  echo $(( ${12} + ${13} ))
+  [ $# -ge 20 ] || return 1
+  case "${12}${13}${20}" in
+    *[!0-9]*) return 1 ;;
+  esac
+  echo "$(( ${12} + ${13} )) ${20}"
+}
+
+# VmRSS in KiB, or empty when status has none (kernel thread,
+# already gone). RSS is reported, never gated, so a missing
+# value degrades to n/a instead of failing the measurement.
+rss_kib() {
+  awk '/^VmRSS:/ { print $2; exit }' \
+    "$proc_root/$pid/status" 2>/dev/null || true
 }
 
 hz=$(getconf CLK_TCK)
 case "$hz" in
-  ''|*[!0-9]*)
+  ''|*[!0-9]*|0)
     echo "error: getconf CLK_TCK returned '$hz'" >&2
     exit 2 ;;
 esac
-start=$(ticks) || {
-  echo "error: cannot read /proc/$pid/stat (process gone?)" >&2
+start_sample=$(sample) || {
+  echo "error: cannot read $proc_root/$pid/stat (process gone?)" >&2
   exit 1
 }
+start=${start_sample% *}
+start_time=${start_sample#* }
+rss_start=$(rss_kib)
+# Denominator is the actual elapsed window, not the requested
+# one: sleep overshoots on a loaded host, and dividing by the
+# requested seconds would inflate the percentage. EPOCHREALTIME
+# needs bash 5; without it, fall back to the requested window.
+t0=${EPOCHREALTIME:-}
 sleep "$seconds"
-end=$(ticks) || {
+t1=${EPOCHREALTIME:-}
+end_sample=$(sample) || {
   echo "error: process $pid exited during the measurement window" >&2
   exit 1
 }
+end=${end_sample% *}
+end_time=${end_sample#* }
+rss_end=$(rss_kib)
+if [ "$end_time" != "$start_time" ]; then
+  echo "error: pid $pid was reused during the window (starttime changed)" >&2
+  exit 1
+fi
 if [ "$end" -lt "$start" ]; then
-  # Tick counters only grow; a decrease means the pid was reused
-  # by a different process mid-window, and the negative delta
-  # would otherwise pass any budget.
-  echo "error: tick counter went backwards for pid $pid (pid reused?)" >&2
+  # Tick counters only grow for one process instance; a decrease
+  # means the sample is not the process that started the window,
+  # and the negative delta would otherwise pass any budget.
+  echo "error: tick counter went backwards for pid $pid" >&2
   exit 1
 fi
 
-awk -v delta="$((end - start))" -v hz="$hz" -v secs="$seconds" \
-    -v budget="$budget" -v pid="$pid" 'BEGIN {
+elapsed=$seconds
+if [ -n "$t0" ] && [ -n "$t1" ]; then
+  elapsed=$(awk -v a="$t0" -v b="$t1" \
+    'BEGIN { d = b - a; print (d > 0) ? d : "" }')
+  [ -n "$elapsed" ] || elapsed=$seconds
+fi
+
+awk -v delta="$((end - start))" -v hz="$hz" -v secs="$elapsed" \
+    -v requested="$seconds" -v budget="$budget" -v pid="$pid" \
+    -v rss_start="$rss_start" -v rss_end="$rss_end" 'BEGIN {
   pct = (delta / hz) / secs * 100
-  printf "pid %s idle CPU: %.3f%% of one core over %ss (budget %s%%)\n", \
-         pid, pct, secs, budget
+  printf "pid %s idle CPU: %.3f%% of one core over %.2fs " \
+         "(requested %ss, budget %s%%)\n", \
+         pid, pct, secs, requested, budget
+  if (rss_start != "" && rss_end != "")
+    printf "pid %s RSS: %.1f MB -> %.1f MB\n", \
+           pid, rss_start / 1024, rss_end / 1024
+  else
+    printf "pid %s RSS: n/a\n", pid
   exit !(pct <= budget)
 }'
