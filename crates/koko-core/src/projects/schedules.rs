@@ -115,7 +115,13 @@ pub fn timing_label(timing: &ScheduleTiming) -> String {
                 .iter()
                 .filter_map(|d| DAYS.get(usize::from(*d)).copied())
                 .collect();
-            format!("{} {time}", names.join(" "))
+            if names.is_empty() {
+                // Every day out of range: name the cadence
+                // rather than emit a leading-space label.
+                format!("Weekly {time}")
+            } else {
+                format!("{} {time}", names.join(" "))
+            }
         }
         ScheduleTiming::Cron { expr } => format!("Cron {expr}"),
         ScheduleTiming::Unknown => "Schedule".to_string(),
@@ -170,8 +176,12 @@ fn valid_hhmm(time: &str) -> bool {
     let Some((h, m)) = time.split_once(':') else {
         return false;
     };
+    // Digits only: u32 parsing alone accepts a leading
+    // sign, so "+9:00" would pass as a wall-clock time.
     h.len() == 2
         && m.len() == 2
+        && h.bytes().all(|b| b.is_ascii_digit())
+        && m.bytes().all(|b| b.is_ascii_digit())
         && h.parse::<u32>().is_ok_and(|h| h < 24)
         && m.parse::<u32>().is_ok_and(|m| m < 60)
 }

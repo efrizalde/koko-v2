@@ -71,9 +71,12 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
     let (chunks, _) = bytes.as_chunks::<4>();
     let mut out = Vec::with_capacity(chunks.len() * 3);
     for chunk in chunks {
+        // Padding only in the final slots, and the slots
+        // before it must carry data: "====" or "=Y==" is
+        // not one zero byte, it is malformed.
         let pad = match chunk {
-            [_, _, b'=', b'='] => 2,
-            [_, _, _, b'='] => 1,
+            [a, b, b'=', b'='] if *a != b'=' && *b != b'=' => 2,
+            [a, b, c, b'='] if *a != b'=' && *b != b'=' && *c != b'=' => 1,
             _ if chunk.contains(&b'=') => return None,
             _ => 0,
         };

@@ -51,7 +51,7 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
             // clamped into it, never widens the graph. A daemon
             // that declares no lanes (0) gets just the own lane.
             let declared = if e.lane_count == 0 {
-                e.lane + 1
+                e.lane.saturating_add(1)
             } else {
                 e.lane_count
             };
