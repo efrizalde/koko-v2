@@ -6,8 +6,10 @@ nothing is signed. This file replaces the earlier checklist written
 against pin `b80c346` and the old `exact.mjs` native verbs; those
 verbs, the PR #10 / workflow-permission blocker, and the
 `app.json`-platforms blocker no longer apply (workflow files now
-push fine, `app.json` declares linux/macos/web/windows with
-`deploy.store` `"0"`).
+push fine; `app.json` declares linux/macos/web/windows hosts,
+each with `deploy.store` `"0"`). Re-audited 2026-12-19 against
+HEAD: version, workflows, and CI gates below still match the
+tree; every blocker listed is still genuinely open.
 
 Per-platform build reality lives in `docs/packaging-status.md`;
 this file is the release gate on top of it.

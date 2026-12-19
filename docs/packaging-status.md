@@ -22,21 +22,23 @@ web/attempt jobs; once the binding exists the same job produces
 `Koko-macos-unsigned-<sha>.zip` instead.
 
 ### Web — blocked by static emitter
-`exact --static-web build . --out dist` refuses:
-`web.static-required: Row Markdown text is not a row field path`
-at computed Markdown segments (find-highlight `seg.slice(1)` and
-table-cell `cell` in `app.contract`). Removing `markup="markdown"`
-from find segments is harmless, but table cells would lose real
-Markdown formatting, so it was not removed. Needs an emitter that
-accepts computed Markdown, or rows restructured so every Markdown
-text is a direct row field. CI web job records the refusal log as
-an artifact; if the build ever passes it uploads the site too.
-Even with Markdown stripped (experiment, reverted) and
-exact-web-bake installed, the next refusal is
-`web.rust-bake-carrier: App source link: The source still needs a
-carrier for runtime arguments or refresh` — the static emitter
-cannot carry the live daemon link source at all. Web MVP needs a
-runtime carrier, not just Markdown fixes.
+The computed-Markdown refusal this section used to describe
+(`seg.slice(1)` / table-cell `cell`) is fixed: every
+`markup="markdown"` text now reads a direct row field
+(`seg.text`, `cell.text`, `r.text`; `SegRow`/`CellRow` rows).
+The current refusal, per `docs/web-mvp.md`, is one step
+later: `web.static-required: Row Markdown list is windowed`
+— nested segment/cell lists inside the virtualized
+transcript list count as windowed, and dropping
+virtualization breaks keyed reveal and the scroll perf gate.
+Behind that, even with Markdown stripped (experiment,
+reverted), `web.rust-bake-carrier: App source link: The
+source still needs a carrier for runtime arguments or
+refresh` — the static emitter cannot carry the live daemon
+link source at all. Web MVP needs a runtime carrier (and
+Markdown admission inside virtualized lists), not contract
+edits. CI web job records the refusal log as an artifact; if
+the build ever passes it uploads the site too.
 
 ### Windows — Exact preview exists, severe limits
 No `exact build windows` packager and no `exact dev windows`, but
@@ -94,7 +96,8 @@ also needs GTK 4 + matching toolchain on the host.
 ### Android — plan refused, mobile later
 `exact build android --plan` refuses:
 `Android does not support scrollIntoView(id) for elements`
-(3 authored uses). Host also needs Android SDK Platform 36 +
+(8 authored uses in `app.contract` at HEAD). Host also
+needs Android SDK Platform 36 +
 `ANDROID_HOME`. Mobile is deferred per desktop-first; CI attempt job
 records current state only. No APK, signed or otherwise.
 
