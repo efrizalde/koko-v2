@@ -77,7 +77,7 @@ Markdown admission inside virtualized lists), not contract
 edits. CI web job records the refusal log as an artifact; if
 the build ever passes it uploads the site too.
 
-### Windows — Exact preview with carrier, images, fields, Svg, host commands; not usable
+### Windows — Exact preview with carrier, images, fields, Svg, host commands, fetches, handlers; not usable
 No `exact build windows` packager and no `exact dev windows`, but
 the preview path is real (exact.expo.dev/docs/platforms/windows,
 2026-12-18): install `contract/cli` + `host/windows` from the exact
@@ -86,7 +86,8 @@ run `exact-windows app.plan`. CI `windows-exact` job builds the
 preview from the `efrizalde/exact` fork (`koko-windows-host`
 branch: degrade + native-module + HTTP/source carrier +
 live-refresh + images + routed-text-fields + inline-Svg +
-host-commands slices,
+host-commands + declared-fetches + paste/selection/pan/drop
+slices,
 `docs/exact-fork-plan.md`) on windows-latest and uploads
 `exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
@@ -108,9 +109,10 @@ WebSocket stream, and storage payload files under
 overrides). Request/socket deadlines are host-owned; koko-data no
 longer sets them (they cannot cross the module seam). It needs a
 daemon: `kokod` running (daemon token/port discovery) or
-`KOKO_URL` + `KOKO_TOKEN` set. Still refused by name on the fork:
-non-socket streams, surface/native/auth calls, continuations,
-listeners, declared plan fetches; attachment upload bodies cannot
+`KOKO_URL` + `KOKO_TOKEN` set. Declared plan fetches now execute
+on the fork's FetchHttp carrier. Still refused by name on the
+fork: non-socket streams, surface/native/auth calls,
+continuations, listeners; attachment upload bodies cannot
 cross the seam yet.
 
 Verified 2026-12-19 (run 50458429468): `contract build
@@ -130,11 +132,12 @@ with a bitmap font. Text fields type in the routed host (fork
 text end, single-line field paint, no IME). Images render for
 data:/symbol: sources (fork 51c82860d2; http(s) sources and
 symbol tint do not), and daemon events refresh the UI live via
-topic announce. Degrade mode (`EXACT_WINDOWS_DEGRADE=1`) is
-still required for declared plan fetches and the remaining
-constructs (drop/pan/paste/selectionchange handlers,
-decorations, row insets, window-policy; inline Svg + host
-commands landed, fork 4515e5c130). So this is not yet a usable-complete Windows app
+topic announce. Declared plan fetches and
+paste/selection/pan/drop handlers landed (fork 5f79a9b51d +
+2ef6bd2e5c). Degrade mode (`EXACT_WINDOWS_DEGRADE=1`) is
+still required for exactly three constructs
+(`list.row-percentage-inset`, `list.window-policy`,
+`prop.decorations`). So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity unproven.
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native
