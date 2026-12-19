@@ -1,0 +1,634 @@
+//! OS notices, persisted shell state, and answer-source routing.
+//! Split from `shell_ui.rs` verbatim; public paths are
+//! re-exported by the parent module.
+
+use super::*;
+
+impl Koko {
+    /// Takes a pending OS notification for the platform layer.
+    pub fn shell_take_os_notice(&mut self) -> Option<OsNotice> {
+        self.shell.os_notice.take()
+    }
+
+    /// Shell state as JSON for the parent's UI-state file.
+    #[must_use]
+    pub fn shell_state_json(&self) -> Json {
+        let dock_threads: serde_json::Map<String, Json> = self
+            .shell
+            .dock
+            .per_thread
+            .iter()
+            .map(|(thread_id, state)| {
+                (
+                    thread_id.clone(),
+                    json!({
+                        "open": state.open,
+                        "panels": state.panels.iter().map(|panel| panel.id()).collect::<Vec<_>>(),
+                        "active_panel": state.active_panel.id(),
+                        "tabs": state.tabs.iter().map(|tab| json!({
+                            "kind": tab.kind.id(),
+                            "title": tab.title,
+                            "ref_id": tab.ref_id,
+                        })).collect::<Vec<_>>(),
+                        "active_tab": state.active_tab,
+                    }),
+                )
+            })
+            .collect();
+        json!({
+            "zoom": self.shell.zoom,
+            "rail_page": self.shell.rail_page,
+            "machine_filter": self.shell.machine_filter,
+            "active_space": self.shell.active_space,
+            "dock": {
+                "open": self.shell.dock.open,
+                "width": self.shell.dock.width,
+                "panels": self.shell.dock.panels.iter().map(|panel| panel.id()).collect::<Vec<_>>(),
+                "active_panel": self.shell.dock.active_panel.id(),
+            },
+            "dock_threads": dock_threads,
+        })
+    }
+
+    /// Loads shell state written by [`Self::shell_state_json`].
+    pub fn shell_load_state(&mut self, state: &Json) {
+        if let Some(zoom) = state.get("zoom").and_then(Json::as_f64) {
+            self.shell.zoom = zoom;
+        }
+        if let Some(page) = state.get("rail_page").and_then(Json::as_str) {
+            self.shell.rail_page = page.to_string();
+        }
+        self.shell.machine_filter = json_opt_str(state, "machine_filter");
+        self.shell.active_space = json_opt_str(state, "active_space");
+        if let Some(dock) = state.get("dock") {
+            self.shell.dock.open = dock.get("open").and_then(Json::as_bool).unwrap_or(false);
+            if let Some(width) = dock.get("width").and_then(Json::as_f64) {
+                self.shell.dock.width = width.clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH);
+            }
+            self.shell.dock.panels = dock
+                .get("panels")
+                .and_then(Json::as_array)
+                .map(|panels| {
+                    panels
+                        .iter()
+                        .filter_map(|panel| panel.as_str().and_then(ShellPanel::from_id))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(panel) = dock
+                .get("active_panel")
+                .and_then(Json::as_str)
+                .and_then(ShellPanel::from_id)
+            {
+                self.shell.dock.active_panel = panel;
+            }
+        }
+        if let Some(threads) = state.get("dock_threads").and_then(Json::as_object) {
+            for (thread_id, saved) in threads {
+                let panels: Vec<ShellPanel> = saved
+                    .get("panels")
+                    .and_then(Json::as_array)
+                    .map(|panels| {
+                        panels
+                            .iter()
+                            .filter_map(|panel| panel.as_str().and_then(ShellPanel::from_id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let tabs: Vec<DockTab> = saved
+                    .get("tabs")
+                    .and_then(Json::as_array)
+                    .map(|tabs| {
+                        tabs.iter()
+                            .filter_map(|tab| {
+                                let kind = tab
+                                    .get("kind")
+                                    .and_then(Json::as_str)
+                                    .and_then(TabKind::from_id)?;
+                                Some(DockTab::new(
+                                    kind,
+                                    json_str(tab, "title"),
+                                    thread_id.clone(),
+                                    json_str(tab, "ref_id"),
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.shell.dock.per_thread_order.push(thread_id.clone());
+                self.shell.dock.per_thread.insert(
+                    thread_id.clone(),
+                    DockThreadState {
+                        open: saved.get("open").and_then(Json::as_bool).unwrap_or(false),
+                        panels,
+                        active_panel: saved
+                            .get("active_panel")
+                            .and_then(Json::as_str)
+                            .and_then(ShellPanel::from_id)
+                            .unwrap_or(ShellPanel::Agents),
+                        tabs,
+                        active_tab: json_str(saved, "active_tab"),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Answers shell-surface actions. `None` = not a shell
+    /// source (the parent falls through to other modules).
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single surface builder, splitting scatters it"
+    )]
+    pub fn shell_answer(
+        &mut self,
+        store: &mut Store,
+        source: &str,
+        args: &[Value],
+    ) -> Option<Result<Answer, DataError>> {
+        let mut frames: Vec<String> = Vec::new();
+        match source {
+            "bellToggle" => self.shell_bell_toggle(),
+            "bellDismissAll" => self.shell_dismiss_all_attention(),
+            "bellMenu" => self.shell.menu = Some(OpenMenu::Bell),
+            "markUnread" => self.shell_mark_unread(&arg_str(args, 0)),
+            "nextAttention" => frames.extend(self.shell_next_attention()),
+            "menuOpen" => {
+                frames.extend(self.shell_menu_open(&arg_str(args, 0), &arg_str(args, 1)));
+            }
+            "menuPick" => frames.extend(self.shell_menu_pick(store, &arg_str(args, 0))),
+            "menuClose" => self.shell.menu = None,
+            "renameEdit" => {
+                if let Some(rename) = &mut self.shell.rename {
+                    rename.text = arg_str(args, 0);
+                }
+            }
+            "renameCommit" => frames.extend(self.shell_rename_commit()),
+            "renameCancel" => self.shell.rename = None,
+            "confirmAccept" => frames.extend(self.shell_confirm_accept()),
+            "confirmCancel" => self.shell.confirm = None,
+            "handoffPick" => {
+                if let Some(handoff) = &self.shell.handoff {
+                    let thread_id = handoff.thread_id.clone();
+                    frames.extend(self.shell_start_handoff(store, &thread_id, &arg_str(args, 0)));
+                }
+            }
+            "handoffClose" => self.shell.handoff = None,
+            "toastDismiss" => {
+                let id = f64_usize(arg_f64(args, 0)) as u64;
+                self.shell.toasts.retain(|toast| toast.id != id);
+            }
+            "toastAction" => {
+                frames.extend(self.shell_toast_action(store, f64_usize(arg_f64(args, 0)) as u64));
+            }
+            "toastOpen" => {
+                let id = f64_usize(arg_f64(args, 0)) as u64;
+                if let Some(thread_id) = self
+                    .shell
+                    .toasts
+                    .iter()
+                    .find(|toast| toast.id == id)
+                    .and_then(|toast| toast.thread_id.clone())
+                {
+                    self.shell.toasts.retain(|toast| toast.id != id);
+                    frames.extend(self.shell_select_thread(&thread_id));
+                }
+            }
+            "archiveUndo" => frames.extend(self.shell_unarchive_thread(&arg_str(args, 0))),
+            "unarchiveThread" => frames.extend(self.shell_unarchive_thread(&arg_str(args, 0))),
+            "archivedOpen" => {
+                let project = arg_str(args, 0);
+                frames.extend(self.shell_archived_open(if project.is_empty() {
+                    None
+                } else {
+                    Some(project)
+                }));
+            }
+            "archivedClose" => self.shell.archived.open = false,
+            "archivedSearch" => {
+                self.shell.archived.query = arg_str(args, 0);
+                self.shell.archived.cursor = None;
+                frames.extend(self.shell_archived_fetch());
+            }
+            "archivedScope" => {
+                self.shell.archived.scope_all = matches!(args.first(), Some(Value::Bool(true)));
+                self.shell.archived.cursor = None;
+                frames.extend(self.shell_archived_fetch());
+            }
+            "archivedDate" => {
+                self.shell.archived.date_range = arg_str(args, 0);
+                self.shell.archived.cursor = None;
+                frames.extend(self.shell_archived_fetch());
+            }
+            "archivedChanged" => {
+                self.shell.archived.has_changes = matches!(args.first(), Some(Value::Bool(true)));
+                self.shell.archived.cursor = None;
+                frames.extend(self.shell_archived_fetch());
+            }
+            "archivedSelect" => {
+                let id = arg_str(args, 0);
+                if let Some(at) = self.shell.archived.rows.iter().position(|row| row.id == id) {
+                    self.shell.archived.selected = at;
+                }
+            }
+            "archivedOpenThread" => {
+                frames.extend(self.shell_archived_open_thread(&arg_str(args, 0)));
+            }
+            "archivedMore" => {
+                if self.shell.archived.has_more {
+                    frames.extend(self.shell_archived_fetch());
+                }
+            }
+            "paletteOpen" => frames.extend(self.shell_palette_open()),
+            "paletteClose" => self.shell.palette.open = false,
+            "paletteEdit" => frames.extend(self.shell_palette_edit(arg_str(args, 0))),
+            "paletteMove" => {
+                let rows = self.shell_palette_rows();
+                if !rows.is_empty() {
+                    let delta = f64_i64(arg_f64(args, 0));
+                    let at = usize_i64(self.shell.palette.selected) + delta;
+                    self.shell.palette.selected =
+                        usize::try_from(at.clamp(0, usize_i64(rows.len()) - 1)).unwrap_or(0);
+                }
+            }
+            "palettePick" => frames.extend(self.shell_palette_pick(store, &arg_str(args, 0))),
+            "coordinatorCreate" => {
+                frames.extend(self.shell_create_coordinator(&arg_str(args, 0)));
+            }
+            "coordinatorPickProject" => {
+                frames.extend(self.shell_coordinator_pick_project(&arg_str(args, 0)));
+            }
+            "coordinatorRefresh" => frames.extend(self.shell_coordinator_refresh()),
+            "coordinatorSwitch" => {
+                let mode = match arg_str(args, 3).as_str() {
+                    "supervised" => Some(PermissionMode::Supervised),
+                    "accept-edits" => Some(PermissionMode::AcceptEdits),
+                    "auto" => Some(PermissionMode::Auto),
+                    "full-access" => Some(PermissionMode::FullAccess),
+                    _ => None,
+                };
+                let model = arg_str(args, 1);
+                let effort = arg_str(args, 2);
+                frames.extend(self.shell_coordinator_switch(
+                    &arg_str(args, 0),
+                    if model.is_empty() { None } else { Some(model) },
+                    if effort.is_empty() {
+                        None
+                    } else {
+                        Some(effort)
+                    },
+                    mode,
+                ));
+            }
+            "coordinatorRedo" => {
+                if let Some(project_id) = self
+                    .selected_thread()
+                    .and_then(|thread| thread.coordinator_project_id.clone())
+                {
+                    self.shell.confirm = Some(Confirm::RedoSetup { project_id });
+                }
+            }
+            "coordinatorReset" => {
+                if let Some(project_id) = self
+                    .selected_thread()
+                    .and_then(|thread| thread.coordinator_project_id.clone())
+                {
+                    self.shell.confirm = Some(Confirm::ResetCoordinator { project_id });
+                }
+            }
+            "sessionsOpenCurrent" => {
+                frames.extend(self.shell_sessions_open(self.composer_project()));
+            }
+            "sessionsOpen" => {
+                let project = arg_str(args, 0);
+                frames.extend(self.shell_sessions_open(if project.is_empty() {
+                    None
+                } else {
+                    Some(project)
+                }));
+            }
+            "sessionsClose" => self.shell.sessions.open = false,
+            "sessionsSearch" => {
+                self.shell.sessions.dialog.query = arg_str(args, 0);
+                frames.extend(self.shell_sessions_fetch());
+            }
+            "sessionsAgent" => {
+                let kind = arg_str(args, 0);
+                self.shell.sessions.agent = if kind.is_empty() { None } else { Some(kind) };
+                frames.extend(self.shell_sessions_fetch());
+            }
+            "sessionsProject" => {
+                let project = arg_str(args, 0);
+                self.shell.sessions.project = if project.is_empty() {
+                    None
+                } else {
+                    Some(project)
+                };
+                frames.extend(self.shell_sessions_fetch());
+            }
+            "sessionsRefresh" => frames.extend(self.shell_sessions_fetch()),
+            "sessionsEmptyAction" => match self.shell.sessions.dialog.empty_action() {
+                Some(koko_core::sessions::CLEAR_SEARCH_LABEL) => {
+                    self.shell.sessions.dialog.query.clear();
+                    frames.extend(self.shell_sessions_fetch());
+                }
+                Some(koko_core::sessions::SHOW_ALL_PROJECTS_LABEL) => {
+                    self.shell.sessions.project = None;
+                    frames.extend(self.shell_sessions_fetch());
+                }
+                _ => {}
+            },
+            "sessionsMove" => {
+                self.shell
+                    .sessions
+                    .dialog
+                    .move_selection(f64_i64(arg_f64(args, 0)));
+            }
+            "sessionsSelect" => {
+                let at = f64_usize(arg_f64(args, 0));
+                if at < self.shell.sessions.dialog.rows.len() {
+                    self.shell.sessions.dialog.selected = at;
+                }
+            }
+            "sessionsResume" => frames.extend(self.shell_sessions_resume()),
+            "sessionsNext" => {
+                if let Some(cursor) = self.shell.sessions.dialog.next_page()
+                    && let Ok(offset) = cursor.parse::<usize>()
+                {
+                    self.shell.sessions.page_to(offset);
+                }
+            }
+            "sessionsPrev" => {
+                if let Some(cursor) = self.shell.sessions.dialog.previous_page() {
+                    let offset = cursor
+                        .as_deref()
+                        .and_then(|text| text.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    self.shell.sessions.page_to(offset);
+                }
+            }
+            "dockToggle" => {
+                self.shell.dock.open = !self.shell.dock.open;
+                if self.shell.dock.open && !self.shell.dock.panels.is_empty() {
+                    let panel = self.shell.dock.active_panel;
+                    frames.extend(self.shell_dock_choose_panel(panel));
+                }
+                self.shell.persist_dirty = true;
+            }
+            "dockPanel" | "dockAdd" => {
+                if let Some(panel) = ShellPanel::from_id(&arg_str(args, 0)) {
+                    frames.extend(self.shell_dock_choose_panel(panel));
+                    self.shell.persist_dirty = true;
+                }
+            }
+            "dockTab" => {
+                let key = arg_str(args, 0);
+                if self.shell.dock.tabs.iter().any(|tab| tab.key == key) {
+                    self.shell.dock.active_tab = key;
+                }
+            }
+            "dockTabClose" => {
+                let key = arg_str(args, 0);
+                self.shell
+                    .dock
+                    .tabs
+                    .retain(|tab| tab.key != key || !tab.closable());
+                if self.shell.dock.active_tab == key {
+                    self.shell.dock.active_tab = self
+                        .shell
+                        .dock
+                        .tabs
+                        .last()
+                        .map(|tab| tab.key.clone())
+                        .unwrap_or_default();
+                }
+            }
+            "dockResize" => {
+                self.shell.dock.width = arg_f64(args, 0).clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH);
+                self.shell.persist_dirty = true;
+            }
+            "dockContentAction" => {
+                frames.extend(self.shell_dock_content_action(
+                    store,
+                    &arg_str(args, 0),
+                    &arg_str(args, 1),
+                    &arg_str(args, 2),
+                ));
+            }
+            "dockPanelClose" => {
+                if let Some(panel) = ShellPanel::from_id(&arg_str(args, 0)) {
+                    self.shell.dock.close_panel(panel);
+                    self.shell.persist_dirty = true;
+                }
+            }
+            "changesScope" => frames.extend(self.shell_changes_scope(&arg_str(args, 0))),
+            "changesCommit" => frames.extend(self.shell_changes_commit()),
+            "changesPrCreate" => frames.extend(self.shell_changes_pr()),
+            "changesPickTurn" => frames.extend(self.shell_changes_pick_turn(&arg_str(args, 0))),
+            "changesPickCommit" => {
+                frames.extend(self.shell_changes_pick_commit(&arg_str(args, 0)));
+            }
+            "changesFile" => frames.extend(self.shell_changes_file(&arg_str(args, 0))),
+            "dockOpenTab" => {
+                if let Some(kind) = TabKind::from_id(&arg_str(args, 0)) {
+                    frames.extend(self.shell_dock_open_tab(
+                        kind,
+                        arg_str(args, 1),
+                        arg_str(args, 2),
+                    ));
+                }
+            }
+            "explorerSearch" => frames.extend(self.shell_explorer_search(arg_str(args, 0))),
+            "envToggle" => self.shell.dock.env_open = !self.shell.dock.env_open,
+            "terminalCreate" => frames.extend(self.shell_terminal_create()),
+            "terminalPick" => {
+                let id = arg_str(args, 0);
+                let key = format!("terminal:{id}");
+                if self.shell.dock.tabs.iter().any(|tab| tab.key == key) {
+                    self.shell.dock.active_tab = key;
+                }
+            }
+            "terminalInput" => {
+                let active = self.shell_terminal_active_id();
+                if let Some(terminal) = self
+                    .shell
+                    .terminals
+                    .iter_mut()
+                    .find(|terminal| terminal.id == active)
+                {
+                    terminal.input = arg_str(args, 0);
+                }
+            }
+            "terminalSend" => frames.extend(self.shell_terminal_send()),
+            "terminalClose" => frames.extend(self.shell_terminal_close(&arg_str(args, 0))),
+            "usageOpen" => frames.extend(self.shell_usage_open()),
+            "usagePeriod" => {
+                self.shell.usage.period = arg_str(args, 0);
+                frames.extend(self.shell_usage_fetch());
+            }
+            "usageRefresh" => frames.extend(self.shell_usage_fetch()),
+            "findOpen" => frames.extend(self.shell_find_open()),
+            "findClose" => self.shell.find.open = false,
+            "findEdit" => frames.extend(self.shell_find_edit(&arg_str(args, 0))),
+            "findNext" => frames.extend(self.shell_find_step(1)),
+            "findPrev" => frames.extend(self.shell_find_step(-1)),
+            "findLoadMore" => frames.extend(self.shell_find_load_more()),
+            "findCase" => {
+                self.shell.find.state.case_sensitive = !self.shell.find.state.case_sensitive;
+                if !self.shell.find.state.query.is_empty() {
+                    // Fresh search (see shell_find_open): the
+                    // previous search's pages must not append.
+                    let query = self.shell.find.state.query.clone();
+                    self.shell.find.state.begin_search(&query);
+                    frames.extend(self.shell_find_search());
+                }
+            }
+            "spacePick" => {
+                let id = arg_str(args, 0);
+                self.shell.active_space = if id.is_empty() { None } else { Some(id) };
+                self.shell.persist_dirty = true;
+            }
+            "spacePickIndex" => {
+                let index = arg_f64(args, 0);
+                if index >= 0.0 {
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "bounded by protocol ranges"
+                    )]
+                    let index = index as usize;
+                    if let Some(space) = self.shell.spaces.get(index) {
+                        self.shell.active_space = Some(space.id.clone());
+                        self.shell.persist_dirty = true;
+                    }
+                }
+            }
+            "newSpaceEdit" => {
+                if let Some(entry) = &mut self.shell.new_space {
+                    entry.name = arg_str(args, 0);
+                }
+            }
+            "newSpaceCommit" => frames.extend(self.shell_new_space_commit()),
+            "newSpaceCancel" => self.shell.new_space = None,
+            "machineRow" => frames.extend(self.shell_machine_row_press(store)),
+            "machinePick" => {
+                let id = arg_str(args, 0);
+                self.shell.machine_filter = if id.is_empty() { None } else { Some(id) };
+                self.shell.menu = None;
+                self.shell.persist_dirty = true;
+            }
+            "addProjectOpen" => frames.extend(self.shell_add_project_open(store)),
+            "addProjectBrowse" => {
+                let path = arg_str(args, 0);
+                frames.extend(self.shell_add_project_browse(if path.is_empty() {
+                    None
+                } else {
+                    Some(path)
+                }));
+            }
+            "addProjectAdd" => frames.extend(self.shell_add_project_add()),
+            "addProjectClose" => self.shell.add_project.open = false,
+            "forkMachine" => frames.extend(self.shell_fork_pick_machine(&arg_str(args, 0))),
+            "forkAgent" => {
+                if let Some(fork) = &mut self.shell.fork {
+                    fork.provider_kind = arg_str(args, 0);
+                }
+            }
+            "forkNote" => {
+                if let Some(fork) = &mut self.shell.fork {
+                    fork.note = arg_str(args, 0);
+                }
+            }
+            "forkPush" => {
+                if let Some(fork) = &mut self.shell.fork {
+                    fork.push_origin = matches!(args.first(), Some(Value::Bool(true)));
+                }
+            }
+            "forkProvision" => {
+                if let Some(fork) = &mut self.shell.fork {
+                    fork.provision = matches!(args.first(), Some(Value::Bool(true)));
+                }
+            }
+            "forkConfirm" => frames.extend(self.shell_fork_confirm()),
+            "forkClose" => self.shell.fork = None,
+            "worktreeForce" => {
+                if let Some(worktree) = &mut self.shell.worktree {
+                    worktree.force = matches!(args.first(), Some(Value::Bool(true)));
+                }
+            }
+            "worktreeDeleteBranch" => {
+                if let Some(worktree) = &mut self.shell.worktree {
+                    worktree.delete_branch = matches!(args.first(), Some(Value::Bool(true)));
+                }
+            }
+            "worktreeRefresh" => {
+                if let Some(worktree) = &self.shell.worktree {
+                    let thread_id = worktree.thread_id.clone();
+                    frames.extend(self.shell_open_worktree(&thread_id));
+                }
+            }
+            "worktreeRemove" => {
+                if let Some(worktree) = &mut self.shell.worktree
+                    && worktree_remove_enabled(
+                        worktree.inspection.as_ref(),
+                        worktree.force,
+                        worktree.busy,
+                    )
+                {
+                    worktree.busy = true;
+                    let params = json!({
+                        "thread_id": worktree.thread_id,
+                        "force": worktree.force,
+                        "delete_branch": worktree.delete_branch,
+                    });
+                    frames.extend(
+                        self.link
+                            .surface_call("worktree.remove", "threads.worktree.remove", params)
+                            .send,
+                    );
+                }
+            }
+            "worktreeClose" => self.shell.worktree = None,
+            "childToggle" => {
+                let parent = arg_str(args, 0);
+                let open = self.children_expanded.get(&parent).copied().unwrap_or(true);
+                self.children_expanded.insert(parent, !open);
+                self.shell.persist_dirty = true;
+            }
+            "childDismiss" => {
+                self.dismissed_children.insert(arg_str(args, 0));
+                self.shell.persist_dirty = true;
+            }
+            "railPick" => {
+                let page = arg_str(args, 0);
+                self.shell.rail_page = page.clone();
+                if page == "usage" {
+                    frames.extend(self.shell_usage_fetch());
+                }
+                self.shell.persist_dirty = true;
+            }
+            "railPanel" => {
+                self.shell.rail_page = arg_str(args, 0);
+                if let Some(panel) = ShellPanel::from_id(&arg_str(args, 1)) {
+                    frames.extend(self.shell_dock_choose_panel(panel));
+                }
+                self.shell.persist_dirty = true;
+            }
+            "zoomIn" => self.shell_zoom_step(1),
+            "zoomOut" => self.shell_zoom_step(-1),
+            "zoomActual" => self.shell_set_zoom(1.0),
+            "windowFocus" => {
+                self.shell.window_focused = matches!(args.first(), Some(Value::Bool(true)));
+            }
+            "selectThreadShell" => {
+                frames.extend(self.shell_select_thread(&arg_str(args, 0)));
+            }
+            _ => return None,
+        }
+        self.send_frames(store, &frames);
+        // persist_dirty flushes on the tick: socket mutations must
+        // answer synchronously, so the storage write cannot ride
+        // this reply.
+        Some(ok())
+    }
+}
