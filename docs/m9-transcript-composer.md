@@ -83,3 +83,41 @@ painted verification):
   overflow horizontally. Needs a compact breakpoint decision
   (collapse sidebar vs shrink content) against v0.3.2
   screenshots — parity recapture item, not guessed here.
+
+## Driver-test format-7 equivalents (2026-12-19)
+
+Hostless Exact driver tests cannot express paste, drop,
+decorations, or file-picker constructs, so the pure logic
+behind them is covered at core level instead
+(`crates/koko-core` tests, run by the existing CI Rust job):
+
+- Paste/drop/pick intake decisions: attachment budget refusals
+  (single-upload cap, count cap, cumulative byte cap, check
+  precedence), label allocation (`imageN`/`fileN`, gap reuse
+  after removal, independent counters), chip kind/title for
+  picked image, pasted image, pasted text, and plain file
+  (including same-name/wrong-media impostors).
+- Send assembly: mentioned attachment part rides once after
+  its first `@label`, unmentioned attachments append in draft
+  order, still-uploading attachments never reach the wire;
+  `draft_from_parts` restores pasted-image (failed/re-attach),
+  pasted-text, and picked attachments with re-allocated labels.
+- Send gate: uploading outranks stale; stale asks for
+  re-attach.
+- Diff comments: blank-body queue rejection, index removal,
+  drain-exactly-once ordering, and the append join
+  (`dock::append_diff_comments_text`, extracted as the pure
+  seam; the data layer still has its own copy in
+  `append_diff_comments` and should adopt the seam so the two
+  cannot drift).
+
+Gaps with no pure core seam (not faked): the host constructs
+themselves (clipboard read, drop payload, file-picker dialog,
+editor decorations), and the intake orchestration that lives
+in `apps/koko/data` — duplicate-file refusal in
+`add_attachment`, the `LARGE_PASTE_BYTES` branch in
+`paste_large`, upload staging/fold (`fold_upload`, including
+pasted-text restore-inline on failure), and caret/persistence
+wiring around the diff-comment append. Those need either a
+host-capable driver format or a data-layer test harness;
+core tests above pin every decision they delegate to core.

@@ -4439,4 +4439,252 @@ mod tests {
         assert_eq!(replace.pending, Some(Supervised));
         assert_eq!(replace.send, Some(Supervised));
     }
+
+    // Host-construct equivalents (paste / drop / file picker):
+    // the host delivers bytes and names; these cover the pure
+    // intake decisions core makes from them.
+
+    fn picked(label: &str, name: &str, media_type: &str, size: u64) -> DraftAttachment {
+        DraftAttachment {
+            label: label.to_string(),
+            asset_id: None,
+            name: name.to_string(),
+            media_type: media_type.to_string(),
+            size,
+            state: AttachmentState::Uploading,
+            local_path: Some(format!("app:/data/attachments/{name}")),
+            content_hash: String::new(),
+        }
+    }
+
+    #[test]
+    fn attachment_budget_refusal_boundaries() {
+        let empty = ComposerDraft::default();
+        // Exactly at the single-upload cap passes; one byte over refuses.
+        assert!(empty.budget_refusal(MAX_UPLOAD_BYTES).is_none());
+        assert_eq!(
+            empty.budget_refusal(MAX_UPLOAD_BYTES + 1).as_deref(),
+            Some("That file is over the 50 MB upload limit.")
+        );
+        // Count cap: the 21st attachment refuses whatever its size.
+        let mut full = ComposerDraft::default();
+        for i in 0..MAX_ATTACHMENTS {
+            full.attachments
+                .push(picked(&format!("file{}", i + 1), "a.txt", "text/plain", 1));
+        }
+        assert_eq!(
+            full.budget_refusal(1).as_deref(),
+            Some("At most 20 attachments per message.")
+        );
+        // Oversize outranks the count cap (checked first).
+        assert_eq!(
+            full.budget_refusal(MAX_UPLOAD_BYTES + 1).as_deref(),
+            Some("That file is over the 50 MB upload limit.")
+        );
+        // Cumulative byte cap: landing exactly on it passes.
+        let mut heavy = ComposerDraft::default();
+        heavy.attachments.push(picked(
+            "file1",
+            "big.bin",
+            "application/octet-stream",
+            MAX_ATTACHMENT_BYTES - 10,
+        ));
+        assert!(heavy.budget_refusal(10).is_none());
+        assert_eq!(
+            heavy.budget_refusal(11).as_deref(),
+            Some("Attachments would pass the 100 MB limit for one message.")
+        );
+    }
+
+    #[test]
+    fn attachment_labels_reuse_gaps_per_kind() {
+        let mut draft = ComposerDraft::default();
+        // Mixed picked/dropped set: image and file counters are
+        // independent, allocated in arrival order.
+        for (name, media) in [
+            ("shot.png", "image/png"),
+            ("notes.pdf", "application/pdf"),
+            ("photo.jpg", "image/jpeg"),
+        ] {
+            let label = next_attachment_label(media, &draft.taken_labels());
+            draft.attachments.push(picked(&label, name, media, 10));
+        }
+        let labels: Vec<&str> = draft.attachments.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["image1", "file1", "image2"]);
+        // Removing image1 frees its label for the next image;
+        // surviving labels never renumber.
+        draft.attachments.retain(|a| a.label != "image1");
+        assert_eq!(
+            next_attachment_label("image/png", &draft.taken_labels()),
+            "image1"
+        );
+        assert_eq!(
+            next_attachment_label("text/plain", &draft.taken_labels()),
+            "file2"
+        );
+    }
+
+    #[test]
+    fn picked_and_pasted_files_become_chip_rows() {
+        let mut draft = ComposerDraft::default();
+        for (name, media, size) in [
+            ("diagram.png", "image/png", 2048),
+            ("pasted-image.png", "image/png", 4096),
+            ("pasted-text.txt", "text/plain", LARGE_PASTE_BYTES as u64),
+            ("report.pdf", "application/pdf", 8192),
+        ] {
+            assert!(draft.budget_refusal(size).is_none());
+            let label = next_attachment_label(media, &draft.taken_labels());
+            draft.attachments.push(picked(&label, name, media, size));
+        }
+        let rows: Vec<(AttachmentKind, &str)> = draft
+            .attachments
+            .iter()
+            .map(|a| (a.kind(), a.chip_title()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (AttachmentKind::Image, "diagram.png"),
+                (AttachmentKind::PastedImage, "Pasted image"),
+                (AttachmentKind::PastedText, "Pasted text"),
+                (AttachmentKind::File, "report.pdf"),
+            ]
+        );
+        assert!(!draft.is_empty());
+        assert_eq!(
+            draft.attachment_bytes(),
+            2048 + 4096 + LARGE_PASTE_BYTES as u64 + 8192
+        );
+        // A picked file merely named like a paste, wrong media
+        // type, stays a plain file chip under its own name.
+        let impostor = picked("file9", "pasted-image.png", "application/pdf", 1);
+        assert_eq!(impostor.kind(), AttachmentKind::File);
+        assert_eq!(impostor.chip_title(), "pasted-image.png");
+    }
+
+    #[test]
+    fn assemble_orders_mentioned_then_unmentioned_attachments() {
+        let mut mentioned = attachment("image1", "asset-1");
+        mentioned.name = "shot.png".to_string();
+        let mut unmentioned = attachment("file1", "asset-2");
+        unmentioned.name = "notes.pdf".to_string();
+        unmentioned.media_type = "application/pdf".to_string();
+        // Still uploading (no asset yet): never reaches the wire.
+        let uploading = picked("file2", "later.txt", "text/plain", 3);
+        let draft = ComposerDraft {
+            // @image1 mentioned twice: its part rides once, at
+            // the first mention; label text stays both times.
+            text: "see @image1 and again @image1 please".to_string(),
+            attachments: vec![unmentioned, mentioned, uploading],
+            quotes: Vec::new(),
+        };
+        let parts = assemble_parts(&draft, &DraftRefs::default(), &[]);
+        let asset_ids: Vec<&str> = parts
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Attachment { asset_id, .. } => Some(asset_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asset_ids, ["asset-1", "asset-2"]);
+        // Mentioned part sits directly after its first label.
+        assert!(matches!(&parts[0], ContentPart::Text { text } if text == "see @image1"));
+        assert!(
+            matches!(&parts[1], ContentPart::Attachment { asset_id, .. } if asset_id == "asset-1")
+        );
+        assert!(
+            matches!(&parts[2], ContentPart::Text { text } if text == " and again @image1 please")
+        );
+    }
+
+    #[test]
+    fn draft_from_parts_restores_pasted_and_picked_attachments() {
+        let parts = vec![
+            ContentPart::Text {
+                text: "look".to_string(),
+            },
+            // Inline pasted image: no asset, needs re-attach,
+            // but still presents as a pasted-image chip.
+            ContentPart::Image {
+                media_type: "image/png".to_string(),
+                data: "aGVsbG8=".to_string(),
+            },
+            ContentPart::Attachment {
+                asset_id: "a1".to_string(),
+                name: "pasted-text.txt".to_string(),
+                media_type: "text/plain".to_string(),
+                size: 40_000,
+            },
+            ContentPart::Attachment {
+                asset_id: "a2".to_string(),
+                name: "photo.jpg".to_string(),
+                media_type: "image/jpeg".to_string(),
+                size: 5000,
+            },
+        ];
+        let (draft, _refs) = draft_from_parts(&parts);
+        let rows: Vec<(&str, AttachmentKind)> = draft
+            .attachments
+            .iter()
+            .map(|a| (a.label.as_str(), a.kind()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("image1", AttachmentKind::PastedImage),
+                ("file1", AttachmentKind::PastedText),
+                ("image2", AttachmentKind::Image),
+            ]
+        );
+        assert!(matches!(
+            draft.attachments[0].state,
+            AttachmentState::Failed(_)
+        ));
+        assert_eq!(draft.attachments[1].state, AttachmentState::Ready);
+        // Re-assembling drops the un-uploaded pasted image and
+        // keeps the ready attachments in draft order.
+        let reassembled = assemble_parts(&draft, &DraftRefs::default(), &[]);
+        let asset_ids: Vec<&str> = reassembled
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Attachment { asset_id, .. } => Some(asset_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asset_ids, ["a1", "a2"]);
+    }
+
+    #[test]
+    fn send_gate_waits_for_uploads_then_stale() {
+        let base = SendGateInputs {
+            connected: true,
+            ..Default::default()
+        };
+        let uploading = SendGateInputs {
+            uploading: 2,
+            ..base
+        };
+        assert_eq!(
+            send_gate(uploading).reason.as_deref(),
+            Some("Wait for attachments to finish uploading.")
+        );
+        // Uploading outranks stale; stale alone asks for re-attach.
+        let both = SendGateInputs {
+            stale: true,
+            ..uploading
+        };
+        assert_eq!(
+            send_gate(both).reason.as_deref(),
+            Some("Wait for attachments to finish uploading.")
+        );
+        let stale = SendGateInputs {
+            stale: true,
+            ..base
+        };
+        assert_eq!(
+            send_gate(stale).reason.as_deref(),
+            Some("Re-attach or remove the highlighted file first.")
+        );
+    }
 }
