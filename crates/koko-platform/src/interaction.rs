@@ -109,6 +109,16 @@ pub enum LinuxPlanBlocker {
     ModuleWithQueryWorker,
 }
 
+/// Which module packages `app.json` declares, as named fields so
+/// the two declarations cannot be swapped at the call site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModuleDeclarations {
+    /// `rust.module.package` declared in `app.json`.
+    pub rust_module: bool,
+    /// Plan declares a `local/` module or view package.
+    pub local_package: bool,
+}
+
 impl LinuxPlanInputs {
     /// Mirror of the pin's `cli/src/ops/linux.rs` admission
     /// rule, so the split can be tested without the framework.
@@ -123,14 +133,13 @@ impl LinuxPlanInputs {
 
     /// Derive inputs from the interactions the shell declares.
     pub fn from_interactions(
-        rust_module_declared: bool,
-        local_package_declared: bool,
+        declared: ModuleDeclarations,
         interactions: &[HostInteraction],
     ) -> Self {
         Self {
-            rust_module_declared,
+            rust_module_declared: declared.rust_module,
             clipboard_writer_required: interactions.iter().any(|i| i.forces_linux_query_worker()),
-            local_package_declared,
+            local_package_declared: declared.local_package,
         }
     }
 }
@@ -171,7 +180,13 @@ mod tests {
 
     #[test]
     fn current_shell_is_blocked_by_copy_text() {
-        let inputs = LinuxPlanInputs::from_interactions(true, false, SHELL);
+        let inputs = LinuxPlanInputs::from_interactions(
+            ModuleDeclarations {
+                rust_module: true,
+                local_package: false,
+            },
+            SHELL,
+        );
         assert_eq!(
             inputs.blocker(),
             Some(LinuxPlanBlocker::ModuleWithQueryWorker)
@@ -185,7 +200,13 @@ mod tests {
             .copied()
             .filter(|i| !matches!(i, HostInteraction::ClipboardWrite))
             .collect();
-        let inputs = LinuxPlanInputs::from_interactions(true, false, &without_copy);
+        let inputs = LinuxPlanInputs::from_interactions(
+            ModuleDeclarations {
+                rust_module: true,
+                local_package: false,
+            },
+            &without_copy,
+        );
         assert_eq!(inputs.blocker(), None);
     }
 
@@ -204,7 +225,13 @@ mod tests {
 
     #[test]
     fn no_module_no_blocker() {
-        let inputs = LinuxPlanInputs::from_interactions(false, false, SHELL);
+        let inputs = LinuxPlanInputs::from_interactions(
+            ModuleDeclarations {
+                rust_module: false,
+                local_package: false,
+            },
+            SHELL,
+        );
         assert_eq!(inputs.blocker(), None);
     }
 

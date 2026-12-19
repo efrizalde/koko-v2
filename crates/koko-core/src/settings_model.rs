@@ -707,6 +707,16 @@ pub enum ThemePreference {
     Dark,
 }
 
+/// The operating system's current appearance, which
+/// [`ThemePreference::System`] follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemTheme {
+    /// System is in light mode.
+    Light,
+    /// System is in dark mode.
+    Dark,
+}
+
 impl ThemePreference {
     /// Settings card label.
     #[must_use]
@@ -1134,8 +1144,8 @@ impl LocalPrefs {
 
     /// The active variant's material.
     #[must_use]
-    pub fn active_material(&self, system_dark: bool) -> &VariantMaterial {
-        if self.theme.is_dark(system_dark) {
+    pub fn active_material(&self, system: SystemTheme) -> &VariantMaterial {
+        if self.theme.is_dark(system == SystemTheme::Dark) {
             &self.dark_material
         } else {
             &self.light_material
@@ -1734,6 +1744,15 @@ mod tests {
         assert_eq!(nearest_zoom_index(1.2), 4);
         assert_eq!(max_fitting_zoom(1200.0, 800.0), 1.5);
         let mut prefs = LocalPrefs::defaults(MaterialPlatform::MacOs);
+        prefs.dark_material.sidebar_opacity = 61;
+        prefs.light_material.sidebar_opacity = 62;
+        assert_eq!(prefs.active_material(SystemTheme::Dark).sidebar_opacity, 61);
+        assert_eq!(
+            prefs.active_material(SystemTheme::Light).sidebar_opacity,
+            62
+        );
+        prefs.theme = ThemePreference::Light;
+        assert_eq!(prefs.active_material(SystemTheme::Dark).sidebar_opacity, 62);
         prefs.set_zoom(1.3);
         assert_eq!(prefs.ui_zoom, 1.25);
         assert!(prefs.show_actual_size());
