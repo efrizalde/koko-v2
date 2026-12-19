@@ -117,3 +117,21 @@ Svg/host-commands slice landed on integration (`990e28b`,
 17.8MB real); degrade mode stays required for declared plan
 fetches and the remaining constructs named above. Retest upstream pin monthly; keep fork diff minimal
 for rebase.
+
+7. Declared fetches + paste/selection/pan/drop: SLICE LANDED on
+   fork (5f79a9b51d + 2ef6bd2e5c). Declared plan fetches execute
+   on a FetchHttp carrier (same ureq agent shape as staged module
+   work, off the window thread), so fetches admit without
+   degrade. Paste dispatches the ClipboardEvent handler and
+   inserts unless preventDefault (files/oversized text stay the
+   handler's); selectionchange reports the caret after paste and
+   typing; pan travel from a held pointer reaches pan handlers
+   (sidebar/dock resize); WM_DROPFILES delivers dropped paths to
+   the topmost drop target as a DragEvent. dragenter/dragover/
+   dragleave admit with the family but are not dispatched by the
+   shell drop path, so drag-over state does not light up yet.
+   Proven by fetch_paste_tests (declared-fetch round-trip against
+   a local server; paste + selectionchange + pan + drop in one
+   plan, admitted without degrade). Still degrade-gated, to be
+   measured by --check-plan in the MVP run for this slice:
+   prop.decorations, list row-percentage insets, window-policy.
