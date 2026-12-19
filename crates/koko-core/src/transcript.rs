@@ -347,6 +347,24 @@ pub enum PatchState {
     Failed,
 }
 
+/// Whether a disclosure starts expanded before the reader
+/// toggles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisclosureDefault {
+    /// Expanded until toggled shut.
+    Open,
+    /// Collapsed until toggled open.
+    Closed,
+}
+
+impl DisclosureDefault {
+    /// The expanded state this default resolves to.
+    #[must_use]
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Open)
+    }
+}
+
 /// Per-open-thread transcript state.
 #[derive(Debug, Default)]
 pub struct TranscriptState {
@@ -1111,8 +1129,8 @@ impl TranscriptState {
     }
 
     /// Toggles a disclosure.
-    pub fn toggle_disclosure(&mut self, key: &str, default: bool) {
-        let next = !self.disclosure(key, default);
+    pub fn toggle_disclosure(&mut self, key: &str, default: DisclosureDefault) {
+        let next = !self.disclosure(key, default.is_open());
         self.disclosures.insert(key.to_string(), next);
     }
 }
@@ -5033,7 +5051,7 @@ pub fn pull_request_detail_row(
 pub fn approval_row_text(
     approval: &ApprovalRequest,
     decision: Option<&ApprovalDecision>,
-    auto: bool,
+    origin: ApprovalOrigin,
 ) -> String {
     let summary = if approval.summary.is_empty() {
         tool_line(
@@ -5051,7 +5069,7 @@ pub fn approval_row_text(
     };
     match decision {
         Some(ApprovalDecision::AllowOnce) => {
-            if auto {
+            if origin == ApprovalOrigin::FullAccess {
                 format!("Allowed {summary} (auto)")
             } else {
                 format!("Allowed {summary}")
@@ -5175,6 +5193,30 @@ mod tests {
     }
 
     #[test]
+    fn approval_row_text_marks_full_access_origin() {
+        let approval = ApprovalRequest {
+            summary: "run the tests".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            approval_row_text(
+                &approval,
+                Some(&ApprovalDecision::AllowOnce),
+                ApprovalOrigin::FullAccess,
+            ),
+            "Allowed run the tests (auto)"
+        );
+        assert_eq!(
+            approval_row_text(
+                &approval,
+                Some(&ApprovalDecision::AllowOnce),
+                ApprovalOrigin::Manual,
+            ),
+            "Allowed run the tests"
+        );
+    }
+
+    #[test]
     fn seed_and_group_settled_turn() {
         let snap = snapshot(
             &[
@@ -5287,13 +5329,13 @@ mod tests {
             thread_is_subagent: false,
             selected_thread_id: "t1".to_string(),
         };
-        state.toggle_disclosure("work:turn1", false);
+        state.toggle_disclosure("work:turn1", DisclosureDefault::Closed);
         let rows = build_rows(&state, &ctx);
         let run = rows.iter().find(|r| r.kind == "run").unwrap();
         assert_eq!(run.text, "Edited 1 file · ran 1 command");
         assert_eq!(run.meta, "1 failed");
         assert!(!rows.iter().any(|r| r.kind == "tool"));
-        state.toggle_disclosure(&run.key.clone(), false);
+        state.toggle_disclosure(&run.key.clone(), DisclosureDefault::Closed);
         let rows = build_rows(&state, &ctx);
         let tools: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "tool").collect();
         assert_eq!(tools.len(), 3);
@@ -5500,7 +5542,7 @@ mod tests {
         let toggle = rows.iter().find(|r| r.kind == "prompttoggle").unwrap();
         assert_eq!(toggle.text, "Show full prompt");
         assert_eq!(toggle.toggle, "prompt:2026-12-09T06:00:00Z");
-        state.toggle_disclosure(&toggle.toggle.clone(), false);
+        state.toggle_disclosure(&toggle.toggle.clone(), DisclosureDefault::Closed);
         let rows = build_rows(&state, &ctx);
         let user = rows.iter().find(|r| r.kind == "user").unwrap();
         assert!(!user.clamped);
@@ -5553,7 +5595,7 @@ mod tests {
         );
         let mut state = TranscriptState::new("t1");
         state.seed(&snap);
-        state.toggle_disclosure("work:turn1", false);
+        state.toggle_disclosure("work:turn1", DisclosureDefault::Closed);
         let rows = build_rows(&state, &test_ctx());
         let groups: Vec<&TranscriptRow> = rows.iter().filter(|r| r.kind == "launchgroup").collect();
         assert_eq!(groups.len(), 2);
@@ -5577,7 +5619,7 @@ mod tests {
         assert!(members.iter().all(|r| r.indent && r.depth == 1));
         assert_eq!(members[1].detail, "Failed");
         // Explicit disclosure opens the subagent group too.
-        state.toggle_disclosure("subagents:tool:c1", false);
+        state.toggle_disclosure("subagents:tool:c1", DisclosureDefault::Closed);
         let rows = build_rows(&state, &test_ctx());
         let members: Vec<&TranscriptRow> =
             rows.iter().filter(|r| r.kind == "launchmember").collect();
