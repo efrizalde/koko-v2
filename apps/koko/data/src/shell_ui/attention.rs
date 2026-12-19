@@ -4,6 +4,18 @@
 
 use super::*;
 
+/// How complete the thread-org list behind a snooze-wake
+/// scan is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OrgScan {
+    /// The full org list: seen entries it no longer carries
+    /// are pruned.
+    Full,
+    /// A single-thread update: absence proves nothing, so
+    /// seen entries are kept.
+    Partial,
+}
+
 impl Koko {
     /// Finds a thread by id (live list, then the archived snapshot).
     pub(crate) fn shell_thread(&self, thread_id: &str) -> Option<&ThreadSummary> {
@@ -412,15 +424,15 @@ impl Koko {
     /// later wakes remind once, including one that landed
     /// while the app was closed. The open thread records seen
     /// without a toast: the reader is already looking at it.
-    /// `full` prunes seen entries for threads the full org
-    /// list no longer carries. Returns empty until the UI
-    /// state has loaded, so a wake is never seeded or shown
-    /// against an unloaded seen map.
-    pub(crate) fn snooze_wake_reminders(&mut self, full: bool) -> Vec<(String, String)> {
+    /// [`OrgScan::Full`] prunes seen entries for threads the
+    /// full org list no longer carries. Returns empty until
+    /// the UI state has loaded, so a wake is never seeded or
+    /// shown against an unloaded seen map.
+    pub(crate) fn snooze_wake_reminders(&mut self, scan: OrgScan) -> Vec<(String, String)> {
         if !self.ui_loaded {
             return Vec::new();
         }
-        if full {
+        if scan == OrgScan::Full {
             self.snooze_woke_seen
                 .retain(|id, _| self.m8.org.contains_key(id));
         }

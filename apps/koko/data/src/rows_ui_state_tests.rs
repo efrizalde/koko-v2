@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::shapes::ContractValue;
+use crate::shell_ui::OrgScan;
 
 fn picker_rows(value: &Value) -> Vec<shapes::PickerRow> {
     Vec::<shapes::PickerRow>::from_value(value).unwrap()
@@ -57,12 +58,12 @@ fn snooze_wake_reminders_seed_once_then_remind_once() {
         .org
         .insert("t1".to_string(), org("t1", Some("2026-12-19T00:00:00Z")));
     // UI state not loaded yet: nothing seeded, nothing shown.
-    assert!(koko.snooze_wake_reminders(true).is_empty());
+    assert!(koko.snooze_wake_reminders(OrgScan::Full).is_empty());
     assert!(!koko.snooze_woke_baseline);
 
     // First scan seeds historical wakes silently.
     koko.ui_loaded = true;
-    assert!(koko.snooze_wake_reminders(true).is_empty());
+    assert!(koko.snooze_wake_reminders(OrgScan::Full).is_empty());
     assert!(koko.snooze_woke_baseline);
     assert_eq!(koko.snooze_woke_seen["t1"], "2026-12-19T00:00:00Z");
 
@@ -71,22 +72,22 @@ fn snooze_wake_reminders_seed_once_then_remind_once() {
         .org
         .insert("t1".to_string(), org("t1", Some("2026-12-20T00:00:00Z")));
     assert_eq!(
-        koko.snooze_wake_reminders(false),
+        koko.snooze_wake_reminders(OrgScan::Partial),
         [("t1".to_string(), "Thread".to_string())]
     );
-    assert!(koko.snooze_wake_reminders(false).is_empty());
+    assert!(koko.snooze_wake_reminders(OrgScan::Partial).is_empty());
 
     // The open thread records seen without a reminder.
     koko.selected_id = Some("t1".to_string());
     koko.m8
         .org
         .insert("t1".to_string(), org("t1", Some("2026-12-21T00:00:00Z")));
-    assert!(koko.snooze_wake_reminders(false).is_empty());
+    assert!(koko.snooze_wake_reminders(OrgScan::Partial).is_empty());
     assert_eq!(koko.snooze_woke_seen["t1"], "2026-12-21T00:00:00Z");
 
     // A full org list prunes seen entries it no longer carries.
     koko.m8.org.clear();
-    assert!(koko.snooze_wake_reminders(true).is_empty());
+    assert!(koko.snooze_wake_reminders(OrgScan::Full).is_empty());
     assert!(koko.snooze_woke_seen.is_empty());
 }
 

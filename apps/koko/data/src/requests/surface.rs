@@ -55,7 +55,7 @@ impl Koko {
                         .map(|draft| catch.secret.replace_with_stored(&draft.text, &name));
                     if let Some(text) = replaced {
                         if let Some(draft) = self.composer.drafts.get_mut(&key) {
-                            draft.text = text.clone();
+                            draft.text.clone_from(&text);
                         }
                         let caret = koko_core::composer::utf16_len(&text);
                         self.restore_editor(text, caret);
@@ -325,7 +325,7 @@ impl Koko {
             return false;
         };
         let merged = merge_restore_text(&self.draft_mut().text, &lines);
-        self.draft_mut().text = merged.clone();
+        self.draft_mut().text.clone_from(&merged);
         self.composer.persist_dirty = true;
         let caret = utf16_len(&merged);
         self.restore_editor(merged, caret);

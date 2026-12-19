@@ -353,13 +353,13 @@ fn launch_member_info(
         Block::RuntimeTask { task, .. } => {
             let title = if task.title.trim().is_empty() {
                 task.detail
-                    .clone()
+                    .as_deref()
                     .filter(|d| !d.trim().is_empty())
-                    .unwrap_or_else(|| fallback_title.to_string())
+                    .unwrap_or(fallback_title)
             } else {
-                task.title.clone()
+                &task.title
             };
-            (cut(&title, 120), ctx.provider_label.clone())
+            (cut(title, 120), ctx.provider_label.clone())
         }
         _ => (fallback_title.to_string(), ctx.provider_label.clone()),
     }

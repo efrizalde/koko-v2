@@ -913,13 +913,13 @@ fn secret_target_check_precedence_and_feedback() {
 #[test]
 fn quote_chip_caps_previews_and_serializes() {
     assert!(QuoteChip::new("q".into(), "  \n ", "t".into(), 1).is_none());
-    let chip = QuoteChip::new("q".into(), "\n  first line  \nsecond", "t".into(), 3).expect("chip");
+    let mut chip =
+        QuoteChip::new("q".into(), "\n  first line  \nsecond", "t".into(), 3).expect("chip");
     assert_eq!(chip.preview(), "first line");
     assert!(!chip.truncated);
-    let mut commented = chip.clone();
-    commented.comment = "  why? ".to_string();
+    chip.comment = "  why? ".to_string();
     assert_eq!(
-        commented.serialize(),
+        chip.serialize(),
         "Quoting the assistant's earlier reply:\n> first line  \n> second\n\nwhy?"
     );
     let long_line = "x".repeat(80);
