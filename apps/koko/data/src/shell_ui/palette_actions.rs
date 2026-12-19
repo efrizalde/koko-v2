@@ -21,25 +21,23 @@ impl Koko {
         self.shell.archived.loading = true;
         self.shell.archived.error.clear();
         let scope_all = self.shell.archived.scope_all;
-        let project_id = self.shell.archived.project_id.clone();
-        let query = self.shell.archived.query.trim().to_string();
         let has_changes = self.shell.archived.has_changes;
-        let cursor = self.shell.archived.cursor.clone();
         let mut params = json!({
             "all_projects": scope_all,
             "include_archived": true,
             "limit": ARCHIVED_PAGE_SIZE,
         });
-        if !scope_all && let Some(project_id) = &project_id {
+        if !scope_all && let Some(project_id) = &self.shell.archived.project_id {
             params["project_id"] = json!(project_id);
         }
+        let query = self.shell.archived.query.trim();
         if !query.is_empty() {
             params["query"] = json!(query);
         }
         if has_changes {
             params["has_changes"] = json!(true);
         }
-        if let Some(cursor) = &cursor {
+        if let Some(cursor) = &self.shell.archived.cursor {
             params["cursor"] = json!(cursor);
         }
         self.link
@@ -197,7 +195,7 @@ impl Koko {
                         .unwrap_or_default();
                     self.shell.rename = Some(RenameState {
                         kind: "project",
-                        id: thread.project_id.clone(),
+                        id: thread.project_id,
                         text: name,
                     });
                 }
@@ -300,7 +298,7 @@ impl Koko {
             }
             CoordinatorSendDecision::Open { params } => {
                 self.shell.coord_pending = Some(CoordPending {
-                    project_id: project_id.clone(),
+                    project_id,
                     optimistic_id: thread_id,
                     message_id,
                     opening_text: text.to_string(),
@@ -518,7 +516,7 @@ impl Koko {
         } else {
             match card.kind {
                 ProposalKind::Brief => ApprovalDecision::Submit {
-                    response: json!({ "text": card.brief_text.clone().unwrap_or_default() }),
+                    response: json!({ "text": card.brief_text.as_deref().unwrap_or_default() }),
                 },
                 ProposalKind::Settings | ProposalKind::Notes => ApprovalDecision::Submit {
                     response: json!({ "accepted": card.accepted_paths() }),

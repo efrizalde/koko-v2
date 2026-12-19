@@ -1,5 +1,7 @@
 //! Link-event folding into shell state (split from `lib.rs`).
 
+use serde::Deserialize;
+
 use crate::*;
 
 impl Koko {
@@ -347,7 +349,7 @@ impl Koko {
                         if let Some(state) = &mut self.transcript
                             && let Some(cursor) = state.page_in_flight.take()
                         {
-                            state.note_page_failed(cursor, message.clone());
+                            state.note_page_failed(cursor, message);
                         }
                         self.announce();
                     } else {
@@ -382,17 +384,15 @@ impl Koko {
                         .strip_prefix("pr.detail:")
                         .and_then(|n| n.parse::<u64>().ok())
                     {
-                        if let Ok(detail) = serde_json::from_value::<
-                            koko_protocol::surfaces::PullRequestDetail,
-                        >(result.clone())
+                        if let Ok(detail) =
+                            koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
                         {
                             self.pr_details.insert(number, detail);
                         }
                         self.announce();
                     } else if let Some(visual_id) = tag.strip_prefix("visual.frame:") {
-                        if let Ok(frame) = serde_json::from_value::<
-                            koko_protocol::surfaces::VisualFrameResult,
-                        >(result.clone())
+                        if let Ok(frame) =
+                            koko_protocol::surfaces::VisualFrameResult::deserialize(&result)
                             && let Ok(endpoint) = self.endpoint()
                         {
                             let base = endpoint
@@ -402,7 +402,7 @@ impl Koko {
                                 .trim_end_matches("/ws")
                                 .to_string();
                             let url = if frame.url.starts_with("http") {
-                                frame.url.clone()
+                                frame.url
                             } else if !frame.url.is_empty() {
                                 format!("{base}{}", frame.url)
                             } else {

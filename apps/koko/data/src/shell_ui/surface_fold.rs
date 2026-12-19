@@ -47,9 +47,7 @@ impl Koko {
             }
             "archived.search" => {
                 self.shell.archived.loading = false;
-                if let Ok(found) = serde_json::from_value::<koko_protocol::model::ThreadsSearchResult>(
-                    result.clone(),
-                ) {
+                if let Ok(found) = koko_protocol::model::ThreadsSearchResult::deserialize(result) {
                     let now_days =
                         (self.last_now_ms + self.utc_offset_min * 60_000).div_euclid(86_400_000);
                     let appending = self.shell.archived.cursor.is_some();
@@ -86,9 +84,7 @@ impl Koko {
             }
             "palette.search" => {
                 self.shell.palette.searching = false;
-                if let Ok(found) = serde_json::from_value::<koko_protocol::model::ThreadsSearchResult>(
-                    result.clone(),
-                ) {
+                if let Ok(found) = koko_protocol::model::ThreadsSearchResult::deserialize(result) {
                     self.shell.palette.hits = found.threads;
                 }
             }
@@ -266,12 +262,7 @@ impl Koko {
                     self.shell.dock.choose_panel(ShellPanel::Activity);
                     let key = dock_tab_open(
                         &mut self.shell.dock.tabs,
-                        DockTab::new(
-                            TabKind::Terminal,
-                            title,
-                            info.thread_id.clone(),
-                            info.id.clone(),
-                        ),
+                        DockTab::new(TabKind::Terminal, title, info.thread_id.clone(), info.id),
                     );
                     self.shell.dock.active_tab = key;
                 }
@@ -468,11 +459,9 @@ impl Koko {
                 if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
                     match ThreadsDiffResult::deserialize(result) {
                         Ok(diff) => {
-                            let expanded = self.shell.changes.expanded_path.clone();
-                            let binary = diff
-                                .files
-                                .iter()
-                                .any(|file| file.path == expanded && file.binary);
+                            let binary = diff.files.iter().any(|file| {
+                                file.path == self.shell.changes.expanded_path && file.binary
+                            });
                             self.shell.changes.patch_truncated = diff.patch_truncated;
                             if binary {
                                 self.shell.changes.patch_state = "binary";

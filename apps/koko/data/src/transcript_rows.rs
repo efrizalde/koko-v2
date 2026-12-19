@@ -185,15 +185,15 @@ impl Koko {
         let find_active = find.open && !find.state.query.is_empty() && !find.state.hits.is_empty();
         let mut find_blocks: HashMap<i64, Option<usize>> = HashMap::new();
         if find_active {
-            let current = find.state.current().cloned();
+            let current = find.state.current();
             for hit in &find.state.hits {
                 let entry = find_blocks.entry(hit.seq).or_default();
-                if current.as_ref() == Some(hit) {
+                if current == Some(hit) {
                     *entry = Some(hit.offset as usize);
                 }
             }
         }
-        let find_query = find.state.query.clone();
+        let find_query = &find.state.query;
         let find_case = if find.state.case_sensitive {
             koko_core::find::CaseSensitivity::Sensitive
         } else {
@@ -247,7 +247,7 @@ impl Koko {
                         Some(detail) => {
                             let mut detail_row =
                                 koko_core::transcript::pull_request_detail_row(detail);
-                            detail_row.key = r.key.clone();
+                            detail_row.key = r.key;
                             detail_row
                         }
                         None => r,
@@ -266,13 +266,8 @@ impl Koko {
                         Some(seq) if find_blocks.contains_key(&seq) => {
                             let current_offset = find_blocks[&seq];
                             let base = *find_cursors.get(&seq).unwrap_or(&0);
-                            let segs = find_segments(
-                                &r.text,
-                                &find_query,
-                                find_case,
-                                current_offset,
-                                base,
-                            );
+                            let segs =
+                                find_segments(&r.text, find_query, find_case, current_offset, base);
                             find_cursors.insert(seq, base + r.text.chars().count());
                             segs
                         }

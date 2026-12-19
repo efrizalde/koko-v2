@@ -155,7 +155,7 @@ impl Koko {
         }
         let response = match card.kind {
             ProposalKind::Brief => {
-                serde_json::json!({ "text": card.brief_text.clone().unwrap_or_default() })
+                serde_json::json!({ "text": card.brief_text.as_deref().unwrap_or_default() })
             }
             ProposalKind::Settings | ProposalKind::Notes => {
                 serde_json::json!({ "accepted": card.accepted_paths() })

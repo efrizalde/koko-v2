@@ -3,6 +3,8 @@
 //! Split from `onboarding_ui.rs` verbatim; public paths are
 //! re-exported by the parent module.
 
+use serde::Deserialize;
+
 use super::*;
 
 impl Koko {
@@ -10,19 +12,14 @@ impl Koko {
     pub fn onboarding_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
         match tag {
             "onboarding.providers" => {
-                if let Ok(list) = serde_json::from_value::<
-                    koko_protocol::composer::ProvidersListResult,
-                >(result.clone())
+                if let Ok(list) = koko_protocol::composer::ProvidersListResult::deserialize(result)
                 {
                     self.onboarding.providers = list.providers;
                     self.onboarding.detected = true;
                 }
             }
             "onboarding.accounts" => {
-                if let Ok(list) = serde_json::from_value::<
-                    koko_protocol::composer::AccountsListResult,
-                >(result.clone())
-                {
+                if let Ok(list) = koko_protocol::composer::AccountsListResult::deserialize(result) {
                     self.onboarding.accounts = list.accounts;
                 }
             }
@@ -48,7 +45,7 @@ impl Koko {
             }
             "onboarding.browse" => {
                 self.onboarding.add_project.loading = false;
-                match serde_json::from_value::<ProjectsBrowseResult>(result.clone()) {
+                match ProjectsBrowseResult::deserialize(result) {
                     Ok(browse) => {
                         self.onboarding.add_project.path = browse.path;
                         self.onboarding.add_project.parent = browse.parent.unwrap_or_default();
@@ -76,7 +73,7 @@ impl Koko {
                 // after Back/close (scan_loading cleared) drops.
                 if self.onboarding.add_project.scan_loading {
                     self.onboarding.add_project.scan_loading = false;
-                    match serde_json::from_value::<ProjectsScanReposResult>(result.clone()) {
+                    match ProjectsScanReposResult::deserialize(result) {
                         Ok(scan) => {
                             self.onboarding.add_project.scan_requested = scan.path.clone();
                             self.onboarding.add_project.scan = Some(scan);

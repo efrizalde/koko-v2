@@ -329,7 +329,7 @@ impl Koko {
                         ));
                     }
                     "pr-detail" => {
-                        let number = params.clone();
+                        let number = params;
                         frames.extend(self.shell_dock_open_tab(
                             shell_ui::TabKind::Pr,
                             format!("#{number}"),
