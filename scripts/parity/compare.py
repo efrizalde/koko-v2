@@ -1,0 +1,597 @@
+#!/usr/bin/env python3
+"""Compare parity screenshot pairs (reference vs new app).
+
+Stdlib only: PNGs are decoded here (zlib + struct), no PIL or
+ImageMagick needed on the capture host. Supports colour types
+0/2/3/4/6 at bit depths 1/2/4/8/16, interlaced or not -- anything
+a normal screenshot tool or pngquant produces.
+
+Metric: a pixel "differs" when any RGBA channel differs by more
+than --tolerance (default 8/255, absorbs antialiasing noise).
+Similarity is the percentage of pixels that do not differ. This is
+NOT the old framework-compare percentage quoted in the M1-M4 LOGs;
+do not mix the two series. Mean/max channel delta are reported
+alongside so a low score can be judged (shifted layout vs palette).
+
+Usage:
+  compare.py pair REF.png NEW.png [--diff-out DIFF.png]
+  compare.py tree [--root parity] [--manifest PATH]
+                  [--surface NAME] [--write-diffs] [--allow-missing]
+
+tree mode walks the manifest (scripts/parity/manifest.tsv) and
+expects parity/<surface>/{reference,new}/<state>-<theme>-<size>.png
+for every listed theme. Files present but not in the manifest are
+reported as UNLISTED (warning only; stale shots should be deleted
+or added to the manifest, they never count as coverage).
+
+Exit codes, honest by construction:
+  0  every expected pair compared and at/above --min-similarity
+  1  pairs compared but some below threshold or size-mismatched
+  2  missing/unreadable/unsupported input or usage error
+     (a missing capture is never a pass; --allow-missing opts out
+     of exit 2 for missing files only, they are still listed)
+Precedence when several apply: 2 over 1 over 0.
+
+--min-similarity defaults to 95.0 as a starting point only; it has
+never been calibrated against a real recapture pair. Calibrate on
+the first host run and record the chosen value in the surface LOG.
+"""
+
+import argparse
+import json
+import os
+import struct
+import sys
+import zlib
+
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+         (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+
+
+class PngError(Exception):
+    pass
+
+
+# --- SWAR helpers ---------------------------------------------------
+# A 1280x820 pair is ~1M pixels; per-byte Python loops take seconds
+# per pair and recapture is ~180 scenes. These helpers do per-byte
+# arithmetic inside big ints (C speed), stdlib only. Formulas are
+# brute-force verified in test_parity.py via end-to-end fixtures.
+
+def _byte_add(a, b, n):
+    """Per-byte (a + b) mod 256 for little-endian byte ints."""
+    high = int.from_bytes(b"\x80" * n, "little")
+    low = int.from_bytes(b"\x7f" * n, "little")
+    return ((a & low) + (b & low)) ^ ((a ^ b) & high)
+
+
+def _abs_diff_bytes(a, b):
+    """bytes of |a[i] - b[i]| via 16-bit lanes (no cross-lane carry:
+    each lane computes a + 256 - b, in 1..511, then folds)."""
+    n = len(a)
+    buf_a = bytearray(2 * n)
+    buf_a[0::2] = a
+    buf_b = bytearray(2 * n)
+    buf_b[0::2] = b
+    lane256 = int.from_bytes(b"\x00\x01" * n, "little")
+    lane512 = int.from_bytes(b"\x00\x02" * n, "little")
+    low_mask = int.from_bytes(b"\xff\x00" * n, "little")
+    d = (int.from_bytes(buf_a, "little") + lane256) \
+        - int.from_bytes(buf_b, "little")
+    # mask lanes (0x00ff) where d >= 256, i.e. a >= b.
+    mask = (((d & lane256) >> 8) & low_mask) * 255
+    e = d ^ lane256        # a-b if a>=b, else a-b+512
+    f = lane512 - e        # b-a if a<b, else garbage (masked out)
+    lanes = (e & mask) | (f & ~mask)
+    return lanes.to_bytes(2 * n, "little")[0::2]
+
+
+def _unfilter(raw, stride, height, bpp):
+    """Undo PNG row filters. raw includes one filter byte per row;
+    stride is the packed byte width of one row."""
+    out = bytearray(stride * height)
+    prev = bytearray(stride)
+    pos = 0
+    for y in range(height):
+        ftype = raw[pos]
+        pos += 1
+        row = bytearray(raw[pos:pos + stride])
+        pos += stride
+        if ftype == 0:
+            pass
+        elif ftype == 1:  # Sub: lane prefix sums by doubling
+            x = int.from_bytes(row, "little")
+            full = (1 << (8 * stride)) - 1
+            shift = bpp
+            while shift < stride:
+                x = _byte_add(x, (x << (8 * shift)) & full, stride)
+                shift *= 2
+            row = bytearray(x.to_bytes(stride, "little"))
+        elif ftype == 2:  # Up
+            x = _byte_add(int.from_bytes(row, "little"),
+                          int.from_bytes(prev, "little"), stride)
+            row = bytearray(x.to_bytes(stride, "little"))
+        elif ftype == 3:  # Average
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:  # Paeth
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pred) & 0xFF
+        else:
+            raise PngError("unknown PNG filter type %d" % ftype)
+        out[y * stride:(y + 1) * stride] = row
+        prev = row
+    return out
+
+
+def _samples(row_bytes, count, bit_depth):
+    """Expand one unfiltered row to `count` sample values (0-255)."""
+    if bit_depth == 8:
+        return row_bytes[:count]
+    if bit_depth == 16:  # keep high byte
+        return row_bytes[0:count * 2:2]
+    # Sub-byte depths (grayscale/palette only): unpack, scale to 255.
+    scale = 255 // ((1 << bit_depth) - 1)
+    vals = bytearray(count)
+    mask = (1 << bit_depth) - 1
+    per_byte = 8 // bit_depth
+    for i in range(count):
+        byte = row_bytes[i // per_byte]
+        shift = 8 - bit_depth * (i % per_byte + 1)
+        vals[i] = ((byte >> shift) & mask) * scale
+    return vals
+
+
+def decode_png(path):
+    """Return (width, height, rgba_bytes). Raise PngError on trouble."""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        raise PngError("%s: %s" % (path, exc.strerror or exc))
+    if data[:8] != PNG_SIG:
+        raise PngError("%s: not a PNG file" % path)
+    pos = 8
+    ihdr = None
+    palette = None
+    trns = None
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk = data[pos + 8:pos + 8 + length]
+        if len(chunk) < length:
+            raise PngError("%s: truncated %s chunk" % (path, ctype))
+        if ctype == b"IHDR":
+            ihdr = struct.unpack(">IIBBBBB", chunk[:13])
+        elif ctype == b"PLTE":
+            palette = chunk
+        elif ctype == b"tRNS":
+            trns = chunk
+        elif ctype == b"IDAT":
+            idat += chunk
+        elif ctype == b"IEND":
+            break
+        pos += 12 + length
+    if ihdr is None:
+        raise PngError("%s: missing IHDR" % path)
+    width, height, bit_depth, color_type, comp, filt, interlace = ihdr
+    if color_type not in CHANNELS:
+        raise PngError("%s: unsupported colour type %d" % (path, color_type))
+    if bit_depth not in (1, 2, 4, 8, 16):
+        raise PngError("%s: unsupported bit depth %d" % (path, bit_depth))
+    if bit_depth < 8 and color_type not in (0, 3):
+        raise PngError("%s: bit depth %d with colour type %d"
+                       % (path, bit_depth, color_type))
+    if comp != 0 or filt != 0:
+        raise PngError("%s: unsupported compression/filter method" % path)
+    if color_type == 3 and not palette:
+        raise PngError("%s: palette image without PLTE" % path)
+    try:
+        raw = zlib.decompress(bytes(idat))
+    except zlib.error as exc:
+        raise PngError("%s: corrupt IDAT (%s)" % (path, exc))
+
+    channels = CHANNELS[color_type]
+    # Bytes per pixel for filtering (rounded up, per PNG spec).
+    bpp = max(1, (channels * bit_depth + 7) // 8)
+    rgba = bytearray(width * height * 4)
+
+    passes = ADAM7 if interlace == 1 else [(0, 0, 1, 1)]
+    if interlace not in (0, 1):
+        raise PngError("%s: unsupported interlace %d" % (path, interlace))
+    offset = 0
+    for x0, y0, dx, dy in passes:
+        pw = max(0, (width - x0 + dx - 1) // dx)
+        ph = max(0, (height - y0 + dy - 1) // dy)
+        if pw == 0 or ph == 0:
+            continue
+        row_bits = pw * channels * bit_depth
+        stride = (row_bits + 7) // 8
+        need = ph * (1 + stride)
+        if offset + need > len(raw):
+            raise PngError("%s: truncated image data" % path)
+        rows = _unfilter(raw[offset:offset + need], stride, ph, bpp)
+        offset += need
+        block = _pass_rgba(rows, pw, ph, color_type, bit_depth,
+                           palette, trns, path)
+        # Scatter the pass rectangle into the full image; slice
+        # assignment with a step keeps this at C speed even for
+        # interlaced passes.
+        for py in range(ph):
+            y = y0 + py * dy
+            src = block[py * pw * 4:(py + 1) * pw * 4]
+            base = y * width * 4 + x0 * 4
+            for c in range(4):
+                rgba[base + c:base + c + pw * dx * 4:dx * 4] = src[c::4]
+    return width, height, bytes(rgba)
+
+
+def _pass_rgba(rows, pw, ph, color_type, bit_depth, palette, trns, path):
+    """Convert one unfiltered pass (packed rows) to RGBA bytes."""
+    channels = CHANNELS[color_type]
+    count = pw * ph
+    if bit_depth == 16:
+        # Stride is even (channels*2 per pixel); high bytes are the
+        # 8-bit image.
+        rows = rows[0::2]
+        bit_depth = 8
+    if bit_depth == 8:
+        data = bytes(rows[:count * channels])
+        out = bytearray(count * 4)
+        if color_type == 6:
+            return data
+        if color_type == 2:
+            out[0::4] = data[0::3]
+            out[1::4] = data[1::3]
+            out[2::4] = data[2::3]
+            out[3::4] = b"\xff" * count
+            return bytes(out)
+        if color_type == 4:
+            out[0::4] = data[0::2]
+            out[1::4] = data[0::2]
+            out[2::4] = data[0::2]
+            out[3::4] = data[1::2]
+            return bytes(out)
+        if color_type == 0:
+            out[0::4] = data
+            out[1::4] = data
+            out[2::4] = data
+            out[3::4] = b"\xff" * count
+            return bytes(out)
+        # Palette: one translate table per channel.
+        if data and max(data) * 3 + 3 > len(palette):
+            raise PngError("%s: palette index out of range" % path)
+        for c in range(3):
+            table = bytes(palette[i * 3 + c] if i * 3 + c < len(palette)
+                          else 0 for i in range(256))
+            out[c::4] = data.translate(table)
+        alpha = bytes(trns[i] if trns and i < len(trns) else 255
+                      for i in range(256))
+        out[3::4] = data.translate(alpha)
+        return bytes(out)
+    # Sub-byte depths (grayscale/palette): slow path, rare in shots.
+    stride = (pw * channels * bit_depth + 7) // 8
+    out = bytearray(count * 4)
+    for py in range(ph):
+        samples = _samples(rows[py * stride:(py + 1) * stride],
+                           pw * channels, bit_depth)
+        for px in range(pw):
+            dst = (py * pw + px) * 4
+            if color_type == 0:
+                g = samples[px]
+                out[dst:dst + 4] = bytes((g, g, g, 255))
+            else:
+                # Palette indices are not scaled values; recover.
+                idx = samples[px] // (255 // ((1 << bit_depth) - 1))
+                base = idx * 3
+                if base + 3 > len(palette):
+                    raise PngError("%s: palette index out of range" % path)
+                out[dst:dst + 3] = palette[base:base + 3]
+                out[dst + 3] = trns[idx] if trns and idx < len(trns) else 255
+    return bytes(out)
+
+
+def _diff_flags(deltas, tolerance):
+    """One flag byte per pixel: 1 where any channel delta exceeds
+    tolerance. deltas is _abs_diff_bytes output (RGBA order)."""
+    n = len(deltas)
+    buf = bytearray(2 * n)
+    buf[0::2] = deltas
+    lane256 = int.from_bytes(b"\x00\x01" * n, "little")
+    tol_plus_1 = int.from_bytes(
+        bytes(((tolerance + 1) & 0xFF, (tolerance + 1) >> 8)) * n, "little")
+    low_mask = int.from_bytes(b"\xff\x00" * n, "little")
+    gt = (((int.from_bytes(buf, "little") + lane256 - tol_plus_1)
+           & lane256) >> 8) & low_mask
+    flags = int.from_bytes(gt.to_bytes(2 * n, "little")[0::2], "little")
+    collapsed = flags | (flags >> 8) | (flags >> 16) | (flags >> 24)
+    return collapsed.to_bytes(n, "little")[0::4]
+
+
+def encode_png_rgb(path, width, height, rgb):
+    """Write an 8-bit RGB PNG (filter 0). Used for diff images."""
+    def chunk(ctype, payload):
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload \
+            + struct.pack(">I", crc)
+    raw = bytearray()
+    stride = width * 3
+    for y in range(height):
+        raw.append(0)
+        raw += rgb[y * stride:(y + 1) * stride]
+    png = PNG_SIG \
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) \
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) \
+        + chunk(b"IEND", b"")
+    with open(path, "wb") as fh:
+        fh.write(png)
+
+
+def compare_rgba(ref, new, tolerance, deltas=None):
+    """ref/new: (w, h, rgba). Return stats dict (sizes must match).
+    deltas may carry a precomputed _abs_diff_bytes(a, b)."""
+    width, height, a = ref
+    _, _, b = new
+    total = width * height
+    if a == b:
+        return {"width": width, "height": height, "pixels": total,
+                "diff_pixels": 0, "similarity": 100.0,
+                "mean_abs_delta": 0.0, "max_delta": 0}
+    if deltas is None:
+        deltas = _abs_diff_bytes(a, b)
+    diff_pixels = _diff_flags(deltas, tolerance).count(1)
+    return {"width": width, "height": height, "pixels": total,
+            "diff_pixels": diff_pixels,
+            "similarity": 100.0 * (total - diff_pixels) / total,
+            "mean_abs_delta": sum(deltas) / (total * 4),
+            "max_delta": max(deltas) if deltas else 0}
+
+
+def write_diff(path, ref, new, tolerance, deltas=None):
+    """Diff image: differing pixels red over dimmed reference gray
+    (red channel halved; exact luminance is not the point)."""
+    width, height, a = ref
+    _, _, b = new
+    total = width * height
+    if deltas is None:
+        deltas = _abs_diff_bytes(a, b)
+    # 0xff per differing pixel, 0x00 elsewhere.
+    mask = int.from_bytes(_diff_flags(deltas, tolerance),
+                          "little") * 255
+    gray = a[0::4].translate(bytes(i // 2 for i in range(256)))
+    gray_int = int.from_bytes(gray, "little")
+    red = ((gray_int & ~mask) | mask).to_bytes(total, "little")
+    green = (gray_int & ~mask).to_bytes(total, "little")
+    rgb = bytearray(total * 3)
+    rgb[0::3] = red
+    rgb[1::3] = green
+    rgb[2::3] = green
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    encode_png_rgb(path, width, height, bytes(rgb))
+
+
+def compare_pair(ref_path, new_path, tolerance, diff_out=None):
+    """Return (status, stats_or_message).
+    status: pass-candidate stats dict, or 'error'/'size-mismatch'."""
+    try:
+        ref = decode_png(ref_path)
+        new = decode_png(new_path)
+    except PngError as exc:
+        return "error", str(exc)
+    if ref[0] != new[0] or ref[1] != new[1]:
+        return "size-mismatch", "%dx%d vs %dx%d" % (
+            ref[0], ref[1], new[0], new[1])
+    deltas = None if ref[2] == new[2] \
+        else _abs_diff_bytes(ref[2], new[2])
+    stats = compare_rgba(ref, new, tolerance, deltas)
+    if diff_out:
+        write_diff(diff_out, ref, new, tolerance,
+                   deltas if deltas is not None
+                   else bytes(ref[0] * ref[1] * 4))
+        stats["diff"] = diff_out
+    return "compared", stats
+
+
+def fmt_stats(stats):
+    return ("similarity %.2f%%  diff %d/%d px  mean-delta %.2f  max-delta %d"
+            % (stats["similarity"], stats["diff_pixels"], stats["pixels"],
+               stats["mean_abs_delta"], stats["max_delta"]))
+
+
+def cmd_pair(args):
+    status, result = compare_pair(args.ref, args.new, args.tolerance,
+                                  args.diff_out)
+    if status == "error":
+        print("ERROR: %s" % result, file=sys.stderr)
+        return 2
+    if status == "size-mismatch":
+        print("SIZE-MISMATCH: %s vs %s (%s)"
+              % (args.ref, args.new, result))
+        return 1
+    passed = result["similarity"] >= args.min_similarity
+    if args.json:
+        print(json.dumps({"ref": args.ref, "new": args.new,
+                          "pass": passed, **result}, indent=2))
+    else:
+        print("%s: %s (threshold %.2f%%)"
+              % ("PASS" if passed else "FAIL", fmt_stats(result),
+                 args.min_similarity))
+    return 0 if passed else 1
+
+
+def load_manifest(path):
+    rows = []
+    seen = set()
+    with open(path, "r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.rstrip("\n")
+            if not line.strip() or line.startswith("#"):
+                continue
+            fields = line.split("\t")
+            if len(fields) < 4:
+                raise PngError("%s:%d: want surface/state/themes/size"
+                               % (path, lineno))
+            surface, state, themes, size = (f.strip() for f in fields[:4])
+            for theme in themes.split(","):
+                theme = theme.strip()
+                key = (surface, state, theme, size)
+                if key in seen:
+                    raise PngError("%s:%d: duplicate scene %s"
+                                   % (path, lineno, "/".join(key)))
+                seen.add(key)
+                rows.append({"surface": surface, "state": state,
+                             "theme": theme, "size": size,
+                             "file": "%s-%s-%s.png" % (state, theme, size)})
+    if not rows:
+        raise PngError("%s: manifest has no scenes" % path)
+    return rows
+
+
+def cmd_tree(args):
+    try:
+        rows = load_manifest(args.manifest)
+    except (PngError, OSError) as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        return 2
+    if args.surface:
+        rows = [r for r in rows if r["surface"] == args.surface]
+        if not rows:
+            print("ERROR: no manifest scenes for surface %r" % args.surface,
+                  file=sys.stderr)
+            return 2
+
+    counts = {"pass": 0, "fail": 0, "missing": 0, "error": 0,
+              "size-mismatch": 0, "unlisted": 0}
+    results = []
+    expected = set()
+    for row in rows:
+        label = "%s/%s" % (row["surface"], row["file"])
+        ref_path = os.path.join(args.root, row["surface"],
+                                "reference", row["file"])
+        new_path = os.path.join(args.root, row["surface"],
+                                "new", row["file"])
+        expected.add(os.path.normpath(ref_path))
+        expected.add(os.path.normpath(new_path))
+        missing = [p for p in (ref_path, new_path) if not os.path.isfile(p)]
+        if missing:
+            counts["missing"] += 1
+            for p in missing:
+                print("MISSING: %s" % p)
+            results.append({**row, "status": "missing",
+                            "missing": missing})
+            continue
+        diff_out = None
+        if args.write_diffs:
+            diff_out = os.path.join(
+                args.root, row["surface"], "diffs",
+                row["file"][:-4] + ".diff.png")
+        status, result = compare_pair(ref_path, new_path,
+                                      args.tolerance, diff_out)
+        if status == "error":
+            counts["error"] += 1
+            print("ERROR: %s: %s" % (label, result))
+            results.append({**row, "status": "error", "error": result})
+        elif status == "size-mismatch":
+            counts["size-mismatch"] += 1
+            print("SIZE-MISMATCH: %s (%s)" % (label, result))
+            results.append({**row, "status": "size-mismatch",
+                            "detail": result})
+        else:
+            passed = result["similarity"] >= args.min_similarity
+            counts["pass" if passed else "fail"] += 1
+            print("%s: %s  %s" % ("PASS" if passed else "FAIL", label,
+                                   fmt_stats(result)))
+            results.append({**row,
+                            "status": "pass" if passed else "fail",
+                            **result})
+
+    # Anything on disk the manifest does not expect: stale or
+    # misnamed captures. Warning only, never coverage.
+    surfaces = sorted({r["surface"] for r in rows})
+    for surface in surfaces:
+        for side in ("reference", "new"):
+            folder = os.path.join(args.root, surface, side)
+            if not os.path.isdir(folder):
+                continue
+            for name in sorted(os.listdir(folder)):
+                path = os.path.join(folder, name)
+                if name.endswith(".png") \
+                        and os.path.normpath(path) not in expected:
+                    counts["unlisted"] += 1
+                    print("UNLISTED: %s (not in manifest)" % path)
+
+    total = len(rows)
+    print("parity: %d scenes, %d pass, %d fail, %d missing, "
+          "%d size-mismatch, %d error, %d unlisted"
+          % (total, counts["pass"], counts["fail"], counts["missing"],
+             counts["size-mismatch"], counts["error"], counts["unlisted"]))
+    if args.json:
+        print(json.dumps({"counts": counts, "results": results}, indent=2))
+    if counts["error"] or (counts["missing"] and not args.allow_missing):
+        return 2
+    if counts["fail"] or counts["size-mismatch"]:
+        return 1
+    if counts["pass"] == 0:
+        # Everything missing under --allow-missing: nothing was
+        # compared, so nothing passed. Never report success.
+        print("parity: no pairs compared; not a pass", file=sys.stderr)
+        return 2
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Compare parity screenshot pairs (see module doc).")
+    parser.add_argument("--tolerance", type=int, default=8,
+                        help="per-channel delta that still counts as "
+                             "same pixel (default 8)")
+    parser.add_argument("--min-similarity", type=float, default=95.0,
+                        help="pass threshold, %% of pixels within "
+                             "tolerance (default 95.0, uncalibrated)")
+    parser.add_argument("--json", action="store_true",
+                        help="also print machine-readable results")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_pair = sub.add_parser("pair", help="compare two PNG files")
+    p_pair.add_argument("ref")
+    p_pair.add_argument("new")
+    p_pair.add_argument("--diff-out", help="write a diff PNG here")
+    p_pair.set_defaults(func=cmd_pair)
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    p_tree = sub.add_parser("tree", help="compare the manifest tree")
+    p_tree.add_argument("--root", default="parity",
+                        help="parity tree root (default ./parity)")
+    p_tree.add_argument("--manifest",
+                        default=os.path.join(here, "manifest.tsv"))
+    p_tree.add_argument("--surface", help="only this surface")
+    p_tree.add_argument("--write-diffs", action="store_true",
+                        help="write parity/<surface>/diffs/*.diff.png "
+                             "(gitignored)")
+    p_tree.add_argument("--allow-missing", action="store_true",
+                        help="missing captures do not force exit 2 "
+                             "(still listed; zero compared pairs "
+                             "still exits 2)")
+    p_tree.set_defaults(func=cmd_tree)
+
+    args = parser.parse_args(argv)
+    if not 0 <= args.tolerance <= 255:
+        parser.error("--tolerance must be 0-255")
+    if not 0.0 <= args.min_similarity <= 100.0:
+        parser.error("--min-similarity must be 0-100")
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
