@@ -120,3 +120,104 @@ fn month_name(month: u32) -> &'static str {
         _ => "Dec",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_duration_boundaries() {
+        assert_eq!(clock_duration(0), "0s");
+        assert_eq!(clock_duration(999), "0s");
+        assert_eq!(clock_duration(59_999), "59s");
+        assert_eq!(clock_duration(60_000), "1m");
+        assert_eq!(clock_duration(125_000), "2m 5s");
+        assert_eq!(clock_duration(3_599_000), "59m 59s");
+        assert_eq!(clock_duration(3_600_000), "1h");
+        assert_eq!(clock_duration(3_900_000), "1h 5m");
+        // Seconds drop once hours show; no day rollover.
+        assert_eq!(clock_duration(90_061_000), "25h 1m");
+    }
+
+    #[test]
+    fn clock_duration_negative_clamps_to_zero() {
+        assert_eq!(clock_duration(-1), "0s");
+        assert_eq!(clock_duration(-3_600_000), "0s");
+    }
+
+    #[test]
+    fn day_key_applies_offset_across_boundaries() {
+        assert_eq!(day_key("2026-12-09T01:30:00Z", 0), "2026-12-09");
+        // +07:00 pushes late UTC into the next local day.
+        assert_eq!(day_key("2026-12-31T20:30:00Z", 420), "2027-01-01");
+        // Negative offset pulls early UTC back over month/year ends.
+        assert_eq!(day_key("2027-01-01T02:00:00Z", -300), "2026-12-31");
+        assert_eq!(day_key("2026-03-01T00:30:00Z", -60), "2026-02-28");
+        // Leap year: Feb 29 exists in 2024, not 2026.
+        assert_eq!(day_key("2024-03-01T00:30:00Z", -60), "2024-02-29");
+        assert_eq!(day_key("1970-01-01T00:00:00Z", 0), "1970-01-01");
+        assert_eq!(day_key("1969-12-31T23:00:00Z", 120), "1970-01-01");
+    }
+
+    #[test]
+    fn day_key_invalid_input_is_empty() {
+        assert_eq!(day_key("", 0), "");
+        assert_eq!(day_key("2026-12-09", 0), "");
+        assert_eq!(day_key("not a timestamp", 420), "");
+    }
+
+    #[test]
+    fn date_label_today_yesterday_and_older() {
+        let now = crate::sidebar::parse_rfc3339_ms("2026-12-09T12:00:00Z").unwrap();
+        assert_eq!(
+            date_label("2026-12-09T01:00:00Z", now, 0),
+            "Today · Wednesday, Dec 9, 2026"
+        );
+        assert_eq!(
+            date_label("2026-12-08T23:59:00Z", now, 0),
+            "Yesterday · Tuesday, Dec 8, 2026"
+        );
+        assert_eq!(
+            date_label("2026-12-01T01:00:00Z", now, 0),
+            "Tuesday, Dec 1, 2026"
+        );
+        // Future days get no relative prefix.
+        assert_eq!(
+            date_label("2026-12-10T01:00:00Z", now, 0),
+            "Thursday, Dec 10, 2026"
+        );
+        assert_eq!(date_label("garbage", now, 0), "");
+    }
+
+    #[test]
+    fn date_label_uses_local_day_for_relative_prefix() {
+        // 20:30 UTC is already Dec 10 at +07:00; "now" 18:00 UTC
+        // is Dec 10 01:00 local too, so the label is Today even
+        // though the UTC days differ.
+        let now = crate::sidebar::parse_rfc3339_ms("2026-12-09T18:00:00Z").unwrap();
+        assert_eq!(
+            date_label("2026-12-09T20:30:00Z", now, 420),
+            "Today · Thursday, Dec 10, 2026"
+        );
+    }
+
+    #[test]
+    fn clock_time_twelve_hour_edges() {
+        assert_eq!(clock_time("2026-12-09T00:00:00Z", 0), "12:00 AM");
+        assert_eq!(clock_time("2026-12-09T00:05:00Z", 0), "12:05 AM");
+        assert_eq!(clock_time("2026-12-09T11:59:00Z", 0), "11:59 AM");
+        assert_eq!(clock_time("2026-12-09T12:00:00Z", 0), "12:00 PM");
+        assert_eq!(clock_time("2026-12-09T13:07:00Z", 0), "1:07 PM");
+        assert_eq!(clock_time("2026-12-09T23:59:00Z", 0), "11:59 PM");
+    }
+
+    #[test]
+    fn clock_time_offset_wraps_both_ways() {
+        // +07:00 crosses midnight forward; -05:00 crosses back.
+        assert_eq!(clock_time("2026-12-09T20:30:00Z", 420), "3:30 AM");
+        assert_eq!(clock_time("2026-12-09T02:30:00Z", -300), "9:30 PM");
+        // Half-hour offsets keep minutes exact.
+        assert_eq!(clock_time("2026-12-09T00:00:00Z", 330), "5:30 AM");
+        assert_eq!(clock_time("garbage", 0), "");
+    }
+}

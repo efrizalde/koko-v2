@@ -299,14 +299,38 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     if bytes.len() < 20 {
         return None;
     }
-    let num = |from: usize, len: usize| -> Option<i64> { s.get(from..from + len)?.parse().ok() };
+    let num = |from: usize, len: usize| -> Option<i64> {
+        let field = s.get(from..from + len)?;
+        // Digits only: `parse` would also accept a leading sign.
+        field.bytes().all(|b| b.is_ascii_digit()).then_some(())?;
+        field.parse().ok()
+    };
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
     let year = num(0, 4)?;
     let month = num(5, 2)?;
     let day = num(8, 2)?;
     let hour = num(11, 2)?;
     let minute = num(14, 2)?;
     let second = num(17, 2)?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Real calendar days only: Feb 31 must not roll into March.
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day < 1 || day > days_in_month {
         return None;
     }
     // Days from civil (Howard Hinnant's algorithm).
@@ -324,6 +348,10 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
         let mut frac: i64 = 0;
         let mut digits = 0;
         idx += 1;
+        // A bare '.' with no digits is not a fraction.
+        if !bytes.get(idx).is_some_and(u8::is_ascii_digit) {
+            return None;
+        }
         while let Some(&b) = bytes.get(idx) {
             if !b.is_ascii_digit() || digits >= 3 {
                 break;
@@ -341,12 +369,15 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
             idx += 1;
         }
     }
-    // Offset: Z or ±HH:MM.
+    // Offset: Z or ±HH:MM, and nothing after it.
     match bytes.get(idx) {
-        Some(b'Z' | b'z') | None => Some(ms),
-        Some(sign @ (b'+' | b'-')) => {
+        Some(b'Z' | b'z') if idx + 1 == bytes.len() => Some(ms),
+        Some(sign @ (b'+' | b'-')) if idx + 6 == bytes.len() && bytes[idx + 3] == b':' => {
             let oh = num(idx + 1, 2)?;
             let om = num(idx + 4, 2)?;
+            if oh > 23 || om > 59 {
+                return None;
+            }
             let offset = (oh * 60 + om) * 60_000;
             Some(if *sign == b'+' {
                 ms - offset
@@ -355,5 +386,254 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koko_protocol::model::ProviderInstance;
+
+    fn thread(id: &str) -> ThreadSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": format!("Thread {id}"),
+            "updated_at": "2026-12-09T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_rfc3339_fraction_and_offsets() {
+        let base = parse_rfc3339_ms("2026-12-09T01:30:00Z").unwrap();
+        assert_eq!(parse_rfc3339_ms("2026-12-09T01:30:00.5Z"), Some(base + 500));
+        assert_eq!(parse_rfc3339_ms("2026-12-09T01:30:00.05Z"), Some(base + 50));
+        // Sub-millisecond digits truncate, never round up.
+        assert_eq!(
+            parse_rfc3339_ms("2026-12-09T01:30:00.1239Z"),
+            Some(base + 123)
+        );
+        assert_eq!(parse_rfc3339_ms("2026-12-08T20:30:00-05:00"), Some(base));
+        assert_eq!(parse_rfc3339_ms("2026-12-09t01:30:00z"), Some(base));
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_ms("1969-12-31T23:59:59Z"), Some(-1000));
+        // Leap day is real in 2024.
+        assert!(parse_rfc3339_ms("2024-02-29T00:00:00Z").is_some());
+    }
+
+    #[test]
+    fn parse_rfc3339_rejects_impossible_fields() {
+        for bad in [
+            "2026-13-09T01:30:00Z", // month
+            "2026-00-09T01:30:00Z",
+            "2026-12-00T01:30:00Z", // day
+            "2026-12-32T01:30:00Z",
+            "2026-02-29T01:30:00Z", // 2026 is not a leap year
+            "2026-04-31T01:30:00Z", // April has 30 days
+            "2026-12-09T24:00:00Z", // hour
+            "2026-12-09T01:60:00Z", // minute
+            "2026-12-09T01:30:61Z", // second
+            "2026/12/09T01:30:00Z", // separators
+            "2026-12-09 01:30:00Z",
+            "2026-12-09T01-30-00Z",
+            "2026-12-09T01:30:00",   // offset required
+            "2026-12-09T01:30:00.Z", // empty fraction
+            "2026-12-09T01:30:00Zjunk",
+            "2026-12-09T01:30:00+07", // truncated offset
+            "2026-12-09T01:30:00+0700",
+            "2026-12-09T01:30:00+24:00",
+            "2026-12-09T01:30:00+07:60",
+            "2026-12-09T01:30:00+07:00junk",
+            "abcd-12-09T01:30:00Z",
+            "",
+        ] {
+            assert_eq!(parse_rfc3339_ms(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn relative_label_boundaries_and_future() {
+        let now = parse_rfc3339_ms("2026-12-09T12:00:00Z").unwrap();
+        assert_eq!(relative_label("2026-12-09T11:59:01Z", now), "Now");
+        assert_eq!(relative_label("2026-12-09T11:59:00Z", now), "1m");
+        assert_eq!(relative_label("2026-12-09T11:00:01Z", now), "59m");
+        assert_eq!(relative_label("2026-12-09T11:00:00Z", now), "1h");
+        assert_eq!(relative_label("2026-12-08T12:00:01Z", now), "23h");
+        assert_eq!(relative_label("2026-12-08T12:00:00Z", now), "1d");
+        assert_eq!(relative_label("2026-12-02T12:00:00Z", now), "1w");
+        assert_eq!(relative_label("2026-11-09T12:00:00Z", now), "Nov 9");
+        // Clock skew into the future reads as Now, not negative.
+        assert_eq!(relative_label("2026-12-09T13:00:00Z", now), "Now");
+    }
+
+    #[test]
+    fn child_phase_delegation_states() {
+        let mut t = thread("c1");
+        t.delegation = Some(serde_json::json!({"status": "running"}));
+        assert_eq!(child_phase(&t, None), (ChildPhase::Working, "Working"));
+        t.status = ThreadStatus::AwaitingApproval;
+        assert_eq!(
+            child_phase(&t, None),
+            (ChildPhase::Waiting, "Needs approval")
+        );
+        for (status, phase, word) in [
+            ("completed", ChildPhase::Done, "Done"),
+            ("failed", ChildPhase::Failed, "Failed"),
+            ("cancelled", ChildPhase::Stopped, "Stopped"),
+            ("interrupted", ChildPhase::Stopped, "Interrupted"),
+            ("mystery", ChildPhase::Idle, "Idle"),
+        ] {
+            t.delegation = Some(serde_json::json!({"status": status}));
+            assert_eq!(child_phase(&t, None), (phase, word), "{status}");
+        }
+        // Only a running delegation can be interrupted.
+        t.delegation = Some(serde_json::json!({"status": "running"}));
+        assert_eq!(child_stop_route(&t), Some("threads.interrupt"));
+        t.delegation = Some(serde_json::json!({"status": "completed"}));
+        assert_eq!(child_stop_route(&t), None);
+    }
+
+    #[test]
+    fn child_phase_subagent_states_and_stop_capability() {
+        let mut t = thread("c1");
+        t.subagent = Some(serde_json::json!({"status": "pending"}));
+        assert_eq!(child_phase(&t, None), (ChildPhase::Working, "Starting"));
+        t.subagent = Some(serde_json::json!({"status": "running", "backgrounded": true}));
+        assert_eq!(
+            child_phase(&t, None),
+            (ChildPhase::Working, "In background")
+        );
+        // Unknown subagent status still counts as working.
+        t.subagent = Some(serde_json::json!({"status": "mystery"}));
+        assert!(is_child_working(&t));
+        assert_eq!(child_stop_route(&t), Some("tasks.stop"));
+        // An explicit stop:false capability removes the route.
+        t.subagent = Some(serde_json::json!({
+            "status": "running",
+            "capabilities": {"stop": false},
+        }));
+        assert_eq!(child_stop_route(&t), None);
+        // Finished subagents cannot be stopped either.
+        t.subagent = Some(serde_json::json!({"status": "completed"}));
+        assert_eq!(child_stop_route(&t), None);
+        assert!(!is_child_working(&t));
+    }
+
+    #[test]
+    fn child_phase_plain_thread_follows_status() {
+        let mut t = thread("c1");
+        assert_eq!(child_phase(&t, None), (ChildPhase::Idle, "Idle"));
+        t.status = ThreadStatus::Running;
+        assert_eq!(child_phase(&t, None), (ChildPhase::Working, "Working"));
+        t.status = ThreadStatus::AwaitingApproval;
+        assert_eq!(
+            child_phase(&t, None),
+            (ChildPhase::Waiting, "Needs approval")
+        );
+        t.status = ThreadStatus::Failed;
+        assert_eq!(child_phase(&t, None), (ChildPhase::Failed, "Failed"));
+        assert_eq!(child_stop_route(&t), None);
+    }
+
+    #[test]
+    fn filter_summary_and_empty_text() {
+        let all = SidebarFilter::default();
+        assert_eq!(filter_summary(&all), "");
+        assert_eq!(filter_empty_text(&all), "No threads");
+        let pinned_codex = SidebarFilter {
+            threads: ThreadFilterKind::Pinned,
+            agent: Some("codex".to_string()),
+            attention: false,
+        };
+        assert_eq!(filter_summary(&pinned_codex), "Pinned Codex");
+        assert_eq!(filter_empty_text(&pinned_codex), "No pinned Codex threads");
+        let working = SidebarFilter {
+            threads: ThreadFilterKind::Working,
+            agent: Some("mystery-agent".to_string()),
+            attention: false,
+        };
+        // Unknown provider kinds pass through verbatim.
+        assert_eq!(filter_summary(&working), "Working mystery-agent");
+        assert_eq!(
+            filter_empty_text(&working),
+            "No mystery-agent threads are working"
+        );
+        assert_eq!(provider_label("claude-code"), "Claude Code");
+        assert_eq!(provider_label("pi"), "pi");
+    }
+
+    #[test]
+    fn thread_matches_filter_and_search() {
+        let mut t = thread("t1");
+        t.provider = ProviderInstance {
+            kind: "codex".to_string(),
+            instance: "default".to_string(),
+        };
+        t.latest_reply_preview = Some("Fixed the Checkout bug".to_string());
+        let pinned = SidebarFilter {
+            threads: ThreadFilterKind::Pinned,
+            agent: None,
+            attention: false,
+        };
+        assert!(!thread_matches_filter(&t, &pinned, None));
+        t.pinned = true;
+        assert!(thread_matches_filter(&t, &pinned, None));
+        let wrong_agent = SidebarFilter {
+            threads: ThreadFilterKind::All,
+            agent: Some("claude-code".to_string()),
+            attention: false,
+        };
+        assert!(!thread_matches_filter(&t, &wrong_agent, None));
+        // Search is trimmed, case-insensitive, title or preview.
+        assert!(thread_matches_search(&t, "  thread T1 "));
+        assert!(thread_matches_search(&t, "checkout"));
+        assert!(thread_matches_search(&t, ""));
+        assert!(!thread_matches_search(&t, "payments"));
+    }
+
+    #[test]
+    fn order_projects_ranked_first_then_alphabetical() {
+        let projects: Vec<ProjectSummary> = ["b", "a", "c", "d"]
+            .iter()
+            .map(|id| ProjectSummary {
+                id: (*id).to_string(),
+                name: format!("Name {id}"),
+                path: format!("/tmp/{id}"),
+                is_git: false,
+                space_id: None,
+            })
+            .collect();
+        let order = vec!["c".to_string(), "a".to_string(), "ghost".to_string()];
+        let ids: Vec<&str> = order_projects(&projects, &order)
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["c", "a", "b", "d"]);
+        // Empty order is purely alphabetical.
+        let ids: Vec<&str> = order_projects(&projects, &[])
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn sort_threads_pinned_then_recency_then_seq_then_id() {
+        let mut a = thread("a");
+        let mut b = thread("b");
+        let mut c = thread("c");
+        let mut d = thread("d");
+        a.updated_at = "2026-12-09T00:00:00Z".to_string();
+        b.updated_at = "2026-12-09T00:00:00Z".to_string();
+        b.last_seq = 5;
+        c.updated_at = "2026-12-08T00:00:00Z".to_string();
+        c.pinned = true;
+        d.updated_at = "2026-12-09T00:00:00Z".to_string();
+        d.last_seq = 5;
+        let mut threads = vec![&a, &b, &c, &d];
+        sort_threads(&mut threads);
+        let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+        // Pinned c first despite age; b/d tie on time+seq, id breaks it.
+        assert_eq!(ids, ["c", "b", "d", "a"]);
     }
 }
