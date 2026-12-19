@@ -81,6 +81,12 @@ impl Koko {
     /// (newest first, bounded).
     pub(crate) fn request_missing_diffs(&mut self) -> Vec<String> {
         let mut frames = Vec::new();
+        // The link drops calls made before it is live; marking
+        // turns requested anyway would suppress the fetch for
+        // good (the reconnect snapshot fold is the retry path).
+        if !self.link.is_live() {
+            return frames;
+        }
         let Some(state) = &mut self.transcript else {
             return frames;
         };
@@ -115,6 +121,11 @@ impl Koko {
     /// Fetches `github.pr.detail` for PR markers lacking one.
     pub(crate) fn request_pr_details(&mut self) -> Vec<String> {
         let mut frames = Vec::new();
+        // Same offline guard as `request_missing_diffs`: never
+        // mark a PR requested for a call the link will drop.
+        if !self.link.is_live() {
+            return frames;
+        }
         let Some(state) = &self.transcript else {
             return frames;
         };
@@ -128,6 +139,7 @@ impl Koko {
                 kind: koko_core::transcript::MarkerKind::PullRequest { link },
                 ..
             } = block
+                && !numbers.contains(&link.number)
                 && !self.pr_requested.contains(&link.number)
             {
                 numbers.push(link.number);
@@ -414,7 +426,14 @@ impl Koko {
             Some("working") => ThreadFilterKind::Working,
             _ => ThreadFilterKind::All,
         };
-        self.filter.agent = v.get("agent").and_then(|a| a.as_str()).map(str::to_string);
+        // Empty means no filter (the answer arm stores it as
+        // `None`); a persisted "" must not become a filter no
+        // agent row can match.
+        self.filter.agent = v
+            .get("agent")
+            .and_then(|a| a.as_str())
+            .filter(|a| !a.is_empty())
+            .map(str::to_string);
         if let Some(shell) = v.get("shell") {
             self.shell_load_state(shell);
         }

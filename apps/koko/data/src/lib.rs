@@ -109,6 +109,8 @@ mod link_state_tests;
 mod m8_detail_fold_tests;
 #[cfg(test)]
 mod rows_ui_state_tests;
+#[cfg(test)]
+mod shell_dock_tests;
 
 /// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";
