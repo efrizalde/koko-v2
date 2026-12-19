@@ -1322,7 +1322,9 @@ impl Koko {
         if self.m8_editor.kind != "roots" || self.m8_scan.is_none() {
             return String::new();
         }
-        let scan = self.m8_scan.as_ref().expect("checked above");
+        let Some(scan) = self.m8_scan.as_ref() else {
+            return String::new();
+        };
         let count = self.m8_scan_selected.len();
         let need = if count < 2 {
             " Select at least 2 members."
