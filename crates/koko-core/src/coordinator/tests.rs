@@ -638,3 +638,154 @@ fn role_chip_set_inherited_coordinator() {
         RoleChip::Inherited { .. }
     ));
 }
+
+#[test]
+fn checks_label_all_skipped_is_not_zero_passed() {
+    let skipped = ChecksSummary {
+        total: 2,
+        skipped: 2,
+        ..ChecksSummary::default()
+    };
+    assert_eq!(
+        checks_label(skipped),
+        Some(("2 checks skipped".to_string(), ChecksTone::Ok))
+    );
+    let one = ChecksSummary {
+        total: 1,
+        skipped: 1,
+        ..ChecksSummary::default()
+    };
+    assert_eq!(
+        checks_label(one),
+        Some(("1 check skipped".to_string(), ChecksTone::Ok))
+    );
+    // Passed wins the line when some checks did pass.
+    let mixed = ChecksSummary {
+        total: 3,
+        passed: 2,
+        skipped: 1,
+        ..ChecksSummary::default()
+    };
+    assert_eq!(
+        checks_label(mixed),
+        Some(("2 checks passed".to_string(), ChecksTone::Ok))
+    );
+}
+
+#[test]
+fn proposal_kind_for_tool_is_exact() {
+    assert_eq!(
+        proposal_kind_for_tool("koko_coordinator_brief"),
+        Some(ProposalKind::Brief)
+    );
+    assert_eq!(
+        proposal_kind_for_tool("koko_coordinator_settings"),
+        Some(ProposalKind::Settings)
+    );
+    assert_eq!(
+        proposal_kind_for_tool("koko_coordinator_notes"),
+        Some(ProposalKind::Notes)
+    );
+    assert_eq!(proposal_kind_for_tool("koko_git"), Some(ProposalKind::Git));
+    assert_eq!(proposal_kind_for_tool("koko_git_push"), None);
+    assert_eq!(proposal_kind_for_tool(""), None);
+    assert_eq!(proposal_kind_for_tool("KOKO_GIT"), None);
+}
+
+#[test]
+fn brief_and_notes_card_accept_gating() {
+    let empty = brief_card("   ", BriefSave::SaveNew);
+    assert_eq!(empty.title, "Save this as the project brief?");
+    assert!(!empty.accept_enabled(), "blank brief cannot save");
+    let filled = brief_card("Ship it", BriefSave::ReplaceExisting);
+    assert_eq!(filled.title, "Replace the project brief?");
+    assert!(filled.accept_enabled());
+    assert_eq!(filled.current_accept_label(), "Save brief");
+    let notes = notes_card(vec![change("a.md", false), change("b.md", true)]);
+    assert_eq!(notes.title, "Apply 2 note changes?");
+    assert_eq!(notes.current_accept_label(), "Apply 1 change");
+    assert!(notes.accept_enabled());
+    assert_eq!(notes.accepted_paths(), vec!["b.md".to_string()]);
+    assert_eq!(
+        notes.changes[0].test_id(ProposalKind::Notes),
+        "coordinator-note-a.md"
+    );
+    let none_selected = notes_card(vec![change("a.md", false)]);
+    assert_eq!(none_selected.title, "Apply 1 note change?");
+    assert!(!none_selected.accept_enabled());
+    assert_eq!(none_selected.current_accept_label(), "Apply 0 changes");
+}
+
+#[test]
+fn git_card_open_pr_base_wording() {
+    let with_base = git_card(&GitAction::OpenPr {
+        remote: "origin".to_string(),
+        branch: "feat/x".to_string(),
+        ahead: 2,
+        title: "Add x".to_string(),
+        base: "main".to_string(),
+    });
+    assert_eq!(with_base.title, "Push feat/x and open a pull request?");
+    assert_eq!(with_base.detail, "2 commits ahead of main on origin.");
+    assert_eq!(with_base.accept_label, "Push and open PR");
+    let no_base = git_card(&GitAction::OpenPr {
+        remote: "upstream".to_string(),
+        branch: "fix/y".to_string(),
+        ahead: 1,
+        title: "Fix y".to_string(),
+        base: String::new(),
+    });
+    assert_eq!(no_base.detail, "1 commit to send to upstream.");
+    let merge = git_card(&GitAction::MergePr {
+        number: 7,
+        title: "Tidy".to_string(),
+        squash: false,
+        checks: ChecksSummary::default(),
+    });
+    assert_eq!(merge.title, "Merge PR #7?");
+    assert_eq!(merge.detail, "Tidy");
+    assert_eq!(merge.checks, None, "no checks, no checks line");
+}
+
+#[test]
+fn setting_value_label_paths() {
+    assert_eq!(setting_value_label("lead_autonomy", None, &[]), "Default");
+    assert_eq!(
+        setting_value_label("lead_push_without_asking", Some(&json!(true)), &[]),
+        "Without asking"
+    );
+    assert_eq!(
+        setting_value_label("lead_push_without_asking", Some(&json!(false)), &[]),
+        "Ask first"
+    );
+    // A non-boolean falls to the safe side.
+    assert_eq!(
+        setting_value_label("lead_push_without_asking", Some(&json!("yes")), &[]),
+        "Ask first"
+    );
+    assert_eq!(
+        setting_value_label("lead_max_children", Some(&json!(1)), &[]),
+        "1 agent"
+    );
+    assert_eq!(
+        setting_value_label("lead_max_children", Some(&json!(3)), &[]),
+        "3 agents"
+    );
+    assert_eq!(
+        setting_value_label("unknown_path", Some(&json!("raw")), &[]),
+        "raw"
+    );
+    assert_eq!(
+        setting_value_label("unknown_path", Some(&json!(42)), &[]),
+        "42"
+    );
+    // Unknown enum wire values show raw rather than guessing.
+    assert_eq!(
+        setting_value_label("lead_autonomy", Some(&json!("yolo")), &[]),
+        "\"yolo\""
+    );
+    assert_eq!(
+        setting_value_label("role_defaults.review", Some(&json!({})), &[]),
+        "Default"
+    );
+}

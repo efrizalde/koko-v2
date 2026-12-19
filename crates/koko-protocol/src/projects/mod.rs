@@ -553,4 +553,199 @@ mod tests {
         assert_eq!(normalized[0], "T0", "first spelling wins");
         assert_eq!(normalized[MAX_THREAD_TAGS - 1], "t7");
     }
+
+    fn repo_source() -> ScheduleRepoSource {
+        ScheduleRepoSource {
+            key: "nightly".to_string(),
+            content_hash: "abc".to_string(),
+            approved_hash: None,
+            retired_at: None,
+            problem: None,
+        }
+    }
+
+    #[test]
+    fn repo_schedule_state_matrix() {
+        let mut source = repo_source();
+        assert_eq!(source.state(), ScheduleRepoState::Pending);
+        assert!(!source.approved());
+        source.approved_hash = Some("abc".to_string());
+        assert_eq!(source.state(), ScheduleRepoState::Approved);
+        assert!(source.approved());
+        source.content_hash = "def".to_string();
+        assert_eq!(source.state(), ScheduleRepoState::Changed);
+        assert!(!source.approved());
+        // Retired wins over every other state and never runs.
+        source.content_hash = "abc".to_string();
+        source.retired_at = Some("2026-12-20T00:00:00Z".to_string());
+        assert_eq!(source.state(), ScheduleRepoState::Retired);
+        assert!(!source.approved());
+    }
+
+    #[test]
+    fn repo_schedule_problem_is_invalid_and_never_approved() {
+        // An entry that does not parse carries a problem; even a
+        // hash matching a past approval must not read Approved.
+        let mut source = repo_source();
+        source.approved_hash = Some("abc".to_string());
+        source.problem = Some("bad timing".to_string());
+        assert_eq!(source.state(), ScheduleRepoState::Invalid);
+        assert!(!source.approved());
+        // Unapproved invalid entries are Invalid, not Pending.
+        source.approved_hash = None;
+        assert_eq!(source.state(), ScheduleRepoState::Invalid);
+        // Empty hash (unparseable entry) is Invalid too.
+        source.problem = None;
+        source.content_hash = String::new();
+        assert_eq!(source.state(), ScheduleRepoState::Invalid);
+    }
+
+    #[test]
+    fn schedule_proposal_approval_needs_current_hash() {
+        let mut proposal = ScheduleProposal {
+            thread_id: "t1".to_string(),
+            proposed_at: "2026-12-20T00:00:00Z".to_string(),
+            revision: 2,
+            content_hash: "abc".to_string(),
+            approved_hash: None,
+        };
+        assert!(!proposal.approved());
+        proposal.approved_hash = Some("stale".to_string());
+        assert!(!proposal.approved());
+        proposal.approved_hash = Some("abc".to_string());
+        assert!(proposal.approved());
+        // Empty hashes never count, even when both sides empty.
+        proposal.content_hash = String::new();
+        proposal.approved_hash = Some(String::new());
+        assert!(!proposal.approved());
+    }
+
+    #[test]
+    fn schedule_unknown_kinds_decode_and_defaults_hold() {
+        let timing: ScheduleTiming =
+            serde_json::from_value(json!({"kind": "lunar", "phase": "full"})).unwrap();
+        assert_eq!(timing, ScheduleTiming::Unknown);
+        let machine: ScheduleMachine = serde_json::from_value(json!({"kind": "pool"})).unwrap();
+        assert_eq!(machine, ScheduleMachine::Unknown);
+        assert_eq!(
+            ScheduleThreadPolicy::default(),
+            ScheduleThreadPolicy::NewEach
+        );
+        assert!(ScheduleThreadPolicy::Continue.keeps_thread());
+        assert!(ScheduleThreadPolicy::FreshSession.keeps_thread());
+        assert!(!ScheduleThreadPolicy::NewEach.keeps_thread());
+        assert!(!ScheduleThreadPolicy::Unknown.keeps_thread());
+        // Queue delivery is the omitted default on the wire.
+        let draft: ScheduleDraft = serde_json::from_value(json!({
+            "project_id": "p1",
+            "provider": {"kind": "codex"},
+            "machine": {"kind": "home"},
+            "timing": {"kind": "daily", "time": "09:00"}
+        }))
+        .unwrap();
+        assert_eq!(draft.delivery, ScheduleDelivery::Queue);
+        assert!(draft.enabled, "drafts enable by default");
+        let wire = serde_json::to_value(&draft).unwrap();
+        assert!(wire.get("delivery").is_none(), "queue stays omitted");
+        assert_eq!(wire["timing"]["kind"], "daily");
+    }
+
+    #[test]
+    fn schedule_draft_keeps_editable_fields_only() {
+        let schedule: Schedule = serde_json::from_value(json!({
+            "id": "s1", "name": "Nightly", "prompt": "run",
+            "project_id": "p1", "provider": {"kind": "codex"},
+            "machine": {"kind": "any"},
+            "timing": {"kind": "weekly", "days": [1, 3], "time": "08:30"},
+            "time_zone": "Asia/Tokyo", "thread_policy": "continue",
+            "delivery": "steer_or_start", "missed": "skip",
+            "enabled": false, "next_run_at": "2026-12-21T08:30:00+09:00",
+            "thread_id": "t9", "unseen_failed_runs": 2
+        }))
+        .unwrap();
+        let draft = schedule.draft();
+        assert_eq!(draft.name, "Nightly");
+        assert_eq!(draft.time_zone, "Asia/Tokyo");
+        assert_eq!(draft.thread_policy, ScheduleThreadPolicy::Continue);
+        assert_eq!(draft.delivery, ScheduleDelivery::SteerOrStart);
+        assert_eq!(draft.missed, ScheduleMissed::Skip);
+        assert!(!draft.enabled);
+        let wire = serde_json::to_value(&draft).unwrap();
+        assert!(wire.get("id").is_none() && wire.get("thread_id").is_none());
+        assert_eq!(wire["delivery"], "steer_or_start");
+    }
+
+    #[test]
+    fn task_status_wire_and_settable_matrix() {
+        for (status, wire, settable) in [
+            (TaskStatus::Inbox, "inbox", true),
+            (TaskStatus::Todo, "todo", true),
+            (TaskStatus::Running, "running", false),
+            (TaskStatus::NeedsReview, "needs_review", false),
+            (TaskStatus::Done, "done", true),
+            (TaskStatus::Canceled, "canceled", true),
+            (TaskStatus::Unknown, "unknown", false),
+        ] {
+            assert_eq!(status.as_str(), wire);
+            assert_eq!(status.is_user_settable(), settable, "{wire}");
+            let decoded: TaskStatus = serde_json::from_value(json!(wire)).unwrap();
+            assert_eq!(decoded, status);
+        }
+        // A future status decodes as Unknown, never an error.
+        let future: TaskStatus = serde_json::from_value(json!("blocked")).unwrap();
+        assert_eq!(future, TaskStatus::Unknown);
+    }
+
+    #[test]
+    fn task_run_state_live_matrix_and_unknowns() {
+        assert!(TaskRunState::Running.is_live());
+        assert!(TaskRunState::Waiting.is_live());
+        for state in [
+            TaskRunState::Completed,
+            TaskRunState::Failed,
+            TaskRunState::Interrupted,
+            TaskRunState::Unknown,
+        ] {
+            assert!(!state.is_live());
+        }
+        let future: TaskRunState = serde_json::from_value(json!("paused")).unwrap();
+        assert_eq!(future, TaskRunState::Unknown);
+        let scope: TaskScope = serde_json::from_value(json!("team")).unwrap();
+        assert_eq!(scope, TaskScope::Unknown);
+        assert_eq!(TaskBatchMode::default(), TaskBatchMode::Separate);
+    }
+
+    #[test]
+    fn task_item_decodes_minimal_and_params_omit_absent() {
+        let task: TaskItem = serde_json::from_value(json!({
+            "id": "t1", "key": "ADE-12", "scope": "global",
+            "title": "Ship", "status": "todo", "future": true
+        }))
+        .unwrap();
+        assert_eq!(task.key, "ADE-12");
+        assert!(task.runs.is_empty() && task.note_ids.is_empty());
+        assert_eq!(task.priority, 0);
+        let params = TaskItemsGetParams {
+            id: None,
+            key: Some("ADE-12".to_string()),
+        };
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire, json!({"key": "ADE-12"}));
+        let empty: TaskItemsListResult = serde_json::from_value(json!({})).unwrap();
+        assert!(empty.tasks.is_empty() && empty.federation.is_none());
+    }
+
+    #[test]
+    fn schedule_run_occurrences_default_to_one() {
+        let run: ScheduleRun = serde_json::from_value(json!({
+            "id": "r1", "schedule_id": "s1", "trigger": "catch_up",
+            "started_at": "2026-12-20T00:00:00Z", "outcome": "skipped"
+        }))
+        .unwrap();
+        assert_eq!(run.occurrences, 1);
+        assert_eq!(run.trigger, ScheduleRunTrigger::CatchUp);
+        assert_eq!(run.outcome, ScheduleRunOutcome::Skipped);
+        let future: ScheduleRunOutcome = serde_json::from_value(json!("timed_out")).unwrap();
+        assert_eq!(future, ScheduleRunOutcome::Unknown);
+    }
 }

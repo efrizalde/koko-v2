@@ -520,3 +520,75 @@ fn density_and_notes_home_copy() {
         assert!(!choice.label().is_empty() && !choice.caption().is_empty());
     }
 }
+
+#[test]
+fn zoom_non_finite_input_falls_back_to_actual_size() {
+    // A corrupt persisted zoom must not snap to the largest step.
+    assert_eq!(nearest_zoom_index(f64::NAN), 2);
+    let mut prefs = LocalPrefs::defaults(MaterialPlatform::MacOs);
+    prefs.set_zoom(f64::NAN);
+    assert_eq!(prefs.ui_zoom, 1.0);
+    prefs.set_zoom(f64::INFINITY);
+    assert_eq!(prefs.ui_zoom, 2.0);
+    prefs.set_zoom(f64::NEG_INFINITY);
+    assert_eq!(prefs.ui_zoom, 0.8);
+    // Non-finite display geometry fits nothing, so the smallest
+    // step is the ceiling rather than a NaN comparison leaking.
+    assert!(!zoom_step_fits(1.0, f64::NAN, 800.0));
+    assert_eq!(max_fitting_zoom(f64::NAN, 800.0), ZOOM_STEPS[0]);
+    assert_eq!(max_fitting_zoom(1200.0, f64::NAN), ZOOM_STEPS[0]);
+}
+
+#[test]
+fn sidebar_only_remembers_and_clamps_content_opacity() {
+    let mut material = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::MacOs);
+    material.content_opacity = 72;
+    material.set_sidebar_only(TranslucencyScope::SidebarOnly);
+    assert!(material.sidebar_only());
+    assert_eq!(material.last_content_opacity, 72);
+    // Re-applying sidebar-only keeps the remembered value.
+    material.set_sidebar_only(TranslucencyScope::SidebarOnly);
+    assert_eq!(material.last_content_opacity, 72);
+    material.set_sidebar_only(TranslucencyScope::WholeWindow);
+    assert_eq!(material.content_opacity, 72);
+    assert!(!material.sidebar_only());
+    // A remembered 100 would re-enter sidebar-only silently;
+    // leaving clamps below it.
+    material.last_content_opacity = 100;
+    material.content_opacity = 100;
+    material.set_sidebar_only(TranslucencyScope::WholeWindow);
+    assert_eq!(material.content_opacity, 99);
+}
+
+#[test]
+fn material_defaults_and_surface_opacity_by_platform() {
+    let mac = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::MacOs);
+    assert_eq!(mac.material, MaterialKind::Translucent);
+    assert_eq!(mac.blur, Some(64));
+    assert_eq!(
+        mac.effective_surface_opacity(MaterialVariant::Dark, MaterialPlatform::MacOs),
+        55
+    );
+    assert_eq!(
+        mac.effective_surface_opacity(MaterialVariant::Light, MaterialPlatform::MacOs),
+        70
+    );
+    let sharp = VariantMaterial::defaults(MaterialVariant::Light, MaterialPlatform::LinuxSharp);
+    assert_eq!(sharp.material, MaterialKind::Solid);
+    assert_eq!(sharp.sidebar_opacity, 97);
+    assert_eq!(sharp.blur, None);
+    assert_eq!(
+        sharp.effective_surface_opacity(MaterialVariant::Light, MaterialPlatform::LinuxSharp),
+        95
+    );
+    let none = VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::None);
+    assert_eq!(none.material, MaterialKind::Solid);
+    assert!(!none.sidebar_only(), "solid is never sidebar-only");
+    // Explicit surface opacity wins over every default.
+    let mut explicit = mac;
+    explicit.surface_opacity = Some(42);
+    assert_eq!(
+        explicit.effective_surface_opacity(MaterialVariant::Dark, MaterialPlatform::LinuxSharp),
+        42
+    );
+}

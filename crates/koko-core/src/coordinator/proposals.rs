@@ -78,6 +78,9 @@ pub fn checks_label(checks: ChecksSummary) -> Option<(String, ChecksTone)> {
         Some((plural(checks.failed, "failing"), ChecksTone::Bad))
     } else if checks.pending > 0 {
         Some((plural(checks.pending, "running"), ChecksTone::Pending))
+    } else if checks.passed == 0 && checks.skipped > 0 {
+        // Nothing ran: "0 checks passed" would read as success.
+        Some((plural(checks.skipped, "skipped"), ChecksTone::Ok))
     } else {
         Some((plural(checks.passed, "passed"), ChecksTone::Ok))
     }

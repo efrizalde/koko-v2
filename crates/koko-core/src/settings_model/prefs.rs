@@ -314,6 +314,17 @@ pub fn zoom_label(step: f64) -> String {
 /// Index of the step nearest `zoom`.
 #[must_use]
 pub fn nearest_zoom_index(zoom: f64) -> usize {
+    if zoom.is_nan() {
+        // A corrupt persisted zoom lands on actual size, not
+        // whichever step NaN comparisons happen to pick.
+        return 2;
+    }
+    if zoom == f64::INFINITY {
+        return ZOOM_STEPS.len() - 1;
+    }
+    if zoom == f64::NEG_INFINITY {
+        return 0;
+    }
     ZOOM_STEPS
         .iter()
         .enumerate()
