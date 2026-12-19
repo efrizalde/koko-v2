@@ -31,12 +31,24 @@ candidate picking (submodules/rejected listed, not selectable)
 feeding the same path field. Per-project Members/Map buttons
 mount `projects.members.status` (live + pending rows,
 `members.retry` when pending, status re-asked after retry)
-and `projects.map` (repo/command/busy rows, capped at 80
-with the cut noted in the summary); results only render for
-the project they were asked for. Still missing: group-member
-selection/apply from a scan (scan picks only fill the folders-editor path), `members.retry`
-copy-large opt-in, and map layout/removed sections. The
-slice notes below are history.
+and `projects.map` (repo/layout/command/busy/removed-renamed
+rows, per-section caps totalling 80 with the cut noted in the
+summary); results only render for the project they were asked
+for. Scanning a group project's own folder in the folders
+editor preselects its current members (including any the scan
+did not list, so they are not silently dropped); candidates
+toggle as members (submodules never selectable) and Apply
+replaces the member list via `projects.update {members}`
+(primary first, at least 2), with status re-asked after.
+`members.retry` copy-large sits behind an explicit confirm
+(plain retry still omits `copy_large`). Still missing: converting a single project to a group
+or creating a group from a scan — `projects.update` replaces
+members for groups only and has no kind field, and the
+add-project group flow (`projects.add {kind: group, members}`)
+is not mounted on this surface, so scan picks on a single
+project or a non-group folder still only fill the
+folders-editor path (the editor says why). The slice notes
+below are history.
 
 Paging beyond the first page now exists at core+client level
 for all three paged reads. `git.log` and `threads.find` page

@@ -9,10 +9,10 @@ use koko_protocol::projects::{
     FederatedListParams, GitLogParams, HistorySearchParams, NotesCreateParams, NotesIdParams,
     NotesPinParams, NotesUpdateParams, ProjectRefParams, ProjectsBrowseParams,
     ProjectsMembersRetryParams, ProjectsRootsApplyParams, ProjectsRootsPreviewParams,
-    ProjectsScanReposParams, RootDraft, ScheduleDraft, ScheduleRef, SchedulesDeleteParams,
-    SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams, SchedulesSetEnabledParams,
-    SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams, TaskItemsUpdateParams,
-    methods,
+    ProjectsScanReposParams, ProjectsUpdateParams, RootDraft, ScheduleDraft, ScheduleRef,
+    SchedulesDeleteParams, SchedulesGetParams, SchedulesListParams, SchedulesPreviewParams,
+    SchedulesSetEnabledParams, SchedulesUpdateParams, TaskItemsCreateParams, TaskItemsIdParams,
+    TaskItemsUpdateParams, methods,
 };
 use serde_json::Value;
 
@@ -299,15 +299,39 @@ pub fn projects_members_status(project_id: &str) -> Option<Request> {
     )
 }
 
-/// `projects.members.retry` for pending group members. Large
-/// copies stay off; that opt-in belongs to a confirm surface.
+/// `projects.members.retry` for pending group members.
+/// `copy_large` also copies over-size repositories from another
+/// machine; callers gate it behind an explicit confirm.
 #[must_use]
-pub fn projects_members_retry(project_id: &str) -> Option<Request> {
+pub fn projects_members_retry(project_id: &str, copy_large: bool) -> Option<Request> {
     req!(
         methods::PROJECTS_MEMBERS_RETRY,
         &ProjectsMembersRetryParams {
             project_id: project_id.to_string(),
-            copy_large: false,
+            copy_large,
+        },
+    )
+}
+
+/// `projects.update` replacing a group project's member list
+/// (paths relative to the group folder, primary first). Group
+/// only on the wire; callers check the kind before issuing.
+#[must_use]
+pub fn projects_update_members(project_id: &str, members: Vec<String>) -> Option<Request> {
+    req!(
+        methods::PROJECTS_UPDATE,
+        &ProjectsUpdateParams {
+            project_id: project_id.to_string(),
+            name: None,
+            worktrees_default: None,
+            task_prefix: None,
+            brief_in_all_threads: None,
+            coordinator: None,
+            space_id: None,
+            members: Some(members),
+            worktree_copy: None,
+            worktree_seed: None,
+            instructions_offer_dismissed: None,
         },
     )
 }
@@ -359,9 +383,17 @@ mod tests {
             projects_members_status("p1").unwrap().method,
             "projects.members.status"
         );
-        let retry = projects_members_retry("p1").unwrap();
+        let retry = projects_members_retry("p1", false).unwrap();
         assert_eq!(retry.method, "projects.members.retry");
         assert!(retry.params.get("copy_large").is_none());
+        let retry_large = projects_members_retry("p1", true).unwrap();
+        assert_eq!(retry_large.params["copy_large"], true);
+        let members = projects_update_members("p1", vec!["api".into(), "web".into()]).unwrap();
+        assert_eq!(members.method, "projects.update");
+        assert_eq!(members.params["project_id"], "p1");
+        assert_eq!(members.params["members"], serde_json::json!(["api", "web"]));
+        assert!(members.params.get("name").is_none());
+        assert!(members.params.get("worktree_copy").is_none());
         let map = projects_map("p1").unwrap();
         assert_eq!(map.method, "projects.map");
         assert_eq!(map.params["project_id"], "p1");

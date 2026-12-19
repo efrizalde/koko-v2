@@ -2971,10 +2971,15 @@ pub struct M8State {
     pub browse_has_more: ::core::primitive::bool,
     pub scan_path: ::std::string::String,
     pub scan_summary: ::std::string::String,
+    pub scan_members_note: ::std::string::String,
+    pub scan_members_eligible: ::core::primitive::bool,
+    pub scan_can_apply_members: ::core::primitive::bool,
+    pub scan_selected_count: ::core::primitive::f64,
     pub detail_kind: ::std::string::String,
     pub detail_title: ::std::string::String,
     pub detail_summary: ::std::string::String,
     pub detail_can_retry: ::core::primitive::bool,
+    pub detail_retry_confirm: ::core::primitive::bool,
 }
 impl ContractValue for M8State {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -3012,10 +3017,15 @@ impl ContractValue for M8State {
                 self.browse_has_more.to_value(),
                 self.scan_path.to_value(),
                 self.scan_summary.to_value(),
+                self.scan_members_note.to_value(),
+                self.scan_members_eligible.to_value(),
+                self.scan_can_apply_members.to_value(),
+                self.scan_selected_count.to_value(),
                 self.detail_kind.to_value(),
                 self.detail_title.to_value(),
                 self.detail_summary.to_value(),
                 self.detail_can_retry.to_value(),
+                self.detail_retry_confirm.to_value(),
             ]
             .into(),
         )
@@ -3024,7 +3034,7 @@ impl ContractValue for M8State {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 36 {
+        if fields.len() != 41 {
             return None;
         }
         Some(Self {
@@ -3060,10 +3070,15 @@ impl ContractValue for M8State {
             browse_has_more: ContractValue::from_value(&fields[29])?,
             scan_path: ContractValue::from_value(&fields[30])?,
             scan_summary: ContractValue::from_value(&fields[31])?,
-            detail_kind: ContractValue::from_value(&fields[32])?,
-            detail_title: ContractValue::from_value(&fields[33])?,
-            detail_summary: ContractValue::from_value(&fields[34])?,
-            detail_can_retry: ContractValue::from_value(&fields[35])?,
+            scan_members_note: ContractValue::from_value(&fields[32])?,
+            scan_members_eligible: ContractValue::from_value(&fields[33])?,
+            scan_can_apply_members: ContractValue::from_value(&fields[34])?,
+            scan_selected_count: ContractValue::from_value(&fields[35])?,
+            detail_kind: ContractValue::from_value(&fields[36])?,
+            detail_title: ContractValue::from_value(&fields[37])?,
+            detail_summary: ContractValue::from_value(&fields[38])?,
+            detail_can_retry: ContractValue::from_value(&fields[39])?,
+            detail_retry_confirm: ContractValue::from_value(&fields[40])?,
         })
     }
 }
@@ -4871,6 +4886,7 @@ pub struct ScanRow {
     pub detail: ::std::string::String,
     pub badge: ::std::string::String,
     pub pickable: ::core::primitive::bool,
+    pub selected: ::core::primitive::bool,
 }
 impl ContractValue for ScanRow {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -4882,6 +4898,7 @@ impl ContractValue for ScanRow {
                 self.detail.to_value(),
                 self.badge.to_value(),
                 self.pickable.to_value(),
+                self.selected.to_value(),
             ]
             .into(),
         )
@@ -4890,7 +4907,7 @@ impl ContractValue for ScanRow {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 6 {
+        if fields.len() != 7 {
             return None;
         }
         Some(Self {
@@ -4900,6 +4917,7 @@ impl ContractValue for ScanRow {
             detail: ContractValue::from_value(&fields[3])?,
             badge: ContractValue::from_value(&fields[4])?,
             pickable: ContractValue::from_value(&fields[5])?,
+            selected: ContractValue::from_value(&fields[6])?,
         })
     }
 }

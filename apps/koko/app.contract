@@ -43,7 +43,7 @@ type TaskRow = { key: string, id: string, taskKey: string, title: string, status
 
 type GitGraphRow = { key: string, hash: string, shortHash: string, subject: string, author: string, date: string, refs: string, lanes: string, lane: number, laneCount: number, isHead: bool, isMerge: bool }
 
-type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool, editorTimingKind: string, editorDays: string, editorProviderKind: string, editorModel: string, editorRootsRevision: number, browsePath: string, browseParent: string, browseHasMore: bool, scanPath: string, scanSummary: string, detailKind: string, detailTitle: string, detailSummary: string, detailCanRetry: bool }
+type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool, editorTimingKind: string, editorDays: string, editorProviderKind: string, editorModel: string, editorRootsRevision: number, browsePath: string, browseParent: string, browseHasMore: bool, scanPath: string, scanSummary: string, scanMembersNote: string, scanMembersEligible: bool, scanCanApplyMembers: bool, scanSelectedCount: number, detailKind: string, detailTitle: string, detailSummary: string, detailCanRetry: bool, detailRetryConfirm: bool }
 
 type PickerRow = { key: string, id: string, label: string, selected: bool }
 
@@ -51,7 +51,7 @@ type RootRow = { key: string, id: string, alias: string, path: string, access: s
 
 type BrowseRow = { key: string, name: string, path: string }
 
-type ScanRow = { key: string, name: string, path: string, detail: string, badge: string, pickable: bool }
+type ScanRow = { key: string, name: string, path: string, detail: string, badge: string, pickable: bool, selected: bool }
 
 type MemberRow = { key: string, name: string, path: string, status: string, detail: string, pending: bool }
 
@@ -1423,12 +1423,22 @@ component Koko
     send m8Changed = rootsScan()
   action rootsScanPick(path: string)
     send m8Changed = rootsScanPick(path)
+  action rootsScanToggleMember(path: string)
+    send m8Changed = rootsScanToggleMember(path)
+  action rootsScanApplyMembers
+    send m8Changed = rootsScanApplyMembers()
   action projectMembers(id: string)
     send m8Changed = projectMembers(id)
   action projectMap(id: string)
     send m8Changed = projectMap(id)
   action projectMembersRetry
     send m8Changed = projectMembersRetry()
+  action projectMembersRetryLarge
+    send m8Changed = projectMembersRetryLarge()
+  action projectMembersRetryConfirm
+    send m8Changed = projectMembersRetryConfirm()
+  action projectMembersRetryCancel
+    send m8Changed = projectMembersRetryCancel()
   action projectDetailClose
     send m8Changed = projectDetailClose()
   action editNoteDraft(v: string)
@@ -2034,18 +2044,28 @@ component Koko
                             text m8.scanSummary color="text.secondary" font-size="11px" testId="roots-scan-summary"
                             for sr in scanRows key=sr.key
                               if sr.pickable
-                                button press=rootsScanPick(sr.path) testId=`scan-${sr.key}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
-                                  row display="flex" align-items="center" gap=8
-                                    text sr.name font-size="12px"
-                                    text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
-                                    if sr.badge != ""
-                                      text sr.badge color="text.secondary" font-size="11px"
+                                row display="flex" align-items="center" gap=8
+                                  button press=rootsScanPick(sr.path) testId=`scan-${sr.key}` flex=1 height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 8px"
+                                    row display="flex" align-items="center" gap=8
+                                      text sr.name font-size="12px"
+                                      text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
+                                      if sr.badge != ""
+                                        text sr.badge color="text.secondary" font-size="11px"
+                                  if m8.scanMembersEligible
+                                    button press=rootsScanToggleMember(sr.path) testId=`scan-member-${sr.key}` height="26px" border-radius="8px" background-color=(sr.selected ? "fill.hover" : "transparent") border="none" padding="0 8px"
+                                      text (sr.selected ? "✓ member" : "Add member") font-size="11px"
                               else
                                 row display="flex" align-items="center" gap=8 height="26px" padding="0 8px" testId=`scan-${sr.key}`
                                   text sr.name font-size="12px" color="text.tertiary"
                                   text sr.detail color="text.tertiary" font-size="11px" line-clamp=1
                                   if sr.badge != ""
                                     text sr.badge color="status.warning" font-size="11px"
+                        if m8.scanMembersNote != ""
+                          text m8.scanMembersNote color="text.tertiary" font-size="11px" testId="roots-scan-members-note"
+                        if m8.scanMembersEligible
+                          row display="flex" align-items="center" gap=8
+                            button press=rootsScanApplyMembers disabled=!m8.scanCanApplyMembers testId="roots-scan-apply-members" height="28px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                              text `Apply ${m8.scanSelectedCount} as group members` font-size="12px" color="accent.controlText"
                         if m8.editorPreview != ""
                           text m8.editorPreview color="text.secondary" font-size="12px" testId="roots-editor-preview-text"
                         if m8.editorProblems != ""
@@ -2063,8 +2083,17 @@ component Koko
                           if m8.detailCanRetry
                             button press=projectMembersRetry testId="project-members-retry" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                               text "Retry pending" font-size="12px"
+                            button press=projectMembersRetryLarge testId="project-members-retry-large" height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                              text "Retry incl. large copies…" font-size="12px"
                           button press=projectDetailClose testId="project-detail-close" height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
                             text "Close" font-size="12px"
+                        if m8.detailRetryConfirm
+                          row display="flex" align-items="center" gap=8 testId="project-members-retry-confirm"
+                            text "Also copy over-size repositories from another machine? This can transfer a lot of data." color="status.warning" font-size="11px" flex=1
+                            button press=projectMembersRetryConfirm testId="project-members-retry-confirm-yes" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                              text "Copy large too" font-size="12px"
+                            button press=projectMembersRetryCancel testId="project-members-retry-confirm-cancel" height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                              text "Cancel" font-size="12px"
                         if m8.detailSummary != ""
                           text m8.detailSummary color="text.secondary" font-size="11px" testId="project-detail-summary"
                         if m8.detailKind == "members"
