@@ -4577,6 +4577,12 @@ pub struct RequestCardView {
     pub visual_hint: ::std::string::String,
     pub visual_draft: ::std::string::String,
     pub hint_line: ::std::string::String,
+    pub login_url: ::std::string::String,
+    pub login_remote: ::std::string::String,
+    pub callback_visible: ::core::primitive::bool,
+    pub callback_why: ::std::string::String,
+    pub callback_placeholder: ::std::string::String,
+    pub callback_text: ::std::string::String,
 }
 impl ContractValue for RequestCardView {
     fn to_value(&self) -> ::exact_data_seam::Value {
@@ -4630,6 +4636,12 @@ impl ContractValue for RequestCardView {
                 self.visual_hint.to_value(),
                 self.visual_draft.to_value(),
                 self.hint_line.to_value(),
+                self.login_url.to_value(),
+                self.login_remote.to_value(),
+                self.callback_visible.to_value(),
+                self.callback_why.to_value(),
+                self.callback_placeholder.to_value(),
+                self.callback_text.to_value(),
             ]
             .into(),
         )
@@ -4638,7 +4650,7 @@ impl ContractValue for RequestCardView {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 48 {
+        if fields.len() != 54 {
             return None;
         }
         Some(Self {
@@ -4690,6 +4702,12 @@ impl ContractValue for RequestCardView {
             visual_hint: ContractValue::from_value(&fields[45])?,
             visual_draft: ContractValue::from_value(&fields[46])?,
             hint_line: ContractValue::from_value(&fields[47])?,
+            login_url: ContractValue::from_value(&fields[48])?,
+            login_remote: ContractValue::from_value(&fields[49])?,
+            callback_visible: ContractValue::from_value(&fields[50])?,
+            callback_why: ContractValue::from_value(&fields[51])?,
+            callback_placeholder: ContractValue::from_value(&fields[52])?,
+            callback_text: ContractValue::from_value(&fields[53])?,
         })
     }
 }

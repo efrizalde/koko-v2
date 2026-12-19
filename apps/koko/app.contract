@@ -103,7 +103,7 @@ type RequestWellLine = { text: string, mark: string }
 
 type RequestChangeView = { key: string, testId: string, label: string, detail: string, selected: bool }
 
-type RequestCardView = { kind: string, key: string, testId: string, title: string, meta: string, chip: string, agent: string, blocking: bool, sending: bool, error: string, wellKind: string, wellLines: RequestWellLine[], wellFile: string, wellDir: string, wellAdded: number, wellRemoved: number, wellOpen: bool, wellExpandLabel: string, options: RequestOptionView[], declineOpen: bool, declineNote: string, declinePlaceholder: string, declineHint: string, primaryLabel: string, primaryEnabled: bool, secondaryLabel: string, stepLabel: string, review: bool, body: string, bodyHint: string, customOpen: bool, customText: string, deadlineLabel: string, deadlineHeld: bool, progressPhase: string, progressUrl: string, progressCode: string, progressAccount: string, progressError: string, codeText: string, secretValue: string, secretRevealed: bool, briefText: string, changes: RequestChangeView[], footnote: string, visualHint: string, visualDraft: string, hintLine: string }
+type RequestCardView = { kind: string, key: string, testId: string, title: string, meta: string, chip: string, agent: string, blocking: bool, sending: bool, error: string, wellKind: string, wellLines: RequestWellLine[], wellFile: string, wellDir: string, wellAdded: number, wellRemoved: number, wellOpen: bool, wellExpandLabel: string, options: RequestOptionView[], declineOpen: bool, declineNote: string, declinePlaceholder: string, declineHint: string, primaryLabel: string, primaryEnabled: bool, secondaryLabel: string, stepLabel: string, review: bool, body: string, bodyHint: string, customOpen: bool, customText: string, deadlineLabel: string, deadlineHeld: bool, progressPhase: string, progressUrl: string, progressCode: string, progressAccount: string, progressError: string, codeText: string, secretValue: string, secretRevealed: bool, briefText: string, changes: RequestChangeView[], footnote: string, visualHint: string, visualDraft: string, hintLine: string, loginUrl: string, loginRemote: string, callbackVisible: bool, callbackWhy: string, callbackPlaceholder: string, callbackText: string }
 
 type RequestToast = { key: string, title: string, body: string, sticky: bool, kind: string }
 
@@ -595,6 +595,10 @@ component Koko
     send requestChanged = loginCode(v)
   action loginSubmitCode
     send requestChanged = loginSubmitCode()
+  action loginCallback(v: string)
+    send requestChanged = loginCallback(v)
+  action loginSubmitCallback
+    send requestChanged = loginSubmitCallback()
   action proposalToggle(path: string)
     send requestChanged = proposalToggle(path)
   action proposalBrief(v: string)
@@ -3008,7 +3012,10 @@ component Koko
                                         text requestCard.wellExpandLabel color="accent.controlFg" font-size="12px"
                                 if requestCard.progressPhase != ""
                                   column gap=4 testId="request-progress"
-                                    if requestCard.progressUrl != ""
+                                    if requestCard.kind == "login" && requestCard.loginUrl != ""
+                                      link href=requestCard.loginUrl testId="login-open-page" height="28px" border-radius="8px" background-color="fill.hover" padding="0 10px" display="flex" align-items="center"
+                                        text "Open sign-in page" font-size="12px"
+                                    elif requestCard.progressUrl != ""
                                       text requestCard.progressUrl color="accent.controlFg" font-size="12px" testId="login-url"
                                     if requestCard.progressCode != ""
                                       text requestCard.progressCode font-family="family.mono" font-size="20px" testId="login-code-value"
@@ -3019,6 +3026,14 @@ component Koko
                                     if requestCard.progressPhase == "paste_code"
                                       row display="flex" align-items="center" gap=8
                                         input value=requestCard.codeText input=loginCode placeholder="Paste the code" aria-label="Login code" testId="login-code-input" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                                    if requestCard.callbackVisible
+                                      column gap=6 testId="login-callback"
+                                        text requestCard.callbackWhy color="text.secondary" font-size="12px" testId="login-callback-why"
+                                        text "If the page ends on an error, paste its address here." color="text.secondary" font-size="12px"
+                                        row display="flex" align-items="center" gap=8
+                                          input value=requestCard.callbackText input=loginCallback placeholder=requestCard.callbackPlaceholder aria-label="Page address" testId="login-callback-input" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                                          button press=loginSubmitCallback testId="login-callback-send" disabled=requestCard.callbackText == "" height="30px" border-radius="999px" background-color="accent.control" border="none" padding="0 14px"
+                                            text "Continue" color="accent.controlText" font-size="13px"
                                 if requestCard.kind == "secret"
                                   row display="flex" align-items="center" gap=8
                                     input value=requestCard.secretValue input=secretValue type=(requestCard.secretRevealed ? "text" : "password") placeholder="Secret" aria-label="Secret" testId="secret-input" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"

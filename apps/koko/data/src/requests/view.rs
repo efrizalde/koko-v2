@@ -253,6 +253,20 @@ pub struct RequestCardView {
     pub visual_draft: String,
     /// Hint fragments line (`↑ ↓ to move · 1–N or ↵ to choose`).
     pub hint_line: String,
+    /// Effective sign-in page to open (login card; the handoff
+    /// URL when the return is caught here, else the progress
+    /// URL; empty while a catch is in flight or still owed).
+    pub login_url: String,
+    /// Machine the login signs in on (empty = this computer).
+    pub login_remote: String,
+    /// Paste-the-callback-address form shows (login fallback).
+    pub callback_visible: bool,
+    /// Why the address is asked for (empty = form hidden).
+    pub callback_why: String,
+    /// Callback input placeholder (`http://localhost:PORT/…`).
+    pub callback_placeholder: String,
+    /// Callback-address draft.
+    pub callback_text: String,
 }
 
 impl RequestCardView {
@@ -323,6 +337,12 @@ impl RequestCardView {
             Value::str(&self.visual_hint),
             Value::str(&self.visual_draft),
             Value::str(&self.hint_line),
+            Value::str(&self.login_url),
+            Value::str(&self.login_remote),
+            Value::Bool(self.callback_visible),
+            Value::str(&self.callback_why),
+            Value::str(&self.callback_placeholder),
+            Value::str(&self.callback_text),
         ])
     }
 }

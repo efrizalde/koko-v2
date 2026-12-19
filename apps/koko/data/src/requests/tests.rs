@@ -257,3 +257,249 @@ fn expired_notice_restore_and_dismiss_are_thread_scoped() {
     assert!(koko.requests.expired.is_empty());
     assert!(koko.requests_expired_lines().is_empty());
 }
+
+fn login_request(machine: Option<(&str, &str)>) -> ApprovalRequest {
+    let mut input = serde_json::json!({
+        "cli": "gh", "service": "GitHub", "methods": ["browser", "terminal"]
+    });
+    if let Some((id, name)) = machine {
+        input["machine_id"] = serde_json::json!(id);
+        input["machine_name"] = serde_json::json!(name);
+    }
+    ApprovalRequest {
+        id: "login-1".to_string(),
+        thread_id: "t1".to_string(),
+        tool_name: "koko_request_login".to_string(),
+        input,
+        ..Default::default()
+    }
+}
+
+fn login_progress(phase: RequestPhase) -> RequestProgress {
+    RequestProgress {
+        approval_id: "login-1".to_string(),
+        thread_id: "t1".to_string(),
+        kind: koko_protocol::requests::RequestKind::Login,
+        phase,
+        method: Some("browser".to_string()),
+        url: Some("https://github.com/login/device".to_string()),
+        callback: Some(serde_json::json!({"port": 4317, "path": "/callback"})),
+        ..Default::default()
+    }
+}
+
+/// Drives a Koko link to live the way the daemon handshake does.
+fn live_koko() -> Koko {
+    let mut koko = Koko::default();
+    koko.link.on_open();
+    for frame in [
+        serde_json::json!({"id": 1, "result": {
+            "version": "0.1.6", "protocol_version": 1,
+            "environment_id": "env-1", "hostname": "box", "os": "linux",
+            "arch": "x86_64", "data_dir": "/tmp/k", "scopes": [],
+            "started_at": "2026-12-09T00:00:00Z",
+            "machine_id": "env-1",
+            "features": ["requests.login.handoff.v1"]
+        }}),
+        serde_json::json!({"id": 2, "result": {"projects": []}}),
+        serde_json::json!({"id": 3, "result": {"threads": [], "head_seq": 5}}),
+        serde_json::json!({"id": 4, "result": {
+            "subscription_id": "s1", "head_seq": 5, "replay_ready": true
+        }}),
+        serde_json::json!({"method": "events.ready", "params": {
+            "subscription_id": "s1", "head_seq": 5
+        }}),
+    ] {
+        koko.link.on_frame(&frame.to_string());
+    }
+    assert!(koko.link.is_live());
+    koko.requests.local_machine_ids = vec!["env-1".to_string()];
+    koko.requests.login_handoff_feature = true;
+    koko
+}
+
+#[test]
+fn login_remote_names_only_other_machines() {
+    let local = vec!["env-1".to_string()];
+    let remote = login_request(Some(("env-2", "fedora")));
+    assert_eq!(
+        login_remote(&remote.input, &local),
+        Some(("env-2".to_string(), "fedora".to_string()))
+    );
+    // Same machine, absent machine, and unknown local ids all
+    // read as this computer.
+    let own = login_request(Some(("env-1", "box")));
+    assert_eq!(login_remote(&own.input, &local), None);
+    assert_eq!(login_remote(&login_request(None).input, &local), None);
+    assert_eq!(login_remote(&remote.input, &[]), None);
+    // An unnamed remote still gets copy.
+    let unnamed = login_request(Some(("env-2", "")));
+    assert_eq!(
+        login_remote(&unnamed.input, &local).unwrap().1,
+        "the other machine"
+    );
+}
+
+#[test]
+fn remote_login_progress_issues_handoff_and_links_result() {
+    let mut koko = live_koko();
+    let request = login_request(Some(("env-2", "fedora")));
+    koko.login_arm_page(&request);
+    // Asking-phase progress offers nothing yet.
+    let frames = koko.requests_on_progress(login_progress(RequestPhase::Asking));
+    assert!(frames.is_empty());
+    assert!(koko.requests.login.as_ref().unwrap().wants_page);
+    // Waiting with a loopback callback: catch it here first.
+    let frames = koko.requests_on_progress(login_progress(RequestPhase::Waiting));
+    assert_eq!(frames.len(), 1);
+    assert!(
+        frames[0].contains("requests.login.handoff"),
+        "{}",
+        frames[0]
+    );
+    assert!(
+        frames[0].contains("\"machine_id\":\"env-2\""),
+        "{}",
+        frames[0]
+    );
+    assert!(
+        frames[0].contains("\"approval_id\":\"login-1\""),
+        "{}",
+        frames[0]
+    );
+    let state = koko.requests.login.as_ref().unwrap();
+    assert!(state.catching && !state.wants_page && state.fallback.is_none());
+    // A second progress update does not re-issue the catch.
+    assert!(
+        koko.requests_on_progress(login_progress(RequestPhase::Waiting))
+            .is_empty()
+    );
+    koko.requests_on_surface(
+        LOGIN_HANDOFF_TAG,
+        &serde_json::json!({"url": "https://github.com/login/device?via=handoff"}),
+    );
+    let state = koko.requests.login.as_ref().unwrap();
+    assert!(!state.catching);
+    assert_eq!(state.url, "https://github.com/login/device?via=handoff");
+    assert!(state.fallback.is_none());
+}
+
+#[test]
+fn remote_login_handoff_failure_falls_back_to_callback_paste() {
+    let mut koko = live_koko();
+    koko.login_arm_page(&login_request(Some(("env-2", "fedora"))));
+    let frames = koko.requests_on_progress(login_progress(RequestPhase::Waiting));
+    assert_eq!(frames.len(), 1);
+    koko.requests_on_surface_failed(LOGIN_HANDOFF_TAG, "port 4317 is in use on this computer");
+    let state = koko.requests.login.as_ref().unwrap();
+    assert_eq!(state.fallback, Some(CallbackFallback::Busy));
+    assert!(state.url.is_empty() && !state.catching);
+    // The card shows the paste form with busy-port copy and
+    // links the raw page so the user can still open it.
+    let item = StackItem::Approval(Box::new(login_request(Some(("env-2", "fedora")))));
+    let card = card_view(
+        &koko.requests,
+        &item,
+        "claude-code",
+        "",
+        0,
+        PrivacyMask::default(),
+    );
+    assert_eq!(card.title, "Sign in to GitHub on fedora");
+    assert_eq!(card.login_remote, "fedora");
+    assert!(card.callback_visible);
+    assert!(
+        card.callback_why.contains("Port 4317 is in use"),
+        "{}",
+        card.callback_why
+    );
+    assert_eq!(card.callback_placeholder, "http://localhost:4317/…");
+    assert_eq!(card.login_url, "https://github.com/login/device");
+    assert!(card.options.iter().any(|row| row.key == "open"));
+    // Drafts ride the state and clear when the card settles.
+    koko.login_callback_draft("http://localhost:4317/callback?code=x".to_string());
+    assert_eq!(
+        koko.requests.login.as_ref().unwrap().callback_text,
+        "http://localhost:4317/callback?code=x"
+    );
+    koko.requests_on_answered("login-1");
+    assert!(
+        koko.requests
+            .login
+            .as_ref()
+            .unwrap()
+            .callback_text
+            .is_empty()
+    );
+}
+
+#[test]
+fn remote_login_without_feature_skips_catch() {
+    let mut koko = live_koko();
+    koko.requests.login_handoff_feature = false;
+    koko.login_arm_page(&login_request(Some(("env-2", "fedora"))));
+    let frames = koko.requests_on_progress(login_progress(RequestPhase::Waiting));
+    assert!(frames.is_empty());
+    let state = koko.requests.login.as_ref().unwrap();
+    assert_eq!(state.fallback, Some(CallbackFallback::Unreachable));
+    assert!(!state.catching && !state.wants_page);
+    assert_eq!(
+        callback_why(4317, "fedora", CallbackFallback::Unreachable),
+        "The page ends at localhost:4317 on fedora, which this computer can't reach."
+    );
+}
+
+#[test]
+fn local_login_links_progress_url_without_handoff() {
+    let mut koko = live_koko();
+    koko.login_arm_page(&login_request(None));
+    let frames = koko.requests_on_progress(login_progress(RequestPhase::Waiting));
+    assert!(frames.is_empty());
+    let state = koko.requests.login.as_ref().unwrap();
+    assert!(state.machine_id.is_empty() && state.fallback.is_none());
+    let item = StackItem::Approval(Box::new(login_request(None)));
+    let card = card_view(
+        &koko.requests,
+        &item,
+        "claude-code",
+        "",
+        0,
+        PrivacyMask::default(),
+    );
+    assert_eq!(card.title, "Sign in to GitHub to continue");
+    assert_eq!(card.login_url, "https://github.com/login/device");
+    assert!(card.login_remote.is_empty() && !card.callback_visible);
+    // No open-again row locally; the link serves. Cancel stays.
+    assert_eq!(
+        card.options
+            .iter()
+            .map(|row| row.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["cancel"]
+    );
+}
+
+#[test]
+fn remote_login_before_catch_hides_raw_page_link() {
+    // Another client chose the browser: no armed state here, so
+    // the raw page (whose return strands on fedora) is not
+    // linked; the open-again row arms the catch instead.
+    let mut ui = RequestsUi {
+        local_machine_ids: vec!["env-1".to_string()],
+        ..Default::default()
+    };
+    ui.progress
+        .insert("login-1".to_string(), login_progress(RequestPhase::Waiting));
+    let item = StackItem::Approval(Box::new(login_request(Some(("env-2", "fedora")))));
+    let card = card_view(&ui, &item, "claude-code", "", 0, PrivacyMask::default());
+    assert!(card.login_url.is_empty());
+    assert!(!card.callback_visible);
+    assert_eq!(
+        card.options
+            .iter()
+            .map(|row| row.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["open", "cancel"]
+    );
+    assert_eq!(card.meta, "Waiting for you to finish in the browser…");
+}

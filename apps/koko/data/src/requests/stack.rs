@@ -117,6 +117,14 @@ pub struct RequestsUi {
     pub progress: HashMap<String, RequestProgress>,
     /// Login paste-code draft.
     pub code_text: String,
+    /// Cross-machine login handoff state for one card.
+    pub login: Option<LoginHandoffUi>,
+    /// Ids this daemon calls itself (`machine_id`,
+    /// `environment_id`); a login naming another machine signs
+    /// in there.
+    pub local_machine_ids: Vec<String>,
+    /// Local daemon advertises `requests.login.handoff.v1`.
+    pub login_handoff_feature: bool,
     /// Secret-card value draft (masked in the shell; never logged).
     pub secret_value: String,
     /// Secret-card value revealed.
