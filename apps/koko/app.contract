@@ -2764,34 +2764,27 @@ component Koko
                                       image "symbol:close"
                             if attachments.length > 0
                               column gap=6
-                                row display="flex" gap=8
+                                row display="flex" flex-wrap="wrap" gap=6
                                   for a in attachments key=a.label
-                                    if a.isImage
-                                      column width="64px" height="64px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") overflow="hidden" position="relative" testId=`attachment-${a.label}`
+                                    row height="28px" border-radius="8px" background-color="fill.hover" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="0 4px 0 6px" display="flex" align-items="center" gap=6 testId=`attachment-${a.label}`
+                                      if a.isImage
                                         if a.image != ""
-                                          image a.image width="64px" height="64px" object-fit="cover"
+                                          image a.image width="20px" height="20px" border-radius="5px" object-fit="cover"
                                         else
-                                          column width="64px" height="64px" background-color="surface.code" display="flex" align-items="center" justify-content="center"
-                                            if a.state == "uploading"
-                                              progress
-                                            else
-                                              image "symbol:photo" color="text.tertiary"
-                                        row position="absolute" left="4px" bottom="4px" background-color="surface.popover" border-radius="6px" padding="1px 5px"
-                                          text `@${a.label}` font-size="10px"
-                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" position="absolute" right="2px" top="2px" width="20px" height="20px" border-radius="999px" background-color="surface.popover" border="none" display="flex" align-items="center" justify-content="center"
-                                          image "symbol:close"
-                                    else
-                                      row width="240px" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
+                                          if a.state == "uploading"
+                                            progress
+                                          else
+                                            image "symbol:photo" color="text.tertiary"
+                                      else
                                         image "symbol:document" color="text.secondary"
-                                        column flex=1 display="flex" flex-direction="column"
-                                          text a.name line-clamp=1 font-size="12px"
-                                          text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
-                                        text `@${a.label}` color="text.tertiary" font-size="11px"
-                                        if a.state == "stale" || a.state == "failed"
-                                          button press=reattach(a.label) testId=`reattach-${a.label}` height="24px" border-radius="6px" background-color="fill.hover" border="none" padding="0 6px"
-                                            text "Re-attach" font-size="11px"
-                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" width="20px" height="20px" background-color="transparent" border="none"
-                                          image "symbol:close"
+                                      text a.name line-clamp=1 max-width="180px" font-size="12px"
+                                      text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
+                                      text `@${a.label}` color="text.tertiary" font-size="11px"
+                                      if a.state == "stale" || a.state == "failed"
+                                        button press=reattach(a.label) testId=`reattach-${a.label}` height="22px" border-radius="6px" background-color="surface.popover" border="none" padding="0 6px"
+                                          text "Re-attach" font-size="11px"
+                                      button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" width="20px" height="20px" background-color="transparent" border="none"
+                                        image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
                             textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="thread-composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 min-height="44px" max-height="40vh" font-size="14px" aria-expanded=composer.completionOpen
@@ -3139,34 +3132,27 @@ component Koko
                                       image "symbol:close"
                             if attachments.length > 0
                               column gap=6
-                                row display="flex" gap=8
+                                row display="flex" flex-wrap="wrap" gap=6
                                   for a in attachments key=a.label
-                                    if a.isImage
-                                      column width="64px" height="64px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") overflow="hidden" position="relative" testId=`attachment-${a.label}`
+                                    row height="28px" border-radius="8px" background-color="fill.hover" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="0 4px 0 6px" display="flex" align-items="center" gap=6 testId=`attachment-${a.label}`
+                                      if a.isImage
                                         if a.image != ""
-                                          image a.image width="64px" height="64px" object-fit="cover"
+                                          image a.image width="20px" height="20px" border-radius="5px" object-fit="cover"
                                         else
-                                          column width="64px" height="64px" background-color="surface.code" display="flex" align-items="center" justify-content="center"
-                                            if a.state == "uploading"
-                                              progress
-                                            else
-                                              image "symbol:photo" color="text.tertiary"
-                                        row position="absolute" left="4px" bottom="4px" background-color="surface.popover" border-radius="6px" padding="1px 5px"
-                                          text `@${a.label}` font-size="10px"
-                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" position="absolute" right="2px" top="2px" width="20px" height="20px" border-radius="999px" background-color="surface.popover" border="none" display="flex" align-items="center" justify-content="center"
-                                          image "symbol:close"
-                                    else
-                                      row width="240px" height="56px" border-radius="12px" border=(a.state == "stale" ? "1px solid" : "0.6px solid") border-color=(a.state == "stale" ? "status.red" : "border.hairline") padding="8px" display="flex" align-items="center" gap=8 testId=`attachment-${a.label}`
+                                          if a.state == "uploading"
+                                            progress
+                                          else
+                                            image "symbol:photo" color="text.tertiary"
+                                      else
                                         image "symbol:document" color="text.secondary"
-                                        column flex=1 display="flex" flex-direction="column"
-                                          text a.name line-clamp=1 font-size="12px"
-                                          text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
-                                        text `@${a.label}` color="text.tertiary" font-size="11px"
-                                        if a.state == "stale" || a.state == "failed"
-                                          button press=reattach(a.label) testId=`reattach-${a.label}` height="24px" border-radius="6px" background-color="fill.hover" border="none" padding="0 6px"
-                                            text "Re-attach" font-size="11px"
-                                        button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" width="20px" height="20px" background-color="transparent" border="none"
-                                          image "symbol:close"
+                                      text a.name line-clamp=1 max-width="180px" font-size="12px"
+                                      text a.detail line-clamp=1 color=(a.state == "stale" ? "status.red" : "text.secondary") font-size="11px"
+                                      text `@${a.label}` color="text.tertiary" font-size="11px"
+                                      if a.state == "stale" || a.state == "failed"
+                                        button press=reattach(a.label) testId=`reattach-${a.label}` height="22px" border-radius="6px" background-color="surface.popover" border="none" padding="0 6px"
+                                          text "Re-attach" font-size="11px"
+                                      button press=removeAttachment(a.label) testId=`remove-attachment-${a.label}` aria-label="Remove attachment" width="20px" height="20px" background-color="transparent" border="none"
+                                        image "symbol:close"
                                 if composer.budgetLine != ""
                                   text composer.budgetLine color="text.tertiary" font-size="11px" testId="attachment-budget"
                             textarea id="composer" value=draftText decorations=composerMarks input=editDraft selectionchange=composerCaret keydown=composerKey paste=composerPaste placeholder=composer.placeholder aria-label="Message" testId="composer-input" color="text.primary" width="100%" box-sizing="border-box" background-color="transparent" border="none" rows=2 min-height="44px" max-height="40vh" font-size="14px" aria-expanded=composer.completionOpen

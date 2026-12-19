@@ -13,6 +13,13 @@ touched states; 1,000-message scroll gate.
   Markdown (`koko_core::transcript::export_markdown`); thinking
   omitted, tools named not dumped, paged threads export loaded
   blocks only.
+- Pasted text/images/files render as compact inline chips
+  (#1019): 28px wrapping chips in both composers, pasted content
+  titled `Pasted text` / `Pasted image` (`AttachmentKind` in
+  koko-core) instead of its synthetic storage name; remove,
+  re-attach, stale/failed states and the budget line unchanged.
+  Compact composer layout styles (legacy, Attached/Flat outlines)
+  still owed — no layout setting exists yet.
 - Perf gate measures the live announce path: `build_rows` over
   1,500 blocks, 2.201 ms median vs 8.33 ms budget
   (`docs/release-perf-gate.md`). Painted scroll and idle CPU

@@ -223,11 +223,50 @@ pub struct DraftAttachment {
     pub content_hash: String,
 }
 
+/// How an attachment presents as an inline composer chip (#1019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentKind {
+    /// A picked or dropped image file.
+    Image,
+    /// An image pasted from the clipboard (`pasted-image.png`).
+    PastedImage,
+    /// A large text paste carried as a file (`pasted-text.txt`).
+    PastedText,
+    /// Any other picked or dropped file.
+    File,
+}
+
 impl DraftAttachment {
     /// Whether this attachment renders as an image tile.
     #[must_use]
     pub fn is_image(&self) -> bool {
         self.media_type.starts_with("image/")
+    }
+
+    /// Chip kind: pasted content is named for how it arrived, not
+    /// for the synthetic file name it is stored under.
+    #[must_use]
+    pub fn kind(&self) -> AttachmentKind {
+        if self.name == "pasted-text.txt" && self.media_type.starts_with("text/") {
+            AttachmentKind::PastedText
+        } else if self.name == "pasted-image.png" && self.is_image() {
+            AttachmentKind::PastedImage
+        } else if self.is_image() {
+            AttachmentKind::Image
+        } else {
+            AttachmentKind::File
+        }
+    }
+
+    /// The chip's title: `Pasted text` / `Pasted image` for pasted
+    /// content, else the file name.
+    #[must_use]
+    pub fn chip_title(&self) -> &str {
+        match self.kind() {
+            AttachmentKind::PastedText => "Pasted text",
+            AttachmentKind::PastedImage => "Pasted image",
+            AttachmentKind::Image | AttachmentKind::File => &self.name,
+        }
     }
 
     /// The wire part (only meaningful when Ready).
@@ -3904,6 +3943,32 @@ mod tests {
         assert_eq!(&v4[14..15], "4");
         assert!(is_nil_uuid("00000000-0000-0000-0000-000000000000"));
         assert!(!is_nil_uuid(&v4));
+    }
+
+    #[test]
+    fn attachment_chip_kinds() {
+        let mut pasted_text = attachment("file1", "asset-1");
+        pasted_text.name = "pasted-text.txt".to_string();
+        pasted_text.media_type = "text/plain".to_string();
+        assert_eq!(pasted_text.kind(), AttachmentKind::PastedText);
+        assert_eq!(pasted_text.chip_title(), "Pasted text");
+
+        let mut pasted_image = attachment("image1", "asset-2");
+        pasted_image.name = "pasted-image.png".to_string();
+        assert_eq!(pasted_image.kind(), AttachmentKind::PastedImage);
+        assert_eq!(pasted_image.chip_title(), "Pasted image");
+
+        let image = attachment("image2", "asset-3");
+        assert_eq!(image.kind(), AttachmentKind::Image);
+        assert_eq!(image.chip_title(), "image2.png");
+
+        // A real file that happens to share the synthetic name but
+        // not the media type stays a file chip under its own name.
+        let mut impostor = attachment("file2", "asset-4");
+        impostor.name = "pasted-text.txt".to_string();
+        impostor.media_type = "application/octet-stream".to_string();
+        assert_eq!(impostor.kind(), AttachmentKind::File);
+        assert_eq!(impostor.chip_title(), "pasted-text.txt");
     }
 
     #[test]

@@ -991,7 +991,9 @@ impl Koko {
                     };
                     shapes::AttachmentRow {
                         label: a.label.clone(),
-                        name: a.name.clone(),
+                        // Chip title: pasted content reads as pasted,
+                        // not as its synthetic storage file name.
+                        name: a.chip_title().to_string(),
                         state: state.to_string(),
                         detail,
                         image,
