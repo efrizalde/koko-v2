@@ -42,6 +42,15 @@ pub fn account_login_handoff_kind(kind: &str) -> bool {
     matches!(kind, "claude-code" | "codex")
 }
 
+/// Whether the connected daemon runs on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonLocality {
+    /// This computer's own daemon; its loopback is reachable.
+    Local,
+    /// Another machine's daemon; its loopback is not.
+    Remote,
+}
+
 /// How an account sign-in starts. The client decides, because
 /// the daemon cannot tell a tunnelled client from a local one:
 /// on a remote daemon the browser cannot return to that
@@ -49,8 +58,8 @@ pub fn account_login_handoff_kind(kind: &str) -> bool {
 /// device code; other kinds keep the browser (their pages
 /// poll). Locally everything starts in the browser.
 #[must_use]
-pub fn account_login_mode(kind: &str, remote_daemon: bool) -> &'static str {
-    if !remote_daemon {
+pub fn account_login_mode(kind: &str, locality: DaemonLocality) -> &'static str {
+    if locality == DaemonLocality::Local {
         return "browser";
     }
     match kind {
@@ -83,15 +92,28 @@ mod tests {
     #[test]
     fn local_sign_in_starts_in_the_browser() {
         for kind in ["claude-code", "codex", "cursor", "antigravity"] {
-            assert_eq!(account_login_mode(kind, false), "browser", "{kind}");
+            assert_eq!(
+                account_login_mode(kind, DaemonLocality::Local),
+                "browser",
+                "{kind}"
+            );
         }
     }
 
     #[test]
     fn remote_sign_in_falls_back_to_a_code() {
-        assert_eq!(account_login_mode("claude-code", true), "paste");
-        assert_eq!(account_login_mode("codex", true), "device_code");
-        assert_eq!(account_login_mode("cursor", true), "browser");
+        assert_eq!(
+            account_login_mode("claude-code", DaemonLocality::Remote),
+            "paste"
+        );
+        assert_eq!(
+            account_login_mode("codex", DaemonLocality::Remote),
+            "device_code"
+        );
+        assert_eq!(
+            account_login_mode("cursor", DaemonLocality::Remote),
+            "browser"
+        );
     }
 
     #[test]
