@@ -10,8 +10,12 @@ Release gate, version discipline, and signing decisions:
 
 ## Artifact verification (smoke gate)
 
-Every staged artifact passes `scripts/verify-mvp-artifact.sh`
-before upload. Three outcomes only:
+Every artifact staged by `mvp-build.yml` passes
+`scripts/verify-mvp-artifact.sh` before upload. (The macOS job
+in `release.yml` does not run the verifier yet: its refusal
+artifact is log + README + `SHA256SUMS.txt`, no manifest, no
+`-REFUSAL-NOT-A-BUILD-` rename — see `docs/release-checklist.md`.)
+Three outcomes only:
 
 - **Real**: expected payload present and non-trivial. Windows
   Exact preview requires `app.plan` (>=100 KiB; verified build is
@@ -89,10 +93,16 @@ Verified 2026-12-19 (run 50458429468): `contract build
 --target windows` succeeds — app.plan 537 KB, 94 slots, 99
 resources, 367 actions — artifact
 `koko-mvp-windows-exact-preview-<sha>` (4.5 MB) contains
-exact-windows.exe (8.9 MB) + app.plan. Whether the host opens it
-is the open question: it checks the whole plan and refuses
-unsupported features, and Koko uses text fields/images/HTTP/native
-module throughout.
+exact-windows.exe (8.9 MB) + app.plan. Later runs stage both
+host exes + `hello.plan` and the verifier above hard-requires
+all of them, so a green job means the bits exist. Whether the
+host opens Koko's UI is still the open question: no run on a
+real Windows machine has confirmed it yet (a degrade-mode zip
+was handed over for device testing; result pending). The host
+checks the whole plan and refuses unsupported features, and
+Koko uses text fields/images/HTTP/native module throughout —
+degrade mode is meant to make those inert instead of refusing,
+unverified on device.
 
 Honest limits: preview runs views/text/scroll/lists/buttons/routes
 with a bitmap font, state in memory. Not yet: text fields, images,
