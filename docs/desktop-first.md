@@ -38,9 +38,12 @@ framework refusals as `*-REFUSAL-NOT-A-BUILD-*` artifacts
 (`docs/packaging-status.md`): only the Windows Exact preview
 produces a real payload — now with native module, daemon
 HTTP/WebSocket carrier, live refresh, `data:`/`symbol:`
-image rendering, and routed text fields from the Exact fork
-— and it is still untested on a real Windows machine, with
-degrade mode still required for inline Svg, declared plan
-fetches, and host commands, so it is not a usable build yet. Still owed: hostless driver tests (blocked
+image rendering, routed text fields, and inline Svg +
+host commands from the Exact fork — and it is still
+untested on a real Windows machine, with degrade mode
+still required for declared plan fetches and the remaining
+constructs (drop/pan/paste/selectionchange handlers,
+decorations, row insets, window-policy), so it is not a
+usable build yet. Still owed: hostless driver tests (blocked
 on format-7 constructs — paste/drop/decorations/file picker)
 and parity recapture (needs a running host).

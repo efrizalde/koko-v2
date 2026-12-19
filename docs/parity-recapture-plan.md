@@ -3,10 +3,10 @@
 Audit 2026-12-19 against `feat/integration-m5-m11` at `cf81bee`;
 re-audited same day at `6030b64` and `a12fd75`, again
 2026-12-20 at `ed66d54`, at `cae2958`, and again at
-`1972bf9` — capture counts below are unchanged (shell 22,
-sidebar 32, transcript 33, composer 61, settings LOG only)
-and nothing has
-been re-captured since. Reference:
+`1972bf9`, and again at `a34cfb1` — capture counts below
+are unchanged (shell 22, sidebar 32, transcript 33,
+composer 61, settings LOG only) and nothing has been
+re-captured since. Reference:
 koko main `b482d8f` (v0.3.2). No new screenshots are
 claimed here; this lists exactly what is owed and what host each
 capture needs. Existing captures predate M5–M11 surfaces and the

@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `1972bf9`, framework
+State as of 2026-12-20 at integration HEAD `a34cfb1`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -83,9 +83,11 @@ contract/platform plans, with the data/logic crates on the
 - **Windows**: no Windows packager in this toolchain. The
   fork preview artifact in CI (`docs/packaging-status.md`)
   carries the native module, HTTP/WebSocket/storage carrier,
-  live refresh, `data:`/`symbol:` image rendering, and routed
-  text fields, but degrade mode is still required for inline
-  Svg, declared plan fetches, and host commands, and it is
+  live refresh, `data:`/`symbol:` image rendering, routed
+  text fields, and inline Svg + host commands, but degrade
+  mode is still required for declared plan fetches and the
+  remaining constructs (drop/pan/paste/selectionchange
+  handlers, decorations, row insets, window-policy), and it is
   untested on a real Windows machine — not a usable build.
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).

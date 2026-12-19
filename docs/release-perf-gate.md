@@ -172,7 +172,7 @@ number. Precisely, still unmeasured:
 
 | Unmeasured | Why | Host/run that measures it |
 | :--- | :--- | :--- |
-| Painted scroll frame times (all platforms) | No running windowed host with a seeded 1,000-message daemon in CI or on this VM; Windows preview has routed text fields but is device-untested and degrade-gated (inline Svg, declared plan fetches, host commands) | Per-release procedure below: Windows + PresentMon or driver `perf` op, Android `gfxinfo framestats`/Perfetto, Linux driver counters + compositor trace |
+| Painted scroll frame times (all platforms) | No running windowed host with a seeded 1,000-message daemon in CI or on this VM; Windows preview has routed text fields and inline Svg + host commands but is device-untested and degrade-gated (declared plan fetches; drop/pan/paste/selectionchange handlers, decorations, row insets, window-policy) | Per-release procedure below: Windows + PresentMon or driver `perf` op, Android `gfxinfo framestats`/Perfetto, Linux driver counters + compositor trace |
 | Windowed idle CPU/RSS (all platforms) | Same missing host; headless zero-evaluation counts are not CPU | Settled app + transcript open, 30 s window per platform below; Linux tooling (`measure-idle.sh`) is ready and self-tested, it just needs the real pid |
 | Shape/Value conversion in CI | `value_gate` not wired (workflow slice); only two local medians exist | One CI step (above), record medians, then calibrate a ceiling |
 | Markdown layout, image decode, paint/compositing cost | In-process CPU fixture excludes the renderer entirely | Painted-scroll run above, with the perf-m3 fixture's fences/lists/images |

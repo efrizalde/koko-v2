@@ -4,9 +4,11 @@ Goal: a web build Grope can open on Windows. (At writing the
 Exact Windows preview could not do images/HTTP/native modules;
 the fork has since landed the native module, HTTP/WebSocket
 carrier, live refresh, `data:`/`symbol:` image rendering,
-and routed text fields — `docs/exact-fork-plan.md` — but
-degrade mode is still required there for inline Svg,
-declared plan fetches, and host commands, and it is untested
+routed text fields, and inline Svg + host commands —
+`docs/exact-fork-plan.md` — but degrade mode is still
+required there for declared plan fetches and the remaining
+constructs (drop/pan/paste/selectionchange handlers,
+decorations, row insets, window-policy), and it is untested
 on a real Windows machine, so a web build would still help. The refusal chain below is unchanged.)
 
 ## Restructure landed

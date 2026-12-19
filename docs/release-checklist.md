@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `1972bf9`, Exact pin
+State at 2026-12-20, integration HEAD `a34cfb1`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -86,8 +86,10 @@ Framework (upstream or Exact fork, cannot fake in-repo):
 
 1. **Windows**: no `exact build windows` packager in the toolchain.
    The `efrizalde/exact` fork slices for degradation
-   (`EXACT_WINDOWS_DEGRADE=1`, still required for inline Svg,
-   declared plan fetches, and host commands), the native
+   (`EXACT_WINDOWS_DEGRADE=1`, still required for declared
+   plan fetches and the remaining constructs —
+   drop/pan/paste/selectionchange handlers, decorations,
+   row insets, window-policy), the native
    module (`koko_logic.dll` ships in the preview artifact and
    answers app-source calls), the HTTP/WebSocket/storage carrier
    (staged daemon work executes; non-socket streams, surface/
@@ -96,7 +98,8 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    (topic announce across the logic ABI), image rendering
    (`data:`/`symbol:` sources, fork `51c82860d2`; http(s) sources
    and symbol tint still empty), and routed text fields (fork
-   `0c4f4db4cc`; caret-at-end, single-line paint, no IME) have
+   `0c4f4db4cc`; caret-at-end, single-line paint, no IME), and
+   inline Svg + host commands (fork `4515e5c130`) have
    all landed — but no run on a real Windows machine has
    confirmed the preview opens Koko's UI yet, so the preview
    claim is unverified on device. A usable Windows app needs
