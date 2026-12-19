@@ -265,7 +265,9 @@ impl ComposerDraft {
     /// Total attachment bytes (budget accounting).
     #[must_use]
     pub fn attachment_bytes(&self) -> u64 {
-        self.attachments.iter().map(|a| a.size).sum()
+        self.attachments
+            .iter()
+            .fold(0u64, |acc, a| acc.saturating_add(a.size))
     }
 
     /// Why adding `size` more bytes would break the budget.
@@ -282,7 +284,7 @@ impl ComposerDraft {
                 "At most {MAX_ATTACHMENTS} attachments per message."
             ));
         }
-        if self.attachment_bytes() + size > MAX_ATTACHMENT_BYTES {
+        if self.attachment_bytes().saturating_add(size) > MAX_ATTACHMENT_BYTES {
             return Some(format!(
                 "Attachments would pass the {} MB limit for one message.",
                 MAX_ATTACHMENT_BYTES / (1024 * 1024)
@@ -356,4 +358,69 @@ fn collapse_ws(s: &str) -> String {
 
 fn json_quote(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attachment(size: u64) -> DraftAttachment {
+        DraftAttachment {
+            label: "file1".into(),
+            asset_id: None,
+            name: "a.bin".into(),
+            media_type: "application/octet-stream".into(),
+            size,
+            state: AttachmentState::Ready,
+            local_path: None,
+            content_hash: String::new(),
+        }
+    }
+
+    #[test]
+    fn attachment_bytes_saturate_instead_of_overflowing() {
+        let draft = ComposerDraft {
+            attachments: vec![attachment(u64::MAX), attachment(1)],
+            ..ComposerDraft::default()
+        };
+        assert_eq!(draft.attachment_bytes(), u64::MAX);
+        // Budget check must refuse, not panic/wrap to under-limit.
+        assert!(draft.budget_refusal(1).is_some());
+        assert!(draft.budget_refusal(0).is_some());
+    }
+
+    #[test]
+    fn quote_chip_preview_and_serialize_edges() {
+        assert!(QuoteChip::new("q".into(), "  \n ", "t".into(), 1).is_none());
+        let chip = QuoteChip::new("q".into(), "\n  first\nsecond", "t".into(), 1).unwrap();
+        assert_eq!(chip.preview(), "first");
+        assert!(chip.serialize().contains("\n> first\n> second"));
+        // Multibyte text clips on char boundaries.
+        let long = "é".repeat(100);
+        let chip = QuoteChip::new("q".into(), &long, "t".into(), 1).unwrap();
+        assert_eq!(chip.preview().chars().count(), 64);
+        assert!(chip.preview().ends_with('…'));
+    }
+
+    #[test]
+    fn token_labels_disambiguate_and_default() {
+        let none = BTreeSet::new();
+        assert_eq!(mention_token("  ", &none), "@\"Untitled\"");
+        assert_eq!(thread_token("a  b", None, &none), "@\"a b\"");
+        let taken: BTreeSet<String> = ["@\"Doc\"", "@\"Doc · Proj\""]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(
+            thread_token("Doc", Some("Proj"), &taken),
+            "@\"Doc (2) · Proj\""
+        );
+        let taken: BTreeSet<String> = ["@\"Doc\"", "@\"Doc (2)\""]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq!(mention_token("Doc", &taken), "@\"Doc (3)\"");
+        // Quotes in titles stay escaped inside the token.
+        assert_eq!(mention_token("say \"hi\"", &none), "@\"say \\\"hi\\\"\"");
+    }
 }

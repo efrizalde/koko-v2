@@ -351,6 +351,8 @@ pub fn decode_event(body: &Value) -> TranscriptEvent {
         | "user_input_requested"
         | "approval_resolved"
         | "approval_auto_allowed"
+        | "async_questions_requested"
+        | "async_questions_answered"
         | "provider_notice"
         | "checkpoint_updated"
         | "workspace_reverted"
@@ -394,7 +396,7 @@ fn decode_request_event(body: &Value) -> TranscriptEvent {
         "provider_notice" => TranscriptEvent::ProviderNotice {
             level: decode(body, "level"),
             text: get_str(body, "text"),
-            data: body.get("data").cloned(),
+            data: body.get("data").filter(|v| !v.is_null()).cloned(),
             problem: decode_opt(body, "problem"),
         },
         "checkpoint_updated" => TranscriptEvent::CheckpointUpdated {
@@ -416,5 +418,149 @@ fn decode_request_event(body: &Value) -> TranscriptEvent {
             previous_effort: get_opt_str(body, "previous_effort"),
         },
         _ => TranscriptEvent::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn async_questions_events_are_routed() {
+        let req = decode_event(&json!({
+            "kind": "async_questions_requested",
+            "request": {"id": "q1", "questions": [{"title": "Ship?", "options": ["yes"]}]}
+        }));
+        match req {
+            TranscriptEvent::AsyncQuestionsRequested { request } => {
+                assert_eq!(request.id, "q1");
+                assert_eq!(request.questions[0].options, ["yes"]);
+            }
+            other => panic!("expected AsyncQuestionsRequested, got {other:?}"),
+        }
+        let ans = decode_event(&json!({
+            "kind": "async_questions_answered", "request_id": "q1",
+            "answers": ["yes", 42, null, "later"], "message_id": "m1"
+        }));
+        match ans {
+            TranscriptEvent::AsyncQuestionsAnswered {
+                request_id,
+                answers,
+                message_id,
+            } => {
+                assert_eq!(request_id, "q1");
+                // Non-string answers are dropped, order kept.
+                assert_eq!(answers, ["yes", "later"]);
+                assert_eq!(message_id, "m1");
+            }
+            other => panic!("expected AsyncQuestionsAnswered, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_missing_and_non_object_kinds_decode_unknown() {
+        for body in [
+            json!({"kind": "future_event"}),
+            json!({"kind": 7}),
+            json!({}),
+            json!(null),
+            json!("turn_started"),
+            json!(["turn_started"]),
+        ] {
+            assert!(
+                matches!(decode_event(&body), TranscriptEvent::Unknown),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn turn_completed_clamps_malformed_numbers() {
+        let neg = decode_event(&json!({
+            "kind": "turn_completed", "duration_ms": -5, "cost_usd": "free"
+        }));
+        match neg {
+            TranscriptEvent::TurnCompleted {
+                duration_ms,
+                cost_usd,
+                terminal_message_id,
+                ..
+            } => {
+                assert_eq!(duration_ms, 0);
+                assert_eq!(cost_usd, None);
+                assert_eq!(terminal_message_id, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        let big = decode_event(&json!({
+            "kind": "turn_completed", "duration_ms": i64::MAX, "cost_usd": 0
+        }));
+        match big {
+            TranscriptEvent::TurnCompleted {
+                duration_ms,
+                cost_usd,
+                ..
+            } => {
+                assert_eq!(duration_ms, i64::MAX as u64);
+                assert_eq!(cost_usd, Some(0.0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn sparse_tool_and_notice_events_default() {
+        match decode_event(&json!({"kind": "tool_call_completed"})) {
+            TranscriptEvent::ToolCallCompleted {
+                tool_call_id,
+                output,
+                output_omitted,
+                is_error,
+            } => {
+                assert_eq!(tool_call_id, "");
+                assert_eq!(output, Value::Null);
+                assert!(!output_omitted && !is_error);
+            }
+            other => panic!("{other:?}"),
+        }
+        // Explicit null data stays distinguishable from absent only
+        // as None vs None: both decode to no payload, never panic.
+        for body in [
+            json!({"kind": "provider_notice", "text": "hi"}),
+            json!({"kind": "provider_notice", "text": "hi", "data": null}),
+            json!({"kind": "provider_notice", "text": 3, "problem": "junk"}),
+        ] {
+            match decode_event(&body) {
+                TranscriptEvent::ProviderNotice { data, problem, .. } => {
+                    assert_eq!(data, None);
+                    assert!(problem.is_none());
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_typed_fields_fall_back_not_panic() {
+        match decode_event(&json!({
+            "kind": "assistant_message_completed", "message_id": 9,
+            "text": ["x"], "thinking": false
+        })) {
+            TranscriptEvent::AssistantMessageCompleted {
+                message_id,
+                text,
+                thinking,
+                ..
+            } => {
+                assert!(message_id.is_empty() && text.is_empty());
+                assert_eq!(thinking, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_event(&json!({"kind": "context_rotated", "session_kept": "yes"})) {
+            TranscriptEvent::ContextRotated { session_kept } => assert!(!session_kept),
+            other => panic!("{other:?}"),
+        }
     }
 }
