@@ -215,7 +215,7 @@ case "$kind" in
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
       status=real
-      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; EXACT_WINDOWS_DEGRADE still required for declared fetches/handlers; untested on a real device, not a usable app claim yet)"
+      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19); declared fetches/handlers, decorations, row insets, window-policy work; untested on a real device, not a usable app claim yet)"
     else
       require_file "$dir/windows-plan.log" 1 windows-plan.log
       status=refusal

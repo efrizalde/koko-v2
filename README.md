@@ -29,11 +29,15 @@ tint do not) and routed text fields type (fork `0c4f4db4cc`;
 caret at text end, single-line paint, no IME), inline Svg
 plus host commands render/run (fork `4515e5c130`), and declared
 plan fetches plus paste/selection/pan/drop handlers landed
-(fork `5f79a9b51d` + `2ef6bd2e5c`), but degrade mode is still
-required for exactly three constructs
-(`list.row-percentage-inset`, `list.window-policy`,
-`prop.decorations`; `docs/packaging-status.md`,
-`docs/exact-fork-plan.md`), so it is not a usable build yet.
+(fork `5f79a9b51d` + `2ef6bd2e5c`), and degrade mode is gone:
+fork `348a723a19` landed the last three constructs
+(end lists, percentage row insets, decorations), removed
+`EXACT_WINDOWS_DEGRADE`, and the MVP workflow now requires
+`--check-plan` admission with only `EXACT_WINDOWS_MODULE` set
+(`docs/packaging-status.md`, `docs/exact-fork-plan.md`).
+It is still not a usable build yet: untested by Grope on a
+real Windows machine, drag-over state does not light up, and
+attachment `body_from` cannot cross the module seam.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,

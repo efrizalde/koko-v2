@@ -5,7 +5,8 @@ Pin base 23ac7cd. Windows preview refusals live in host/windows/src/lib.rs
 Program::admit + form/src/admit.rs FormPlan::admit.
 
 ## Gaps, smallest first
-1. Refusal -> degradation (LANDED slice 1): EXACT_WINDOWS_DEGRADE=1 warns
+1. Refusal -> degradation (LANDED slice 1, removed in slice 8):
+   EXACT_WINDOWS_DEGRADE=1 warned
    instead of refusing Image/Svg/TextInput nodes, fetches, app sources,
    modules, commands, link targets, missing format-7 constructs. Plan opens;
    unsupported parts inert/empty. Effort: hours. Risk: engine may fault on
@@ -115,9 +116,10 @@ untested by Grope on a real Windows machine, and parity,
 installer/signing, and the gaps named per slice remain. The
 Svg/host-commands slice landed on integration (`990e28b`,
 `10300a3`; MVP run 50537049526 success, windows-exact-preview
-17.8MB real); degrade mode stays required for declared plan
-fetches and the remaining constructs named above. Retest upstream pin monthly; keep fork diff minimal
-for rebase.
+17.8MB real). Declared plan fetches and the remaining
+constructs named above have since landed (slices 7–8) and
+degrade mode is gone. Retest upstream pin monthly; keep
+fork diff minimal for rebase.
 
 7. Declared fetches + paste/selection/pan/drop: SLICE LANDED on
    fork (5f79a9b51d + 2ef6bd2e5c). Declared plan fetches execute
@@ -138,7 +140,8 @@ for rebase.
    --check-plan in MVP run 50542944440: no-degrade now refuses
    on exactly three constructs — list.row-percentage-inset (5),
    list.window-policy (1), prop.decorations (2); degrade admits.
-   Those three are the whole remaining degrade surface.
+   Those three were the whole remaining degrade surface
+   (cleared in slice 8 below).
 
 8. End lists, percentage row insets, decorations: SLICE LANDED
    on fork (348a723a19); degrade is gone. The three measured

@@ -51,14 +51,15 @@ below is unreleased development, summarized from git history
   fork's `koko-windows-host` branch HEAD in the Windows MVP
   job and the Tauri shell's missing `Cargo.lock`.
 - Unsigned dev MVP artifacts (`mvp-build.yml`): Windows Exact
-  preview via the `efrizalde/exact` fork (degrade slice, native
+  preview via the `efrizalde/exact` fork (native
   `koko_logic.dll` module, daemon HTTP/WebSocket/storage
   carrier, live daemon-event refresh, `data:`/`symbol:` image
   rendering, routed text fields, inline Svg + host commands,
-  declared plan fetches, paste/selection/pan/drop handlers —
-  degrade mode still required for exactly three constructs:
-  `list.row-percentage-inset`, `list.window-policy`,
-  `prop.decorations`);
+  declared plan fetches, paste/selection/pan/drop handlers,
+  end lists, percentage row insets, and decorations — degrade
+  mode removed, fork `348a723a19`, and the MVP workflow
+  requires `--check-plan` admission with only
+  `EXACT_WINDOWS_MODULE` set);
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
   Every MVP artifact passes `scripts/verify-mvp-artifact.sh`
@@ -86,11 +87,11 @@ below is unreleased development, summarized from git history
   refresh, `data:`/`symbol:` image rendering, and routed text
   fields (caret at text end, single-line paint, no IME),
   inline Svg + host commands, declared plan fetches, and
-  paste/selection/pan/drop handlers, but degrade mode is still
-  required for exactly three constructs
-  (`list.row-percentage-inset`, `list.window-policy`,
-  `prop.decorations`), http(s) image sources and symbol
-  tint do not render, and no run on a real Windows machine has
+  paste/selection/pan/drop handlers, end lists, percentage
+  row insets, and decorations (degrade mode removed, fork
+  `348a723a19`); drag-over state does not light up, attachment
+  `body_from` cannot cross the module seam, http(s) image
+  sources and symbol tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is
   `0.1.0`, koko main is at 0.3.2; which line v2 releases on is a

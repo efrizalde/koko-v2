@@ -6,10 +6,11 @@
 > the Windows carrier preview ships `koko-logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
-> fetches, and paste/selection/pan/drop handlers, but degrade
-> mode is still required for exactly three constructs
-> (`list.row-percentage-inset`, `list.window-policy`,
-> `prop.decorations`), and it is
+> fetches, and paste/selection/pan/drop handlers; degrade
+> mode has since been removed (fork `348a723a19` landed end
+> lists, percentage row insets, and decorations, and
+> `--check-plan` admission is required with only
+> `EXACT_WINDOWS_MODULE` set), and it is still
 > untested on a real Windows machine — not a usable build):
 > this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and

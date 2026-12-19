@@ -6,11 +6,11 @@ the fork has since landed the native module, HTTP/WebSocket
 carrier, live refresh, `data:`/`symbol:` image rendering,
 routed text fields, inline Svg + host commands, declared
 plan fetches, and paste/selection/pan/drop handlers —
-`docs/exact-fork-plan.md` — but degrade mode is still
-required there for exactly three constructs
-(`list.row-percentage-inset`, `list.window-policy`,
-`prop.decorations`), and it is untested
-on a real Windows machine, so a web build would still help. The refusal chain below is unchanged.)
+`docs/exact-fork-plan.md` — and degrade mode there is now
+gone (fork `348a723a19` landed end lists, percentage row
+insets, and decorations), but it is still untested
+on a real Windows machine, so a web build would still
+help. The refusal chain below is unchanged.)
 
 ## Restructure landed
 
