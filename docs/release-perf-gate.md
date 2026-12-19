@@ -70,7 +70,8 @@ bounds, not named-hardware absolutes. Painted scroll and
 windowed idle remain unmeasured (below).
 
 The gate runs in CI on every PR (the perf job passed on the
-`a12fd75` run, one of 9 CI jobs); budgets are still provisional — the local
+`a12fd75` run, then one of 9 CI jobs; CI is 10 jobs since the
+`cargo-deny` gate landed); budgets are still provisional — the local
 numbers above predate the Rust 1.100.1 pin — and M11 calibrates
 them from CI medians (tighten to ~2× median,
 never loosen past half a frame without an ADR note). No new

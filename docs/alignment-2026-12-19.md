@@ -1,7 +1,10 @@
 # Alignment audit — 2026-12-19
 
-> Status note (re-audited 2026-12-19 against integration
-> HEAD): this is the dated audit that produced the M5–M11
+> Status note (re-audited 2026-12-20 against integration
+> HEAD `ed66d54`; CI is 10 jobs including `cargo-deny`, and
+> the Windows carrier preview ships `koko-logic.dll` with
+> live refresh but is untested on a real Windows machine
+> with inputs/images inert): this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and
 > stand. The forward-looking sections below — Protocol drift
 > risk, Stale roadmap status, Proposed sequence, Next

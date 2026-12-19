@@ -31,7 +31,10 @@ Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,
 packaging) is landing on the integration branch, re-aligned against
 koko main v0.3.2 — see `docs/alignment-2026-12-19.md` and
-`docs/milestones.md`. Desktop first, mobile later
+`docs/milestones.md`. No overall completion percentage is claimed:
+the landed slices are not parity-proven. Human decisions still
+open: version line, installer shape, and signing.
+Desktop first, mobile later
 (`docs/desktop-first.md`). Per-platform packaging reality — what
 builds, what the framework refuses, and why — is in
 `docs/packaging-status.md`; release blockers are in
