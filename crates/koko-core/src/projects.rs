@@ -29,7 +29,7 @@ use koko_protocol::projects::{
 };
 use serde_json::Value;
 
-use crate::sidebar::{GlyphState, glyph_state, parse_rfc3339_ms};
+use crate::sidebar::{GlyphState, ReadState, glyph_state, parse_rfc3339_ms};
 
 /// One RPC the shell must issue: method name + JSON params.
 /// The data crate forwards it through the link's raw call path
@@ -121,13 +121,13 @@ pub fn activity_group(
     thread: &ThreadSummary,
     org: Option<&ThreadOrg>,
     activity: Option<&ThreadActivitySummary>,
-    unread: bool,
+    read: ReadState,
     now_ms: i64,
 ) -> ActivityGroup {
     if is_snoozed(org, now_ms) {
         return ActivityGroup::Snoozed;
     }
-    match glyph_state(thread, activity, unread) {
+    match glyph_state(thread, activity, read) {
         GlyphState::Pending | GlyphState::Failed | GlyphState::Unread => {
             ActivityGroup::NeedsAttention
         }
@@ -220,7 +220,11 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
             t,
             org,
             input.activity.get(&t.id),
-            input.unread.contains(&t.id),
+            if input.unread.contains(&t.id) {
+                ReadState::Unread
+            } else {
+                ReadState::Read
+            },
             input.now_ms,
         );
         grouped.entry(group.key()).or_default().push(t);
@@ -277,7 +281,15 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
                     t.title.clone()
                 },
                 provider_kind: t.provider.kind.clone(),
-                glyph: glyph_state(t, input.activity.get(&t.id), input.unread.contains(&t.id)),
+                glyph: glyph_state(
+                    t,
+                    input.activity.get(&t.id),
+                    if input.unread.contains(&t.id) {
+                        ReadState::Unread
+                    } else {
+                        ReadState::Read
+                    },
+                ),
                 selected: input.selected_id == Some(t.id.as_str()),
                 tags: org.map_or_default(|o| o.tags.clone()),
                 side_chat: org.is_some_and(ThreadOrg::is_side_chat),
@@ -1598,7 +1610,11 @@ pub fn project_rows<
                     t,
                     org.get(&t.id),
                     activity.get(&t.id),
-                    unread.contains(&t.id),
+                    if unread.contains(&t.id) {
+                        ReadState::Unread
+                    } else {
+                        ReadState::Read
+                    },
                     now_ms,
                 ) == ActivityGroup::NeedsAttention
                 {

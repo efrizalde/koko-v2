@@ -1012,12 +1012,22 @@ pub fn merge_restore_text(existing: &str, lines: &[String]) -> String {
 // Transcript record copy
 // ---------------------------------------------------------------------------
 
+/// How an approval was settled: by the reader, or automatically
+/// under Full access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalOrigin {
+    /// Allowed automatically by Full access.
+    FullAccess,
+    /// Settled by the reader (or still waiting on them).
+    Manual,
+}
+
 /// One-line transcript record for an approval block.
 #[must_use]
 pub fn record_text(
     request: &ApprovalRequest,
     decision: Option<&ApprovalDecision>,
-    auto: bool,
+    origin: ApprovalOrigin,
     answered_by: Option<&RequestAnswerer>,
 ) -> String {
     let kind = card_kind(request);
@@ -1029,7 +1039,7 @@ pub fn record_text(
         };
         return format!("Answered by {title}");
     }
-    if auto {
+    if origin == ApprovalOrigin::FullAccess {
         return format!("Allowed by Full access — {}", summary_or_tool(request));
     }
     let user_input = kind == CardKind::Question
@@ -1241,11 +1251,16 @@ mod tests {
     fn record_copy_matches_reference() {
         let req = request("Bash", serde_json::json!({}));
         assert_eq!(
-            record_text(&req, None, false, None),
+            record_text(&req, None, ApprovalOrigin::Manual, None),
             "Waiting to approve bash: git status"
         );
         assert_eq!(
-            record_text(&req, Some(&ApprovalDecision::AllowOnce), true, None),
+            record_text(
+                &req,
+                Some(&ApprovalDecision::AllowOnce),
+                ApprovalOrigin::FullAccess,
+                None,
+            ),
             "Allowed by Full access — bash: git status"
         );
         assert_eq!(
@@ -1254,7 +1269,7 @@ mod tests {
                 Some(&ApprovalDecision::Deny {
                     reason: Some("no".into())
                 }),
-                false,
+                ApprovalOrigin::Manual,
                 None
             ),
             "Declined bash: git status"

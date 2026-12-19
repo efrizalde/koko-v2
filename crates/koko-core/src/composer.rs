@@ -1245,14 +1245,14 @@ impl LocalCommand {
 
     /// One-line hint shown beside the name.
     #[must_use]
-    pub fn hint(self, free_chat: bool) -> &'static str {
+    pub fn hint(self, scope: ChatScope) -> &'static str {
         match self {
             Self::Resume => "Continue a saved session",
             Self::Sessions => "Browse saved sessions",
             Self::Compact => "Compact context and keep conversation history",
             Self::Clear => "Start a fresh agent session; the transcript stays",
             Self::New => {
-                if free_chat {
+                if scope == ChatScope::Free {
                     "Start a new free chat"
                 } else {
                     "Start a new thread in this project"
@@ -1857,8 +1857,10 @@ pub struct CommandContext {
 
 /// Whether completion runs in a free chat or a project thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChatScope {
+pub enum ChatScope {
+    /// No project: a free chat.
     Free,
+    /// Inside a project thread.
     Project,
 }
 
@@ -1869,7 +1871,7 @@ fn local_row(query: &str, scope: ChatScope, cmd: LocalCommand) -> Option<(i64, C
             CompletionItem {
                 section: "Commands".to_string(),
                 title: cmd.label().to_string(),
-                detail: cmd.hint(scope == ChatScope::Free).to_string(),
+                detail: cmd.hint(scope).to_string(),
                 trailing: format!("/{}", cmd.name()),
                 icon: local_command_icon(cmd),
                 action: CompletionAction::LocalCommand(cmd),
