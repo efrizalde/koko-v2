@@ -219,6 +219,10 @@ impl Koko {
                 store.observe_topic(TOPIC);
                 Ok(Answer::Now(self.secret_catch_value()))
             }
+            "expiredNotice" => {
+                store.observe_topic(TOPIC);
+                Ok(Answer::Now(self.expired_notice_value()))
+            }
             "requestCancelTurn" => {
                 let frames = self.requests_key(store, "Escape");
                 self.send_frames(store, &frames);
@@ -503,6 +507,16 @@ impl Koko {
             "requestToastDismiss" => {
                 let key = arg_str(args, 0);
                 self.request_toasts.retain(|toast| toast.key != key);
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "expiredRestore" => {
+                let _ = self.requests_expired_restore();
+                self.announce();
+                Ok(Answer::Now(Reply { ok: true }.to_value()))
+            }
+            "expiredDismiss" => {
+                self.requests_expired_dismiss();
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }

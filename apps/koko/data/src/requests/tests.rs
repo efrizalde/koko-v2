@@ -203,3 +203,57 @@ fn form_questions_fallback() {
     assert_eq!(questions[0].options.len(), 2);
     assert_eq!(question_title(&questions[0]), "Pick");
 }
+
+#[test]
+fn expired_notice_copy() {
+    let none = expired_notice_view(&[]);
+    assert!(!none.visible);
+    let one = expired_notice_view(&["For “Layout?”: Grid".to_string()]);
+    assert!(one.visible);
+    assert_eq!(one.title, "A question expired before your answer was sent");
+    assert_eq!(one.restore_label, "Restore answer");
+    assert_eq!(one.dismiss_label, "Dismiss");
+    let many = expired_notice_view(&["a".to_string(), "b".to_string(), "c".to_string()]);
+    assert!(many.visible);
+    assert!(many.line.contains("3 typed answers"), "{}", many.line);
+    assert_eq!(many.restore_label, "Restore answers");
+}
+
+#[test]
+fn expired_notice_restore_and_dismiss_are_thread_scoped() {
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Default::default()
+    };
+    koko.requests.expired = vec![
+        ExpiredDraft {
+            key: "q1".to_string(),
+            thread_id: "t1".to_string(),
+            lines: vec!["For “Layout?”: Grid".to_string()],
+        },
+        ExpiredDraft {
+            key: "q2".to_string(),
+            thread_id: "t2".to_string(),
+            lines: vec!["For “Scope?”: Workspace".to_string()],
+        },
+    ];
+    // Only the open thread's lines surface in the notice.
+    assert_eq!(
+        koko.requests_expired_lines(),
+        vec!["For “Layout?”: Grid".to_string()]
+    );
+    koko.draft_mut().text = "draft".to_string();
+    assert!(koko.requests_expired_restore());
+    assert_eq!(koko.draft_mut().text, "draft\n\nFor “Layout?”: Grid");
+    // Restored drafts are forgotten; the other thread's survive,
+    // and a second restore has nothing to do.
+    assert_eq!(koko.requests.expired.len(), 1);
+    assert_eq!(koko.requests.expired[0].thread_id, "t2");
+    assert!(!koko.requests_expired_restore());
+
+    koko.selected_id = Some("t2".to_string());
+    assert_eq!(koko.requests_expired_lines().len(), 1);
+    koko.requests_expired_dismiss();
+    assert!(koko.requests.expired.is_empty());
+    assert!(koko.requests_expired_lines().is_empty());
+}
