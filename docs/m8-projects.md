@@ -121,6 +121,21 @@ state and mounted: folders editor + project detail panel).
 Preview answers fold in `fold_m8_detail`; an earlier editor
 arm in `fold` was unreachable behind that interception, so
 previewed folders silently never landed until this slice.
+The three folded-but-unmounted answers now render:
+`schedules.get` run history behind a per-schedule Runs panel
+(rows gate on the schedule they were asked for, so a previous
+schedule's history never shows under a new title; empty and
+loading states are distinct), `notes.search` behind a notes
+page search box (latest-query stale-drop unchanged; hits show
+the loaded note's title, an unloaded hit keeps its id; Edit
+opens the note editor), and `notes.tidy_offer` behind
+per-project stale-note checks on the notes page (offer banner
+with Tidy now = `notes.tidy_start` and Snooze 7 days =
+`notes.tidy_snooze`, whose answer re-folds as the updated
+offer; a started tidy claims only the hand-over, since the
+Coordinator thread id rides the untyped answer). Failed
+get/search/offer asks clear their loading lines and surface
+on the page error.
 `threads.update` / `threads.fork` issued through `call_m8`
 answer `ThreadUpdated` / `ThreadCreated` with `ThreadOrg`
 decoded from the same payload, so org actions (settle/tags/
