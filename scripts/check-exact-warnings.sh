@@ -78,15 +78,18 @@ clean=$(printf '%s\n' "$out" \
 # Error diagnostics fail the gate even in logfile mode, where
 # there is no exit status to propagate: a saved log of a failed
 # check (errors, no warnings) would otherwise pass the ceiling
-# with zero warnings by construction.
+# with zero warnings by construction. Bracketed and
+# space-before-colon spellings ([warning] / warning :) count
+# too: they are the same diagnostic under format drift, and
+# counting zero of them passes any ceiling by construction.
 errors=$(printf '%s\n' "$clean" \
-  | grep -ciE '^[[:space:]]*error(\[|:)' || true)
+  | grep -ciE '^[[:space:]]*(\[[[:space:]]*)?error[[:space:]]*(\]|\[|:)' || true)
 if [ "$errors" -gt 0 ]; then
   echo "error: exact check reported $errors error(s)" >&2
   exit 1
 fi
 count=$(printf '%s\n' "$clean" \
-  | grep -ciE '^[[:space:]]*warning(\[|:)' || true)
+  | grep -ciE '^[[:space:]]*(\[[[:space:]]*)?warning[[:space:]]*(\]|\[|:)' || true)
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then
   echo "error: $count exact warnings exceed ceiling $ceiling;" >&2

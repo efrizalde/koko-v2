@@ -103,8 +103,18 @@ fi
 # path used to checksum a lone exe as a complete artifact.
 collected_sidecar_sources=""
 collect_sidecars() { # <artifact-dir>
-  local dir=$1 sidecar name entry
-  for sidecar in "$dir"/*.dll "$dir"/assets "$dir"/deck "$dir"/shaders; do
+  local dir=$1 sidecar name entry lower existing
+  # Case-insensitive names: the artifact search accepts
+  # KOKO.EXE, so a RUNTIME.DLL / Assets sidecar beside it must
+  # not be invisible here and ship missing from the artifact.
+  for sidecar in "$dir"/* "$dir"/.[!.]*; do
+    [ -e "$sidecar" ] || [ -L "$sidecar" ] || continue
+    name=$(basename "$sidecar")
+    lower=$(printf '%s' "$name" | tr 'A-Z' 'a-z')
+    case "$lower" in
+      *.dll|assets|deck|shaders) ;;
+      *) continue ;;
+    esac
     # A broken symlink sidecar fails [ -e ] and used to be
     # skipped silently: the artifact then ships without the
     # runtime file it was staged with. Same for an empty dll
@@ -114,20 +124,23 @@ collect_sidecars() { # <artifact-dir>
       echo "error: sidecar is a broken symlink: $sidecar" >&2
       exit 1
     fi
-    [ -e "$sidecar" ] || continue
-    name=$(basename "$sidecar")
-    if [ -e "$out/$name" ] || [ -L "$out/$name" ]; then
+    # Duplicate names compare case-insensitively: a.dll and
+    # A.DLL are distinct here but overwrite each other on a
+    # Windows extraction, exactly like duplicate artifacts.
+    for existing in "$out"/*; do
+      [ -e "$existing" ] || [ -L "$existing" ] || continue
+      [ "$(basename "$existing" | tr 'A-Z' 'a-z')" = "$lower" ] || continue
       # Same sidecar beside two search-found artifacts in one
       # directory: already collected. A different directory's
       # same-named sidecar would silently overwrite/merge.
       case $'\n'"$collected_sidecar_sources"$'\n' in
-        *$'\n'"$sidecar"$'\n'*) continue ;;
+        *$'\n'"$sidecar"$'\n'*) continue 2 ;;
       esac
       echo "error: duplicate sidecar name $name (from $sidecar)" >&2
       echo "collecting would silently overwrite/merge sidecars;" >&2
       echo "pass the intended artifact path explicitly" >&2
       exit 1
-    fi
+    done
     if [ -f "$sidecar" ] && [ ! -s "$sidecar" ]; then
       echo "error: sidecar is empty: $sidecar" >&2
       exit 1

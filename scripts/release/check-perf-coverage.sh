@@ -120,10 +120,15 @@ else
       echo "perf coverage: CI perf job does not run check-perf-medians" >&2
       fail=1 ;;
   esac
-  # Quoted or expression-wrapped true neutralizes exactly like
-  # the bare spelling: continue-on-error: 'true' / ${{ true }}.
-  if printf '%s\n' "$perf_job_code" |
-       grep -qE 'continue-on-error:.*\btrue\b'; then
+  # Any continue-on-error value other than a literal false
+  # neutralizes the gate: bare/quoted/expression true, and
+  # truthy expressions with no 'true' in them (1 == 1, !false)
+  # alike. Only false spellings are provably inert.
+  coe_bad=$(printf '%s\n' "$perf_job_code" |
+    grep -E '^[[:space:]]*continue-on-error:' |
+    grep -vE "continue-on-error:[[:space:]]*(false|'false'|\"false\"|\\$\\{\\{[[:space:]]*false[[:space:]]*\\}\\})[[:space:]]*$" |
+    head -1)
+  if [ -n "$coe_bad" ]; then
     echo "perf coverage: perf job has continue-on-error; gate is advisory" >&2
     fail=1
   fi
@@ -133,6 +138,10 @@ else
   # spellings (0, '', "", null) disable it just as completely.
   if printf '%s\n' "$perf_job_code" |
        grep -qE '^[[:space:]]*if:.*\bfalse\b' ||
+     printf '%s\n' "$perf_job_code" |
+       grep -qE '^[[:space:]]*if:.*![[:space:]]*true\b' ||
+     printf '%s\n' "$perf_job_code" |
+       grep -qE '^[[:space:]]*if:.*(!=[[:space:]]*true|==[[:space:]]*false)\b' ||
      printf '%s\n' "$perf_job_code" |
        grep -qE "^[[:space:]]*if:[[:space:]]*(\\\$\\{\\{[[:space:]]*)?(0|''|\"\"|null)([[:space:]]*\\}\\})?[[:space:]]*$"; then
     echo "perf coverage: perf job/step is disabled with a false if:" >&2
