@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-19 at integration HEAD `a12fd75`, framework
+State as of 2026-12-20 at integration HEAD `ed66d54`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -53,12 +53,13 @@ contract/platform plans, with the data/logic crates on the
   (mutation index unmapped, `docs/exact-fork-plan.md` slice 4);
   other hosts remain unverified live.
 
-## Verified 2026-12-19
+## Verified 2026-12-19, re-audited 2026-12-20
 
 - `cargo check/clippy -D warnings/test -p koko-data -p
   koko-logic` green then; the whole workspace (fmt/clippy/test,
-  desktop check matrix, contract, perf, no-JS, script
-  self-tests, commit messages — 9 CI jobs) runs on every PR.
+  desktop check matrix, contract, perf, `cargo-deny`
+  (licenses/advisories/bans/sources), no-JS, script
+  self-tests, commit messages — 10 CI jobs) runs on every PR.
 - `exact check app.contract` passes; CI gates it at a warning
   ceiling of 1 (`scripts/check-exact-warnings.sh`, the bounded
   row-lookup in `docs/m9-transcript-composer.md`).

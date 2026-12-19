@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-19, integration HEAD `a12fd75`, Exact pin
+State at 2026-12-20, integration HEAD `ed66d54`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -8,7 +8,7 @@ against pin `b80c346` and the old `exact.mjs` native verbs; those
 verbs, the PR #10 / workflow-permission blocker, and the
 `app.json`-platforms blocker no longer apply (workflow files now
 push fine; `app.json` declares linux/macos/web/windows hosts,
-each with `deploy.store` `"0"`). Re-audited 2026-12-19 against
+each with `deploy.store` `"0"`). Re-audited 2026-12-20 against
 HEAD: version, workflows, and CI gates below still match the
 tree; every blocker listed is still genuinely open.
 
