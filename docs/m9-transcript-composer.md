@@ -144,3 +144,38 @@ pasted-text restore-inline on failure), and caret/persistence
 wiring around the diff-comment append. Those need either a
 host-capable driver format or a data-layer test harness;
 core tests above pin every decision they delegate to core.
+
+## Contract check warnings kept intentionally (2026-12-19)
+
+`exact check app.contract` went from 41 warnings to 22. Fixed:
+4 `lower-count-plural` (turn/folder/root/thread now singular at
+1) and all 15 `lower-termination-bound`, via caps far above
+what the data module can produce (effort levels 1024 chars,
+agent kinds 4096, attachment-name detail 8192 — attachments
+cap at 20 — shortcut 64, models/files 8192 entries).
+`composerMarks` is capped at 512 decoration spans (8192 chars
+of `start,end,name` segments, each segment 32 chars): a draft
+with more than 512 recognized tokens loses highlight spans
+past 512; the draft text and sending are unaffected. That cap
+is the tightest the termination analyzer accepts.
+
+Kept, deliberately:
+
+- 21 `lower-colour-one-scheme`: the Claude provider orange
+  `#e08a5f`, the blocked/failed/info status dots
+  (`#f0b100`/`#fb2c36`/`#2b7fff`), and the settings theme
+  preview mock, which depicts light and dark UI side by side
+  and must not follow the current scheme. These colours are
+  identical in both schemes by design (brand/status/parity);
+  `light-dark(x, x)` still warns, and naming a role or
+  inventing a dark variant would change the rendered colour.
+  The clean fix is forma tokens in `app.forma` (e.g.
+  `provider.claude = light-dark(#e08a5f, #e08a5f)`), which is
+  outside a contract-only change.
+- 1 `lower-row-lookup`: `patchLines` renders inside the
+  `shellDockRows` loop, but only under the single expanded
+  file row (`d.kind == "file" && shellChanges.expandedPath ==
+  d.value`), so at most one row ever iterates it. The
+  analyzer cannot see the guard's uniqueness; the suggested
+  data-module join would move the patch out from under its
+  file row or duplicate it per row.

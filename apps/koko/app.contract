@@ -1297,13 +1297,13 @@ component Koko
   action composerPaste(e: ClipboardEvent)
     if e.files.length > 0
       preventDefault()
-      send attachmentChanged = addAttachment(e.files.join("\n"), "", 0, "")
+      send attachmentChanged = addAttachment(e.files.slice(0, 8192).join("\n"), "", 0, "")
     elif e.text.length >= 32768:
       preventDefault()
       send attachmentChanged = pasteLarge(e.text)
   action composerDrop(e: DragEvent)
     dragOver = false
-    send attachmentChanged = addAttachment(e.files.join("\n"), "", 0, "")
+    send attachmentChanged = addAttachment(e.files.slice(0, 8192).join("\n"), "", 0, "")
   action composerDragEnter
     dragOver = true
   action composerDragLeave
@@ -1336,7 +1336,7 @@ component Koko
     send modelPicked = pickModel(kind, modelId)
   action pickModelShortcut(k: string)
     let n = k == "1" ? 0 : k == "2" ? 1 : k == "3" ? 2 : k == "4" ? 3 : k == "5" ? 4 : k == "6" ? 5 : k == "7" ? 6 : k == "8" ? 7 : 8
-    let pane = models.filter(m => m.kind == "model" || m.kind == "default" || m.kind == "custom")
+    let pane = models.slice(0, 8192).filter(m => m.kind == "model" || m.kind == "default" || m.kind == "custom")
     match pane.at(n)
       case some(m)
         pickModel(m.providerKind, m.modelId)
@@ -1392,7 +1392,7 @@ component Koko
     send branchPicked = pickCheckout(worktree)
   action skipWorkspace
     send composerTicked = workspaceSkip()
-  derive composerMarks = TextDecorations(value=draftText, spans=composer.decorations == "" ? [] : composer.decorations.split(";").map(s => TextDecorationSpan(name=(match s.split(",").at(2) { case some(n) => n, case none => "file" }), start=(match parseNumber(match s.split(",").at(0) { case some(n) => n, case none => "0" }) { case some(n) => n, case none => 0 }), end=(match parseNumber(match s.split(",").at(1) { case some(n) => n, case none => "0" }) { case some(n) => n, case none => 0 }))))
+  derive composerMarks = TextDecorations(value=draftText, spans=composer.decorations == "" ? [] : composer.decorations.slice(0, 8192).split(";").slice(0, 512).map(s => TextDecorationSpan(name=(match s.slice(0, 32).split(",").at(2) { case some(n) => n, case none => "file" }), start=(match parseNumber(match s.slice(0, 32).split(",").at(0) { case some(n) => n, case none => "0" }) { case some(n) => n, case none => 0 }), end=(match parseNumber(match s.slice(0, 32).split(",").at(1) { case some(n) => n, case none => "0" }) { case some(n) => n, case none => 0 }))))
   action toggleSidebar
     sidebarOpen = !sidebarOpen
   action pickRail(page: string)
@@ -1720,7 +1720,7 @@ component Koko
                               button press=pickFilterKind("working") testId="filter-working" height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(filterKind == "working" ? "fill.selected" : "transparent") display="flex" align-items="center"
                                 text "Working" font-size="12px"
                               if shell.agents != ""
-                                for agent in shell.agents.split(",") key=agent
+                                for agent in shell.agents.slice(0, 4096).split(",") key=agent
                                   button press=pickFilterAgent(agent) testId=`filter-agent-${agent}` height="24px" border-radius="6px" border="none" padding="0 8px" background-color=(filterAgent == agent ? "fill.selected" : "transparent") display="flex" align-items="center"
                                     text agent font-size="12px"
                               button press=clearFilter testId="filter-clear" height="24px" border-radius="6px" border="none" padding="0 8px" background-color="transparent" display="flex" align-items="center"
@@ -1912,7 +1912,7 @@ component Koko
                           row display="flex" align-items="center" gap=8 padding="8px 0" border-bottom="0.6px solid" border-color="border.hairline" testId=`usage-row-${u.key}`
                             text u.label font-size="13px"
                             column flex=1
-                            text `${u.turns} turns` color="text.secondary" font-size="12px"
+                            text `${u.turns} ${u.turns == 1 ? "turn" : "turns"}` color="text.secondary" font-size="12px"
                             text `${u.inputTokens} in` color="text.secondary" font-size="12px"
                             text `${u.outputTokens} out` color="text.secondary" font-size="12px"
                             if u.costLabel != ""
@@ -2036,9 +2036,9 @@ component Koko
                         column flex=1 gap=2
                           text pr.name line-clamp=1 font-weight=600
                           text pr.path color="text.tertiary" font-size="11px" line-clamp=1
-                        text `${pr.folderCount} folders` color="text.secondary" font-size="11px"
-                        text `${pr.rootCount} roots` color="text.secondary" font-size="11px"
-                        text `${pr.threadCount} threads` color="text.secondary" font-size="11px"
+                        text `${pr.folderCount} ${pr.folderCount == 1 ? "folder" : "folders"}` color="text.secondary" font-size="11px"
+                        text `${pr.rootCount} ${pr.rootCount == 1 ? "root" : "roots"}` color="text.secondary" font-size="11px"
+                        text `${pr.threadCount} ${pr.threadCount == 1 ? "thread" : "threads"}` color="text.secondary" font-size="11px"
                         button press=openM8Editor("roots", pr.id) testId=`project-folders-${pr.id}` height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                           text "Folders" font-size="12px"
                         button press=projectMembers(pr.id) testId=`project-members-${pr.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
@@ -2384,7 +2384,7 @@ component Koko
                                 column display="flex" flex-direction="column" align-items="flex-end" padding="10px 0 2px 0" testId="user-bubble-wrap"
                                   if r.detail != ""
                                     row display="flex" gap=8 padding="0 0 6px 0"
-                                      for name in r.detail.split("\n") key=name
+                                      for name in r.detail.slice(0, 8192).split("\n") key=name
                                         row height="28px" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
                                           image "symbol:document"
                                           text name font-size="12px"
@@ -2411,7 +2411,7 @@ component Koko
                                 column display="flex" flex-direction="column" align-items="flex-end" padding="10px 0 2px 0" opacity=0.7 testId="pending-bubble-wrap"
                                   if r.detail != ""
                                     row display="flex" gap=8 padding="0 0 6px 0"
-                                      for name in r.detail.split("\n") key=name
+                                      for name in r.detail.slice(0, 8192).split("\n") key=name
                                         row height="28px" border-radius="14px" border="0.6px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
                                           image "symbol:document"
                                           text name font-size="12px"
@@ -2920,14 +2920,14 @@ component Koko
                                 column gap=4 padding="4px 8px"
                                   text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center" testId="effort-value"
                                   row display="flex" align-items="center" gap=4
-                                    for level, li in composer.effortLevels.split(",") key=level
+                                    for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                       button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                         column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if effortOpen
                           column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" max-width="calc(100% - 120px)" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
                             text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
                             row display="flex" align-items="center" gap=4
-                              for level, li in composer.effortLevels.split(",") key=level
+                              for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                 button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                   column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if contextOpen
@@ -3218,7 +3218,7 @@ component Koko
                                 button press=toggleEffort testId="thread-composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="flex-end" gap=4
                                     row display="flex" align-items="flex-end" gap=2
-                                      for level, li in composer.effortLevels.split(",") key=level
+                                      for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                         column width="3px" height=`${5 + li * 4}px` border-radius="1px" background-color=(li <= composer.effortIndex ? "accent.control" : "border.hairline")
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
@@ -3454,14 +3454,14 @@ component Koko
                                 column gap=4 padding="4px 8px"
                                   text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center" testId="effort-value"
                                   row display="flex" align-items="center" gap=4
-                                    for level, li in composer.effortLevels.split(",") key=level
+                                    for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                       button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                         column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if effortOpen
                           column position="absolute" right="120px" bottom="calc(100% + 8px)" width="280px" max-width="calc(100% - 120px)" background-color="surface.popover" border-radius="12px" border="0.6px solid" border-color="border.hairline" padding="10px" gap=6 testId="effort-panel"
                             text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
                             row display="flex" align-items="center" gap=4
-                              for level, li in composer.effortLevels.split(",") key=level
+                              for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                 button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
                                   column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
                         if contextOpen
@@ -3588,7 +3588,7 @@ component Koko
                                 button press=toggleEffort testId="composer-effort" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                   row display="flex" align-items="flex-end" gap=4
                                     row display="flex" align-items="flex-end" gap=2
-                                      for level, li in composer.effortLevels.split(",") key=level
+                                      for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
                                         column width="3px" height=`${5 + li * 4}px` border-radius="1px" background-color=(li <= composer.effortIndex ? "accent.control" : "border.hairline")
                                     text composer.effortLabel color="text.secondary" font-size="13px" testId="composer-effort-label"
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
@@ -4307,7 +4307,7 @@ component Koko
                             text "Archived" color="text.tertiary" font-size="11px"
                           if p.shortcut != ""
                             row display="flex" align-items="center" gap=3
-                              for k in p.shortcut.split(" ") key=k
+                              for k in p.shortcut.slice(0, 64).split(" ") key=k
                                 column padding="1px 5px" border-radius="4px" background-color="surface.content" border="0.6px solid" border-color="border.hairline"
                                   text k font-family="family.mono" font-size="11px" color="text.secondary"
           if shellSessions.open
