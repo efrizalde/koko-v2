@@ -99,7 +99,7 @@ GITHUB_OUTPUT=$TMP/gh-out GITHUB_STEP_SUMMARY=$TMP/gh-summary \
 expect_status "windows-exact real" 0
 expect_contains "windows-exact real status" "status=real"
 expect_contains "windows-exact detail states degrade remainder" \
-  "EXACT_WINDOWS_DEGRADE still required for declared fetches/handlers"
+  "no degrade flag needed or exists"
 expect_contains "windows-exact detail states images/fields landed" \
   "data:/symbol: images render, routed text fields type"
 case "$OUT" in
@@ -1048,7 +1048,7 @@ run bash "$ROOT/scripts/release/dry-run.sh"
 expect_status "dry-run repo checks" 0
 expect_contains "dry-run states not release-ready" "NOT RELEASE-READY"
 expect_contains "dry-run Windows blocker states degrade remainder" \
-  "EXACT_WINDOWS_DEGRADE still required for declared fetches/handlers"
+  "no degrade flag needed or exists"
 expect_contains "dry-run Windows blocker states fields limits" \
   "routed text fields type (caret-at-end/single-line/no-IME)"
 case "$OUT" in
