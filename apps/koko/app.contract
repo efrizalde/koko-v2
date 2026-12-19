@@ -41,7 +41,9 @@ type NoteRow = { key: string, id: string, title: string, preview: string, scope:
 
 type TaskRow = { key: string, id: string, taskKey: string, title: string, status: string, priority: number, live: bool }
 
-type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool }
+type GitGraphRow = { key: string, hash: string, shortHash: string, subject: string, author: string, date: string, refs: string, lanes: string, lane: number, laneCount: number, isHead: bool, isMerge: bool }
+
+type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string }
 
 type ContinueItem = { id: string, title: string, providerKind: string, timeLabel: string }
 
@@ -306,6 +308,7 @@ component Koko
   resource projectRows = projectRows() as shape ProjectRow[]
   resource notes = noteRows() as shape NoteRow[]
   resource tasks = taskRows() as shape TaskRow[]
+  resource gitGraphRows = gitGraphRows() as shape GitGraphRow[]
   resource m8 = m8State() as shape M8State
   resource exportState = exportState() as shape ExportState
   resource m7Dock = m7Dock() as shape M7DockState
@@ -320,7 +323,7 @@ component Koko
   mutation reconnected as shape Reply refreshes link
   mutation drafted as shape Reply refreshes rows
   mutation heartbeat as shape Reply refreshes shell
-  mutation selected as shape Reply refreshes shell, rows, trows, exportState
+  mutation selected as shape Reply refreshes shell, rows, trows, exportState, gitGraphRows, m8
   mutation draftedTo as shape Reply refreshes shell, rows, trows
   mutation uiToggled as shape Reply refreshes rows
   mutation filtered as shape Reply refreshes rows, shell
@@ -352,7 +355,7 @@ component Koko
   mutation queueChanged as shape Reply refreshes queue, composer
   mutation composerTicked as shape Reply refreshes composer
   mutation requestChanged as shape Reply refreshes requestStack, requestCard, requestToasts, secretCatch, composer, trows
-  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue
+  mutation shellChanged as shape Reply refreshes shellBell, shellToasts, shellMenu, shellMenuRows, shellRename, shellConfirm, shellHandoff, shellHandoffRows, shellWorktree, shellArchivedBar, shellArchived, shellArchivedRows, shellPalette, shellPaletteRows, shellCoordinator, shellSessions, shellSessionRows, shellSessionAgents, shellSessionProjects, shellDock, shellDockPanels, shellDockTabs, shellDockRows, shellChanges, shellTerminal, shellTerminalRows, shellUsage, shellUsageRows, shellUsageLimits, shellFind, shellMachine, shellEnvironment, shellFork, shellSpaces, shellShell, rows, trows, shell, composer, queue, gitGraphRows, m8
   mutation settingsChanged as shape Reply refreshes settingsState, settingsTabs, settingsSections, settingsToasts, settingsPanel, railUsage, usageSummary, accountList, iconPacks, settingsSearch, shell, composer, shellShell
   mutation onboardingChanged as shape Reply refreshes onboardingState, onboardingTiles, onboardingProjects, onboardingChips, onboardingPrefs, onboardingSkipped, onboardingToasts, welcomeState, addProjectState, shell, rows, composer, settingsState, settingsSections
   mutation transcriptActioned as shape Reply refreshes trows, exportState, shellDock, shellDockTabs, shellDockRows, shellChanges, shellConfirm, shellToasts, composer
@@ -361,7 +364,7 @@ component Koko
   mutation settingsSearchEdited as shape Reply refreshes settingsSearch
   mutation privacyMaskSet as shape Reply refreshes settingsPanel, accountList, settingsState, settingsSections, requestCard
   mutation iconPackPicked as shape Reply refreshes settingsPanel, iconPacks
-  mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, m8, hits
+  mutation m8Changed as shape Reply refreshes rows, schedules, projectRows, notes, tasks, gitGraphRows, m8, hits
   mutation m7DockChanged as shape Reply refreshes m7Dock, m7Changes, m7Stashes, m7Files, m7Editor, m7EditorTabs, m7History, m7Pulls, m7Previews, shellDockRows, shellChanges
   state draftText = ""
   state caretPos = 0
@@ -1368,6 +1371,10 @@ component Koko
     send m8Changed = loadMoreSearch()
   action threadOrg(id: string, action: string)
     send m8Changed = threadOrgAction(id, action)
+  action gitGraphSearch(v: string)
+    send m8Changed = gitGraphSearch(v)
+  action gitGraphRefresh
+    send m8Changed = gitGraphRefresh()
   action openSettings
     send settingsChanged = settingsOpen("general", "")
     send settingsOpened = settingsPanelOpen()
@@ -3495,6 +3502,35 @@ component Koko
                                     text srv.framework color="text.tertiary" font-size="11px"
                                   button press=m7PreviewOpen(srv.url) testId=`m7-preview-open-${srv.port}` height="24px" border-radius="7px" background-color="fill.hover" border="none" padding="0 8px"
                                     text "Open" font-size="11px"
+                              row display="flex" align-items="center" gap=8 testId="git-graph"
+                                text "Commit history" font-size="13px" font-weight=600
+                                if m8.gitGraphBranch != ""
+                                  text m8.gitGraphBranch color="text.secondary" font-size="12px" testId="git-graph-branch"
+                                column flex=1
+                                button press=gitGraphRefresh testId="git-graph-refresh" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                                  text "Refresh" font-size="12px"
+                              input value=m8.gitGraphQuery input=gitGraphSearch placeholder="Search commits" aria-label="Search commits" testId="git-graph-search" color="text.primary" height="28px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                              if m8.gitGraphError != ""
+                                text m8.gitGraphError color="status.red" font-size="12px" testId="git-graph-error"
+                              if m8.gitGraphLoading
+                                text "Loading commit history…" color="text.tertiary" font-size="12px" testId="git-graph-loading"
+                              elif gitGraphRows.length == 0 && m8.gitGraphEmpty != "":
+                                text m8.gitGraphEmpty color="text.tertiary" font-size="12px" testId="git-graph-empty"
+                              for c in gitGraphRows key=c.key
+                                row display="flex" align-items="center" gap=8 min-height="30px" padding="0 6px" testId=`git-graph-row-${c.shortHash}`
+                                  text c.lanes font-family="family.mono" font-size="12px" color="text.secondary" testId=`git-graph-lanes-${c.shortHash}`
+                                  column flex=1 min-width=0
+                                    row display="flex" align-items="center" gap=6
+                                      text c.subject line-clamp=1 font-size="13px"
+                                      if c.isHead
+                                        text "HEAD" color="accent.controlFg" font-size="11px"
+                                      if c.isMerge
+                                        text "merge" color="text.tertiary" font-size="11px"
+                                      if c.refs != ""
+                                        text c.refs line-clamp=1 color="text.secondary" font-size="11px"
+                                    text `${c.shortHash} · ${c.author} · ${c.date}` line-clamp=1 color="text.tertiary" font-size="11px"
+                              if m8.gitGraphHasMore
+                                text "More commits exist beyond this page." color="text.tertiary" font-size="12px" testId="git-graph-more"
                           if shellDock.emptyText != ""
                             column display="flex" flex-direction="column" align-items="center" gap=8 padding="24px 16px" testId="dock-empty"
                               for p in shellDockPanels key=p.id

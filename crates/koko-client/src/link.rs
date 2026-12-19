@@ -633,6 +633,7 @@ pub struct Link {
     thread_subscription: Option<(String, String)>, // (thread_id, subscription_id)
     m8_next_seq: u64,
     latest_search_seq: u64,
+    latest_git_log_seq: u64,
     /// Daemon info once verified.
     pub info: Option<DaemonInfo>,
 }
@@ -657,6 +658,7 @@ impl Link {
             thread_subscription: None,
             m8_next_seq: 0,
             latest_search_seq: 0,
+            latest_git_log_seq: 0,
             info: None,
         }
     }
@@ -759,6 +761,9 @@ impl Link {
             if method == koko_protocol::projects::methods::THREADS_SEARCH {
                 self.latest_search_seq = seq;
             }
+            if method == koko_protocol::projects::methods::GIT_LOG {
+                self.latest_git_log_seq = seq;
+            }
             self.call(
                 &mut out,
                 Pending::M8 {
@@ -771,6 +776,16 @@ impl Link {
             );
         }
         out
+    }
+
+    /// Whether an M8 answer is stale: a slow earlier palette
+    /// query or commit-graph search must not overwrite (or
+    /// error over) the newer one. Other M8 calls never stale.
+    fn m8_stale(&self, method: &str, seq: u64) -> bool {
+        (method == koko_protocol::projects::methods::THREADS_SEARCH
+            && seq != self.latest_search_seq)
+            || (method == koko_protocol::projects::methods::GIT_LOG
+                && seq != self.latest_git_log_seq)
     }
 
     /// Loads every M8 list surface (project details ride the
@@ -1769,10 +1784,7 @@ impl Link {
                 thread_id,
                 seq,
             } => {
-                // A slow earlier palette query must not overwrite a newer one.
-                let stale_search = method == koko_protocol::projects::methods::THREADS_SEARCH
-                    && seq != self.latest_search_seq;
-                if !stale_search {
+                if !self.m8_stale(&method, seq) {
                     on_m8_response(&method, thread_id, result, out);
                 }
             }
@@ -1925,9 +1937,7 @@ impl Link {
                 });
             }
             Pending::M8 { method, seq, .. } => {
-                let stale_search = method == koko_protocol::projects::methods::THREADS_SEARCH
-                    && seq != self.latest_search_seq;
-                if !stale_search {
+                if !self.m8_stale(&method, seq) {
                     out.events.push(LinkEvent::M8CallFailed { method, message });
                 }
             }
@@ -2867,6 +2877,18 @@ mod tests {
         let out = link.on_frame(
             &json!({"id": 6, "result": {"threads": [], "next_cursor": "old"}}).to_string(),
         );
+        assert!(out.events.is_empty());
+        // Same for commit-graph searches: only the latest page folds.
+        link.call_m8("git.log", json!({"thread_id": "t1", "query": "a"}));
+        link.call_m8("git.log", json!({"thread_id": "t1", "query": "ab"}));
+        let out = link
+            .on_frame(&json!({"id": 9, "result": {"commits": [], "branch": "new"}}).to_string());
+        assert!(
+            matches!(&out.events[0], LinkEvent::GitLog { thread_id, result }
+            if thread_id == "t1" && result.branch.as_deref() == Some("new"))
+        );
+        let out = link
+            .on_frame(&json!({"id": 8, "result": {"commits": [], "branch": "old"}}).to_string());
         assert!(out.events.is_empty());
     }
 }

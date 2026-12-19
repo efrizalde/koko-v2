@@ -14,9 +14,15 @@ notes, and tasks pages render with run/pause/delete,
 pin/delete, and delete; the sidebar search button opens the
 history palette (Active/Archived/All) with decode failures
 surfaced and stale answers dropped; rail navigation refreshes
-the lists. Still missing: create/edit/preview for schedules,
-notes, and tasks, a projects surface for `projectRows`,
-roots preview/apply UI, `threads.find` and `git.log` folding,
+the lists. The Changes panel now issues `git.log` (all
+branches, searchable) through the typed link and renders the
+folded commit graph as lane strips with refs/HEAD/merge marks;
+stale graph searches drop in the link like palette searches,
+and a previous thread's page never shows. Lane diagonals are
+not drawn, and paging beyond the first 100 commits is only
+noted (`has_more`), not fetched. Still missing:
+create/edit/preview for schedules, notes, and tasks, a
+projects surface for `projectRows`, roots preview/apply UI,
 and search paging. The slice notes below are history.
 
 ## What main has that M2 did not

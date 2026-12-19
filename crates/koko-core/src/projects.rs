@@ -784,12 +784,16 @@ impl FindState {
 /// the daemon declared (a malformed lane never widens the UI).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphRow {
+    /// Full commit hash (row key).
+    pub hash: String,
     /// Commit hash (short form for display).
     pub short_hash: String,
     /// Subject.
     pub subject: String,
     /// Author.
     pub author: String,
+    /// Commit date as the daemon formats it.
+    pub date: String,
     /// Ref labels.
     pub refs: Vec<String>,
     /// Own lane.
@@ -817,7 +821,15 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
     entries
         .iter()
         .map(|e| {
-            let lane_count = e.lane_count.max(e.lane + 1).clamp(1, MAX_GRAPH_LANES);
+            // Declared lane count wins: a malformed own lane is
+            // clamped into it, never widens the graph. A daemon
+            // that declares no lanes (0) gets just the own lane.
+            let declared = if e.lane_count == 0 {
+                e.lane + 1
+            } else {
+                e.lane_count
+            };
+            let lane_count = declared.clamp(1, MAX_GRAPH_LANES);
             let clamp = |lanes: &[u32]| {
                 let mut out: Vec<u32> = lanes.iter().copied().filter(|l| *l < lane_count).collect();
                 out.sort_unstable();
@@ -825,9 +837,11 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
                 out
             };
             GraphRow {
+                hash: e.hash.clone(),
                 short_hash: e.hash.chars().take(8).collect(),
                 subject: e.subject.clone(),
                 author: e.author.clone(),
+                date: e.date.clone(),
                 refs: e.refs.clone(),
                 lane: e.lane.min(lane_count - 1),
                 incoming: clamp(&e.incoming),
@@ -839,6 +853,32 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
             }
         })
         .collect()
+}
+
+/// Monospace lane strip for one graph row: `●` on the commit's
+/// own lane, `│` on every other lane the daemon says crosses
+/// the row (incoming, through, or outgoing), blank elsewhere.
+/// Branch/merge diagonals are not drawn — the strip shows lane
+/// occupancy only, never invented geometry.
+#[must_use]
+pub fn graph_lane_glyphs(row: &GraphRow) -> String {
+    let mut out = String::new();
+    for lane in 0..row.lane_count {
+        if lane > 0 {
+            out.push(' ');
+        }
+        out.push(if lane == row.lane {
+            '●'
+        } else if row.incoming.contains(&lane)
+            || row.through.contains(&lane)
+            || row.outgoing.contains(&lane)
+        {
+            '│'
+        } else {
+            ' '
+        });
+    }
+    out.trim_end().to_string()
 }
 
 // ---- schedules ----
@@ -1691,15 +1731,30 @@ mod tests {
         assert_eq!(find.count_label(), "500 of 900");
 
         let entries: Vec<GitLogEntry> = serde_json::from_value(serde_json::json!([
-            {"hash": "abcdef012345", "subject": "merge", "parents": ["a", "b"],
-             "lane": 99, "incoming": [0, 99], "lane_count": 2, "is_head": true}
+            {"hash": "abcdef012345", "subject": "merge", "author": "Ada",
+             "date": "2026-12-19", "parents": ["a", "b"],
+             "lane": 99, "incoming": [0, 99], "lane_count": 2, "is_head": true},
+            {"hash": "1234567890ab", "subject": "side", "lane": 1,
+             "through": [0], "lane_count": 3}
         ]))
         .unwrap();
         let rows = graph_rows(&entries);
+        assert_eq!(rows[0].hash, "abcdef012345");
         assert_eq!(rows[0].short_hash, "abcdef01");
+        assert_eq!(rows[0].date, "2026-12-19");
         assert!(rows[0].is_merge && rows[0].is_head);
+        assert_eq!(rows[0].lane_count, 2, "malformed lane must not widen");
         assert!(rows[0].lane < rows[0].lane_count);
         assert_eq!(rows[0].incoming, [0]);
+        // Lane strip: own lane dotted, crossing lanes ruled,
+        // untouched lanes blank (trailing blanks trimmed).
+        assert_eq!(graph_lane_glyphs(&rows[0]), "│ ●");
+        assert_eq!(graph_lane_glyphs(&rows[1]), "│ ●");
+        let solo = graph_rows(&[GitLogEntry {
+            hash: "abc".to_string(),
+            ..GitLogEntry::default()
+        }]);
+        assert_eq!(graph_lane_glyphs(&solo[0]), "●");
     }
 
     fn schedule(id: &str, name: &str) -> Schedule {

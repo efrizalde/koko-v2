@@ -3810,6 +3810,7 @@ impl Koko {
         }
         if self.shell.dock.open && self.shell.dock.active_panel == ShellPanel::Changes {
             frames.extend(self.shell_changes_refresh());
+            frames.extend(self.git_graph_fetch());
         }
         if self.link.is_live() {
             frames.extend(self.link.open_thread(thread_id).send);
@@ -5852,6 +5853,7 @@ impl Koko {
             }
             ShellPanel::Changes => {
                 frames.extend(self.shell_changes_refresh());
+                frames.extend(self.git_graph_fetch());
             }
             _ => {}
         }
