@@ -121,30 +121,39 @@ impl Koko {
         if self.settings_page.network_machines.len() <= 1 {
             return;
         }
-        let Some(current) = self
-            .settings_page
-            .store
-            .as_ref()
-            .map(|s| s.confirmed().clone())
-        else {
-            return;
+        // Borrow the confirmed settings while diffing; only the
+        // changed-fields map outlives the borrow, so no whole-Settings
+        // clone is needed before mutating `self` below.
+        let fields = {
+            let Some(current) = self.settings_page.store.as_ref().map(|s| s.confirmed()) else {
+                return;
+            };
+            let mut fields = serde_json::Map::new();
+            for path in koko_core::settings_model::SHARED_FIELDS {
+                let before = settings_value_at(&base, path);
+                let after = settings_value_at(current, path);
+                if before != after {
+                    fields.insert(path.to_string(), after.unwrap_or(Json::Null));
+                }
+            }
+            for (kind, provider) in &current.providers {
+                let path = format!("providers.{kind}.model");
+                let before = settings_value_at(&base, &path);
+                let after = provider.model.as_deref();
+                let changed = match (&before, after) {
+                    (Some(Json::String(previous)), Some(model)) => previous != model,
+                    (None, None) => false,
+                    _ => true,
+                };
+                if changed {
+                    fields.insert(
+                        path,
+                        after.map_or(Json::Null, |model| Json::String(model.to_string())),
+                    );
+                }
+            }
+            fields
         };
-        let mut fields = serde_json::Map::new();
-        for path in koko_core::settings_model::SHARED_FIELDS {
-            let before = settings_value_at(&base, path);
-            let after = settings_value_at(&current, path);
-            if before != after {
-                fields.insert(path.to_string(), after.unwrap_or(Json::Null));
-            }
-        }
-        for (kind, provider) in &current.providers {
-            let path = format!("providers.{kind}.model");
-            let before = settings_value_at(&base, &path);
-            let after = provider.model.clone().map(Json::String);
-            if before != after {
-                fields.insert(path, after.unwrap_or(Json::Null));
-            }
-        }
         if fields.is_empty() {
             return;
         }

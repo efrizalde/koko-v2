@@ -58,7 +58,7 @@ impl Koko {
             let snapshot = self.shell_thread(thread_id).cloned().or_else(|| {
                 serde_json::from_value(json!({
                     "id": hit.id,
-                    "project_id": self.shell.archived.project_id.clone().unwrap_or_default(),
+                    "project_id": self.shell.archived.project_id.as_deref().unwrap_or_default(),
                     "title": hit.title,
                     "status": "archived",
                     "updated_at": hit.updated_at,

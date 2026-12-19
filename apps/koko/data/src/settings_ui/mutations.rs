@@ -340,7 +340,7 @@ impl Koko {
             store,
             "settings.share",
             "settings.share",
-            json!({ "fields": { path: item.value.clone().unwrap_or(Json::Null) } }),
+            json!({ "fields": { path: item.value.as_ref().unwrap_or(&Json::Null) } }),
         );
         self.announce();
     }

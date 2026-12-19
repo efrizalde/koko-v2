@@ -328,21 +328,19 @@ impl Koko {
         }
         self.onboarding.last_poll_ms = now;
         if scanning {
-            let scan_id = self.onboarding.scan_id.clone();
             self.surface_call(
                 store,
                 "onboarding.scan_get",
                 "sessions.scan_get",
-                json!({ "scan_id": scan_id }),
+                json!({ "scan_id": self.onboarding.scan_id }),
             );
         }
         if importing {
-            let job_id = self.onboarding.import_job_id.clone();
             self.surface_call(
                 store,
                 "onboarding.import_get",
                 "sessions.import_get",
-                json!({ "job_id": job_id }),
+                json!({ "job_id": self.onboarding.import_job_id }),
             );
         }
     }
