@@ -52,22 +52,40 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    slice 3; resource targets thread from the plan (mutation index
    still unmapped: mutation calls carry target=None + Mutation
    socket turn).
-5. Text fields in routed apps (after images): exact-windows-form apps already does native
-   fields but FormPlan::admit refuses sources/resources/modules. 3+4 have
-   landed, so next is relaxing form admission to routed-app admission.
-   Effort: days. In flight on `feat/windows-fields-mvp` (koko-v2
-   branch); not landed, inputs stay inert until it merges and is
-   verified on a real Windows machine.
+5. Text fields in routed apps: SLICE LANDED on fork (0c4f4db4cc).
+   Route taken was the display host, not FormPlan: the shared
+   display host already types into the focused field, paints
+   value+caret, and posts Event::Text; Windows only blocked
+   admission, refused painted editable controls, and never sent
+   printable keys. Now TextInput admits, WM_CHAR/Backspace edit,
+   Ctrl+V pastes clipboard text, and data links stay linked with
+   admission on the host's data path, so routed plans with
+   resources admit without degrade for sources/inputs. Proven by
+   fields_tests::typed_text_reaches_the_module_and_renders
+   (click focus, type, paste, backspace; module mutation receives
+   the draft, echo resource re-renders). Still degrade-gated,
+   measured on the real koko plan by --check-plan in MVP run
+   50529507509 (no-degrade refuses on Svg; degrade admits):
+   inline Svg/SvgPath/SvgCircle nodes, declared plan fetches,
+   host commands (setSelectionRange; missing constructs
+   copyText, showOpenFilePicker, drop/pan/paste/selectionchange
+   handlers, decorations, list insets). Inputs, resources, and
+   app sources no longer need degrade.
+   Limits: caret stays at text end (no mid-text editing or
+   selection), field paint is single-line (long composer text
+   scrolls left), no IME composition, paste fires the input
+   handler not the paste handler (no image paste).
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields.
-1, 4, 3, and 2 have landed, including live daemon-event refresh via the
+1, 4, 3, 2, and 5 have landed, including live daemon-event refresh via the
 announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
 now build against): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
 watching resources with no input turn. Images landed after that
-(51c82860d2): data:/symbol: sources decode and render. Inputs are
-still inert, so it is not usable-complete yet and the Windows
-preview is untested by Grope on a real Windows machine. Text
-fields (5) remain. Retest upstream pin monthly; keep fork diff
-minimal for rebase.
+(51c82860d2): data:/symbol: sources decode and render. Text
+fields landed after that (0c4f4db4cc): composer typing reaches
+the module. Still not usable-complete: the Windows preview is
+untested by Grope on a real Windows machine, and parity,
+installer/signing, and the gaps named per slice remain. Retest
+upstream pin monthly; keep fork diff minimal for rebase.
