@@ -1,10 +1,12 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `faadbc4`; CI is 10 jobs including `cargo-deny`, and
+> HEAD `cae2958`; CI is 10 jobs including `cargo-deny`, and
 > the Windows carrier preview ships `koko-logic.dll` with
-> live refresh and `data:`/`symbol:` image rendering but is
-> untested on a real Windows machine with text inputs inert):
+> live refresh, `data:`/`symbol:` image rendering, and routed
+> text fields, but degrade mode is still required for inline
+> Svg, declared plan fetches, and host commands, and it is
+> untested on a real Windows machine — not a usable build):
 > this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and
 > stand. The forward-looking sections below — Protocol drift
