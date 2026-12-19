@@ -958,7 +958,7 @@ impl Koko {
         let inputs = OnboardingGateInputs {
             lists_loaded: self.lists_loaded,
             connected: self.link.is_live(),
-            completed: self.settings.prefs.onboarding_completed,
+            completed: self.settings_page.prefs.onboarding_completed,
             forced: self.onboarding.forced,
             latched_open: self.onboarding.flow.is_some_and(|flow| flow.latched),
             project_count,
@@ -973,9 +973,9 @@ impl Koko {
                         .forced_scene
                         .unwrap_or(OnboardingScene::Hero);
                     self.onboarding.flow = Some(OnboardingFlow::open(scene));
-                    self.onboarding.prefs.theme = self.settings.prefs.theme;
+                    self.onboarding.prefs.theme = self.settings_page.prefs.theme;
                     self.onboarding.prefs.permission_mode =
-                        self.settings.doc().default_permission_mode;
+                        self.settings_page.doc().default_permission_mode;
                     self.onboarding_detect(store);
                     self.onboarding_start_scan(store);
                     self.announce();
@@ -1031,7 +1031,7 @@ impl Koko {
     ) -> Result<Answer, DataError> {
         match source {
             "onboardingState" => {
-                if !self.settings.prefs_loaded {
+                if !self.settings_page.prefs_loaded {
                     return Ok(Answer::Later(self.settings_prefs_request()));
                 }
                 self.onboarding_refresh_gate(store);
@@ -1065,7 +1065,7 @@ impl Koko {
                     .collect(),
             ))),
             "welcomeState" => {
-                if !self.settings.prefs_loaded {
+                if !self.settings_page.prefs_loaded {
                     return Ok(Answer::Later(self.settings_prefs_request()));
                 }
                 self.onboarding_refresh_gate(store);
@@ -1090,7 +1090,7 @@ impl Koko {
         let scene = flow.map_or(OnboardingScene::Hero, |flow| flow.scene);
         let tiles = self
             .onboarding
-            .tiles(&self.settings.doc().disabled_providers);
+            .tiles(&self.settings_page.doc().disabled_providers);
         let default_kind = default_agent_kind(&tiles, self.onboarding.picked_agent.as_deref());
         let (headline, subline) = match scene {
             OnboardingScene::Hero => (HERO_HEADLINE.to_string(), HERO_SUBLINE.to_string()),
@@ -1258,7 +1258,7 @@ impl Koko {
     pub fn onboarding_tiles_view(&self) -> Vec<AgentTileView> {
         let tiles = self
             .onboarding
-            .tiles(&self.settings.doc().disabled_providers);
+            .tiles(&self.settings_page.doc().disabled_providers);
         let default_kind = default_agent_kind(&tiles, self.onboarding.picked_agent.as_deref());
         tiles
             .iter()
@@ -1327,11 +1327,11 @@ impl Koko {
     #[must_use]
     pub fn onboarding_prefs_view(&self) -> PrefsView {
         let prefs = self.onboarding.prefs;
-        let dark = self.settings.prefs.theme.is_dark(self.settings.system_dark);
+        let dark = self.settings_page.prefs.theme.is_dark(self.settings_page.system_dark);
         let material = if dark {
-            self.settings.prefs.dark_material
+            self.settings_page.prefs.dark_material
         } else {
-            self.settings.prefs.light_material
+            self.settings_page.prefs.light_material
         };
         let summary = format!(
             "Sidebar {}% \u{b7} Content {}% \u{b7} Elements {} \u{b7} Blur {}",
@@ -1347,7 +1347,7 @@ impl Koko {
         PrefsView {
             theme: theme_wire(prefs.theme).to_string(),
             window: window_wire(prefs.window).to_string(),
-            window_offered: self.settings.platform
+            window_offered: self.settings_page.platform
                 != koko_core::settings_model::MaterialPlatform::None,
             window_caption: window_caption(prefs.window).to_string(),
             permission_mode: prefs.permission_mode.as_str().to_string(),
@@ -1374,7 +1374,7 @@ impl Koko {
             .filter(|project| !is_free_chat_project(&project.id))
             .count();
         let failed = self.failure.is_some() || self.fatal;
-        let done_or_open = self.settings.prefs.onboarding_completed || self.onboarding.visible();
+        let done_or_open = self.settings_page.prefs.onboarding_completed || self.onboarding.visible();
         let state = welcome_state(
             self.lists_loaded,
             failed,
@@ -1474,12 +1474,12 @@ impl Koko {
             "agentsContinue" => {
                 let tiles = self
                     .onboarding
-                    .tiles(&self.settings.doc().disabled_providers);
+                    .tiles(&self.settings_page.doc().disabled_providers);
                 if let Some(kind) =
                     default_agent_kind(&tiles, self.onboarding.picked_agent.as_deref())
                 {
                     self.settings_edit(store, "default_provider", Json::String(kind));
-                    if self.settings.store.is_none() {
+                    if self.settings_page.store.is_none() {
                         let (title, detail) = DEFAULT_AGENT_SAVE_FAILED;
                         self.onboarding.toast("default-agent", title, detail);
                     }
@@ -1575,7 +1575,7 @@ impl Koko {
                 let kind = arg_str(args, 0).to_string();
                 let enabled = arg_bool(args, 1);
                 let params = self
-                    .settings
+                    .settings_page
                     .store
                     .as_mut()
                     .and_then(|s| s.set_provider_disabled(&kind, !enabled));
@@ -1667,17 +1667,17 @@ impl Koko {
             "prefsTheme" => {
                 let theme = theme_from_wire(&arg_str(args, 0));
                 self.onboarding.prefs.theme = theme;
-                self.settings.prefs.theme = theme;
-                self.settings.dirty.appearance = true;
+                self.settings_page.prefs.theme = theme;
+                self.settings_page.dirty.appearance = true;
                 self.announce();
             }
             "prefsWindow" => {
                 let choice = window_from_wire(&arg_str(args, 0));
                 self.onboarding.prefs.window = choice;
-                let platform = self.settings.platform;
-                choice.apply(&mut self.settings.prefs.dark_material, true, platform);
-                choice.apply(&mut self.settings.prefs.light_material, false, platform);
-                self.settings.dirty.appearance = true;
+                let platform = self.settings_page.platform;
+                choice.apply(&mut self.settings_page.prefs.dark_material, true, platform);
+                choice.apply(&mut self.settings_page.prefs.light_material, false, platform);
+                self.settings_page.dirty.appearance = true;
                 self.announce();
             }
             "prefsAdjust" => {
@@ -1687,7 +1687,7 @@ impl Koko {
             "prefsSlider" => {
                 let name = arg_str(args, 0).to_string();
                 let value = arg_f64(args, 1);
-                let dark = self.settings.prefs.theme.is_dark(self.settings.system_dark);
+                let dark = self.settings_page.prefs.theme.is_dark(self.settings_page.system_dark);
                 let variant = if dark { "dark" } else { "light" };
                 let key = format!("{name}:{variant}");
                 self.settings_local(&key, "", value, false);
@@ -2180,7 +2180,7 @@ impl Koko {
             return;
         }
         let wanted = self.onboarding.prefs.permission_mode;
-        if self.settings.doc().default_permission_mode == wanted {
+        if self.settings_page.doc().default_permission_mode == wanted {
             return;
         }
         if self.onboarding.permission_attempts >= 6 {

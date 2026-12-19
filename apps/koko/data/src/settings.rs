@@ -4,6 +4,11 @@
 //!
 //! Mounted: privacy masking and icon set render in the settings
 //! page Appearance tab, masked accounts and usage-left in Accounts.
+//! Privacy masking also covers the M5 account rows/detail and the
+//! Antigravity sign-in line via `SettingsCtx::privacy`. Icon-pack
+//! selection persists and marks the picker, but no pack glyph
+//! assets ship in this repo yet, so file/tab icons do not change
+//! with the selection; that needs the asset bundle, not a stub.
 //! The settings document has one owner, the M5 page store
 //! (`settings_ui::SettingsUi::store`); this module never issues
 //! `settings.get`/`settings.update` and keeps no document copy.
@@ -286,7 +291,7 @@ impl Koko {
     /// Providers excluded from usage tracking, from the one
     /// settings document (M5 store).
     fn untracked_providers(&self) -> BTreeSet<String> {
-        self.settings
+        self.settings_page
             .store
             .as_ref()
             .map(|store| store.current().to_document().untracked_providers())
@@ -297,11 +302,11 @@ impl Koko {
     /// accounts. Cached-first limits; `refresh` re-reads live.
     fn settings_open(&mut self, refresh: bool) -> Vec<String> {
         if !self.link.is_live() {
-            self.settings_ui.error = "Not connected to the daemon yet.".to_string();
+            self.settings_panel.error = "Not connected to the daemon yet.".to_string();
             return Vec::new();
         }
-        self.settings_ui.loading = true;
-        self.settings_ui.error.clear();
+        self.settings_panel.loading = true;
+        self.settings_panel.error.clear();
         let untracked = self.untracked_providers();
         let offset = i32::try_from(self.utc_offset_min).unwrap_or(0);
         let calls = [
@@ -324,7 +329,7 @@ impl Koko {
     pub(crate) fn fold_settings(&mut self, event: &LinkEvent) {
         match event {
             LinkEvent::Surface { tag, result } => {
-                let ui = &mut self.settings_ui;
+                let ui = &mut self.settings_panel;
                 match tag.as_str() {
                     methods::USAGE_LIMITS | methods::USAGE_LIMITS_CHANGED => {
                         if let Ok(limits) =
@@ -361,7 +366,7 @@ impl Koko {
                 ) {
                     return;
                 }
-                let ui = &mut self.settings_ui;
+                let ui = &mut self.settings_panel;
                 ui.error = message.clone();
                 ui.loading = false;
                 self.announce();
@@ -372,8 +377,8 @@ impl Koko {
 
     /// Settings panel header state value.
     pub(crate) fn settings_panel_value(&self) -> ExactValue {
-        let ui = &self.settings_ui;
-        let store = self.settings.store.as_ref();
+        let ui = &self.settings_panel;
+        let store = self.settings_page.store.as_ref();
         shapes::SettingsPanelState {
             loaded: store.is_some(),
             loading: ui.loading,
@@ -389,7 +394,7 @@ impl Koko {
 
     /// Rail usage rows value (what is left, tightest first).
     pub(crate) fn rail_usage_value(&self) -> ExactValue {
-        let ui = &self.settings_ui;
+        let ui = &self.settings_panel;
         let rows = match &ui.limits {
             None => Vec::new(),
             Some(limits) => rail_usage_rows(limits, &self.untracked_providers())
@@ -432,7 +437,7 @@ impl Koko {
 
     /// Usage summary rows value (honest captions).
     pub(crate) fn usage_summary_value(&self) -> ExactValue {
-        let rows = match &self.settings_ui.summary {
+        let rows = match &self.settings_panel.summary {
             None => Vec::new(),
             Some(summary) => usage_summary_rows(summary)
                 .into_iter()
@@ -451,7 +456,7 @@ impl Koko {
 
     /// Account rows value (privacy masking applied).
     pub(crate) fn account_list_value(&self) -> ExactValue {
-        let ui = &self.settings_ui;
+        let ui = &self.settings_panel;
         let rows = match &ui.accounts {
             None => Vec::new(),
             Some(accounts) => account_list_rows(accounts, ui.privacy)
@@ -478,7 +483,7 @@ impl Koko {
     /// Settings search rows value (exact-control hits).
     pub(crate) fn settings_search_value(&self) -> ExactValue {
         ExactValue::list(
-            settings_search_rows(&self.settings_ui.search)
+            settings_search_rows(&self.settings_panel.search)
                 .into_iter()
                 .map(|row| {
                     shapes::SettingsSearchRow {
@@ -496,7 +501,7 @@ impl Koko {
     /// Icon pack rows value (predownloaded sets only, for now).
     pub(crate) fn icon_pack_value(&self) -> ExactValue {
         ExactValue::list(
-            icon_pack_rows(&self.settings_ui.icons)
+            icon_pack_rows(&self.settings_panel.icons)
                 .into_iter()
                 .map(|row| {
                     shapes::IconPackRow {
@@ -522,7 +527,7 @@ impl Koko {
         match source {
             "settingsPanel" => {
                 store.observe_topic(crate::TOPIC);
-                if !self.settings_ui.prefs_loaded {
+                if !self.settings_panel.prefs_loaded {
                     return Ok(Answer::Later(exact_data::storage::request(
                         "fs.readFile",
                         json!({ "path": SETTINGS_UI_STATE_PATH }),
@@ -561,19 +566,19 @@ impl Koko {
                 reply()
             }
             "settingsPanelSearch" => {
-                self.settings_ui.search = arg_str(args, 0);
+                self.settings_panel.search = arg_str(args, 0);
                 reply()
             }
             "setPrivacyMask" => {
                 let next = matches!(args.get(0), Some(ExactValue::Bool(true)));
-                if self.settings_ui.privacy.set(next) {
-                    return Ok(self.settings_ui.persist_prefs());
+                if self.settings_panel.privacy.set(next) {
+                    return Ok(self.settings_panel.persist_prefs());
                 }
                 reply()
             }
             "pickIconPack" => {
-                self.settings_ui.icons.select(&arg_str(args, 0));
-                Ok(self.settings_ui.persist_prefs())
+                self.settings_panel.icons.select(&arg_str(args, 0));
+                Ok(self.settings_panel.persist_prefs())
             }
             _ => Err(DataError::UnknownSource(source.into())),
         }
@@ -596,7 +601,7 @@ impl Koko {
                             .and_then(|b64| crate::base64_decode(b64).ok())
                             .and_then(|bytes| String::from_utf8(bytes).ok())
                     });
-                self.settings_ui.load_prefs(text.as_deref());
+                self.settings_panel.load_prefs(text.as_deref());
                 Ok(Answer::Now(self.settings_panel_value()))
             }
             // Persist write landed (or storage absent; in-memory stands).

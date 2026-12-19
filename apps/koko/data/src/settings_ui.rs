@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use exact_runner::{Answer, DataError, Outcome, Request, Store, Value};
 use koko_core::coordinator::{CoordinatorRole, RoleDefault};
+use koko_core::settings::PrivacyMask;
 use koko_core::settings_model::{
     is_shared_field, mixed_mark, mixed_use_items, nearest_zoom_index, no_match_text,
     older_after_label, permission_mode_name, search_enter_pick, search_settings, settings_value_at,
@@ -567,6 +568,9 @@ pub struct SettingsCtx {
     pub app_version: String,
     /// Connected daemon version ("" before daemon.info).
     pub daemon_version: String,
+    /// Per-device privacy mask (M6 panel): identity detail in
+    /// account rows renders masked while this is on.
+    pub privacy: PrivacyMask,
 }
 
 /// Which local files have unsaved edits.
@@ -1347,9 +1351,9 @@ impl Koko {
         let Some(params) = params else {
             return;
         };
-        if self.settings.share_base.is_none() {
-            self.settings.share_base = self
-                .settings
+        if self.settings_page.share_base.is_none() {
+            self.settings_page.share_base = self
+                .settings_page
                 .store
                 .as_ref()
                 .map(|store| store.confirmed().clone());
@@ -1361,20 +1365,20 @@ impl Koko {
     /// Applies one settings edit by JSON path, with validation.
     pub fn settings_edit(&mut self, store: &mut Store, path: &str, value: Json) {
         if let Some(problem) = self.validate_settings_edit(path, &value) {
-            self.settings
+            self.settings_page
                 .row_status
                 .insert(path.to_string(), problem.to_string());
             self.announce();
             return;
         }
-        self.settings.row_status.remove(path);
-        let Some(settings_store) = self.settings.store.as_mut() else {
+        self.settings_page.row_status.remove(path);
+        let Some(settings_store) = self.settings_page.store.as_mut() else {
             return;
         };
         match settings_store.apply_patch(path, value) {
             Ok(params) => self.queue_settings_write(store, params),
             Err(problem) => {
-                self.settings.row_status.insert(path.to_string(), problem);
+                self.settings_page.row_status.insert(path.to_string(), problem);
             }
         }
         self.announce();
@@ -1431,13 +1435,13 @@ impl Koko {
 
     /// Fans changed shared fields out after a landed write.
     fn share_changed_fields(&mut self, store: &mut Store) {
-        let Some(base) = self.settings.share_base.take() else {
+        let Some(base) = self.settings_page.share_base.take() else {
             return;
         };
-        if self.settings.network_machines.len() <= 1 {
+        if self.settings_page.network_machines.len() <= 1 {
             return;
         }
-        let Some(current) = self.settings.store.as_ref().map(|s| s.confirmed().clone()) else {
+        let Some(current) = self.settings_page.store.as_ref().map(|s| s.confirmed().clone()) else {
             return;
         };
         let mut fields = serde_json::Map::new();
@@ -1460,7 +1464,7 @@ impl Koko {
             return;
         }
         for path in fields.keys() {
-            self.settings
+            self.settings_page
                 .share_waiting
                 .insert(path.clone(), "Waiting for your other machines".to_string());
         }
@@ -1474,8 +1478,8 @@ impl Koko {
 
     /// Fetches everything the open tab needs.
     pub fn settings_fetch_tab(&mut self, store: &mut Store) {
-        if self.settings.store.is_none() && !self.settings.loading {
-            self.settings.loading = true;
+        if self.settings_page.store.is_none() && !self.settings_page.loading {
+            self.settings_page.loading = true;
             self.surface_call(store, "settings.get", methods::settings::GET, json!({}));
         }
         self.surface_call(
@@ -1484,7 +1488,7 @@ impl Koko {
             "settings.network_view",
             json!({}),
         );
-        match self.settings.tab {
+        match self.settings_page.tab {
             SettingsTab::General | SettingsTab::Agents | SettingsTab::Accounts => {
                 self.surface_call(
                     store,
@@ -1531,7 +1535,7 @@ impl Koko {
                         store,
                         "settings.integrations",
                         "integrations.list",
-                        json!({ "project_id": project, "provider": self.settings.integrations_agent }),
+                        json!({ "project_id": project, "provider": self.settings_page.integrations_agent }),
                     );
                 }
             }
@@ -1588,7 +1592,7 @@ impl Koko {
                 self.surface_call(store, "settings.activity", "daemon.activity", json!({}));
             }
             SettingsTab::Storage => {
-                self.settings.storage_phase = StoragePhase::Loading;
+                self.settings_page.storage_phase = StoragePhase::Loading;
                 self.surface_call(
                     store,
                     "settings.storage.stats",
@@ -1616,31 +1620,31 @@ impl Koko {
 
     /// The integrations project pick (first project by default).
     fn settings_integrations_project(&mut self) -> String {
-        if self.settings.integrations_project.is_empty() {
+        if self.settings_page.integrations_project.is_empty() {
             if let Some(project) = self.projects.first() {
-                self.settings.integrations_project = project.id.clone();
+                self.settings_page.integrations_project = project.id.clone();
             }
         }
-        self.settings.integrations_project.clone()
+        self.settings_page.integrations_project.clone()
     }
 
     /// The projects-tab project pick (first project by default).
     fn settings_projects_selected(&mut self) -> String {
-        if self.settings.projects_selected.is_empty() {
+        if self.settings_page.projects_selected.is_empty() {
             if let Some(project) = self.projects.first() {
-                self.settings.projects_selected = project.id.clone();
+                self.settings_page.projects_selected = project.id.clone();
             }
         }
-        self.settings.projects_selected.clone()
+        self.settings_page.projects_selected.clone()
     }
 
     /// Opens the settings page (deep link: tab + section anchor).
     pub fn settings_open(&mut self, store: &mut Store, tab_id: &str, section: &str) {
-        self.settings.open = true;
+        self.settings_page.open = true;
         if let Some(tab) = SettingsTab::from_id(tab_id) {
-            self.settings.tab = tab;
+            self.settings_page.tab = tab;
         }
-        self.settings.anchor = section.to_string();
+        self.settings_page.anchor = section.to_string();
         self.settings_fetch_tab(store);
         self.announce();
     }
@@ -1648,12 +1652,12 @@ impl Koko {
     /// Folds a `settings.changed` notification.
     pub fn settings_changed_event(&mut self, settings: &Json) {
         if let Ok(document) = serde_json::from_value::<Settings>(settings.clone()) {
-            match self.settings.store.as_mut() {
+            match self.settings_page.store.as_mut() {
                 Some(store) => store.settings_changed(document),
-                None => self.settings.store = Some(SettingsStore::new(document)),
+                None => self.settings_page.store = Some(SettingsStore::new(document)),
             }
-            self.settings.loading = false;
-            self.settings.read_problem.clear();
+            self.settings_page.loading = false;
+            self.settings_page.read_problem.clear();
             self.announce();
         }
     }
@@ -1662,14 +1666,14 @@ impl Koko {
     pub fn settings_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
         match tag {
             "settings.get" => {
-                self.settings.loading = false;
+                self.settings_page.loading = false;
                 match serde_json::from_value::<Settings>(result.clone()) {
                     Ok(document) => {
-                        self.settings.store = Some(SettingsStore::new(document));
-                        self.settings.read_problem.clear();
+                        self.settings_page.store = Some(SettingsStore::new(document));
+                        self.settings_page.read_problem.clear();
                     }
                     Err(_) => {
-                        self.settings.read_problem =
+                        self.settings_page.read_problem =
                             "Koko sent settings this build could not read.".to_string();
                     }
                 }
@@ -1677,7 +1681,7 @@ impl Koko {
             "settings.update" => {
                 if let Ok(saved) = serde_json::from_value::<Settings>(result.clone()) {
                     let next = self
-                        .settings
+                        .settings_page
                         .store
                         .as_mut()
                         .and_then(|store| store.write_succeeded(saved));
@@ -1688,7 +1692,7 @@ impl Koko {
                 }
             }
             "settings.share" => {
-                self.settings.share_waiting.clear();
+                self.settings_page.share_waiting.clear();
                 self.surface_call(
                     store,
                     "settings.network_view",
@@ -1702,14 +1706,14 @@ impl Koko {
                     koko_protocol::composer::ProvidersListResult,
                 >(result.clone())
                 {
-                    self.settings.providers = list.providers;
-                    self.settings.providers_loaded = true;
+                    self.settings_page.providers = list.providers;
+                    self.settings_page.providers_loaded = true;
                 }
                 if let Some(map) = result
                     .get("coordinator_mcp_servers")
                     .and_then(Json::as_object)
                 {
-                    self.settings.coordinator_mcp = map
+                    self.settings_page.coordinator_mcp = map
                         .iter()
                         .map(|(kind, servers)| {
                             (
@@ -1732,12 +1736,12 @@ impl Koko {
                     koko_protocol::composer::AccountsListResult,
                 >(result.clone())
                 {
-                    self.settings.accounts = list.accounts;
-                    self.settings.accounts_loaded = true;
-                    self.settings.accounts_problem.clear();
-                    if self.settings.selected_account.is_empty() {
-                        if let Some(first) = self.settings.accounts.first() {
-                            self.settings.selected_account =
+                    self.settings_page.accounts = list.accounts;
+                    self.settings_page.accounts_loaded = true;
+                    self.settings_page.accounts_problem.clear();
+                    if self.settings_page.selected_account.is_empty() {
+                        if let Some(first) = self.settings_page.accounts.first() {
+                            self.settings_page.selected_account =
                                 format!("{}:{}", first.provider.kind, first.provider.instance);
                         }
                     }
@@ -1748,14 +1752,14 @@ impl Koko {
                     for entry in list {
                         let kind = json_str(entry, "kind");
                         if !kind.is_empty() {
-                            self.settings.harness_updates.insert(kind, entry.clone());
+                            self.settings_page.harness_updates.insert(kind, entry.clone());
                         }
                     }
                 }
             }
             "settings.harness_run" => {
                 let kind = json_str(result, "kind");
-                self.settings.harness_busy.retain(|busy| busy != &kind);
+                self.settings_page.harness_busy.retain(|busy| busy != &kind);
                 self.surface_call(
                     store,
                     "settings.harness_updates",
@@ -1771,24 +1775,24 @@ impl Koko {
             }
             "settings.acp.agents" => {
                 if let Ok(list) = serde_json::from_value::<AcpAgentsListResult>(result.clone()) {
-                    self.settings.acp_agents = list.agents;
-                    self.settings.acp_loaded = true;
-                    self.settings.acp_problem.clear();
+                    self.settings_page.acp_agents = list.agents;
+                    self.settings_page.acp_loaded = true;
+                    self.settings_page.acp_problem.clear();
                 }
             }
             "settings.acp.registry" => {
                 if let Ok(list) = serde_json::from_value::<AcpRegistryResult>(result.clone()) {
-                    self.settings.acp_registry = list.agents;
-                    self.settings.acp_registry_loaded = true;
+                    self.settings_page.acp_registry = list.agents;
+                    self.settings_page.acp_registry_loaded = true;
                 }
                 if let Some(problem) = result.get("problem").and_then(Json::as_str) {
-                    self.settings.acp_problem = problem.to_string();
+                    self.settings_page.acp_problem = problem.to_string();
                 }
             }
             "settings.acp.changed" => {
-                self.settings.acp_install_confirm.clear();
-                self.settings.acp_remove_confirm.clear();
-                self.settings.acp_panel.clear();
+                self.settings_page.acp_install_confirm.clear();
+                self.settings_page.acp_remove_confirm.clear();
+                self.settings_page.acp_panel.clear();
                 self.surface_call(
                     store,
                     "settings.acp.agents",
@@ -1803,8 +1807,8 @@ impl Koko {
                 );
             }
             "settings.accounts.changed" => {
-                self.settings.remove_account.clear();
-                self.settings.sign_out_account.clear();
+                self.settings_page.remove_account.clear();
+                self.settings_page.sign_out_account.clear();
                 self.surface_call(
                     store,
                     "settings.accounts",
@@ -1820,30 +1824,30 @@ impl Koko {
                     .and_then(Json::as_f64)
                     .unwrap_or(-1.0);
                 if !kind.is_empty() {
-                    self.settings
+                    self.settings_page
                         .account_usage
                         .insert(format!("{kind}:{instance}"), percent);
                 }
             }
             "settings.login" => self.settings_apply_login(store, result),
             "settings.pairing.create" => {
-                self.settings.pairing.creating = false;
+                self.settings_page.pairing.creating = false;
                 if let Ok(created) = serde_json::from_value::<PairingCreateResult>(result.clone()) {
-                    self.settings.pairing.code = created.code;
-                    self.settings.pairing.expires_at = created.expires_at;
-                    self.settings.pairing.endpoints = created.endpoints;
-                    self.settings.pairing.problem.clear();
-                    if self.settings.pairing.address.is_empty() {
-                        if let Some(first) = self.settings.pairing.endpoints.first() {
-                            self.settings.pairing.address = first.clone();
+                    self.settings_page.pairing.code = created.code;
+                    self.settings_page.pairing.expires_at = created.expires_at;
+                    self.settings_page.pairing.endpoints = created.endpoints;
+                    self.settings_page.pairing.problem.clear();
+                    if self.settings_page.pairing.address.is_empty() {
+                        if let Some(first) = self.settings_page.pairing.endpoints.first() {
+                            self.settings_page.pairing.address = first.clone();
                         }
                     }
                 }
             }
             "settings.tokens" => {
                 if let Ok(list) = serde_json::from_value::<AccessTokensResult>(result.clone()) {
-                    self.settings.tokens = list.tokens;
-                    self.settings.tokens_loaded = true;
+                    self.settings_page.tokens = list.tokens;
+                    self.settings_page.tokens_loaded = true;
                 }
             }
             "settings.tokens.changed" => {
@@ -1855,16 +1859,16 @@ impl Koko {
                 );
             }
             "settings.exposure" => {
-                self.settings.exposure = Some(result.clone());
-                self.settings.exposure_problem.clear();
+                self.settings_page.exposure = Some(result.clone());
+                self.settings_page.exposure_problem.clear();
             }
             "settings.storage.stats" => {
                 if let Ok(stats) = serde_json::from_value::<StorageStats>(result.clone()) {
                     let moving = json_bool(result, "moving_images");
-                    self.settings.storage = Some(stats);
-                    self.settings.storage_phase = if moving {
+                    self.settings_page.storage = Some(stats);
+                    self.settings_page.storage_phase = if moving {
                         StoragePhase::Moving
-                    } else if self.settings.storage_phase == StoragePhase::Done {
+                    } else if self.settings_page.storage_phase == StoragePhase::Done {
                         StoragePhase::Done
                     } else {
                         StoragePhase::Ready
@@ -1872,8 +1876,8 @@ impl Koko {
                 }
             }
             "settings.storage.reclaim" => {
-                self.settings.freed_bytes = json_u64(result, "freed_bytes");
-                self.settings.storage_phase = StoragePhase::Done;
+                self.settings_page.freed_bytes = json_u64(result, "freed_bytes");
+                self.settings_page.storage_phase = StoragePhase::Done;
                 self.surface_call(
                     store,
                     "settings.storage.stats",
@@ -1882,14 +1886,14 @@ impl Koko {
                 );
             }
             "settings.daemon_update.status" | "settings.daemon_update.check" => {
-                self.settings.daemon_update_busy = false;
+                self.settings_page.daemon_update_busy = false;
                 if let Ok(status) = serde_json::from_value::<DaemonUpdateStatus>(result.clone()) {
-                    self.settings.daemon_update = Some(status);
-                    self.settings.daemon_update_problem.clear();
+                    self.settings_page.daemon_update = Some(status);
+                    self.settings_page.daemon_update_problem.clear();
                 }
             }
             "settings.daemon_update.run" => {
-                self.settings.daemon_update_busy = false;
+                self.settings_page.daemon_update_busy = false;
                 self.surface_call(
                     store,
                     "settings.daemon_update.status",
@@ -1898,19 +1902,19 @@ impl Koko {
                 );
             }
             "settings.daemon.info" => {
-                self.settings.daemon_info = Some(result.clone());
+                self.settings_page.daemon_info = Some(result.clone());
             }
             "settings.activity" => {
-                self.settings.activity = Some(result.clone());
+                self.settings_page.activity = Some(result.clone());
             }
             "settings.network.status" | "settings.network.changed" => {
-                self.settings.network_status = Some(result.clone());
-                self.settings.machines_problem.clear();
-                self.settings.machine_code.clear();
+                self.settings_page.network_status = Some(result.clone());
+                self.settings_page.machines_problem.clear();
+                self.settings_page.machine_code.clear();
             }
             "settings.network.code" => {
-                self.settings.machine_code = json_str(result, "code");
-                self.settings.machine_code_endpoints = result
+                self.settings_page.machine_code = json_str(result, "code");
+                self.settings_page.machine_code_endpoints = result
                     .get("endpoints")
                     .and_then(Json::as_array)
                     .map(|list| {
@@ -1921,64 +1925,64 @@ impl Koko {
                     .unwrap_or_default();
             }
             "settings.network.doctor" => {
-                self.settings.doctor_busy = false;
-                self.settings.doctor_results = result
+                self.settings_page.doctor_busy = false;
+                self.settings_page.doctor_results = result
                     .get("checks")
                     .and_then(Json::as_array)
                     .cloned()
                     .unwrap_or_default();
             }
             "settings.integrations" => {
-                self.settings.integrations = result
+                self.settings_page.integrations = result
                     .get("integrations")
                     .and_then(Json::as_array)
                     .cloned()
                     .unwrap_or_default();
-                self.settings.integrations_loaded = true;
-                self.settings.integrations_problem.clear();
+                self.settings_page.integrations_loaded = true;
+                self.settings_page.integrations_problem.clear();
             }
             "settings.integrations.changed" => {
-                self.settings.integrations_busy.clear();
+                self.settings_page.integrations_busy.clear();
                 self.settings_fetch_tab(store);
             }
             "settings.skills" => {
-                self.settings.skills = Some(result.clone());
-                self.settings.skills_problem.clear();
+                self.settings_page.skills = Some(result.clone());
+                self.settings_page.skills_problem.clear();
             }
             "settings.plugins" => {
-                self.settings.plugins = Some(result.clone());
-                self.settings.plugins_problem.clear();
+                self.settings_page.plugins = Some(result.clone());
+                self.settings_page.plugins_problem.clear();
             }
             "settings.worktrees" => {
-                self.settings.worktrees = result
+                self.settings_page.worktrees = result
                     .get("worktrees")
                     .and_then(Json::as_array)
                     .cloned()
                     .unwrap_or_default();
-                self.settings.worktrees_loaded = true;
-                self.settings.worktrees_problem.clear();
+                self.settings_page.worktrees_loaded = true;
+                self.settings_page.worktrees_problem.clear();
             }
             "settings.worktree.usage" => {
                 let folder = json_str(result, "path");
                 let line = worktree_usage_line(result);
                 if !folder.is_empty() {
-                    self.settings.worktree_usage.insert(folder, line);
+                    self.settings_page.worktree_usage.insert(folder, line);
                 }
             }
             "settings.worktree.clean" => {
                 let folder = json_str(result, "path");
                 let line = worktree_clean_line(result);
                 if !folder.is_empty() {
-                    self.settings.worktree_clean.insert(folder, line);
+                    self.settings_page.worktree_clean.insert(folder, line);
                 }
                 self.settings_fetch_tab(store);
             }
             "settings.computer" => {
-                self.settings.computer = Some(result.clone());
-                self.settings.computer_problem.clear();
+                self.settings_page.computer = Some(result.clone());
+                self.settings_page.computer_problem.clear();
             }
             "settings.computer.notes" => {
-                self.settings.computer_notes = result
+                self.settings_page.computer_notes = result
                     .get("notes")
                     .and_then(Json::as_array)
                     .cloned()
@@ -2005,72 +2009,72 @@ impl Koko {
     pub fn settings_surface_failed(&mut self, store: &mut Store, tag: &str, message: &str) {
         match tag {
             "settings.get" => {
-                self.settings.loading = false;
-                self.settings.read_problem = READ_FAILED_LINE.to_string();
-                if let Some(store) = self.settings.store.as_mut() {
+                self.settings_page.loading = false;
+                self.settings_page.read_problem = READ_FAILED_LINE.to_string();
+                if let Some(store) = self.settings_page.store.as_mut() {
                     store.read_failed(message);
                 }
             }
             "settings.update" => {
-                if let Some(settings_store) = self.settings.store.as_mut() {
+                if let Some(settings_store) = self.settings_page.store.as_mut() {
                     settings_store.write_failed();
                     if let Some((title, detail)) = settings_store.take_toast() {
-                        self.settings.toast("settings-save", title, detail);
+                        self.settings_page.toast("settings-save", title, detail);
                     }
                 }
-                self.settings.share_base = None;
+                self.settings_page.share_base = None;
                 self.onboarding_permission_write_failed(store);
             }
             "settings.accounts" => {
-                self.settings.accounts_problem = message.to_string();
+                self.settings_page.accounts_problem = message.to_string();
             }
             "settings.acp.agents" | "settings.acp.registry" | "settings.acp.changed" => {
-                self.settings.acp_problem = message.to_string();
+                self.settings_page.acp_problem = message.to_string();
             }
             "settings.pairing.create" => {
-                self.settings.pairing.creating = false;
-                self.settings.pairing.problem = message.to_string();
+                self.settings_page.pairing.creating = false;
+                self.settings_page.pairing.problem = message.to_string();
             }
             "settings.exposure" => {
-                self.settings.exposure_problem = message.to_string();
+                self.settings_page.exposure_problem = message.to_string();
             }
             "settings.storage.stats" => {
-                self.settings.storage_phase = StoragePhase::Failed;
+                self.settings_page.storage_phase = StoragePhase::Failed;
             }
             "settings.storage.reclaim" => {
-                self.settings.storage_phase = StoragePhase::Failed;
+                self.settings_page.storage_phase = StoragePhase::Failed;
             }
             "settings.daemon_update.status"
             | "settings.daemon_update.check"
             | "settings.daemon_update.run" => {
-                self.settings.daemon_update_busy = false;
-                self.settings.daemon_update_problem = message.to_string();
+                self.settings_page.daemon_update_busy = false;
+                self.settings_page.daemon_update_problem = message.to_string();
             }
             "settings.network.status" | "settings.network.changed" | "settings.network.doctor" => {
-                self.settings.doctor_busy = false;
-                self.settings.machines_problem = message.to_string();
+                self.settings_page.doctor_busy = false;
+                self.settings_page.machines_problem = message.to_string();
             }
             "settings.integrations" | "settings.integrations.changed" => {
-                self.settings.integrations_busy.clear();
-                self.settings.integrations_problem = message.to_string();
+                self.settings_page.integrations_busy.clear();
+                self.settings_page.integrations_problem = message.to_string();
             }
-            "settings.skills" => self.settings.skills_problem = message.to_string(),
-            "settings.plugins" => self.settings.plugins_problem = message.to_string(),
+            "settings.skills" => self.settings_page.skills_problem = message.to_string(),
+            "settings.plugins" => self.settings_page.plugins_problem = message.to_string(),
             "settings.worktrees" => {
-                self.settings.worktrees_loaded = true;
-                self.settings.worktrees_problem =
+                self.settings_page.worktrees_loaded = true;
+                self.settings_page.worktrees_problem =
                     "Koko couldn\u{2019}t list this project\u{2019}s worktrees".to_string();
             }
             "settings.computer" | "settings.computer.notes" | "settings.computer.changed" => {
-                self.settings.computer_problem = message.to_string();
+                self.settings_page.computer_problem = message.to_string();
             }
             "settings.login" => {
-                self.settings.add_account.problem = message.to_string();
-                self.settings.add_account.phase = "failed".to_string();
+                self.settings_page.add_account.problem = message.to_string();
+                self.settings_page.add_account.phase = "failed".to_string();
             }
             "settings.harness_run" => {
-                self.settings.harness_busy.clear();
-                self.settings.toast(
+                self.settings_page.harness_busy.clear();
+                self.settings_page.toast(
                     "harness-update",
                     "Couldn\u{2019}t update the agent.",
                     message,
@@ -2111,7 +2115,7 @@ impl Koko {
                 .find(|(machine_id, _, _, _)| machine_id == id)
                 .is_some_and(|(_, _, self_flag, _)| *self_flag)
         };
-        self.settings.network_fields = result
+        self.settings_page.network_fields = result
             .get("fields")
             .and_then(Json::as_array)
             .map(|list| {
@@ -2150,21 +2154,21 @@ impl Koko {
                     .collect()
             })
             .unwrap_or_default();
-        self.settings.network_machines = machines;
-        self.settings.network_loaded = true;
+        self.settings_page.network_machines = machines;
+        self.settings_page.network_loaded = true;
     }
 
     /// Applies an `accounts.offers` result (lender summary only;
     /// offer rows render from the raw payload in the builder).
     fn settings_apply_offers(&mut self, result: &Json) {
-        self.settings
+        self.settings_page
             .row_status
             .insert("accounts.offers".to_string(), result.to_string());
     }
 
     /// Applies an account-login progress payload.
     fn settings_apply_login(&mut self, store: &mut Store, result: &Json) {
-        let add = &mut self.settings.add_account;
+        let add = &mut self.settings_page.add_account;
         add.login_id = json_str(result, "id");
         add.phase = json_str(result, "phase");
         add.url = json_str(result, "url");
@@ -3992,7 +3996,7 @@ impl SettingsUi {
             &if email.is_empty() {
                 "Opens Antigravity in a terminal so you can finish in your browser.".to_string()
             } else {
-                format!("Signed in as {email}")
+                format!("Signed in as {}", ctx.privacy.display(&email))
             },
             "Sign in",
             "accountSignIn",
@@ -4102,7 +4106,8 @@ impl SettingsUi {
                         .map_or_else(String::new, |identity| {
                             format!(
                                 "{} \u{b7} {}",
-                                identity.email.clone().unwrap_or_default(),
+                                ctx.privacy
+                                    .display(&identity.email.clone().unwrap_or_default()),
                                 identity.plan.clone().unwrap_or_default()
                             )
                         })
@@ -4167,7 +4172,8 @@ impl SettingsUi {
             .map_or_else(String::new, |identity| {
                 format!(
                     "{} \u{b7} {}",
-                    identity.email.clone().unwrap_or_default(),
+                    ctx.privacy
+                        .display(&identity.email.clone().unwrap_or_default()),
                     identity.plan.clone().unwrap_or_default()
                 )
             });
@@ -6003,18 +6009,18 @@ impl Koko {
     ) -> Result<Answer, DataError> {
         match source {
             "settingsState" => {
-                if !self.settings.prefs_loaded {
+                if !self.settings_page.prefs_loaded {
                     return Ok(Answer::Later(self.settings_prefs_request()));
                 }
                 let ctx = self.settings_ctx();
-                Ok(Answer::Now(self.settings.state_view(&ctx).to_value()))
+                Ok(Answer::Now(self.settings_page.state_view(&ctx).to_value()))
             }
             "settingsTabs" => {
-                if !self.settings.prefs_loaded {
+                if !self.settings_page.prefs_loaded {
                     return Ok(Answer::Later(self.settings_prefs_request()));
                 }
                 Ok(Answer::Now(Value::list(
-                    self.settings
+                    self.settings_page
                         .tabs()
                         .iter()
                         .map(SettingsTabRow::to_value)
@@ -6022,12 +6028,12 @@ impl Koko {
                 )))
             }
             "settingsSections" => {
-                if !self.settings.prefs_loaded {
+                if !self.settings_page.prefs_loaded {
                     return Ok(Answer::Later(self.settings_prefs_request()));
                 }
                 let ctx = self.settings_ctx();
                 Ok(Answer::Now(Value::list(
-                    self.settings
+                    self.settings_page
                         .sections(&ctx)
                         .iter()
                         .map(SettingsSection::to_value)
@@ -6035,7 +6041,7 @@ impl Koko {
                 )))
             }
             "settingsToasts" => Ok(Answer::Now(Value::list(
-                self.settings
+                self.settings_page
                     .toasts
                     .iter()
                     .map(SettingsToast::to_value)
@@ -6048,10 +6054,10 @@ impl Koko {
     /// The builder context from shell state.
     pub fn settings_ctx(&self) -> SettingsCtx {
         SettingsCtx {
-            providers: if self.settings.providers.is_empty() {
+            providers: if self.settings_page.providers.is_empty() {
                 self.composer.providers.clone()
             } else {
-                self.settings.providers.clone()
+                self.settings_page.providers.clone()
             },
             projects: self
                 .projects
@@ -6070,6 +6076,7 @@ impl Koko {
             connected: self.link.is_live(),
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             daemon_version: self.daemon_version.clone(),
+            privacy: self.settings_panel.privacy,
         }
     }
 
@@ -6086,36 +6093,36 @@ impl Koko {
                 self.settings_open(store, &tab, &section);
             }
             "settingsClose" => {
-                self.settings.open = false;
-                self.settings.anchor.clear();
+                self.settings_page.open = false;
+                self.settings_page.anchor.clear();
                 self.announce();
             }
             "settingsTab" => {
                 if let Some(tab) = SettingsTab::from_id(&arg_str(args, 0)) {
-                    self.settings.tab = tab;
-                    self.settings.anchor.clear();
+                    self.settings_page.tab = tab;
+                    self.settings_page.anchor.clear();
                     self.settings_fetch_tab(store);
                 }
                 self.announce();
             }
             "settingsSearch" => {
-                self.settings.search = arg_str(args, 0).to_string();
+                self.settings_page.search = arg_str(args, 0).to_string();
                 self.announce();
             }
             "settingsSearchEnter" => {
-                if let Some(tab) = search_enter_pick(&self.settings.search) {
-                    self.settings.tab = tab;
+                if let Some(tab) = search_enter_pick(&self.settings_page.search) {
+                    self.settings_page.tab = tab;
                     self.settings_fetch_tab(store);
                 }
                 self.announce();
             }
             "settingsClearSearch" => {
-                self.settings.search.clear();
+                self.settings_page.search.clear();
                 self.announce();
             }
             "settingsRetry" => {
-                self.settings.read_problem.clear();
-                self.settings.loading = true;
+                self.settings_page.read_problem.clear();
+                self.settings_page.loading = true;
                 self.surface_call(store, "settings.get", methods::settings::GET, json!({}));
                 self.announce();
             }
@@ -6147,7 +6154,7 @@ impl Koko {
             }
             "settingsPreviewRemove" => {
                 let index = arg_f64(args, 0) as usize;
-                let mut folders = preview_folders(&self.settings.doc());
+                let mut folders = preview_folders(&self.settings_page.doc());
                 if index < folders.len() {
                     folders.remove(index);
                     self.settings_edit(store, "preview_allowed_folders", json!(folders));
@@ -6155,15 +6162,15 @@ impl Koko {
             }
             "settingsToastDismiss" => {
                 let id = arg_str(args, 0).to_string();
-                self.settings.toasts.retain(|toast| toast.id != id);
+                self.settings_page.toasts.retain(|toast| toast.id != id);
                 self.announce();
             }
             "settingsSystemDark" => {
-                self.settings.system_dark = arg_bool(args, 0);
+                self.settings_page.system_dark = arg_bool(args, 0);
                 self.announce();
             }
             "settingsPlatform" => {
-                self.settings.platform = match arg_str(args, 0).as_str() {
+                self.settings_page.platform = match arg_str(args, 0).as_str() {
                     "macos" => MaterialPlatform::MacOs,
                     "windows" => MaterialPlatform::Windows,
                     "linux-blur" => MaterialPlatform::LinuxBlur,
@@ -6173,23 +6180,23 @@ impl Koko {
                 self.announce();
             }
             "settingsNotificationStatus" => {
-                self.settings.notification_status = arg_str(args, 0).to_string();
-                self.settings.notification_busy = false;
+                self.settings_page.notification_status = arg_str(args, 0).to_string();
+                self.settings_page.notification_busy = false;
                 self.announce();
             }
             "settingsAppUpdate" => {
-                self.settings.app_update_status = arg_str(args, 0).to_string();
-                self.settings.app_update_busy = false;
+                self.settings_page.app_update_status = arg_str(args, 0).to_string();
+                self.settings_page.app_update_busy = false;
                 self.announce();
             }
             "settingsCli" => {
-                self.settings.cli_status = arg_str(args, 0).to_string();
-                self.settings.cli_busy = false;
+                self.settings_page.cli_status = arg_str(args, 0).to_string();
+                self.settings_page.cli_busy = false;
                 self.announce();
             }
             "notificationAccess" => {
-                self.settings.notification_busy = true;
-                self.settings.toast(
+                self.settings_page.notification_busy = true;
+                self.settings_page.toast(
                     "notification-test",
                     "Notifications are ready. You\u{2019}ll hear when an agent needs you.",
                     "",
@@ -6197,11 +6204,11 @@ impl Koko {
                 self.announce();
             }
             "appUpdateCheck" | "appUpdateRun" => {
-                self.settings.app_update_busy = true;
+                self.settings_page.app_update_busy = true;
                 self.announce();
             }
             "cliInstall" | "cliUninstall" | "cliRemoveOther" => {
-                self.settings.cli_busy = true;
+                self.settings_page.cli_busy = true;
                 self.announce();
             }
             _ => return self.settings_domain_mutation(store, source, args),
@@ -6215,7 +6222,7 @@ impl Koko {
         if let Some(kind) = path.strip_prefix("disabled_providers.") {
             let enabled = value.as_bool().unwrap_or(true);
             let params = self
-                .settings
+                .settings_page
                 .store
                 .as_mut()
                 .and_then(|s| s.set_provider_disabled(kind, !enabled));
@@ -6227,7 +6234,7 @@ impl Koko {
             if let Some((kind, server)) = rest.split_once('.') {
                 let on = value.as_bool().unwrap_or(false);
                 let params = self
-                    .settings
+                    .settings_page
                     .store
                     .as_mut()
                     .and_then(|s| s.set_coordinator_mcp(kind, server, on));
@@ -6239,7 +6246,7 @@ impl Koko {
         if path == "providers.omp.env.OMP_PROFILE" {
             let pick = value.as_str().unwrap_or_default().to_string();
             let current = self
-                .settings
+                .settings_page
                 .doc()
                 .providers
                 .get("omp")
@@ -6285,7 +6292,7 @@ impl Koko {
     /// Applies a `Use … on all machines` Mixed pick.
     fn settings_mixed_use(&mut self, store: &mut Store, path: &str, index: usize) {
         let Some(field) = self
-            .settings
+            .settings_page
             .network_fields
             .iter()
             .find(|field| field.path == path)
@@ -6297,7 +6304,7 @@ impl Koko {
         let Some(item) = items.get(index) else {
             return;
         };
-        self.settings.share_waiting.insert(
+        self.settings_page.share_waiting.insert(
             path.to_string(),
             format!("Waiting for {}", item.machines.join(", ")),
         );
@@ -6316,11 +6323,11 @@ impl Koko {
             Some((name, variant)) => (name, variant),
             None => (key, ""),
         };
-        let prefs = &mut self.settings.prefs;
+        let prefs = &mut self.settings_page.prefs;
         match name {
             "theme" => {
                 prefs.theme = theme_from_wire(text);
-                self.settings.dirty.appearance = true;
+                self.settings_page.dirty.appearance = true;
             }
             "useVariant" => {
                 prefs.theme = if variant == "dark" {
@@ -6328,33 +6335,33 @@ impl Koko {
                 } else {
                     ThemePreference::Light
                 };
-                self.settings.dirty.appearance = true;
+                self.settings_page.dirty.appearance = true;
             }
             "zoom" => {
                 let index = nearest_zoom_index(number);
                 prefs.ui_zoom = ZOOM_STEPS[index];
-                self.settings.dirty.app = true;
+                self.settings_page.dirty.app = true;
                 let zoom = prefs.ui_zoom;
                 self.shell.zoom = zoom;
                 self.shell.zoom_rev += 1;
             }
             "zoomReset" => {
                 prefs.ui_zoom = 1.0;
-                self.settings.dirty.app = true;
+                self.settings_page.dirty.app = true;
                 self.shell.zoom = 1.0;
                 self.shell.zoom_rev += 1;
             }
             "density" => {
                 prefs.transcript_density = density_from_wire(text);
-                self.settings.dirty.app = true;
+                self.settings_page.dirty.app = true;
             }
             "askBeforeClose" => {
                 prefs.ask_before_close = flag;
-                self.settings.dirty.gpuix = true;
+                self.settings_page.dirty.gpuix = true;
             }
             "fileWrap" => {
                 prefs.file_wrap = flag;
-                self.settings.dirty.gpuix = true;
+                self.settings_page.dirty.gpuix = true;
             }
             "fileEditor" => {
                 prefs.file_editor = if text.is_empty() {
@@ -6362,39 +6369,39 @@ impl Koko {
                 } else {
                     Some(text.to_string())
                 };
-                self.settings.dirty.gpuix = true;
+                self.settings_page.dirty.gpuix = true;
             }
             "globalNotes" => {
                 prefs.global_notes_home = notes_home_from_wire(text);
-                self.settings.dirty.notes = true;
+                self.settings_page.dirty.notes = true;
             }
             "window" | "sidebarOnly" | "sidebarOpacity" | "contentOpacity" | "surfaceOpacity"
             | "blur" | "blurAuto" | "backdrop" | "resetAdvanced" => {
                 self.settings_local_material(name, variant, text, number, flag);
             }
             "ompOverrides" => {
-                self.settings.omp_overrides_open = !self.settings.omp_overrides_open;
+                self.settings_page.omp_overrides_open = !self.settings_page.omp_overrides_open;
             }
             "advancedToggle" => {
                 let material = if variant == "dark" {
-                    self.settings.prefs.dark_material
+                    self.settings_page.prefs.dark_material
                 } else {
-                    self.settings.prefs.light_material
+                    self.settings_page.prefs.light_material
                 };
-                let defaults = VariantMaterial::defaults(variant == "dark", self.settings.platform);
-                let open = self.settings.advanced_open(variant, &material, &defaults);
+                let defaults = VariantMaterial::defaults(variant == "dark", self.settings_page.platform);
+                let open = self.settings_page.advanced_open(variant, &material, &defaults);
                 if variant == "dark" {
-                    self.settings.advanced_dark = Some(!open);
+                    self.settings_page.advanced_dark = Some(!open);
                 } else {
-                    self.settings.advanced_light = Some(!open);
+                    self.settings_page.advanced_light = Some(!open);
                 }
             }
             "windowChoice" => {
                 let choice = window_from_wire(text);
-                let platform = self.settings.platform;
-                choice.apply(&mut self.settings.prefs.dark_material, true, platform);
-                choice.apply(&mut self.settings.prefs.light_material, false, platform);
-                self.settings.dirty.appearance = true;
+                let platform = self.settings_page.platform;
+                choice.apply(&mut self.settings_page.prefs.dark_material, true, platform);
+                choice.apply(&mut self.settings_page.prefs.light_material, false, platform);
+                self.settings_page.dirty.appearance = true;
             }
             _ => {}
         }
@@ -6409,12 +6416,12 @@ impl Koko {
         number: f64,
         flag: bool,
     ) {
-        let platform = self.settings.platform;
+        let platform = self.settings_page.platform;
         let dark = variant == "dark";
         let material = if dark {
-            &mut self.settings.prefs.dark_material
+            &mut self.settings_page.prefs.dark_material
         } else {
-            &mut self.settings.prefs.light_material
+            &mut self.settings_page.prefs.light_material
         };
         match name {
             "window" => {
@@ -6438,15 +6445,15 @@ impl Koko {
             "blurAuto" => material.blur = None,
             "backdrop" => {
                 if variant == "dark" {
-                    self.settings.backdrop_dark = text.to_string();
+                    self.settings_page.backdrop_dark = text.to_string();
                 } else {
-                    self.settings.backdrop_light = text.to_string();
+                    self.settings_page.backdrop_light = text.to_string();
                 }
             }
             "resetAdvanced" => material.reset_advanced(dark, platform),
             _ => {}
         }
-        self.settings.dirty.appearance = true;
+        self.settings_page.dirty.appearance = true;
     }
 }
 
@@ -6460,7 +6467,7 @@ impl Koko {
         match source {
             "accountSelect" => {
                 let id = arg_str(args, 0).to_string();
-                self.settings.selected_account = id.clone();
+                self.settings_page.selected_account = id.clone();
                 if let Some((kind, instance)) = id.split_once(':') {
                     if instance != "@agent" {
                         self.surface_call(
@@ -6474,10 +6481,10 @@ impl Koko {
                 self.announce();
             }
             "accountAddOpen" => {
-                self.settings.add_account = AddAccountState {
+                self.settings_page.add_account = AddAccountState {
                     open: true,
                     kind: self
-                        .settings
+                        .settings_page
                         .providers
                         .first()
                         .map_or_else(|| "claude-code".to_string(), |p| p.kind.clone()),
@@ -6487,37 +6494,37 @@ impl Koko {
                 self.announce();
             }
             "accountAddClose" => {
-                self.settings.add_account.open = false;
+                self.settings_page.add_account.open = false;
                 self.announce();
             }
             "accountAddProvider" => {
-                self.settings.add_account.kind = arg_str(args, 0).to_string();
+                self.settings_page.add_account.kind = arg_str(args, 0).to_string();
                 self.announce();
             }
             "accountAddName" => {
-                self.settings.add_account.name = arg_str(args, 0).to_string();
+                self.settings_page.add_account.name = arg_str(args, 0).to_string();
                 self.announce();
             }
             "accountAddFolder" => {
-                self.settings.add_account.folder = arg_str(args, 0).to_string();
+                self.settings_page.add_account.folder = arg_str(args, 0).to_string();
                 self.announce();
             }
             "accountAddAdvanced" => {
-                self.settings.add_account.advanced = arg_bool(args, 0);
+                self.settings_page.add_account.advanced = arg_bool(args, 0);
                 self.announce();
             }
             "accountAddMakeDefault" => {
-                self.settings.add_account.make_default = arg_bool(args, 0);
+                self.settings_page.add_account.make_default = arg_bool(args, 0);
                 self.announce();
             }
             "accountAddMode" => {
-                self.settings.add_account.mode = arg_str(args, 0).to_string();
+                self.settings_page.add_account.mode = arg_str(args, 0).to_string();
                 self.announce();
             }
             "accountStart" => {
-                let add = self.settings.add_account.clone();
-                self.settings.add_account.phase = "starting".to_string();
-                self.settings.add_account.problem.clear();
+                let add = self.settings_page.add_account.clone();
+                self.settings_page.add_account.phase = "starting".to_string();
+                self.settings_page.add_account.problem.clear();
                 let mut params = json!({
                     "kind": add.kind,
                     "mode": add.mode,
@@ -6536,8 +6543,8 @@ impl Koko {
             }
             "accountLoginInput" => {
                 let code = arg_str(args, 0).to_string();
-                self.settings.add_account.paste_code = code.clone();
-                let id = self.settings.add_account.login_id.clone();
+                self.settings_page.add_account.paste_code = code.clone();
+                let id = self.settings_page.add_account.login_id.clone();
                 self.surface_call(
                     store,
                     "settings.login",
@@ -6547,18 +6554,18 @@ impl Koko {
                 self.announce();
             }
             "accountLoginCancel" => {
-                let id = self.settings.add_account.login_id.clone();
+                let id = self.settings_page.add_account.login_id.clone();
                 self.surface_call(
                     store,
                     "settings.login",
                     "providers.accounts.login.cancel",
                     json!({ "id": id }),
                 );
-                self.settings.add_account.open = false;
+                self.settings_page.add_account.open = false;
                 self.announce();
             }
             "accountLoginFinish" => {
-                let add = self.settings.add_account.clone();
+                let add = self.settings_page.add_account.clone();
                 self.surface_call(
                     store,
                     "settings.login",
@@ -6575,7 +6582,7 @@ impl Koko {
                 let id = arg_str(args, 0).to_string();
                 let name = arg_str(args, 1).to_string();
                 if name.chars().count() > 120 {
-                    self.settings
+                    self.settings_page
                         .row_status
                         .insert(id.clone(), "Enter a name up to 120 characters.".to_string());
                     self.announce();
@@ -6617,7 +6624,7 @@ impl Koko {
             }
             "accountDefault" => {
                 let id = arg_str(args, 0).to_string();
-                if let Some(account) = self.settings.accounts.iter().find(|account| {
+                if let Some(account) = self.settings_page.accounts.iter().find(|account| {
                     format!("{}:{}", account.provider.kind, account.provider.instance) == id
                 }) {
                     let key = account_cross_key(account);
@@ -6632,7 +6639,7 @@ impl Koko {
             "accountSuggest" => {
                 let id = arg_str(args, 0).to_string();
                 let on = arg_bool(args, 1);
-                if let Some(account) = self.settings.accounts.iter().find(|account| {
+                if let Some(account) = self.settings_page.accounts.iter().find(|account| {
                     format!("{}:{}", account.provider.kind, account.provider.instance) == id
                 }) {
                     let key = account_cross_key(account);
@@ -6644,7 +6651,7 @@ impl Koko {
                 }
             }
             "accountProjectsOpen" => {
-                self.settings.projects_account = arg_str(args, 0).to_string();
+                self.settings_page.projects_account = arg_str(args, 0).to_string();
                 self.announce();
             }
             "accountProjectsSave" => {
@@ -6653,7 +6660,7 @@ impl Koko {
                     serde_json::from_str(&arg_str(args, 1)).unwrap_or_default();
                 if let Some((kind, instance)) = id.split_once(':') {
                     let current = self
-                        .settings
+                        .settings_page
                         .doc()
                         .providers
                         .get(kind)
@@ -6672,7 +6679,7 @@ impl Koko {
                         serde_json::to_value(next).unwrap_or_else(|_| json!({})),
                     );
                 }
-                self.settings.projects_account.clear();
+                self.settings_page.projects_account.clear();
             }
             "accountSignIn" => {
                 let kind = arg_str(args, 0).to_string();
@@ -6682,17 +6689,17 @@ impl Koko {
                     "providers.accounts.login.start",
                     json!({ "kind": kind, "mode": "browser" }),
                 );
-                self.settings.add_account.open = true;
-                self.settings.add_account.kind = kind;
-                self.settings.add_account.phase = "starting".to_string();
+                self.settings_page.add_account.open = true;
+                self.settings_page.add_account.kind = kind;
+                self.settings_page.add_account.phase = "starting".to_string();
                 self.announce();
             }
             "accountSignOut" => {
-                self.settings.sign_out_account = arg_str(args, 0).to_string();
+                self.settings_page.sign_out_account = arg_str(args, 0).to_string();
                 self.announce();
             }
             "accountSignOutConfirm" => {
-                let id = self.settings.sign_out_account.clone();
+                let id = self.settings_page.sign_out_account.clone();
                 if let Some((kind, instance)) = id.split_once(':') {
                     let params = AccountsSignOutParams {
                         kind: kind.to_string(),
@@ -6709,11 +6716,11 @@ impl Koko {
                 self.announce();
             }
             "accountRemove" => {
-                self.settings.remove_account = arg_str(args, 0).to_string();
+                self.settings_page.remove_account = arg_str(args, 0).to_string();
                 self.announce();
             }
             "accountRemoveConfirm" => {
-                let id = self.settings.remove_account.clone();
+                let id = self.settings_page.remove_account.clone();
                 if let Some((kind, instance)) = id.split_once(':') {
                     self.surface_call(
                         store,
@@ -6725,8 +6732,8 @@ impl Koko {
                 self.announce();
             }
             "accountRemoveCancel" => {
-                self.settings.remove_account.clear();
-                self.settings.sign_out_account.clear();
+                self.settings_page.remove_account.clear();
+                self.settings_page.sign_out_account.clear();
                 self.announce();
             }
             "accountCreate" => {
@@ -6755,11 +6762,11 @@ impl Koko {
                 );
             }
             "acpSearch" => {
-                self.settings.acp_search = arg_str(args, 0).to_string();
+                self.settings_page.acp_search = arg_str(args, 0).to_string();
                 self.announce();
             }
             "acpShowAll" => {
-                self.settings.acp_show_all = !self.settings.acp_show_all;
+                self.settings_page.acp_show_all = !self.settings_page.acp_show_all;
                 self.announce();
             }
             "acpRefresh" => {
@@ -6767,11 +6774,11 @@ impl Koko {
                 self.announce();
             }
             "acpInstall" => {
-                self.settings.acp_install_confirm = arg_str(args, 0).to_string();
+                self.settings_page.acp_install_confirm = arg_str(args, 0).to_string();
                 self.announce();
             }
             "acpInstallConfirm" => {
-                let id = self.settings.acp_install_confirm.clone();
+                let id = self.settings_page.acp_install_confirm.clone();
                 self.surface_call(
                     store,
                     "settings.acp.changed",
@@ -6781,7 +6788,7 @@ impl Koko {
                 self.announce();
             }
             "acpInstallCancel" => {
-                self.settings.acp_install_confirm.clear();
+                self.settings_page.acp_install_confirm.clear();
                 self.announce();
             }
             "acpOwn" => {
@@ -6796,7 +6803,7 @@ impl Koko {
                 self.announce();
             }
             "acpAddLocalOpen" => {
-                self.settings.acp_panel = ":local".to_string();
+                self.settings_page.acp_panel = ":local".to_string();
                 self.announce();
             }
             "acpAddLocal" => {
@@ -6820,11 +6827,11 @@ impl Koko {
             "acpPanel" => {
                 let instance = arg_str(args, 0).to_string();
                 let panel = arg_str(args, 1).to_string();
-                self.settings.acp_panel = format!("{instance}:{panel}");
+                self.settings_page.acp_panel = format!("{instance}:{panel}");
                 self.announce();
             }
             "acpForm" => {
-                self.settings
+                self.settings_page
                     .acp_form
                     .insert(arg_str(args, 0).to_string(), arg_str(args, 1).to_string());
                 self.announce();
@@ -6834,9 +6841,9 @@ impl Koko {
                 let params = AcpUpdateParams {
                     instance,
                     name: None,
-                    program: self.settings.acp_form.get("program").cloned(),
+                    program: self.settings_page.acp_form.get("program").cloned(),
                     args: self
-                        .settings
+                        .settings_page
                         .acp_form
                         .get("args")
                         .map(|args| args.split_whitespace().map(str::to_string).collect()),
@@ -6871,7 +6878,7 @@ impl Koko {
             "acpSetSecret" => {
                 let instance = arg_str(args, 0).to_string();
                 let value = self
-                    .settings
+                    .settings_page
                     .acp_form
                     .get("key_value")
                     .cloned()
@@ -6882,19 +6889,19 @@ impl Koko {
                     "acp.agents.set_secret",
                     json!({ "instance": instance, "name": "API_KEY", "value": value }),
                 );
-                self.settings.acp_form.remove("key_value");
+                self.settings_page.acp_form.remove("key_value");
                 self.announce();
             }
             "acpRemoveOpen" => {
-                self.settings.acp_remove_confirm = arg_str(args, 0).to_string();
+                self.settings_page.acp_remove_confirm = arg_str(args, 0).to_string();
                 self.announce();
             }
             "acpRemoveCancel" => {
-                self.settings.acp_remove_confirm.clear();
+                self.settings_page.acp_remove_confirm.clear();
                 self.announce();
             }
             "acpRemove" => {
-                let instance = self.settings.acp_remove_confirm.clone();
+                let instance = self.settings_page.acp_remove_confirm.clone();
                 self.surface_call(
                     store,
                     "settings.acp.changed",
@@ -6913,32 +6920,32 @@ impl Koko {
                 self.announce();
             }
             "pairingOpen" => {
-                self.settings.pairing.open = true;
+                self.settings_page.pairing.open = true;
                 self.settings_fetch_tab(store);
                 self.announce();
             }
             "pairingClose" => {
-                self.settings.pairing.open = false;
+                self.settings_page.pairing.open = false;
                 self.announce();
             }
             "pairingRole" => {
-                self.settings.pairing.role = arg_str(args, 0).to_string();
+                self.settings_page.pairing.role = arg_str(args, 0).to_string();
                 self.announce();
             }
             "pairingElevated" => {
-                self.settings.pairing.allow_elevated = arg_bool(args, 0);
+                self.settings_page.pairing.allow_elevated = arg_bool(args, 0);
                 self.announce();
             }
             "pairingExpiry" => {
-                self.settings.pairing.expiry_secs = arg_f64(args, 0) as u64;
+                self.settings_page.pairing.expiry_secs = arg_f64(args, 0) as u64;
                 self.announce();
             }
             "pairingAddress" => {
-                self.settings.pairing.address = arg_str(args, 0).to_string();
+                self.settings_page.pairing.address = arg_str(args, 0).to_string();
                 self.announce();
             }
             "pairingCreate" => {
-                let pairing = self.settings.pairing.clone();
+                let pairing = self.settings_page.pairing.clone();
                 let mut params = json!({
                     "role": pairing.role,
                     "allow_elevated": pairing.allow_elevated,
@@ -6946,7 +6953,7 @@ impl Koko {
                 if pairing.expiry_secs > 0 {
                     params["expires_in_secs"] = json!(pairing.expiry_secs);
                 }
-                self.settings.pairing.creating = true;
+                self.settings_page.pairing.creating = true;
                 self.surface_call(
                     store,
                     "settings.pairing.create",
@@ -6956,7 +6963,7 @@ impl Koko {
                 self.announce();
             }
             "pairingCopy" => {
-                self.settings
+                self.settings_page
                     .toast("pairing-copy", "Copied pairing invitation", "");
                 self.announce();
             }
@@ -6997,7 +7004,7 @@ impl Koko {
                 self.announce();
             }
             "storageRefresh" => {
-                self.settings.storage_phase = StoragePhase::Loading;
+                self.settings_page.storage_phase = StoragePhase::Loading;
                 self.surface_call(
                     store,
                     "settings.storage.stats",
@@ -7007,7 +7014,7 @@ impl Koko {
                 self.announce();
             }
             "storageReclaim" => {
-                self.settings.storage_phase = StoragePhase::Reclaiming;
+                self.settings_page.storage_phase = StoragePhase::Reclaiming;
                 self.surface_call(
                     store,
                     "settings.storage.reclaim",
@@ -7017,7 +7024,7 @@ impl Koko {
                 self.announce();
             }
             "daemonUpdateCheck" => {
-                self.settings.daemon_update_busy = true;
+                self.settings_page.daemon_update_busy = true;
                 self.surface_call(
                     store,
                     "settings.daemon_update.check",
@@ -7027,7 +7034,7 @@ impl Koko {
                 self.announce();
             }
             "daemonUpdateRun" => {
-                self.settings.daemon_update_busy = true;
+                self.settings_page.daemon_update_busy = true;
                 self.surface_call(
                     store,
                     "settings.daemon_update.run",
@@ -7038,7 +7045,7 @@ impl Koko {
             }
             "harnessUpdate" => {
                 let kind = arg_str(args, 0).to_string();
-                self.settings.harness_busy.push(kind.clone());
+                self.settings_page.harness_busy.push(kind.clone());
                 self.surface_call(
                     store,
                     "settings.harness_run",
@@ -7090,7 +7097,7 @@ impl Koko {
             "machinePause" => {
                 let id = arg_str(args, 0).to_string();
                 let paused = self
-                    .settings
+                    .settings_page
                     .network_status
                     .as_ref()
                     .and_then(|status| status.get("members"))
@@ -7120,27 +7127,27 @@ impl Koko {
                 self.announce();
             }
             "machineRemoveOpen" => {
-                self.settings.remove_machine = arg_str(args, 0).to_string();
-                self.settings.remove_stolen = false;
+                self.settings_page.remove_machine = arg_str(args, 0).to_string();
+                self.settings_page.remove_stolen = false;
                 self.announce();
             }
             "machineRemoveStolen" => {
-                self.settings.remove_stolen = arg_bool(args, 0);
+                self.settings_page.remove_stolen = arg_bool(args, 0);
                 self.announce();
             }
             "machineRemoveConfirm" => {
-                let id = self.settings.remove_machine.clone();
+                let id = self.settings_page.remove_machine.clone();
                 self.surface_call(
                     store,
                     "settings.network.changed",
                     "network.remove",
-                    json!({ "machine_id": id, "stolen": self.settings.remove_stolen, "also_remove": true }),
+                    json!({ "machine_id": id, "stolen": self.settings_page.remove_stolen, "also_remove": true }),
                 );
-                self.settings.remove_machine.clear();
+                self.settings_page.remove_machine.clear();
                 self.announce();
             }
             "machineDoctor" => {
-                self.settings.doctor_busy = true;
+                self.settings_page.doctor_busy = true;
                 self.surface_call(
                     store,
                     "settings.network.doctor",
@@ -7160,8 +7167,8 @@ impl Koko {
             }
             "machineJoinField" => {
                 match arg_str(args, 0).as_str() {
-                    "code" => self.settings.join_code = arg_str(args, 1).to_string(),
-                    _ => self.settings.join_address = arg_str(args, 1).to_string(),
+                    "code" => self.settings_page.join_code = arg_str(args, 1).to_string(),
+                    _ => self.settings_page.join_address = arg_str(args, 1).to_string(),
                 }
                 self.announce();
             }
@@ -7170,7 +7177,7 @@ impl Koko {
                     store,
                     "settings.network.changed",
                     "network.join",
-                    json!({ "code": self.settings.join_code, "address": self.settings.join_address }),
+                    json!({ "code": self.settings_page.join_code, "address": self.settings_page.join_address }),
                 );
                 self.announce();
             }
@@ -7202,7 +7209,7 @@ impl Koko {
                 self.announce();
             }
             "machinesTailscale" => {
-                self.settings.toast(
+                self.settings_page.toast(
                     "tailscale",
                     "Install Tailscale so your machines can find each other.",
                     "",
@@ -7210,7 +7217,7 @@ impl Koko {
                 self.announce();
             }
             "machinesIntro" => {
-                self.settings.toast(
+                self.settings_page.toast(
                     "machines-intro",
                     "Your machines form one network: threads, projects and settings follow you between them.",
                     "",
@@ -7236,25 +7243,25 @@ impl Koko {
                 self.announce();
             }
             "outboxCopy" => {
-                self.settings.toast("outbox-copy", "Edit copied", "");
+                self.settings_page.toast("outbox-copy", "Edit copied", "");
                 self.announce();
             }
             "integrationsAgent" => {
-                self.settings.integrations_agent = arg_str(args, 0).to_string();
+                self.settings_page.integrations_agent = arg_str(args, 0).to_string();
                 self.settings_fetch_tab(store);
                 self.announce();
             }
             "integrationsProject" => {
-                self.settings.integrations_project = arg_str(args, 0).to_string();
+                self.settings_page.integrations_project = arg_str(args, 0).to_string();
                 self.settings_fetch_tab(store);
                 self.announce();
             }
             "integrationsKind" => {
-                self.settings.integrations_kind = arg_str(args, 0).to_string();
+                self.settings_page.integrations_kind = arg_str(args, 0).to_string();
                 self.announce();
             }
             "integrationsSearch" => {
-                self.settings.integrations_search = arg_str(args, 0).to_string();
+                self.settings_page.integrations_search = arg_str(args, 0).to_string();
                 self.announce();
             }
             "integrationsRefresh" => {
@@ -7264,21 +7271,21 @@ impl Koko {
             "integrationsChange" => {
                 let id = arg_str(args, 0).to_string();
                 let enabled = self
-                    .settings
+                    .settings_page
                     .integrations
                     .iter()
                     .find(|entry| json_str(entry, "id") == id)
                     .is_some_and(|entry| json_bool(entry, "enabled"));
-                self.settings.integrations_busy = id.clone();
+                self.settings_page.integrations_busy = id.clone();
                 self.surface_call(
                     store,
                     "settings.integrations.changed",
                     "integrations.change",
                     json!({
-                        "project_id": self.settings.integrations_project,
-                        "provider": self.settings.integrations_agent,
+                        "project_id": self.settings_page.integrations_project,
+                        "provider": self.settings_page.integrations_agent,
                         "id": id,
-                        "kind": self.settings.integrations_kind,
+                        "kind": self.settings_page.integrations_kind,
                         "action": if enabled { "disable" } else { "enable" },
                     }),
                 );
@@ -7294,15 +7301,15 @@ impl Koko {
                 self.announce();
             }
             "skillsFilter" => {
-                self.settings.skills_filter = arg_str(args, 0).to_string();
+                self.settings_page.skills_filter = arg_str(args, 0).to_string();
                 self.announce();
             }
             "skillsSearch" => {
-                self.settings.skills_search = arg_str(args, 0).to_string();
+                self.settings_page.skills_search = arg_str(args, 0).to_string();
                 self.announce();
             }
             "skillsMore" => {
-                self.settings.skills_show_all = true;
+                self.settings_page.skills_show_all = true;
                 self.announce();
             }
             "skillsRefresh" => {
@@ -7328,11 +7335,11 @@ impl Koko {
                 self.announce();
             }
             "pluginsFilter" => {
-                self.settings.plugins_filter = arg_str(args, 0).to_string();
+                self.settings_page.plugins_filter = arg_str(args, 0).to_string();
                 self.announce();
             }
             "pluginsSearch" => {
-                self.settings.plugins_search = arg_str(args, 0).to_string();
+                self.settings_page.plugins_search = arg_str(args, 0).to_string();
                 self.announce();
             }
             "pluginsRefresh" => {
@@ -7349,8 +7356,8 @@ impl Koko {
                 self.announce();
             }
             "projectsSelect" => {
-                self.settings.projects_selected = arg_str(args, 0).to_string();
-                self.settings.worktrees_loaded = false;
+                self.settings_page.projects_selected = arg_str(args, 0).to_string();
+                self.settings_page.worktrees_loaded = false;
                 self.settings_fetch_tab(store);
                 self.announce();
             }
@@ -7363,7 +7370,7 @@ impl Koko {
                     store,
                     "settings.worktree.usage",
                     "cleanup.worktree.usage",
-                    json!({ "project_id": self.settings.projects_selected, "path": arg_str(args, 0) }),
+                    json!({ "project_id": self.settings_page.projects_selected, "path": arg_str(args, 0) }),
                 );
                 self.announce();
             }
@@ -7372,7 +7379,7 @@ impl Koko {
                     store,
                     "settings.worktree.clean",
                     "cleanup.worktree.clean",
-                    json!({ "project_id": self.settings.projects_selected, "path": arg_str(args, 0) }),
+                    json!({ "project_id": self.settings_page.projects_selected, "path": arg_str(args, 0) }),
                 );
                 self.announce();
             }
@@ -7387,23 +7394,23 @@ impl Koko {
             }
             "computerNoteEdit" => {
                 let id = arg_str(args, 0).to_string();
-                self.settings.note_text = self
-                    .settings
+                self.settings_page.note_text = self
+                    .settings_page
                     .computer_notes
                     .iter()
                     .find(|note| json_str(note, "id") == id)
                     .map_or_else(String::new, |note| json_str(note, "text"));
-                self.settings.note_edit = id;
+                self.settings_page.note_edit = id;
                 self.announce();
             }
             "computerNoteText" => {
-                self.settings.note_text = arg_str(args, 1).to_string();
+                self.settings_page.note_text = arg_str(args, 1).to_string();
                 self.announce();
             }
             "computerNoteSave" => {
                 let id = arg_str(args, 0).to_string();
                 let app = self
-                    .settings
+                    .settings_page
                     .computer_notes
                     .iter()
                     .find(|note| json_str(note, "id") == id)
@@ -7412,23 +7419,23 @@ impl Koko {
                     store,
                     "settings.computer.changed",
                     "computer.notes.set",
-                    json!({ "id": id, "app": app, "text": self.settings.note_text }),
+                    json!({ "id": id, "app": app, "text": self.settings_page.note_text }),
                 );
-                self.settings.note_edit.clear();
+                self.settings_page.note_edit.clear();
                 self.announce();
             }
             "computerNoteDelete" => {
                 let id = arg_str(args, 0).to_string();
                 if let Some(note) = self
-                    .settings
+                    .settings_page
                     .computer_notes
                     .iter()
                     .find(|note| json_str(note, "id") == id)
                     .cloned()
                 {
                     let app = json_str(&note, "app");
-                    self.settings.deleted_note = Some(note);
-                    self.settings.toast(
+                    self.settings_page.deleted_note = Some(note);
+                    self.settings_page.toast(
                         "computer-note-delete",
                         &format!("Deleted the notes on {app}"),
                         "Undo",
@@ -7443,7 +7450,7 @@ impl Koko {
                 self.announce();
             }
             "computerNoteUndo" => {
-                if let Some(note) = self.settings.deleted_note.take() {
+                if let Some(note) = self.settings_page.deleted_note.take() {
                     self.surface_call(
                         store,
                         "settings.computer.changed",
@@ -7456,7 +7463,7 @@ impl Koko {
             "computerAllowedRemove" => {
                 let app = arg_str(args, 0).to_string();
                 let mut allowed: Vec<String> = self
-                    .settings
+                    .settings_page
                     .doc()
                     .extra
                     .get("computer_use")
@@ -7530,7 +7537,7 @@ pub fn material_from_json(value: &Json, platform: MaterialPlatform, dark: bool) 
 impl Koko {
     /// The next local-prefs file read in the load sequence.
     pub fn settings_prefs_request(&self) -> Request {
-        let path = match self.settings.load_step {
+        let path = match self.settings_page.load_step {
             0 => APPEARANCE_PATH,
             1 => APP_PREFS_PATH,
             2 => GPUX_UI_PATH,
@@ -7542,34 +7549,34 @@ impl Koko {
     /// Folds one prefs-file read; returns the next answer, if any.
     pub fn settings_parse(&mut self, source: &str, outcome: Outcome) -> Option<Answer> {
         if source == "settingsPersist" {
-            match self.settings.persist_file.as_str() {
+            match self.settings_page.persist_file.as_str() {
                 "appearance" => {
-                    self.settings.dirty.appearance = false;
+                    self.settings_page.dirty.appearance = false;
                     if exact_data::storage::response(outcome).is_err() {
-                        self.settings.appearance_problem =
+                        self.settings_page.appearance_problem =
                             "Couldn\u{2019}t save the appearance.".to_string();
-                        self.settings.toast(
+                        self.settings_page.toast(
                             "appearance-save",
                             "Couldn\u{2019}t save the theme.",
                             "Change it in Settings \u{203a} Appearance.",
                         );
                     } else {
-                        self.settings.appearance_problem.clear();
+                        self.settings_page.appearance_problem.clear();
                     }
                 }
-                "app" => self.settings.dirty.app = false,
-                "gpuix" => self.settings.dirty.gpuix = false,
-                "notes" => self.settings.dirty.notes = false,
+                "app" => self.settings_page.dirty.app = false,
+                "gpuix" => self.settings_page.dirty.gpuix = false,
+                "notes" => self.settings_page.dirty.notes = false,
                 _ => {}
             }
-            self.settings.persist_file.clear();
+            self.settings_page.persist_file.clear();
             self.announce();
             return Some(Answer::Now(shapes::Reply { ok: true }.to_value()));
         }
         if !source.starts_with("settings") && !source.starts_with("onboarding") {
             return None;
         }
-        if self.settings.prefs_loaded {
+        if self.settings_page.prefs_loaded {
             return None;
         }
         let text = exact_data::storage::response(outcome)
@@ -7584,59 +7591,59 @@ impl Koko {
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .unwrap_or_default();
         let parsed: Json = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
-        match self.settings.load_step {
+        match self.settings_page.load_step {
             0 => self.settings_apply_appearance(&parsed),
             1 => self.settings_apply_app_prefs(&parsed),
             2 => self.settings_apply_gpuix(&parsed),
             _ => self.settings_apply_notes_home(&parsed),
         }
-        self.settings.load_step += 1;
-        if self.settings.load_step < 4 {
+        self.settings_page.load_step += 1;
+        if self.settings_page.load_step < 4 {
             return Some(Answer::Later(self.settings_prefs_request()));
         }
-        self.settings.prefs_loaded = true;
+        self.settings_page.prefs_loaded = true;
         self.announce();
         let ctx = self.settings_ctx();
-        Some(Answer::Now(self.settings.state_view(&ctx).to_value()))
+        Some(Answer::Now(self.settings_page.state_view(&ctx).to_value()))
     }
 
     fn settings_apply_appearance(&mut self, parsed: &Json) {
-        let platform = self.settings.platform;
-        self.settings.prefs.theme = parsed
+        let platform = self.settings_page.platform;
+        self.settings_page.prefs.theme = parsed
             .get("theme")
             .and_then(Json::as_str)
             .map_or(ThemePreference::System, theme_from_wire);
         if let Some(window) = parsed.get("window") {
             if let Some(dark) = window.get("dark") {
-                self.settings.prefs.dark_material = material_from_json(dark, platform, true);
+                self.settings_page.prefs.dark_material = material_from_json(dark, platform, true);
             }
             if let Some(light) = window.get("light") {
-                self.settings.prefs.light_material = material_from_json(light, platform, false);
+                self.settings_page.prefs.light_material = material_from_json(light, platform, false);
             }
         }
-        self.settings.backdrop_dark = json_str(parsed, "backdropDark");
-        if self.settings.backdrop_dark.is_empty() {
-            self.settings.backdrop_dark = "mica".to_string();
+        self.settings_page.backdrop_dark = json_str(parsed, "backdropDark");
+        if self.settings_page.backdrop_dark.is_empty() {
+            self.settings_page.backdrop_dark = "mica".to_string();
         }
-        self.settings.backdrop_light = json_str(parsed, "backdropLight");
-        if self.settings.backdrop_light.is_empty() {
-            self.settings.backdrop_light = "mica".to_string();
+        self.settings_page.backdrop_light = json_str(parsed, "backdropLight");
+        if self.settings_page.backdrop_light.is_empty() {
+            self.settings_page.backdrop_light = "mica".to_string();
         }
     }
 
     fn settings_apply_app_prefs(&mut self, parsed: &Json) {
-        self.settings.app_extra = parsed.clone();
+        self.settings_page.app_extra = parsed.clone();
         if let Some(zoom) = parsed.get("ui.zoom").and_then(Json::as_f64) {
-            self.settings.prefs.ui_zoom = ZOOM_STEPS[nearest_zoom_index(zoom)];
+            self.settings_page.prefs.ui_zoom = ZOOM_STEPS[nearest_zoom_index(zoom)];
         }
         if let Some(density) = parsed.get("transcript.density").and_then(Json::as_str) {
-            self.settings.prefs.transcript_density = density_from_wire(density);
+            self.settings_page.prefs.transcript_density = density_from_wire(density);
         }
     }
 
     fn settings_apply_gpuix(&mut self, parsed: &Json) {
-        self.settings.gpuix_extra = parsed.clone();
-        let prefs = &mut self.settings.prefs;
+        self.settings_page.gpuix_extra = parsed.clone();
+        let prefs = &mut self.settings_page.prefs;
         if let Some(ask) = parsed.get("koko.askBeforeClose").and_then(Json::as_bool) {
             prefs.ask_before_close = ask;
         }
@@ -7655,7 +7662,7 @@ impl Koko {
 
     fn settings_apply_notes_home(&mut self, parsed: &Json) {
         if let Some(home) = parsed.get("globalHome").and_then(Json::as_str) {
-            self.settings.prefs.global_notes_home = notes_home_from_wire(home);
+            self.settings_page.prefs.global_notes_home = notes_home_from_wire(home);
         }
     }
 
@@ -7664,13 +7671,13 @@ impl Koko {
     pub fn appearance_body(&self) -> String {
         json!({
             "version": 3,
-            "theme": theme_wire(self.settings.prefs.theme),
+            "theme": theme_wire(self.settings_page.prefs.theme),
             "window": {
-                "dark": material_json(&self.settings.prefs.dark_material),
-                "light": material_json(&self.settings.prefs.light_material),
+                "dark": material_json(&self.settings_page.prefs.dark_material),
+                "light": material_json(&self.settings_page.prefs.light_material),
             },
-            "backdropDark": self.settings.backdrop_dark,
-            "backdropLight": self.settings.backdrop_light,
+            "backdropDark": self.settings_page.backdrop_dark,
+            "backdropLight": self.settings_page.backdrop_light,
         })
         .to_string()
     }
@@ -7678,23 +7685,23 @@ impl Koko {
     /// The app-prefs file body (unknown keys preserved).
     #[must_use]
     pub fn app_prefs_body(&self) -> String {
-        let mut body = self.settings.app_extra.clone();
+        let mut body = self.settings_page.app_extra.clone();
         if !body.is_object() {
             body = json!({});
         }
-        body["ui.zoom"] = json!(self.settings.prefs.ui_zoom);
-        body["transcript.density"] = json!(density_wire(self.settings.prefs.transcript_density));
+        body["ui.zoom"] = json!(self.settings_page.prefs.ui_zoom);
+        body["transcript.density"] = json!(density_wire(self.settings_page.prefs.transcript_density));
         body.to_string()
     }
 
     /// The gpuix-ui file body (unknown keys preserved).
     #[must_use]
     pub fn gpuix_body(&self) -> String {
-        let mut body = self.settings.gpuix_extra.clone();
+        let mut body = self.settings_page.gpuix_extra.clone();
         if !body.is_object() {
             body = json!({});
         }
-        let prefs = &self.settings.prefs;
+        let prefs = &self.settings_page.prefs;
         body["koko.askBeforeClose"] = json!(prefs.ask_before_close);
         body["koko.files.wrap"] = json!(prefs.file_wrap);
         body["koko.files.editor"] = json!(prefs.file_editor);
@@ -7705,21 +7712,21 @@ impl Koko {
     /// The notes-home file body.
     #[must_use]
     pub fn notes_home_body(&self) -> String {
-        json!({ "globalHome": notes_home_wire(self.settings.prefs.global_notes_home) }).to_string()
+        json!({ "globalHome": notes_home_wire(self.settings_page.prefs.global_notes_home) }).to_string()
     }
 
     /// Marks onboarding completed (finish + returning-user marker).
     pub fn settings_mark_onboarding_completed(&mut self) {
-        self.settings.prefs.onboarding_completed = true;
-        self.settings.dirty.gpuix = true;
+        self.settings_page.prefs.onboarding_completed = true;
+        self.settings_page.dirty.gpuix = true;
     }
 
     /// Settings tick: debounced prefs persist + token polling.
     pub fn settings_tick(&mut self, store: &mut Store) -> Option<Request> {
-        if self.settings.pairing.open {
+        if self.settings_page.pairing.open {
             let now = exact_data::time::monotonic_ms(store);
-            if now - self.settings.last_tokens_poll_ms >= 5000.0 {
-                self.settings.last_tokens_poll_ms = now;
+            if now - self.settings_page.last_tokens_poll_ms >= 5000.0 {
+                self.settings_page.last_tokens_poll_ms = now;
                 self.surface_call(
                     store,
                     "settings.tokens",
@@ -7728,18 +7735,18 @@ impl Koko {
                 );
             }
         }
-        if !self.settings.prefs_loaded || !self.settings.persist_file.is_empty() {
+        if !self.settings_page.prefs_loaded || !self.settings_page.persist_file.is_empty() {
             return None;
         }
-        let dirty = self.settings.dirty;
+        let dirty = self.settings_page.dirty;
         if !(dirty.appearance || dirty.app || dirty.gpuix || dirty.notes) {
             return None;
         }
         let now = exact_data::time::monotonic_ms(store);
-        if now - self.settings.last_persist_ms < 400.0 {
+        if now - self.settings_page.last_persist_ms < 400.0 {
             return None;
         }
-        self.settings.last_persist_ms = now;
+        self.settings_page.last_persist_ms = now;
         let (name, path, body) = if dirty.appearance {
             ("appearance", APPEARANCE_PATH, self.appearance_body())
         } else if dirty.app {
@@ -7749,7 +7756,7 @@ impl Koko {
         } else {
             ("notes", NOTES_HOME_PATH, self.notes_home_body())
         };
-        self.settings.persist_file = name.to_string();
+        self.settings_page.persist_file = name.to_string();
         Some(exact_data::storage::request(
             "fs.atomicWriteFile",
             json!({ "path": path, "text": body }),
@@ -7786,6 +7793,7 @@ mod tests {
             connected: true,
             app_version: "1.0".to_string(),
             daemon_version: "0.1.6".to_string(),
+            privacy: PrivacyMask::default(),
         }
     }
 
@@ -7949,5 +7957,36 @@ mod tests {
         }));
         assert!(line.contains("Nothing to remove."));
         assert!(line.contains("Kept target: git tracks files in it."));
+    }
+
+    #[test]
+    fn account_rows_mask_email_when_privacy_on() {
+        let mut ui = SettingsUi::default();
+        ui.accounts_loaded = true;
+        ui.accounts = vec![serde_json::from_value(json!({
+            "provider": {"kind": "claude-code", "instance": "default"},
+            "name": "Claude",
+            "identity": {"email": "grope@example.com", "plan": "Max"},
+            "status": "signed_in",
+        }))
+        .expect("account summary")];
+        let mut masked = ctx();
+        masked.privacy.set(true);
+        let sections = ui.accounts_sections(&masked);
+        let desc = &sections[0]
+            .rows
+            .iter()
+            .find(|row| row.control == "account" && row.title == "Claude")
+            .expect("account row")
+            .description;
+        assert!(!desc.contains("grope@example.com"), "{desc}");
+        assert!(desc.contains("Max"), "{desc}");
+        let plain = ui.accounts_sections(&ctx());
+        assert!(
+            plain[0]
+                .rows
+                .iter()
+                .any(|row| row.description.contains("grope@example.com"))
+        );
     }
 }
