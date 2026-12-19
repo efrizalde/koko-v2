@@ -58,10 +58,13 @@ State as of 2026-12-19, framework pin
   At the pin, `cli/src/ops/linux.rs` raises this when a
   `rust.module.package` is declared *and* the plan needs a
   clipboard writer (our `copyText` calls) or a `local/`
-  module. Dropping `copyText` to pass the plan would remove
-  real copy behavior, so Linux stays blocked on the framework
-  combining module calls with the query worker. The earlier
-  pan/drop gesture conflict is behind this one.
+  module. Verified 2026-12-19: the data seam has no
+  clipboard request to move copy behind, and the
+  `@exact/clipboard` `writeText` spelling is counted as a
+  clipboard writer and refused identically, so there is no
+  in-repo fix that keeps real copy behavior. Linux stays
+  blocked upstream; pan/drop gestures do not block. See
+  docs/linux-gesture-transfer.md.
 - **Windows**: no Windows packager in this toolchain.
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).

@@ -8,6 +8,14 @@
 //! framework pin); the reply envelope is the same JSON shape the
 //! Exact 2 helper returned (a `base64` field for file reads).
 //! That reply shape is unverified against a live Exact 3 host.
+//!
+//! Clipboard writes cannot move here yet: the seam at the pin
+//! has no clipboard request, and both contract spellings
+//! (`copyText`, `@exact/clipboard` `writeText`) count as a
+//! clipboard writer that Linux admission refuses alongside
+//! `rust.module`. Copy therefore stays in the contract; see
+//! docs/linux-gesture-transfer.md for the verified details
+//! and the upstream change that unblocks it.
 
 use exact_data_seam::{Outcome, Request, Store};
 use serde_json::{Value as Json, json};
