@@ -15,16 +15,16 @@
 # from recorded runs; never loosen a ceiling to make a red
 # run green without recording why in the doc.
 #
-# NOT wired into CI yet -- that needs a ci.yml step, owned by
-# the workflow slice. Wiring (two steps, so perf_gate's own
-# exit code still gates and no pipefail assumption is made):
+# Wired into CI: the ci.yml perf job runs perf_gate and this
+# checker as two steps, so perf_gate's own exit code still
+# gates and no pipefail assumption is made:
 #
-#   cargo run --release -p koko-core --example perf_gate \
-#     | tee perf-gate.log        # or redirect; exit must gate
+#   cargo run --release -p koko-core --example perf_gate > perf-gate.log
 #   bash scripts/release/check-perf-medians.sh perf-gate.log
 #
-# Until then this is a manual/local check, and a green CI perf
-# job still proves only the half-frame budgets. Ceilings are
+# A green CI perf job therefore proves the half-frame budgets
+# and these loose (~3x worst observed CI median) ceilings --
+# not painted-frame or idle numbers. Ceilings are
 # calibrated to GitHub's ubuntu-24.04 runners; slower local
 # hardware can exceed them without a code regression -- compare
 # ratios on one machine, absolutes on the runner class.
