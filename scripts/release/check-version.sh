@@ -22,7 +22,7 @@ for f in crates/*/Cargo.toml apps/koko/data/Cargo.toml apps/koko/logic/Cargo.tom
     echo "error: $f does not inherit the workspace version" >&2; bad=1; }
 done
 for f in mvp/tauri/src-tauri/Cargo.toml mvp/tauri/src-tauri/tauri.conf.json; do
-  grep -q "\"$ws\"" "$f" || {
+  grep -qF "\"$ws\"" "$f" || {
     echo "error: $f version does not match workspace $ws" >&2; bad=1; }
 done
 [ "$bad" -eq 0 ] || exit 1

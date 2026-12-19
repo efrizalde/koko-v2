@@ -23,16 +23,23 @@
 # Passing this script never means release-ready: see
 # docs/release-checklist.md.
 set -uo pipefail
-cd "$(dirname "$0")/../.."
 
 strict=0
 dirs=()
 for arg in "$@"; do
   case "$arg" in
     --strict) strict=1 ;;
-    *) dirs+=("$arg") ;;
+    --*)
+      echo "dry-run: unknown option: $arg" >&2
+      echo "usage: dry-run.sh [--strict] [artifact-dir ...]" >&2
+      exit 2 ;;
+    # Absolutize before cd so relative dirs resolve against the
+    # caller's cwd, not the repo root.
+    /*) dirs+=("$arg") ;;
+    *) dirs+=("$PWD/$arg") ;;
   esac
 done
+cd "$(dirname "$0")/../.."
 
 fail=0
 note() { echo "dry-run: $*"; }
@@ -77,7 +84,9 @@ done
 # 5. Artifact directories, when given.
 real=0
 refusals=0
-for dir in "${dirs[@]}"; do
+# ${dirs[@]+...} keeps empty-array expansion safe under set -u on
+# bash 3.2 (macOS system bash).
+for dir in ${dirs[@]+"${dirs[@]}"}; do
   if [ ! -d "$dir" ]; then
     bad "not a directory: $dir"
     continue

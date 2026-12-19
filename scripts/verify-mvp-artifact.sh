@@ -117,8 +117,10 @@ case "$kind" in
   web)
     require_file "$dir/web-build.log" 1 web-build.log
     if [ -d "$dir/site" ]; then
-      total=$(find "$dir/site" -type f -exec wc -c {} + 2>/dev/null |
-              awk '$2 != "total" {s += $1} END {print s + 0}')
+      total=0
+      while IFS= read -r -d '' site_file; do
+        total=$((total + $(size_of "$site_file")))
+      done < <(find "$dir/site" -type f -print0 2>/dev/null)
       html=$(find "$dir/site" -name '*.html' -type f 2>/dev/null | head -1)
       [ "${total:-0}" -ge "$MIN_SITE" ] ||
         problems="$problems trivial:site(${total:-0}B<$MIN_SITE""B)"
@@ -167,24 +169,24 @@ case "$kind" in
     # job, so there is no refusal to record: no payload (or only a
     # trivial/wrong-format one) is invalid and nothing uploads.
     require_file "$dir/README.txt" 1 README.txt
-    payloads=$(find "$dir" -maxdepth 1 -type f \
+    payload_count=0
+    while IFS= read -r -d '' payload; do
+      payload_count=$((payload_count + 1))
+      name=$(basename "$payload")
+      require_file "$payload" "$MIN_LIB" "$name"
+      case "$name" in
+        *.dll|*.exe) require_magic "$payload" MZ "$name" ;;
+        *.so) require_magic_hex "$payload" "7f454c46" "$name" ;;
+        # Mach-O 64-bit either endian, or universal/fat binary.
+        *.dylib)
+          require_magic_hex "$payload" \
+            "feedfacf cffaedfe cafebabe bebafeca" "$name" ;;
+      esac
+    done < <(find "$dir" -maxdepth 1 -type f \
       \( -name '*.dll' -o -name '*.dylib' -o -name '*.so' \
-         -o -name '*.exe' \) 2>/dev/null)
-    if [ -z "$payloads" ]; then
+         -o -name '*.exe' \) -print0 2>/dev/null)
+    if [ "$payload_count" -eq 0 ]; then
       problems="$problems missing:payload-library"
-    else
-      for payload in $payloads; do
-        name=$(basename "$payload")
-        require_file "$payload" "$MIN_LIB" "$name"
-        case "$name" in
-          *.dll|*.exe) require_magic "$payload" MZ "$name" ;;
-          *.so) require_magic_hex "$payload" "7f454c46" "$name" ;;
-          # Mach-O 64-bit either endian, or universal/fat binary.
-          *.dylib)
-            require_magic_hex "$payload" \
-              "feedfacf cffaedfe cafebabe bebafeca" "$name" ;;
-        esac
-      done
     fi
     status=real
     detail="unsigned dev workspace libraries present (logic cdylib; not an app or installer)"
