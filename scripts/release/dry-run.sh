@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Release dry-run: check everything that can be checked without
+# cutting a release, and state plainly why this is not one yet.
+#
+# Usage: dry-run.sh [--strict] [artifact-dir ...]
+#
+#   No artifact dirs: version consistency (check-version.sh),
+#   changelog state, and tag state only.
+#   Artifact dirs: each downloaded/extracted artifact directory
+#   must carry MANIFEST.txt + SHA256SUMS.txt (written by
+#   scripts/verify-mvp-artifact.sh), checksums must verify, and
+#   the manifest status is reported. A refusal artifact
+#   (status: refusal, *-REFUSAL-NOT-A-BUILD-*) is counted as
+#   NOT A BUILD, never as a platform covered. A directory
+#   without a manifest fails: an unlabelled log or stub must
+#   never pass as a build (the release.yml macOS job does not
+#   run the verifier yet; its artifact fails this check on
+#   purpose until it does).
+#
+# Exit status: 0 when every check that ran passed. The known
+# blockers below are reported, not hidden; --strict additionally
+# exits 1 while any blocker is open, for use as a release gate.
+# Passing this script never means release-ready: see
+# docs/release-checklist.md.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+strict=0
+dirs=()
+for arg in "$@"; do
+  case "$arg" in
+    --strict) strict=1 ;;
+    *) dirs+=("$arg") ;;
+  esac
+done
+
+fail=0
+note() { echo "dry-run: $*"; }
+bad() { echo "dry-run: FAIL: $*" >&2; fail=1; }
+
+# 1. Version single source + tag equality rules.
+if bash scripts/release/check-version.sh; then
+  note "version consistency ok"
+else
+  bad "check-version.sh failed"
+fi
+ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+
+# 2. Changelog: Unreleased section present; a dated version
+#    heading for the workspace version would claim a release
+#    that has not been cut.
+if grep -q '^## \[Unreleased\]' CHANGELOG.md; then
+  note "CHANGELOG.md has an [Unreleased] section"
+else
+  bad "CHANGELOG.md has no [Unreleased] section"
+fi
+if [ -n "$ws" ] && grep -q "^## \[$ws\]" CHANGELOG.md; then
+  bad "CHANGELOG.md claims [$ws] released; no tag/installer exists"
+fi
+
+# 3. Tag state: a v<workspace> tag would claim this version shipped.
+if [ -n "$ws" ] && git rev-parse -q --verify "refs/tags/v$ws" >/dev/null 2>&1; then
+  bad "tag v$ws exists but no verified release artifacts do"
+else
+  note "no v${ws:-?} tag (correct: nothing released)"
+fi
+
+# 4. Honesty markers: the three public docs must keep saying so.
+for f in README.md CHANGELOG.md docs/release-checklist.md; do
+  if grep -qi 'not release\|not released\|no release' "$f"; then
+    note "$f states not-released"
+  else
+    bad "$f no longer states not-released"
+  fi
+done
+
+# 5. Artifact directories, when given.
+real=0
+refusals=0
+for dir in "${dirs[@]}"; do
+  if [ ! -d "$dir" ]; then
+    bad "not a directory: $dir"
+    continue
+  fi
+  if [ ! -f "$dir/MANIFEST.txt" ] || [ ! -f "$dir/SHA256SUMS.txt" ]; then
+    bad "$dir lacks MANIFEST.txt/SHA256SUMS.txt (unverified artifact)"
+    continue
+  fi
+  if (cd "$dir" && sha256sum -c SHA256SUMS.txt >/dev/null 2>&1) ||
+     (cd "$dir" && shasum -a 256 -c SHA256SUMS.txt >/dev/null 2>&1); then
+    note "$dir checksums verify"
+  else
+    bad "$dir SHA256SUMS.txt does not verify"
+    continue
+  fi
+  status=$(awk -F': ' '/^status:/{print $2; exit}' "$dir/MANIFEST.txt")
+  case "$status" in
+    real)
+      real=$((real + 1))
+      note "$dir status=real (bits present; usability unproven)"
+      ;;
+    refusal)
+      refusals=$((refusals + 1))
+      note "$dir status=refusal (NOT A BUILD; platform not covered)"
+      [ -f "$dir/NOT-A-BUILD.txt" ] ||
+        bad "$dir is a refusal without NOT-A-BUILD.txt"
+      ;;
+    *)
+      bad "$dir manifest status '${status:-missing}' is not real/refusal"
+      ;;
+  esac
+done
+if [ "${#dirs[@]}" -gt 0 ]; then
+  note "artifacts: $real real, $refusals refusal (not builds)"
+fi
+
+# 6. Known blockers, stated every run so a green dry-run is
+#    never read as release-ready. Keep in sync with
+#    docs/release-checklist.md; delete a line only when its
+#    blocker genuinely clears.
+blockers=(
+  "Windows: no exact packager; preview host untested on a real device, degrade mode leaves inputs/images inert"
+  "macOS: no .app, exact build refuses on host.macos.store binding"
+  "Linux: no build, clipboard copyText forces Rust query worker beside module calls"
+  "Web/Tauri: static emitter cannot carry the live daemon link, no site, no Tauri .exe"
+  "Android: plan refused, no signed APK (mobile deferred)"
+  "Version line undecided: workspace $ws vs koko main 0.3.2 (human decision)"
+  "Installer/signing/notarization undecided, nothing signed (human decision)"
+  "Parity recapture and painted scroll/idle perf proof still owed"
+)
+note "NOT RELEASE-READY. Open blockers (docs/release-checklist.md):"
+for b in "${blockers[@]}"; do
+  note "  - $b"
+done
+
+if [ "$fail" -ne 0 ]; then
+  note "dry-run checks FAILED"
+  exit 1
+fi
+note "dry-run checks passed (this is not a release)"
+if [ "$strict" -eq 1 ]; then
+  note "--strict: exiting 1 while blockers above are open"
+  exit 1
+fi
+exit 0

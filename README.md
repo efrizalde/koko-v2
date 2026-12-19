@@ -5,9 +5,12 @@ ground-up rebuild of the Koko app on a declarative-UI framework: interface in
 the framework's UI language, all logic in Rust, zero JavaScript/TypeScript.
 
 The current Koko app is the reference implementation and design source of
-truth. Koko v2 matches its design 1:1 — layout, spacing, typography, colors,
-iconography, motion, materials, and states — verified screen-by-screen with
-screenshot-to-screenshot parity testing (see `parity/`).
+truth. Koko v2 aims to match its design 1:1 — layout, spacing, typography,
+colors, iconography, motion, materials, and states — tracked with
+screenshot-to-screenshot parity testing (see `parity/`). That match is not
+proven yet: the current captures predate koko main v0.3.2 and a parity
+re-capture against it is still owed (`docs/parity-recapture-plan.md`), so
+no 1:1 claim until it lands.
 
 The daemon and its wire protocol do not change. Koko v2 speaks the same
 JSON-RPC 2.0 protocol as every other Koko client.
@@ -15,7 +18,12 @@ JSON-RPC 2.0 protocol as every other Koko client.
 ## Status
 
 Not released. There is no installer and no signed artifact for any
-platform yet; do not treat CI artifacts as a release.
+platform yet; do not treat CI artifacts as a release. Most MVP
+workflow artifacts are currently `*-REFUSAL-NOT-A-BUILD-*` logs
+proving the framework refused that platform, not apps; the one
+real payload, the Windows Exact preview, is untested on a real
+Windows machine and runs in a degrade mode with inputs/images
+inert (`docs/packaging-status.md`).
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,

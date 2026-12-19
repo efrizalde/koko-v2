@@ -22,7 +22,9 @@ below is unreleased development, summarized from git history
 - Shell, sidebar, transcript, and composer matching the reference
   app, with screenshot-parity tracking under `parity/`. (M1–M4)
 - Requests, settings (incl. privacy masking of pairing/device
-  codes and account identity, icon packs), dock (diff comments to
+  codes and account identity, animated icon sets; downloadable
+  icon packs are not shipped — no catalogue/artwork/protocol in
+  repo), dock (diff comments to
   composer, git history, terminal notifications), and projects
   (org controls, group scan/creation, schedule runs, note search,
   tidy offer, schedule/note/task editor). (M5–M8)
@@ -38,6 +40,11 @@ below is unreleased development, summarized from git history
   preview plan via the `efrizalde/exact` fork degrade slice;
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
+  Every MVP artifact passes `scripts/verify-mvp-artifact.sh`
+  before upload: real payloads must be present and non-trivial
+  (a stub/partial payload fails the job), refusals are renamed
+  `*-REFUSAL-NOT-A-BUILD-<sha>` with `NOT-A-BUILD.txt`,
+  `MANIFEST.txt`, and `SHA256SUMS.txt` inside.
 - Release scaffolding: single-sourced workspace version,
   `release.yml` unsigned dev artifacts with checksums and a
   tag/version guard, this changelog. (M11)
@@ -45,8 +52,12 @@ below is unreleased development, summarized from git history
 ### Known gaps (not shipped, not faked)
 
 - No Windows packager in the Exact toolchain; preview host lacks
-  text fields/images/HTTP/native modules (fork degrade slice
-  opens the plan with those inert).
+  text fields/images/HTTP/native modules (fork degrade slice is
+  meant to open the plan with those inert, but no run on a real
+  Windows machine has confirmed it opens Koko's UI yet).
+- First-release version line undecided: workspace version is
+  `0.1.0`, koko main is at 0.3.2; which line v2 releases on is a
+  human decision (`docs/release-checklist.md`).
 - No macOS `.app`: `exact build macos` refuses on the
   `host.macos.store` binding for the Rust logic module.
 - No Linux build: clipboard `copyText` forces the Rust query

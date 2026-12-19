@@ -33,9 +33,26 @@ this file is the release gate on top of it.
   fails if the build produced nothing. Its macOS job attempts
   `exact build macos --unsigned` and records the framework refusal
   verbatim until the store binding lands. `contents: read`; it
-  publishes nothing.
+  publishes nothing. Note: that macOS artifact does **not** pass
+  through `scripts/verify-mvp-artifact.sh` yet — it is a refusal
+  log + README + `SHA256SUMS.txt` with no `MANIFEST.txt` and no
+  `-REFUSAL-NOT-A-BUILD-` rename, so judge it by its README, not
+  its name. Wiring the verifier into `release.yml` is owed.
 - `.github/workflows/mvp-build.yml`: unsigned dev MVP artifacts for
-  device testing, same record-the-refusal discipline.
+  device testing. Every staged artifact passes
+  `scripts/verify-mvp-artifact.sh` before upload: real payloads
+  must be present and non-trivial (stub/partial fails the job,
+  nothing uploads); refusals are renamed
+  `*-REFUSAL-NOT-A-BUILD-<sha>` and carry `NOT-A-BUILD.txt`,
+  `MANIFEST.txt`, and `SHA256SUMS.txt`. Currently every artifact
+  except the Windows Exact preview is a refusal.
+- `scripts/release/dry-run.sh [--strict] [artifact-dir ...]`:
+  standalone release dry-run — version consistency, changelog/tag
+  state, honesty markers in the public docs, and (given extracted
+  artifact dirs) manifest presence + checksum verification with
+  refusals counted as not-builds. It prints the open blockers
+  every run; `--strict` exits 1 while any remain. A green dry-run
+  is not a release claim.
 - CI gates: fmt/clippy/test, no-JS, commit messages, Exact contract
   check, desktop cargo-check matrix, perf gate
   (`docs/release-perf-gate.md`).
@@ -47,8 +64,11 @@ Framework (upstream or Exact fork, cannot fake in-repo):
 1. **Windows**: no `exact build windows` packager in the toolchain.
    Preview host (`exact-windows`/`exact-windows-form`) lacks text
    fields/images/HTTP/native modules; the `efrizalde/exact` fork
-   degrade slice (`EXACT_WINDOWS_DEGRADE=1`) opens the plan with
-   those inert. A usable Windows app needs the fork slices
+   degrade slice (`EXACT_WINDOWS_DEGRADE=1`) is meant to open the
+   plan with those inert, and CI produces the preview artifact —
+   but no run on a real Windows machine has confirmed it opens
+   Koko's UI yet, so even the degrade claim is unverified on
+   device. A usable Windows app needs the fork slices
    (native module → HTTP carrier → images → text fields,
    `docs/exact-fork-plan.md`) or an upstream packager.
 2. **macOS**: `exact build macos` refuses — `Use
@@ -101,8 +121,9 @@ Release engineering (human decisions, in order):
 2. Bump workspace version, finalize `CHANGELOG.md` section, run
    `scripts/release/check-version.sh vX.Y.Z`.
 3. Dispatch **Release artifacts (unsigned, dev)**; download
-   artifacts; smoke-test on real Windows/macOS/Linux machines;
-   verify `SHA256SUMS.txt`.
+   artifacts; run `scripts/release/dry-run.sh --strict` over the
+   extracted artifact dirs (manifests + checksums, refusals must
+   be zero); smoke-test on real Windows/macOS/Linux machines.
 4. Tag `vX.Y.Z` (guard re-checks version equality); promote the
    tag run's artifacts to a GitHub Release by hand with parity/
    perf summary, known gaps, and signing posture stated plainly.
