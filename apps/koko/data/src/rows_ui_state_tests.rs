@@ -21,6 +21,10 @@ fn ui_state_round_trips_through_json() {
         attention_dismissals: [("t1".to_string(), 42)].into_iter().collect(),
         children_expanded: [("t2".to_string(), true)].into_iter().collect(),
         dismissed_children: ["t3".to_string()].into_iter().collect(),
+        snooze_woke_seen: [("t4".to_string(), "2026-12-20T00:00:00Z".to_string())]
+            .into_iter()
+            .collect(),
+        snooze_woke_baseline: true,
         ..Default::default()
     };
     koko.filter.threads = ThreadFilterKind::Pinned;
@@ -37,6 +41,53 @@ fn ui_state_round_trips_through_json() {
     assert_eq!(loaded.attention_dismissals, koko.attention_dismissals);
     assert_eq!(loaded.children_expanded, koko.children_expanded);
     assert_eq!(loaded.dismissed_children, koko.dismissed_children);
+    assert_eq!(loaded.snooze_woke_seen, koko.snooze_woke_seen);
+    assert!(loaded.snooze_woke_baseline);
+}
+
+#[test]
+fn snooze_wake_reminders_seed_once_then_remind_once() {
+    let org = |id: &str, woke: Option<&str>| koko_protocol::projects::ThreadOrg {
+        id: id.to_string(),
+        snooze_woke_at: woke.map(str::to_string),
+        ..Default::default()
+    };
+    let mut koko = Koko::default();
+    koko.m8
+        .org
+        .insert("t1".to_string(), org("t1", Some("2026-12-19T00:00:00Z")));
+    // UI state not loaded yet: nothing seeded, nothing shown.
+    assert!(koko.snooze_wake_reminders(true).is_empty());
+    assert!(!koko.snooze_woke_baseline);
+
+    // First scan seeds historical wakes silently.
+    koko.ui_loaded = true;
+    assert!(koko.snooze_wake_reminders(true).is_empty());
+    assert!(koko.snooze_woke_baseline);
+    assert_eq!(koko.snooze_woke_seen["t1"], "2026-12-19T00:00:00Z");
+
+    // A later wake reminds once, then never again for that snooze.
+    koko.m8
+        .org
+        .insert("t1".to_string(), org("t1", Some("2026-12-20T00:00:00Z")));
+    assert_eq!(
+        koko.snooze_wake_reminders(false),
+        [("t1".to_string(), "Thread".to_string())]
+    );
+    assert!(koko.snooze_wake_reminders(false).is_empty());
+
+    // The open thread records seen without a reminder.
+    koko.selected_id = Some("t1".to_string());
+    koko.m8
+        .org
+        .insert("t1".to_string(), org("t1", Some("2026-12-21T00:00:00Z")));
+    assert!(koko.snooze_wake_reminders(false).is_empty());
+    assert_eq!(koko.snooze_woke_seen["t1"], "2026-12-21T00:00:00Z");
+
+    // A full org list prunes seen entries it no longer carries.
+    koko.m8.org.clear();
+    assert!(koko.snooze_wake_reminders(true).is_empty());
+    assert!(koko.snooze_woke_seen.is_empty());
 }
 
 #[test]
@@ -166,7 +217,7 @@ fn git_graph_empty_text_names_each_state() {
 }
 
 #[test]
-fn note_rows_exclude_deleted_and_sort_pinned_first() {
+fn note_rows_group_by_scope_and_sort_pinned_first() {
     let mut koko = Koko::default();
     let note = |id: &str, extra: serde_json::Value| -> koko_protocol::projects::NoteSummary {
         let mut value = json!({
@@ -189,12 +240,40 @@ fn note_rows_exclude_deleted_and_sort_pinned_first() {
             json!({"updated_at": "2026-12-19T02:00:00Z", "scope": "global"}),
         ),
     ];
+    // p1 is not a loaded project: its notes keep a plain
+    // Project label instead of dropping or guessing a name.
     let rows = Vec::<shapes::NoteRow>::from_value(&koko.note_rows_value()).unwrap();
     let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["pinned", "newer", "plain"]);
-    assert_eq!(rows[0].scope, "project");
-    assert_eq!(rows[1].scope, "global");
-    assert!(rows[0].pinned);
+    assert_eq!(ids, ["newer", "pinned", "plain"]);
+    assert_eq!(rows[0].scope, "Global");
+    assert_eq!(rows[1].scope, "Project");
+    assert_eq!(rows[2].scope, "Project");
+    assert!(rows[1].pinned);
+
+    // A loaded project names its bucket; thread notes follow
+    // project notes and name their thread when loaded.
+    koko.m8.projects = vec![
+        serde_json::from_value(json!({
+            "id": "p1", "name": "Alpha", "path": "/alpha"
+        }))
+        .unwrap(),
+    ];
+    koko.m8.notes.push(note(
+        "thread-note",
+        json!({ "scope": "thread", "thread_id": "t1" }),
+    ));
+    koko.threads = vec![
+        serde_json::from_value(json!({
+            "id": "t1", "project_id": "p1", "title": "Fix parser",
+            "status": "idle", "provider": { "kind": "claude-code" }
+        }))
+        .unwrap(),
+    ];
+    let rows = Vec::<shapes::NoteRow>::from_value(&koko.note_rows_value()).unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["newer", "pinned", "plain", "thread-note"]);
+    assert_eq!(rows[1].scope, "Project \u{b7} Alpha");
+    assert_eq!(rows[3].scope, "Thread \u{b7} Fix parser");
 }
 
 #[test]

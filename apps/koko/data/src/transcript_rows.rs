@@ -377,6 +377,8 @@ impl Koko {
             "attentionDismissals": self.attention_dismissals,
             "childrenExpanded": self.children_expanded,
             "dismissedChildren": self.dismissed_children.iter().collect::<Vec<_>>(),
+            "snoozeWokeSeen": self.snooze_woke_seen,
+            "snoozeWokeBaseline": self.snooze_woke_baseline,
         })
         .to_string()
     }
@@ -429,6 +431,15 @@ impl Koko {
                 .collect();
         }
         self.dismissed_children = set("dismissedChildren");
+        if let Some(map) = v.get("snoozeWokeSeen").and_then(|m| m.as_object()) {
+            self.snooze_woke_seen = map
+                .iter()
+                .filter_map(|(id, woke)| woke.as_str().map(|woke| (id.clone(), woke.to_string())))
+                .collect();
+        }
+        if let Some(baseline) = v.get("snoozeWokeBaseline").and_then(|b| b.as_bool()) {
+            self.snooze_woke_baseline = baseline;
+        }
     }
 
     pub(crate) fn persist_ui(&self) -> Answer {

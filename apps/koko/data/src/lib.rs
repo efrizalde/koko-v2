@@ -259,6 +259,13 @@ pub struct Koko {
     children_expanded: HashMap<String, bool>,
     /// Child rows the reader dismissed from the sidebar (M5).
     dismissed_children: HashSet<String>,
+    /// Snooze wakes already reminded about: thread id to the
+    /// `snooze_woke_at` value shown (one reminder per snooze).
+    snooze_woke_seen: HashMap<String, String>,
+    /// The first org load seeded `snooze_woke_seen` silently, so
+    /// historical wakes never toast on a fresh client; wakes
+    /// after that remind once, including after a restart.
+    snooze_woke_baseline: bool,
     ui_loaded: bool,
     // Transcript state (M3).
     transcript: Option<TranscriptState>,
@@ -398,6 +405,8 @@ impl Default for Koko {
             attention_dismissals: HashMap::new(),
             children_expanded: HashMap::new(),
             dismissed_children: HashSet::new(),
+            snooze_woke_seen: HashMap::new(),
+            snooze_woke_baseline: false,
             ui_loaded: false,
             transcript: None,
             image_cache: HashMap::new(),

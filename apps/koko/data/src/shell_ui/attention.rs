@@ -404,6 +404,56 @@ impl Koko {
         self.shell.persist_dirty = true;
     }
 
+    /// Snooze wakes that still owe a reminder, as (thread id,
+    /// title) pairs; recording them seen is part of the call,
+    /// so each snooze reminds at most once. The first scan
+    /// after the persisted UI state loads only seeds the seen
+    /// map (historical wakes on a fresh client stay silent);
+    /// later wakes remind once, including one that landed
+    /// while the app was closed. The open thread records seen
+    /// without a toast: the reader is already looking at it.
+    /// `full` prunes seen entries for threads the full org
+    /// list no longer carries. Returns empty until the UI
+    /// state has loaded, so a wake is never seeded or shown
+    /// against an unloaded seen map.
+    pub(crate) fn snooze_wake_reminders(&mut self, full: bool) -> Vec<(String, String)> {
+        if !self.ui_loaded {
+            return Vec::new();
+        }
+        if full {
+            self.snooze_woke_seen
+                .retain(|id, _| self.m8.org.contains_key(id));
+        }
+        let seeding = !self.snooze_woke_baseline;
+        let mut reminders = Vec::new();
+        // Sorted ids: reminder order never depends on map order.
+        let mut ids: Vec<&String> = self.m8.org.keys().collect();
+        ids.sort();
+        for id in ids {
+            let org = &self.m8.org[id];
+            let seen = self.snooze_woke_seen.get(id).map(String::as_str);
+            if !koko_core::projects::snooze_woke_unseen(Some(org), seen) {
+                continue;
+            }
+            let woke = org.snooze_woke_at.clone().unwrap_or_default();
+            self.snooze_woke_seen.insert(id.clone(), woke);
+            self.shell.persist_dirty = true;
+            if seeding || self.selected_id.as_deref() == Some(id.as_str()) {
+                continue;
+            }
+            let title = self
+                .shell_thread(id)
+                .map(thread_title)
+                .unwrap_or_else(|| "Thread".to_string());
+            reminders.push((id.clone(), title));
+        }
+        if seeding {
+            self.snooze_woke_baseline = true;
+            self.shell.persist_dirty = true;
+        }
+        reminders
+    }
+
     /// ⌘⇧A: cycles to the next attention thread and selects it.
     pub fn shell_next_attention(&mut self) -> Vec<String> {
         let items = self.shell_attention_items();

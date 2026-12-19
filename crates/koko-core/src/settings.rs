@@ -607,6 +607,23 @@ mod tests {
     }
 
     #[test]
+    fn stale_machines_names_stale_and_unreachable_only() {
+        let result: UsageSummaryResult = serde_json::from_value(json!({
+            "machines": [
+                { "machine_id": "m1", "name": "laptop", "reachable": true },
+                { "machine_id": "m2", "name": "desk", "reachable": true, "stale": true },
+                { "machine_id": "m3", "name": "attic", "reachable": false }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(stale_machines(&result), ["desk", "attic"]);
+        assert_eq!(
+            stale_machines(&UsageSummaryResult::default()),
+            [] as [&str; 0]
+        );
+    }
+
+    #[test]
     fn customized_ignores_key_order_and_number_form() {
         assert!(!is_customized(
             &json!({"a": 1, "b": [2]}),

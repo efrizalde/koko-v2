@@ -2243,6 +2243,8 @@ component Koko
                             column flex=1 gap=2
                               row display="flex" align-items="center" gap=6
                                 text n.title line-clamp=1 font-weight=600
+                                if n.scope != ""
+                                  text n.scope color="text.tertiary" font-size="11px" line-clamp=1 testId=`note-scope-${n.id}`
                                 if n.checklist != ""
                                   text n.checklist color="text.secondary" font-size="11px"
                               text n.preview color="text.tertiary" font-size="11px" line-clamp=1

@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 
 use koko_core::settings::{
     IconSelection, MaskState, PREDOWNLOADED_PACKS, PrefsReadability, PrivacyMask, account_rows,
-    rail_usage, search_settings, usage_row_caption,
+    rail_usage, search_settings, stale_machines, usage_row_caption,
 };
 use koko_protocol::settings::{
     AccountsListResult, UsageLimitsParams, UsageLimitsResult, UsageSummaryParams,
@@ -127,9 +127,12 @@ pub fn rail_usage_rows(result: &UsageLimitsResult, untracked: &BTreeSet<String>)
 }
 
 /// Usage summary rows with honest captions (unmeasured/unpriced named).
+/// A pooled answer missing fresh machine data gets a trailing
+/// Machines row naming the stale/unreachable machines, so the
+/// totals above never read as complete when they are not.
 #[must_use]
 pub fn usage_summary_rows(result: &UsageSummaryResult) -> Vec<Value> {
-    result
+    let mut rows: Vec<Value> = result
         .rows
         .iter()
         .map(|row| {
@@ -144,7 +147,29 @@ pub fn usage_summary_rows(result: &UsageSummaryResult) -> Vec<Value> {
                 "caption": usage_row_caption(row),
             })
         })
-        .collect()
+        .collect();
+    let stale = stale_machines(result);
+    if !stale.is_empty() {
+        let names: Vec<&str> = stale
+            .iter()
+            .map(|name| {
+                if name.trim().is_empty() {
+                    "unnamed machine"
+                } else {
+                    name
+                }
+            })
+            .collect();
+        rows.push(json!({
+            "key": "__stale-machines",
+            "provider": "Machines",
+            "caption": format!(
+                "Stale or unreachable: {} \u{2014} totals may be incomplete.",
+                names.join(", ")
+            ),
+        }));
+    }
+    rows
 }
 
 /// Account rows with privacy masking applied to identity detail.
@@ -250,6 +275,35 @@ mod tests {
         assert_eq!(call.params["utc_offset_minutes"], 540);
         // A negative offset (west of UTC) passes through signed.
         assert_eq!(usage_summary_call(-300).params["utc_offset_minutes"], -300);
+    }
+
+    #[test]
+    fn usage_summary_rows_name_stale_machines() {
+        let summary: UsageSummaryResult = serde_json::from_value(json!({
+            "rows": [{ "key": "claude", "provider": "claude", "turns": 3 }],
+            "machines": [
+                { "machine_id": "m1", "name": "laptop", "reachable": true },
+                { "machine_id": "m2", "name": "desk", "reachable": true, "stale": true },
+                { "machine_id": "m3", "name": "", "reachable": false }
+            ]
+        }))
+        .unwrap();
+        let rows = usage_summary_rows(&summary);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["key"], "__stale-machines");
+        assert_eq!(rows[1]["provider"], "Machines");
+        assert_eq!(
+            rows[1]["caption"],
+            "Stale or unreachable: desk, unnamed machine \u{2014} totals may be incomplete."
+        );
+
+        // All machines fresh: no Machines row, totals stand alone.
+        let fresh: UsageSummaryResult = serde_json::from_value(json!({
+            "rows": [{ "key": "claude", "provider": "claude", "turns": 3 }],
+            "machines": [{ "machine_id": "m1", "name": "laptop", "reachable": true }]
+        }))
+        .unwrap();
+        assert_eq!(usage_summary_rows(&fresh).len(), 1);
     }
 
     #[test]

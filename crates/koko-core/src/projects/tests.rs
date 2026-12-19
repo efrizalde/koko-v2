@@ -631,6 +631,65 @@ fn notes_tasks_sorting_and_state_folds() {
 }
 
 #[test]
+fn notes_in_scope_filters_scope_project_and_deleted() {
+    use koko_protocol::projects::NoteScope;
+    let note = |id: &str, extra: Value| -> NoteSummary {
+        let mut value = serde_json::json!({
+            "id": id, "scope": "global", "title": id, "preview": ""
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    };
+    let notes = vec![
+        note("g1", serde_json::json!({})),
+        note(
+            "p1-note",
+            serde_json::json!({ "scope": "project", "project_id": "p1" }),
+        ),
+        note(
+            "p2-note",
+            serde_json::json!({ "scope": "project", "project_id": "p2" }),
+        ),
+        note("orphan", serde_json::json!({ "scope": "project" })),
+        note(
+            "gone",
+            serde_json::json!({ "deleted_at": "2026-12-19T00:00:00Z" }),
+        ),
+    ];
+    let ids = |scope, project| -> Vec<&str> {
+        notes_in_scope(&notes, scope, project)
+            .iter()
+            .map(|n| n.id.as_str())
+            .collect()
+    };
+    assert_eq!(ids(NoteScope::Global, None), ["g1"]);
+    assert_eq!(ids(NoteScope::Project, Some("p1")), ["p1-note"]);
+    // No project named: only project notes without one match.
+    assert_eq!(ids(NoteScope::Project, None), ["orphan"]);
+    assert_eq!(ids(NoteScope::Thread, None), [] as [&str; 0]);
+}
+
+#[test]
+fn snooze_woke_unseen_tracks_the_recorded_wake() {
+    let org = ThreadOrg {
+        id: "t1".to_string(),
+        snooze_woke_at: Some("2026-12-20T00:00:00Z".to_string()),
+        ..ThreadOrg::default()
+    };
+    assert!(snooze_woke_unseen(Some(&org), None));
+    assert!(snooze_woke_unseen(Some(&org), Some("2026-12-19T00:00:00Z")));
+    assert!(!snooze_woke_unseen(
+        Some(&org),
+        Some("2026-12-20T00:00:00Z")
+    ));
+    assert!(!snooze_woke_unseen(None, None));
+    assert!(!snooze_woke_unseen(Some(&ThreadOrg::default()), None));
+}
+
+#[test]
 fn empty_projects_and_tag_counts() {
     let projects = vec![project("p1", "Alpha"), project("p2", "Beta")];
     let threads = vec![thread("t1", "p1", "2026-12-19T00:00:00Z")];

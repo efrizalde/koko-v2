@@ -59,23 +59,96 @@ impl Koko {
         )
     }
 
+    /// Notes page rows grouped by scope (global, then each
+    /// project's, then thread, then unknown-scope last), pinned
+    /// first then most recently updated inside each group. The
+    /// scope label names the owning project/thread when known,
+    /// so a mixed list never hides where a note lives; unknown
+    /// scope renders no label rather than a guessed one.
     pub(crate) fn note_rows_value(&self) -> Value {
-        let mut notes: Vec<_> = self.m8.notes.iter().collect();
-        koko_core::projects::sort_notes(&mut notes, koko_core::projects::DeletedNotes::Exclude);
+        use koko_protocol::projects::NoteScope;
+        type NoteBucket<'a> = (String, Vec<&'a koko_protocol::projects::NoteSummary>);
+        fn bucket<'a>(
+            buckets: &mut Vec<NoteBucket<'a>>,
+            label: String,
+            mut notes: Vec<&'a koko_protocol::projects::NoteSummary>,
+        ) {
+            koko_core::projects::sort_notes(&mut notes, koko_core::projects::DeletedNotes::Exclude);
+            buckets.push((label, notes));
+        }
+        let mut buckets: Vec<NoteBucket<'_>> = Vec::new();
+        bucket(
+            &mut buckets,
+            "Global".to_string(),
+            koko_core::projects::notes_in_scope(&self.m8.notes, NoteScope::Global, None),
+        );
+        let mut claimed: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for project in &self.m8.projects {
+            let notes = koko_core::projects::notes_in_scope(
+                &self.m8.notes,
+                NoteScope::Project,
+                Some(&project.id),
+            );
+            claimed.extend(notes.iter().map(|n| n.id.as_str()));
+            bucket(
+                &mut buckets,
+                format!("Project \u{b7} {}", project.name),
+                notes,
+            );
+        }
+        // Project notes whose project is not in the loaded list
+        // (or carries no project id) still show, unlabelled by
+        // project rather than dropped.
+        let orphans: Vec<_> = self
+            .m8
+            .notes
+            .iter()
+            .filter(|n| {
+                n.scope == NoteScope::Project
+                    && n.deleted_at.is_none()
+                    && !claimed.contains(n.id.as_str())
+            })
+            .collect();
+        bucket(&mut buckets, "Project".to_string(), orphans);
+        bucket(
+            &mut buckets,
+            "Thread".to_string(),
+            koko_core::projects::notes_in_scope(&self.m8.notes, NoteScope::Thread, None),
+        );
+        bucket(
+            &mut buckets,
+            String::new(),
+            koko_core::projects::notes_in_scope(&self.m8.notes, NoteScope::Unknown, None),
+        );
         Value::list(
-            notes
+            buckets
                 .into_iter()
-                .map(|n| {
-                    shapes::NoteRow {
-                        key: n.id.clone(),
-                        id: n.id.clone(),
-                        title: n.title.clone(),
-                        preview: n.preview.clone(),
-                        scope: format!("{:?}", n.scope).to_lowercase(),
-                        pinned: n.pinned,
-                        checklist: koko_core::projects::checklist_label(n),
-                    }
-                    .to_value()
+                .flat_map(|(label, notes)| {
+                    notes.into_iter().map(move |n| {
+                        // Thread notes name their thread when it is
+                        // in the loaded list.
+                        let scope = if n.scope == NoteScope::Thread
+                            && let Some(thread) = n
+                                .thread_id
+                                .as_deref()
+                                .and_then(|id| self.threads.iter().find(|t| t.id == id))
+                            && !thread.title.trim().is_empty()
+                        {
+                            format!("Thread \u{b7} {}", thread.title.trim())
+                        } else {
+                            label.clone()
+                        };
+                        shapes::NoteRow {
+                            key: n.id.clone(),
+                            id: n.id.clone(),
+                            title: n.title.clone(),
+                            preview: n.preview.clone(),
+                            scope,
+                            pinned: n.pinned,
+                            checklist: koko_core::projects::checklist_label(n),
+                        }
+                        .to_value()
+                    })
                 })
                 .collect(),
         )

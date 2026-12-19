@@ -15,6 +15,23 @@ impl Koko {
             frames.extend(self.fold_composer(&event));
             self.fold_settings(&event);
             frames.extend(self.fold_dock(store, &event));
+            // Events that can carry fresh thread org: a snooze
+            // wake hiding in one owes a one-time reminder.
+            let org_scan = match &event {
+                LinkEvent::Threads { .. } => Some(true),
+                LinkEvent::ThreadsRefreshed { .. }
+                | LinkEvent::ThreadUpdated { .. }
+                | LinkEvent::ThreadCreated { .. } => Some(false),
+                LinkEvent::Event(ev)
+                    if matches!(
+                        ev.event.kind.as_deref(),
+                        Some("thread_created" | "thread_updated")
+                    ) =>
+                {
+                    Some(false)
+                }
+                _ => None,
+            };
             match event {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
@@ -548,6 +565,19 @@ impl Koko {
                     }
                 }
                 _ => {}
+            }
+            if let Some(full) = org_scan {
+                for (thread_id, title) in self.snooze_wake_reminders(full) {
+                    self.shell_push_toast(
+                        store,
+                        shell_ui::ToastKind::Notice,
+                        title,
+                        "Snooze ended \u{2014} this thread is back.".to_string(),
+                        Some(thread_id),
+                        shell_ui::ToastAction::OpenThread,
+                        Some(shell_ui::TOAST_TTL_MS),
+                    );
+                }
             }
         }
         frames
