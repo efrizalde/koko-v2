@@ -112,9 +112,8 @@ the module. Inline svg + host commands landed after that
 (4515e5c130): logo/ring render, copy/picker/selection work. Still not usable-complete: the Windows preview is
 untested by Grope on a real Windows machine, and parity,
 installer/signing, and the gaps named per slice remain. The
-Svg/host-commands slice is in flight on `feat/windows-commands`
-(`990e28b`, MVP run 50537049526) and has not landed on
-integration; degrade mode stays required for inline Svg,
-declared plan fetches, and host commands until it does and is
-verified. Retest upstream pin monthly; keep fork diff minimal
+Svg/host-commands slice landed on integration (`990e28b`,
+`10300a3`; MVP run 50537049526 success, windows-exact-preview
+17.8MB real); degrade mode stays required for declared plan
+fetches and the remaining constructs named above. Retest upstream pin monthly; keep fork diff minimal
 for rebase.

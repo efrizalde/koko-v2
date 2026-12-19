@@ -130,8 +130,8 @@ text end, single-line field paint, no IME). Images render for
 data:/symbol: sources (fork 51c82860d2; http(s) sources and
 symbol tint do not), and daemon events refresh the UI live via
 topic announce. Degrade mode (`EXACT_WINDOWS_DEGRADE=1`) is
-still required for inline Svg, declared plan fetches, and host
-commands. So this is not yet a usable-complete Windows app
+still required for declared plan fetches and remaining
+constructs (inline Svg + host commands landed, fork 4515e5c130). So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity unproven.
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native

@@ -54,8 +54,8 @@ below is unreleased development, summarized from git history
   preview via the `efrizalde/exact` fork (degrade slice, native
   `koko_logic.dll` module, daemon HTTP/WebSocket/storage
   carrier, live daemon-event refresh, `data:`/`symbol:` image
-  rendering, routed text fields — degrade mode still required
-  for inline Svg, declared plan fetches, and host commands);
+  rendering, routed text fields, inline Svg + host commands — degrade mode
+  still required for declared plan fetches and remaining constructs);
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
   Every MVP artifact passes `scripts/verify-mvp-artifact.sh`
@@ -81,9 +81,9 @@ below is unreleased development, summarized from git history
 - No Windows packager in the Exact toolchain; the fork preview
   host has the native module, HTTP/WebSocket carrier, live
   refresh, `data:`/`symbol:` image rendering, and routed text
-  fields (caret at text end, single-line paint, no IME), but
-  degrade mode is still required for inline Svg, declared plan
-  fetches, and host commands, http(s) image sources and symbol
+  fields (caret at text end, single-line paint, no IME) and
+  inline Svg + host commands, but degrade mode is still
+  required for declared plan fetches and remaining constructs, http(s) image sources and symbol
   tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is

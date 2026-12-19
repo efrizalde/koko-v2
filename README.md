@@ -26,9 +26,10 @@ HTTP/WebSocket carrier, and live refresh from the `efrizalde/exact`
 fork), is untested on a real Windows machine. `data:`/`symbol:`
 images render (fork `51c82860d2`; http(s) sources and symbol
 tint do not) and routed text fields type (fork `0c4f4db4cc`;
-caret at text end, single-line paint, no IME), but degrade
-mode is still required for inline Svg, declared plan fetches,
-and host commands (`docs/packaging-status.md`,
+caret at text end, single-line paint, no IME) and inline Svg
+plus host commands render/run (fork `4515e5c130`), but degrade
+mode is still required for declared plan fetches and remaining
+constructs (`docs/packaging-status.md`,
 `docs/exact-fork-plan.md`), so it is not a usable build yet.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
