@@ -180,7 +180,7 @@ Kept, deliberately:
   giving each row the field it reads", at the
   `for pl in patchLines` inside the `shellDockRows` loop.
   The rows-times-items walk never happens: the patch column
-  sits under `d.kind == "file" &&
+  sits under `d.kind == "file" && d.value != "" &&
   shellChanges.expandedPath == d.value`, `expandedPath` is a
   single path string in the data module, and the changes
   panel emits one file row per changed path, so at most one
@@ -213,10 +213,21 @@ Kept, deliberately:
   Revisit only if the data module ever emits multiple file
   rows per path or the patch stops being single-expansion;
   then the warning becomes a real rows-times-items cost.
-  Separate latent bug found while verifying the guard
-  (2026-12-19, not fixed here): explorer-panel file rows
-  carry `value == ""`, so with `expandedPath` empty the
-  guard matches every explorer row and renders an empty
-  patch column under each; adding `d.value != ""` to the
-  guard fixes it without touching intended patch display,
-  but that is a behavior change for its own slice.
+  Separate latent bug found while verifying the guard,
+  fixed 2026-12-19: explorer-panel file rows carry
+  `value == ""` (dock_rows.rs, `ShellPanel::Explorer`),
+  and `expanded_path` defaults to and is cleared to `""`
+  ("none"), so the guard matched every explorer row and
+  rendered an empty patch column under each. The guard
+  now also requires `d.value != ""`, which cannot affect
+  intended patch display (changes-panel file rows carry
+  the file path as `value`). The same empty-sentinel
+  pattern in the dock row highlight (`d.value ==
+  shellChanges.turnId` / `== shellChanges.commit`, both
+  defaulting to `""`) got the same `d.value != ""`
+  requirement; turn/commit row values are daemon ids and
+  hashes, never constructed empty, so that half is
+  hardening only. Other contract equality guards compare
+  ids, keys, or option values where empty is either a
+  legitimate selectable value or never constructed, and
+  were left alone.

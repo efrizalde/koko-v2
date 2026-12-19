@@ -3977,7 +3977,7 @@ component Koko
                           elif shellDockRows.length == 0 && shellDock.activePanel != "changes"
                             text "Nothing here yet." color="text.tertiary" font-size="13px" padding="16px 8px" testId="dock-empty"
                           for d in shellDockRows key=d.id
-                            button press=dockContentAction(d.id, d.action, d.value) testId=d.testId min-height="30px" border-radius="8px" background-color=((d.kind == "turn" && d.value == shellChanges.turnId) || (d.kind == "commit" && d.value == shellChanges.commit) ? "fill.selected" : "transparent") border="none" padding=`4px 8px 4px ${8 + d.depth * 16}px` display="flex" align-items="center" gap=8
+                            button press=dockContentAction(d.id, d.action, d.value) testId=d.testId min-height="30px" border-radius="8px" background-color=((d.value != "" && d.kind == "turn" && d.value == shellChanges.turnId) || (d.value != "" && d.kind == "commit" && d.value == shellChanges.commit) ? "fill.selected" : "transparent") border="none" padding=`4px 8px 4px ${8 + d.depth * 16}px` display="flex" align-items="center" gap=8
                               column flex=1 display="flex" flex-direction="column" align-items="flex-start"
                                 text d.title line-clamp=1 font-size="13px"
                                 if d.detail != ""
@@ -3986,7 +3986,7 @@ component Koko
                                 text d.badge color="text.tertiary" font-size="11px"
                               if d.value != "" && d.kind != "turn" && d.kind != "commit" && d.kind != "file"
                                 text d.value color="text.secondary" font-size="12px"
-                            if d.kind == "file" && shellChanges.expandedPath == d.value
+                            if d.kind == "file" && d.value != "" && shellChanges.expandedPath == d.value
                               column margin="0 8px 8px 8px" background-color="surface.content" border-radius="8px" border="0.6px solid" border-color="border.hairline" padding="8px" gap=6 testId="changes-patch"
                                 if shellChanges.patchState == "loading"
                                   text "Loading changes…" color="text.secondary" font-size="12px"
