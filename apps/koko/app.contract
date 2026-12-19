@@ -41,7 +41,7 @@ type NoteRow = { key: string, id: string, title: string, preview: string, scope:
 
 type TaskRow = { key: string, id: string, taskKey: string, title: string, status: string, priority: number, live: bool }
 
-type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool }
+type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool }
 
 type ContinueItem = { id: string, title: string, providerKind: string, timeLabel: string }
 
@@ -1354,6 +1354,16 @@ component Koko
     send m8Changed = noteDelete(id)
   action taskRemove(id: string)
     send m8Changed = taskDelete(id)
+  action openM8Editor(kind: string, id: string)
+    send m8Changed = m8EditorOpen(kind, id)
+  action editM8Editor(field: string, v: string)
+    send m8Changed = m8EditorEdit(field, v)
+  action saveM8Editor
+    send m8Changed = m8EditorSave()
+  action closeM8Editor
+    send m8Changed = m8EditorClose()
+  action previewM8Schedule
+    send m8Changed = m8SchedulePreview()
   action editNoteDraft(v: string)
     noteDraft = v
   action createNote
@@ -1797,10 +1807,31 @@ component Koko
                     row display="flex" align-items="center" gap=8
                       text "Schedules" font-size="18px" font-weight=700
                       column flex=1
+                      button press=openM8Editor("schedule", "") testId="schedule-new" height="26px" border-radius="8px" background-color="accent.control" border="none" padding="0 10px"
+                        text "New schedule" font-size="12px" color="accent.controlText"
                       button press=pickRail("schedules") testId="schedules-refresh" height="26px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                         text "Refresh" font-size="12px"
                     if m8.error != ""
                       text m8.error color="status.red" font-size="12px" testId="schedules-error"
+                    if m8.editorKind == "schedule"
+                      column gap=6 padding="12px" border-radius="10px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" testId="schedule-editor"
+                        text (m8.editorId == "" ? "New schedule" : "Edit schedule") font-size="14px" font-weight=700
+                        input value=m8.editorTitle input=editM8Editor("title") placeholder="Name" aria-label="Schedule name" testId="schedule-editor-name" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                        input value=m8.editorBody input=editM8Editor("body") placeholder="Prompt each run sends" aria-label="Schedule prompt" testId="schedule-editor-prompt" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                        row display="flex" align-items="center" gap=8
+                          input value=m8.editorTime input=editM8Editor("time") placeholder="09:00" aria-label="Daily time HH:MM" testId="schedule-editor-time" color="text.primary" width="90px" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                          input value=m8.editorProjectId input=editM8Editor("project") placeholder="Project id" aria-label="Project id" testId="schedule-editor-project" color="text.primary" flex=1 height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                          button press=previewM8Schedule testId="schedule-editor-preview-btn" height="30px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
+                            text "Preview" font-size="12px"
+                        if m8.editorPreview != ""
+                          text m8.editorPreview color="text.secondary" font-size="12px" testId="schedule-editor-preview"
+                        if m8.editorProblems != ""
+                          text m8.editorProblems color="status.red" font-size="12px" testId="schedule-editor-problems"
+                        row display="flex" align-items="center" gap=8
+                          button press=saveM8Editor testId="schedule-editor-save" height="30px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                            text "Save schedule" font-size="12px" color="accent.controlText"
+                          button press=closeM8Editor testId="schedule-editor-cancel" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                            text "Cancel" font-size="12px"
                     if schedules.length == 0
                       text "No schedules yet." color="text.secondary" font-size="12px" testId="schedules-empty"
                     list id="schedule-rows" listStyle="none" flex=1 min-height=0 testId="schedules-list"
@@ -1821,6 +1852,8 @@ component Koko
                                 text "Run now" font-size="12px"
                               button press=scheduleToggle(sc.id, !sc.enabled) testId=`schedule-toggle-${sc.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
                                 text (sc.enabled ? "Pause" : "Resume") font-size="12px"
+                            button press=openM8Editor("schedule", sc.id) testId=`schedule-edit-${sc.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                              text "Edit" font-size="12px"
                             button press=scheduleRemove(sc.id) testId=`schedule-delete-${sc.id}` aria-label="Delete schedule" width="26px" height="26px" background-color="transparent" border="none"
                               image "symbol:delete"
                     text "Projects" font-size="18px" font-weight=700 testId="projects-title"
@@ -1845,6 +1878,20 @@ component Koko
                         text "Add note" font-size="12px" color="accent.controlText"
                     if m8.error != ""
                       text m8.error color="status.red" font-size="12px" testId="notes-error"
+                    if m8.editorKind == "note"
+                      column gap=6 padding="12px" border-radius="10px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" testId="note-editor"
+                        text "Edit note" font-size="14px" font-weight=700
+                        input value=m8.editorTitle input=editM8Editor("title") placeholder="Title" aria-label="note title" testId="note-editor-title" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                        textarea value=m8.editorBody input=editM8Editor("body") placeholder="Body" aria-label="note body" testId="note-editor-body" color="text.primary" rows=4 box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="8px 10px"
+                        if m8.editorLoading
+                          text "Loading…" color="text.secondary" font-size="12px" testId="note-editor-loading"
+                        if m8.editorProblems != ""
+                          text m8.editorProblems color="status.red" font-size="12px" testId="note-editor-problems"
+                        row display="flex" align-items="center" gap=8
+                          button press=saveM8Editor testId="note-editor-save" disabled=m8.editorLoading height="30px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                            text "Save" font-size="12px" color="accent.controlText"
+                          button press=closeM8Editor testId="note-editor-cancel" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                            text "Cancel" font-size="12px"
                     if notes.length == 0
                       text "No notes yet." color="text.secondary" font-size="12px" testId="notes-empty"
                     list id="note-rows" listStyle="none" flex=1 min-height=0 testId="notes-list"
@@ -1857,6 +1904,8 @@ component Koko
                                 if n.checklist != ""
                                   text n.checklist color="text.secondary" font-size="11px"
                               text n.preview color="text.tertiary" font-size="11px" line-clamp=1
+                            button press=openM8Editor("note", n.id) testId=`note-edit-${n.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                              text "Edit" font-size="12px"
                             button press=noteTogglePin(n.id, !n.pinned) testId=`note-pin-${n.id}` aria-label=(n.pinned ? "Unpin note" : "Pin note") width="26px" height="26px" background-color="transparent" border="none"
                               image "symbol:bookmark"
                             button press=noteRemove(n.id) testId=`note-delete-${n.id}` aria-label="Delete note" width="26px" height="26px" background-color="transparent" border="none"
@@ -1870,6 +1919,20 @@ component Koko
                         text "Add task" font-size="12px" color="accent.controlText"
                     if m8.error != ""
                       text m8.error color="status.red" font-size="12px" testId="tasks-error"
+                    if m8.editorKind == "task"
+                      column gap=6 padding="12px" border-radius="10px" background-color="surface.content" border="0.6px solid" border-color="border.hairline" testId="task-editor"
+                        text "Edit task" font-size="14px" font-weight=700
+                        input value=m8.editorTitle input=editM8Editor("title") placeholder="Title" aria-label="task title" testId="task-editor-title" color="text.primary" height="30px" box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="0 10px"
+                        textarea value=m8.editorBody input=editM8Editor("body") placeholder="Body" aria-label="task body" testId="task-editor-body" color="text.primary" rows=4 box-sizing="border-box" background-color="surface.content" border="0.6px solid" border-color="border.hairline" border-radius="8px" padding="8px 10px"
+                        if m8.editorLoading
+                          text "Loading…" color="text.secondary" font-size="12px" testId="task-editor-loading"
+                        if m8.editorProblems != ""
+                          text m8.editorProblems color="status.red" font-size="12px" testId="task-editor-problems"
+                        row display="flex" align-items="center" gap=8
+                          button press=saveM8Editor testId="task-editor-save" disabled=m8.editorLoading height="30px" border-radius="8px" background-color="accent.control" border="none" padding="0 12px"
+                            text "Save" font-size="12px" color="accent.controlText"
+                          button press=closeM8Editor testId="task-editor-cancel" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                            text "Cancel" font-size="12px"
                     if tasks.length == 0
                       text "No tasks yet." color="text.secondary" font-size="12px" testId="tasks-empty"
                     list id="task-rows" listStyle="none" flex=1 min-height=0 testId="tasks-list"
@@ -1882,6 +1945,8 @@ component Koko
                               text t.status color="text.secondary" font-size="11px"
                             if t.live
                               progress
+                            button press=openM8Editor("task", t.id) testId=`task-edit-${t.id}` height="26px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
+                              text "Edit" font-size="12px"
                             button press=taskRemove(t.id) testId=`task-delete-${t.id}` aria-label="Delete task" width="26px" height="26px" background-color="transparent" border="none"
                               image "symbol:delete"
                 elif shellShell.railPage == "prs"
