@@ -1,11 +1,13 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `3a5ba72`
-(last verified green CI run 50660839583, 10/10; round 64
-merged — docs36 `9681955`, tests48 `4690a51` (data 661
-tests), testscore38 `37241a0` (core 558 tests);
+State at 2026-12-21, integration HEAD `f29d7bc`
+(last verified green CI run 50665783280, 10/10; round 65
+merged — docs37 `ba69834`, tests49 `f45c879` wire
+identities fold canonical with junk dropping (data 673
+tests), testscore39 `fc1941d` (core 564 tests);
 quality40 scripts slice still in flight, not merged;
-MVP run 50657218469 in progress, no artifact claimed
+MVP run 50657218469 succeeded; parity-seeded-geist MVP
+run 50663825220 in progress, no artifact claimed
 from it yet;
 windows-installer `4d3db02` merged in `fc2cd5f`), Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
