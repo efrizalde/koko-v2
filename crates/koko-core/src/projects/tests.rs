@@ -825,6 +825,21 @@ fn graph_clamps_extreme_lane_geometry() {
     let mut left = entry(0, 3);
     left.incoming = vec![2];
     assert_eq!(graph_lane_glyphs(&graph_rows(&[left])[0]), "●   │");
+    // Padding is not part of the hash or a ref label; blank
+    // refs drop and duplicates collapse.
+    let mut padded = entry(0, 1);
+    padded.hash = " 0123456789abcdef ".to_string();
+    padded.refs = vec![
+        " main ".into(),
+        String::new(),
+        "main".into(),
+        "v1".into(),
+        "  ".into(),
+    ];
+    let rows = graph_rows(&[padded]);
+    assert_eq!(rows[0].hash, "0123456789abcdef");
+    assert_eq!(rows[0].short_hash, "01234567");
+    assert_eq!(rows[0].refs, ["main", "v1"]);
 }
 
 fn repo_source(content_hash: &str, approved_hash: Option<&str>) -> ScheduleRepoSource {
@@ -1020,6 +1035,50 @@ fn schedule_draft_problem_edges() {
         expr: "0 9 * * 1 extra".to_string(),
     };
     assert_eq!(schedule_draft_problems(&draft).len(), 1);
+    // Five fields are not enough: each must be in range.
+    // Out-of-range, reversed, zero-step, signed, empty-list,
+    // and word fields are refused; lists, ranges, steps,
+    // names, and `?` day fields pass.
+    for bad in [
+        "99 99 99 99 99",
+        "60 9 * * 1",
+        "0 24 * * 1",
+        "0 9 0 * 1",
+        "0 9 32 * 1",
+        "0 9 * 13 1",
+        "0 9 * 0 1",
+        "0 9 * * 8",
+        "0 9 * * FRI-MON",
+        "30-10 9 * * 1",
+        "*/0 9 * * 1",
+        "*/-5 9 * * 1",
+        "+5 9 * * 1",
+        "0,,30 9 * * 1",
+        "0, 9 * * 1",
+        "a b c d e",
+        "? 9 * * 1",
+        "0 9 * ? 1",
+        "0 9 * JANUARY 1",
+        "0 9 * * 1/99999999999999999999",
+    ] {
+        draft.timing = ScheduleTiming::Cron {
+            expr: bad.to_string(),
+        };
+        assert_eq!(schedule_draft_problems(&draft).len(), 1, "{bad}");
+    }
+    for good in [
+        "*/15 9-17 * * MON-FRI",
+        "0,30 9 1,15 JAN,JUN *",
+        "0 9 ? * 7",
+        "0 9 * * sun",
+        "0 9 29 2 *",
+        "5/10 * * * *",
+    ] {
+        draft.timing = ScheduleTiming::Cron {
+            expr: good.to_string(),
+        };
+        assert!(schedule_draft_problems(&draft).is_empty(), "{good}");
+    }
     // Weekly: an out-of-range day is a problem even beside
     // a valid one; unknown timing cannot be edited here.
     draft.timing = ScheduleTiming::Weekly {

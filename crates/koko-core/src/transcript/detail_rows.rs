@@ -10,7 +10,8 @@ use super::tool_line::{
 };
 use super::turns::TurnGroup;
 use super::{
-    Block, DisclosureDefault, MarkerKind, MediaRef, PatchState, ToolCall, TranscriptState, Value,
+    Block, DisclosureDefault, MarkerKind, MediaRef, PatchState, PullRequestLink, ToolCall,
+    TranscriptState, Value,
 };
 
 pub(super) fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<TranscriptRow>) {
@@ -345,16 +346,20 @@ pub(super) fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
             model,
             effort,
         } => {
-            let mut text = provider.clone();
-            if let Some(model) = model {
-                text.push_str(" · ");
-                text.push_str(model);
-            }
-            if let Some(effort) = effort {
-                text.push_str(" · ");
-                text.push_str(effort);
-            }
-            r.text = text;
+            // Blank parts name nothing: a divider of bare
+            // separators (or padding around a word) says less
+            // than naming the change itself.
+            let parts: Vec<&str> = [Some(provider.as_str()), model.as_deref(), effort.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .collect();
+            r.text = if parts.is_empty() {
+                "Settings changed".to_string()
+            } else {
+                parts.join(" · ")
+            };
             r.kind = "divider";
         }
         MarkerKind::Reverted { .. } => {
@@ -371,10 +376,15 @@ pub(super) fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
                 "Refreshing context…".to_string()
             } else {
                 match window_tokens {
-                    Some(window) => {
-                        format!("Context refreshed ({used_tokens} of {window} tokens)")
-                    }
-                    None => "Context refreshed".to_string(),
+                    // A zero window is no window, and a used
+                    // count past it is malformed: never print
+                    // "5 of 0 tokens" or more used than exist.
+                    Some(window) if *window > 0 => format!(
+                        "Context refreshed ({} of {window} token{})",
+                        used_tokens.min(window),
+                        if *window == 1 { "" } else { "s" }
+                    ),
+                    _ => "Context refreshed".to_string(),
                 }
             };
             r.live = *pending;
@@ -385,38 +395,82 @@ pub(super) fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
             omitted,
             ..
         } => {
-            r.text = format!("Earlier on {from_machine_name}");
-            r.meta = format!("{} messages", items.len() + *omitted as usize);
+            let machine = from_machine_name.trim();
+            r.text = if machine.is_empty() {
+                "Earlier messages".to_string()
+            } else {
+                format!("Earlier on {machine}")
+            };
+            let count = u64::try_from(items.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(u64::from(*omitted));
+            r.meta = format!("{count} message{}", if count == 1 { "" } else { "s" });
         }
         MarkerKind::BrowserOpen { host, resolved } => {
-            r.text = if *resolved {
-                format!("Opened {host}")
-            } else {
-                format!("Open {host}?")
+            // A blank host names no page; padding is not part
+            // of the host either.
+            let host = host.trim();
+            r.text = match (*resolved, host.is_empty()) {
+                (true, true) => "Opened a page".to_string(),
+                (true, false) => format!("Opened {host}"),
+                (false, true) => "Open a page?".to_string(),
+                (false, false) => format!("Open {host}?"),
             };
             r.icon = "browser";
         }
         MarkerKind::OutsideRepoChanged { names } => {
-            r.text = format!("Changed outside this repo: {}", names.join(", "));
+            // Blank names name no repo, and the same repo
+            // listed twice changed once.
+            let mut cleaned: Vec<&str> = Vec::new();
+            for name in names.iter().map(|name| name.trim()) {
+                if !name.is_empty() && !cleaned.contains(&name) {
+                    cleaned.push(name);
+                }
+            }
+            r.text = if cleaned.is_empty() {
+                "Changed outside this repo".to_string()
+            } else {
+                format!("Changed outside this repo: {}", cleaned.join(", "))
+            };
             r.icon = "warning";
         }
-        MarkerKind::PullRequest { link } => {
-            r.kind = "pr";
-            r.text = format!("{}/{} #{}", link.owner, link.repo, link.number);
-            r.detail = format!("{}/{}", link.owner, link.repo);
-            r.extra.clone_from(&link.url);
-            r.meta = match link.reason.trim().to_lowercase().as_str() {
-                "created" => "Opened".to_string(),
-                "pushed" => "Pushed".to_string(),
-                // An unknown reason shows trimmed, never as
-                // blank padding around a word.
-                _ => link.reason.trim().to_string(),
-            };
-            r.action_id = "open-pr".to_string();
-            r.secondary_id = "pr-detail".to_string();
-            r.action_params = link.number.to_string();
-            r.icon = "pr";
-        }
+        MarkerKind::PullRequest { link } => fill_pr_marker(&mut r, link),
     }
     r
+}
+
+/// Fills a pull-request marker row from its link.
+fn fill_pr_marker(r: &mut TranscriptRow, link: &PullRequestLink) {
+    r.kind = "pr";
+    // Blank owner/repo name no repository, and PR
+    // number 0 names no PR: neither may render as
+    // "/ #0" nor carry open/detail actions.
+    let owner = link.owner.trim();
+    let repo = link.repo.trim();
+    let named = !owner.is_empty() && !repo.is_empty();
+    r.text = match (named, link.number) {
+        (true, 0) => format!("{owner}/{repo}"),
+        (true, number) => format!("{owner}/{repo} #{number}"),
+        (false, 0) => "Pull request".to_string(),
+        (false, number) => format!("Pull request #{number}"),
+    };
+    r.detail = if named {
+        format!("{owner}/{repo}")
+    } else {
+        String::new()
+    };
+    r.extra = link.url.trim().to_string();
+    r.meta = match link.reason.trim().to_lowercase().as_str() {
+        "created" => "Opened".to_string(),
+        "pushed" => "Pushed".to_string(),
+        // An unknown reason shows trimmed, never as
+        // blank padding around a word.
+        _ => link.reason.trim().to_string(),
+    };
+    if link.number > 0 {
+        r.action_id = "open-pr".to_string();
+        r.secondary_id = "pr-detail".to_string();
+        r.action_params = link.number.to_string();
+    }
+    r.icon = "pr";
 }

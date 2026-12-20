@@ -62,13 +62,23 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
                 out.dedup();
                 out
             };
+            // Padding is not part of a hash or a ref label,
+            // a blank ref names nothing, and the same ref
+            // listed twice labels the row once.
+            let hash = e.hash.trim();
+            let mut refs: Vec<String> = Vec::new();
+            for label in e.refs.iter().map(|label| label.trim()) {
+                if !label.is_empty() && !refs.iter().any(|kept| kept == label) {
+                    refs.push(label.to_string());
+                }
+            }
             GraphRow {
-                hash: e.hash.clone(),
-                short_hash: e.hash.chars().take(8).collect(),
+                hash: hash.to_string(),
+                short_hash: hash.chars().take(8).collect(),
                 subject: e.subject.clone(),
                 author: e.author.clone(),
                 date: e.date.clone(),
-                refs: e.refs.clone(),
+                refs,
                 lane: e.lane.min(lane_count - 1),
                 incoming: clamp(&e.incoming),
                 through: clamp(&e.through),

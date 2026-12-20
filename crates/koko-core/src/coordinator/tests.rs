@@ -905,6 +905,11 @@ fn validate_target_unavailable_and_blank_fields() {
     assert_eq!(validated.effort.as_deref(), Some("high"));
     // An explicitly picked instance is kept verbatim.
     assert_eq!(validated.provider.instance, "work");
+    // Padding on the catalog row is not a different harness,
+    // and the validated kind is the trimmed word.
+    let padded_catalog = vec![status(" codex ", vec![PermissionMode::Supervised])];
+    let validated = validate_target(&target("codex", ""), &padded_catalog).expect("valid");
+    assert_eq!(validated.provider.kind, "codex");
 }
 
 #[test]
