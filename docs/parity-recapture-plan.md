@@ -63,7 +63,10 @@ working glyph via indeterminate progress paint on fork
 scratch bitmap-harness measurements, not manifest
 captures, so nothing below is re-captured and no parity
 claim follows; captures owed must be taken on the
-`3576fac7e3` pin)
+`3576fac7e3` pin), and again at `4e2c896`
+(round 52: data/crates tests and gate-script silent-pass
+fixes only, fork pin unchanged at `3576fac7e3`; nothing
+re-captured, no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

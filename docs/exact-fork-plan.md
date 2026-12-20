@@ -110,11 +110,12 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 paste/selection/pan/drop -> 8 end lists/insets/decorations
 (degrade removed) -> 9 drag-over dispatch -> 10 single-file
 double-click build -> 11 styled field paint -> 12 attachment
-upload body_from -> 13 line-clamp.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, and 13 have landed,
+upload body_from -> 13 line-clamp -> 14 indeterminate
+progress paint.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, and 14 have landed,
 including live daemon-event refresh via the announce
 transport (koko-data/koko-logic now build against fork rev
-`02147f8d00`, slice 13): staged daemon HTTP/WebSocket/storage work runs
+`3576fac7e3`, slice 14): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
 watching resources with no input turn. Images landed after that
 (51c82860d2): data:/symbol: sources decode and render. Text
@@ -236,7 +237,7 @@ fork diff minimal for rebase.
     module's deadline instead of the agent's 15 s global one.
     koko-data/koko-logic pinned fork rev 8b8171150e at this
     slice so the shipped dll encodes the wrapper (pin has
-    since moved to 02147f8d00, slice 13). Proven by
+    since moved to 3576fac7e3, slice 14). Proven by
     a_body_from_a_file_crosses_the_module_seam_by_path (codec
     round-trip and refusals) and
     later_upload_posts_the_staged_file_body (local server
@@ -256,7 +257,8 @@ fork diff minimal for rebase.
     84.56% -> 85.09%, composer draft 90.95% -> 91.53%
     similarity vs the v0.3.2 references (bitmap-font harness,
     scroll/seed offsets included; not a parity claim).
-    koko-data/koko-logic pin fork rev 09018564b8.
+    koko-data/koko-logic pinned fork rev 09018564b8 at this
+    slice (pin has since moved to 3576fac7e3, slice 14).
     Device-untested.
 14. Indeterminate progress paint: SLICE LANDED on fork
     (3576fac7e3, branch feat/parity-progress). The shared
