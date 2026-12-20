@@ -220,8 +220,19 @@ impl FindState {
             return None;
         }
         let len = i64::try_from(self.hits.len()).unwrap_or(1);
-        let current = i64::try_from(self.index.unwrap_or(0)).unwrap_or(0);
-        let next = (current + i64::from(delta)).rem_euclid(len);
+        // No (valid) current hit: stepping enters from the end
+        // it moves toward, so next lands on the first hit and
+        // previous on the last instead of skipping one.
+        let current = match self.index.filter(|index| *index < self.hits.len()) {
+            Some(index) => i64::try_from(index).unwrap_or(0),
+            None if delta < 0 => len,
+            None => -1,
+        };
+        let next = if delta == 0 && current < 0 {
+            0
+        } else {
+            (current + i64::from(delta)).rem_euclid(len)
+        };
         self.index = usize::try_from(next).ok();
         self.current()
     }
@@ -680,5 +691,29 @@ mod tests {
         assert_eq!(find.next_offset(), None);
         assert_eq!(find.begin_next_page(), None);
         assert!(!find.loading, "no page was started");
+    }
+
+    #[test]
+    fn step_from_no_selection_lands_on_an_end_hit() {
+        let mut find = FindState::new();
+        find.apply_result(result(vec![hit(1, 0), hit(5, 0), hit(9, 0)], false), None);
+        // No current hit: next is the first hit, not the
+        // second; previous is the last.
+        find.index = None;
+        assert_eq!(find.next_hit().map(|h| h.seq), Some(1));
+        find.index = None;
+        assert_eq!(find.prev_hit().map(|h| h.seq), Some(9));
+        // A stale index past the list behaves the same, and a
+        // zero step recovers to the first hit (as the count
+        // label already falls back to it).
+        find.index = Some(99);
+        assert_eq!(find.next_hit().map(|h| h.seq), Some(1));
+        find.index = Some(99);
+        assert_eq!(find.step(0).map(|h| h.seq), Some(1));
+        // Larger steps count from the end they enter at.
+        find.index = None;
+        assert_eq!(find.step(2).map(|h| h.seq), Some(5));
+        find.index = None;
+        assert_eq!(find.step(-2).map(|h| h.seq), Some(5));
     }
 }

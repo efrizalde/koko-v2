@@ -64,7 +64,13 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
 
     let projects = transport.call(projects::LIST, json!({})).await?;
     let threads = transport.call(threads::LIST, json!({})).await?;
-    let head_seq = threads.get("head_seq").and_then(Value::as_i64).unwrap_or(0);
+    // Seqs start at 0: a malformed negative head clamps there
+    // instead of becoming a negative subscribe cursor.
+    let head_seq = threads
+        .get("head_seq")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
 
     let sub_params = serde_json::to_value(EventsSubscribeParams {
         thread_id: None,
@@ -84,7 +90,7 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
             projects,
             threads,
             subscription_id: sub.subscription_id,
-            head_seq: sub.head_seq,
+            head_seq: sub.head_seq.max(0),
         },
     ))
 }

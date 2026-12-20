@@ -337,13 +337,25 @@ pub fn is_plan_approval(request: &ApprovalRequest, decision: &ApprovalDecision) 
             };
             let alone =
                 |answer: &str| answer == form.approve_label || answer == form.approve_option_id;
-            if let Some(answer) = response
-                .get("answers")
-                .and_then(|answers| answers.get(&form.question))
-            {
-                return match answer {
-                    Value::String(answer) => alone(answer),
-                    Value::Array(answers) => {
+            // Exactly one answer spelling, holding this
+            // question alone: an extra answer beside the
+            // approval, both spellings at once, or a malformed
+            // native map is not the exact form, and guessing
+            // which spelling the daemon would read could leave
+            // Plan on a refining answer.
+            if let Some(answers) = response.get("answers") {
+                if response.get("koko_answers").is_some() {
+                    return false;
+                }
+                let Some(map) = answers.as_object() else {
+                    return false;
+                };
+                if map.len() != 1 {
+                    return false;
+                }
+                return match map.get(&form.question) {
+                    Some(Value::String(answer)) => alone(answer),
+                    Some(Value::Array(answers)) => {
                         answers.len() == 1 && answers[0].as_str().is_some_and(alone)
                     }
                     _ => false,

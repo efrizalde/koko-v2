@@ -268,4 +268,27 @@ mod tests {
             ConnectionState::Disconnected
         );
     }
+
+    #[test]
+    fn broken_jitter_never_zeroes_or_panics_the_backoff() {
+        // A NaN jitter source falls back to the full ceiling
+        // instead of reconnecting immediately (or panicking).
+        let mut c = Connection::new();
+        c.apply(ConnectionEvent::ConnectStarted, f64::NAN);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, f64::NAN),
+            ConnectionState::Backoff { delay_ms: 500 }
+        );
+        // Out-of-range units clamp to the ceiling/floor.
+        c.apply(ConnectionEvent::BackoffElapsed, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, 99.0),
+            ConnectionState::Backoff { delay_ms: 1_000 }
+        );
+        c.apply(ConnectionEvent::BackoffElapsed, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketLost, -1.0),
+            ConnectionState::Backoff { delay_ms: 0 }
+        );
+    }
 }

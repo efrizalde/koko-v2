@@ -389,11 +389,11 @@ impl Link {
                     if !is_thread_sub && self.stage == Stage::AwaitingSubscribe && id_matches {
                         self.stage = Stage::Live;
                         self.subscription_id = Some(ready.subscription_id.clone());
-                        self.head_seq = ready.head_seq;
-                        self.last_seq = self.last_seq.max(ready.head_seq);
+                        self.head_seq = ready.head_seq.max(0);
+                        self.last_seq = self.last_seq.max(self.head_seq);
                         out.events.push(LinkEvent::Live {
                             subscription_id: ready.subscription_id,
-                            head_seq: ready.head_seq,
+                            head_seq: self.head_seq,
                         });
                     }
                 }

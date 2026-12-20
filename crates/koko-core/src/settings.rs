@@ -945,4 +945,44 @@ mod tests {
             "1 turn · some usage unpriced"
         );
     }
+
+    #[test]
+    fn rail_usage_clamps_percents_and_sorts_unknown_last() {
+        // Over-full and infinite usage read as exhausted,
+        // negative usage as untouched; an entry with no
+        // windows is unknown, not zero, and sorts last.
+        let mut no_windows = limits("pi", 0.0);
+        no_windows.limits.clear();
+        let result = UsageLimitsResult {
+            providers: vec![
+                no_windows,
+                limits("codex", -20.0),
+                limits("acp", 130.0),
+                limits("claude-code", f64::INFINITY),
+            ],
+            ..Default::default()
+        };
+        let entries = rail_usage(&result, &BTreeSet::new());
+        let providers: Vec<&str> = entries.iter().map(|e| e.provider.as_str()).collect();
+        assert_eq!(providers, ["acp", "claude-code", "codex", "pi"]);
+        assert_eq!(entries[0].tightest_remaining, Some(0.0));
+        assert!(entries[0].windows[0].exhausted);
+        assert_eq!(entries[1].tightest_remaining, Some(0.0));
+        assert_eq!(entries[2].tightest_remaining, Some(100.0));
+        assert!(!entries[2].windows[0].exhausted);
+        assert_eq!(entries[3].tightest_remaining, None);
+        // Per-account entries win over per-provider ones, and
+        // a blank plan adds no label suffix.
+        let mut account = limits("codex", 50.0);
+        account.plan = Some(String::new());
+        let result = UsageLimitsResult {
+            providers: vec![limits("pi", 10.0)],
+            accounts: vec![account],
+            ..Default::default()
+        };
+        let entries = rail_usage(&result, &BTreeSet::new());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].provider, "codex");
+        assert_eq!(entries[0].label, "Codex");
+    }
 }

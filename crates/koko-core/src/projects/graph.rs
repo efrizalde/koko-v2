@@ -88,12 +88,18 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
 /// occupancy only, never invented geometry.
 #[must_use]
 pub fn graph_lane_glyphs(row: &GraphRow) -> String {
+    // Cap at the display maximum even for a row built outside
+    // `graph_rows`: a malformed lane count must not widen (or
+    // hang) the strip, and an out-of-range own lane clamps to
+    // the last drawn lane so its dot stays visible.
+    let lane_count = row.lane_count.min(MAX_GRAPH_LANES);
+    let own = row.lane.min(lane_count.saturating_sub(1));
     let mut out = String::new();
-    for lane in 0..row.lane_count {
+    for lane in 0..lane_count {
         if lane > 0 {
             out.push(' ');
         }
-        out.push(if lane == row.lane {
+        out.push(if lane == own {
             '●'
         } else if row.incoming.contains(&lane)
             || row.through.contains(&lane)

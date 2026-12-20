@@ -1836,3 +1836,38 @@ fn task_column_nan_and_infinite_ranks_sort_last() {
         ]
     );
 }
+
+#[test]
+fn graph_lane_glyphs_caps_a_malformed_row() {
+    // A row built outside graph_rows can carry an absurd lane
+    // count; the strip is capped at the display maximum and
+    // the own-lane dot stays visible instead of looping (or
+    // allocating) for billions of lanes.
+    let row = GraphRow {
+        hash: "abc".to_string(),
+        short_hash: "abc".to_string(),
+        subject: String::new(),
+        author: String::new(),
+        date: String::new(),
+        refs: Vec::new(),
+        lane: u32::MAX,
+        incoming: vec![0],
+        through: Vec::new(),
+        outgoing: Vec::new(),
+        lane_count: u32::MAX,
+        is_head: false,
+        is_merge: false,
+    };
+    let glyphs = graph_lane_glyphs(&row);
+    assert_eq!(glyphs.chars().filter(|c| *c != ' ').count(), 2);
+    assert!(glyphs.starts_with('│'));
+    assert!(glyphs.ends_with('●'));
+    // Zero lanes is an empty strip, not a panic.
+    let empty = GraphRow {
+        lane_count: 0,
+        lane: 0,
+        incoming: Vec::new(),
+        ..row
+    };
+    assert_eq!(graph_lane_glyphs(&empty), "");
+}
