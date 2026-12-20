@@ -2026,7 +2026,13 @@ component Koko
                             text "Cancel" font-size="12px"
                     if schedules.length == 0
                       text "No schedules yet." color="text.secondary" font-size="12px" testId="schedules-empty"
-                    list id="schedule-rows" listStyle="none" flex=1 min-height=0 testId="schedules-list"
+                    // No flex=1 here: the list sits above the runs
+                    // panel and Projects, so a growing list left a
+                    // dead-space gap and pinned Projects to the
+                    // bottom. Cap the height instead; the list
+                    // shrink-wraps short content and scrolls past
+                    // the cap (tighter while the editor is open).
+                    list id="schedule-rows" listStyle="none" max-height=(m8.editorKind == "schedule" ? "176px" : "352px") testId="schedules-list"
                       section
                         for sc in schedules key=sc.key
                           row display="flex" align-items="center" gap=8 height="44px" padding="0 8px" border-radius="8px" testId=`schedule-${sc.id}`
