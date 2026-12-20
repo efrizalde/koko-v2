@@ -113,10 +113,8 @@ paste/selection/pan/drop -> 8 end lists/insets/decorations
 (degrade removed) -> 9 drag-over dispatch -> 10 single-file
 double-click build -> 11 styled field paint -> 12 attachment
 upload body_from -> 13 line-clamp -> 14 indeterminate
-progress paint -> 15 IME/mid-text editing -> 16 DirectWrite
-Geist labels in the shipped host build (koko-v2 workflow
-fix `059780a`, no fork rev move).
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, and 16 have
+progress paint -> 15 IME/mid-text editing.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, and 15 have
 landed, including live daemon-event refresh via the
 announce transport (koko-data/koko-logic now build
 against fork rev `a6be2ba2be`, slice 15): staged daemon
@@ -296,21 +294,54 @@ fork diff minimal for rebase.
     the slice-5 caret-at-end/no-IME limits. Single-line
     field paint is unchanged in the docs' evidence.
     Device-untested; no parity claim follows.
-16. DirectWrite Geist labels in the shipped host: LANDED in
-    koko-v2 (`059780a`, no fork rev move; pin stays
-    a6be2ba2be). The MVP job built `exact-windows` without
-    the `directwrite` feature, so the shipped `koko.exe`
-    painted the bitmap strike at every font size and the
-    bundled Geist fonts were never loaded; only
-    `exact-windows-form` carried the feature. The job now
-    builds the host with `directwrite`, fails instead of
-    masking a failed build, and rotates the cache key so a
-    cached bitmap exe cannot survive. Headless boot-shell
-    capture rides the same windows-latest job (real
-    `app.plan` at 1280x820, bitmap vs DirectWrite+Geist
-    scored against the light shell/sidebar/transcript/
-    composer references; boot shell only, no daemon in CI,
-    not a parity claim), and the fork labels suite runs
-    there too. First MVP run (50619739256) was still in
-    progress at the 2026-12-20 audit: no DirectWrite
-    artifact measured yet, device-untested.
+16. Geist/DirectWrite capture parity: the shipped host never
+    painted Geist. The MVP job built `exact-windows` without
+    the `directwrite` feature (only `exact-windows-form`
+    carried it), so `koko.exe` used the bitmap strike at every
+    size — the strike scales by whole multiples of 16px, so
+    10–20px text all painted at one size and weight — and the
+    bundled `fonts/` were never loaded. Fixed in koko-v2 CI:
+    the host builds with `--features directwrite`, a failed
+    build no longer masks as success, and the exe cache key
+    rotated so a cached bitmap exe cannot survive. Headless
+    capture now rides the MVP windows job
+    (`scripts/parity/capture_test.rs` renders the real plan
+    at 1280×820 through the display host, bitmap and
+    DirectWrite, light and a root-`color-scheme="dark"`
+    scratch plan; `compare.py` scores both, captures upload
+    as `koko-parity-captures-<sha>`). Boot shell only — no
+    daemon in CI, so sidebar/transcript/composer references
+    score as cross-state context, not parity. Run
+    50619739256 (light): vs connecting-light, bitmap 97.74%
+    similarity / mean-delta 1.48, DirectWrite Geist 97.72% /
+    1.13; vs empty-light 90.52% / 2.67 → 90.52% / 2.32.
+    Similarity is flat because most pixels are flat ground;
+    mean-delta and ink extents carry the text signal:
+    "This computer" ink width 84px bitmap → 90px DirectWrite
+    = reference 90px, "New chat" 54 → 59 = reference 59,
+    ink counts roughly halving toward the reference. Top
+    remaining text deltas, in order: (1) the fork's
+    DirectWrite label path ignores authored `line-height`
+    and `letter-spacing` (`host/windows/src/labels.rs`
+    Style carries neither; the Pango host honours both), so
+    transcript prose authored 14px/23px measures and paints
+    at Geist's natural 18.2px pitch — reference prose pitch
+    measures 23px — and user text 14px/20px likewise; no
+    contract text sets letter-spacing today. Fix belongs in
+    the fork: carry `line_height`/`spacing` from
+    `ParagraphFacts` (paint) and the measurement runs
+    (measure) into the label Style, apply
+    `IDWriteTextLayout::SetLineSpacing(UNIFORM, height,
+    baseline)` with the baseline shifted by half the
+    leading over the natural line metrics, and
+    `IDWriteTextLayout1::SetCharacterSpacing` for spacing.
+    (2) Baseline: single-line labels paint ~0–2px below the
+    reference ink top depending on row geometry ("New chat"
+    ink y 143–152 vs reference 141–150; "This computer"
+    exact), consistent with DirectWrite's natural baseline
+    inside a ceil(1.3em) measured box vs the reference
+    line box; re-measure after (1). (3) Weights/sizes check
+    out: sidebar title ink width matches Geist Regular 14px
+    (reference "Fix the flaky checkout test" 168px ink,
+    170.0px advance), brand 15px/700, prose pitch authored
+    23px. Device-untested; no parity claim follows.

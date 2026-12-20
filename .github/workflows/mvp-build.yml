@@ -452,10 +452,19 @@ jobs:
           set -e
           cp scripts/parity/capture_test.rs "$RUNNER_TEMP/exact/host/windows/tests/koko_capture.rs"
           mkdir -p dist-captures
+          # Dark scratch plan: same contract, root pinned to the
+          # dark scheme (the CI runner's system scheme is light).
+          mkdir -p "$RUNNER_TEMP/dark-app"
+          cp apps/koko/app.forma "$RUNNER_TEMP/dark-app/"
+          sed 's/main testId="root"/main color-scheme="dark" testId="root"/' apps/koko/app.contract > "$RUNNER_TEMP/dark-app/app.contract"
+          grep -q 'color-scheme="dark" testId="root"' "$RUNNER_TEMP/dark-app/app.contract"
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/dark-app/app.contract" --target windows -o "$RUNNER_TEMP/app-dark.plan"
           cd "$RUNNER_TEMP/exact"
-          for mode in bitmap dwrite; do
-            dwrite=0; [ "$mode" = dwrite ] && dwrite=1
-            KOKO_CAPTURE_PLAN="$GITHUB_WORKSPACE/dist-win-exact/app.plan" \
+          for mode in bitmap dwrite bitmap-dark dwrite-dark; do
+            dwrite=0; case "$mode" in dwrite*) dwrite=1;; esac
+            plan="$GITHUB_WORKSPACE/dist-win-exact/app.plan"
+            case "$mode" in *-dark) plan="$RUNNER_TEMP/app-dark.plan";; esac
+            KOKO_CAPTURE_PLAN="$plan" \
             KOKO_CAPTURE_OUT="$GITHUB_WORKSPACE/dist-captures/boot-$mode.ppm" \
             KOKO_CAPTURE_DWRITE=$dwrite \
             EXACT_WINDOWS_MODULE="$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" \
@@ -466,8 +475,9 @@ jobs:
               "$GITHUB_WORKSPACE/dist-captures/boot-$mode.png"
           done
           cd "$GITHUB_WORKSPACE"
-          for mode in bitmap dwrite; do
-            for ref in shell/reference/onboarding-light-1280x820 shell/reference/empty-light-1280x820 shell/reference/connecting-light-1280x820 shell/reference/disconnected-light-1280x820 sidebar/reference/selected-light-1280x820 transcript/reference/rich-bottom-light-1280x820 composer/reference/draft-light-1280x820; do
+          for mode in bitmap dwrite bitmap-dark dwrite-dark; do
+            theme=light; case "$mode" in *-dark) theme=dark;; esac
+            for ref in shell/reference/onboarding-$theme-1280x820 shell/reference/empty-$theme-1280x820 shell/reference/connecting-$theme-1280x820 shell/reference/disconnected-$theme-1280x820 sidebar/reference/selected-$theme-1280x820 transcript/reference/rich-bottom-$theme-1280x820 composer/reference/draft-$theme-1280x820; do
               echo "=== $mode vs parity/$ref ==="
               python3 scripts/parity/compare.py --min-similarity 0 pair "parity/$ref.png" "dist-captures/boot-$mode.png" || true
             done
