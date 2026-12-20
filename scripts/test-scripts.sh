@@ -138,6 +138,16 @@ make_win_fonts() {
   make_text "$1/fonts/OFL.txt" "SIL Open Font License"
 }
 
+# make_koko_exe <dir>: the single-file build, bundled with the
+# real bundler from the dir's host exe/plan/dll/fonts (all must
+# already exist). A bare MZ fixture here encoded the silent
+# pass where a renamed host exe counted as the bundled build.
+make_koko_exe() {
+  python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$1/exact-windows.exe" "$1/app.plan" "$1/koko_logic.dll" \
+    "$1/fonts" "$1/koko.exe" >/dev/null
+}
+
 VERIFY="bash $ROOT/scripts/verify-mvp-artifact.sh"
 # shellcheck disable=SC2086
 verify() { run $VERIFY "$@"; }
@@ -152,12 +162,12 @@ d=$TMP/win-real
 make_file "$d/app.plan" 200000
 make_file "$d/exact-windows-form.exe" 1100000 MZ
 make_file "$d/exact-windows.exe" 1100000 MZ
-make_file "$d/koko.exe" 2100000 MZ
 make_file "$d/koko_logic.dll" 200000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/windows-plan.log" "built"
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
+make_koko_exe "$d"
 GITHUB_OUTPUT=$TMP/gh-out GITHUB_STEP_SUMMARY=$TMP/gh-summary \
   run bash "$ROOT/scripts/verify-mvp-artifact.sh" windows-exact "$d" koko-mvp-windows-exact-preview
 expect_status "windows-exact real" 0
@@ -210,11 +220,11 @@ sums_verify "windows-exact refusal" "$d"
 make_file "$d/app.plan" 200000
 make_file "$d/exact-windows-form.exe" 1100000 MZ
 make_file "$d/exact-windows.exe" 1100000 MZ
-make_file "$d/koko.exe" 2100000 MZ
 make_file "$d/koko_logic.dll" 200000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
+make_koko_exe "$d"
 verify windows-exact "$d"
 expect_status "refusal dir restaged real" 0
 expect_no_file "stale NOT-A-BUILD removed" "$d/NOT-A-BUILD.txt"
@@ -755,6 +765,204 @@ printf 'Koko.app/Contents/Info.plist' |
 verify macos "$d"
 expect_status "macos zip entry-in-data invalid" 1
 expect_contains "entry-in-data named" "bad-zip:"
+
+echo "== bundle-windows-exe =="
+# The bundler validated nothing: empty plan, garbage dll, empty
+# fonts dir, nested fonts skipped, output aliasing an input --
+# all bundled exit 0 into a koko.exe that only failed on the
+# tester's machine, and the workflow only logs the bundle step.
+bs=$TMP/bundle-src
+make_file "$bs/host.exe" 100000 MZ
+make_file "$bs/app.plan" 50000
+make_file "$bs/koko_logic.dll" 50000 MZ
+make_file "$bs/fonts/Geist-Regular.ttf" 70000
+printf '\000\001\000\000' |
+  dd of="$bs/fonts/Geist-Regular.ttf" bs=1 conv=notrunc 2>/dev/null
+make_text "$bs/fonts/OFL.txt" "SIL Open Font License"
+bundle() { run python3 "$ROOT/scripts/bundle-windows-exe.py" "$@"; }
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/koko.exe"
+expect_status "bundle happy path" 0
+expect_file "bundle output written" "$bs/koko.exe"
+expect_contains "bundle reports entries" "4 bundled entries"
+# Re-bundling a bundle buries a stale payload under the new one.
+bundle "$bs/koko.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/koko2.exe"
+expect_status "bundle already-bundled host rejected" 2
+expect_no_file "already-bundled writes no output" "$bs/koko2.exe"
+: > "$bs/empty.plan"
+bundle "$bs/host.exe" "$bs/empty.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle empty plan rejected" 2
+expect_no_file "empty plan writes no output" "$bs/out.exe"
+make_file "$bs/bad.dll" 50000 ZZ
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/bad.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle non-MZ dll rejected" 2
+make_file "$bs/bad.exe" 100000 ZZ
+bundle "$bs/bad.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle non-MZ host rejected" 2
+bundle "$bs/host.exe" "$bs/no-such.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle missing plan rejected" 2
+case "$OUT" in
+  *Traceback*) bad "bundle missing plan traceback" ;;
+  *) ok ;;
+esac
+mkdir -p "$bs/empty-fonts"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/empty-fonts" "$bs/out.exe"
+expect_status "bundle empty fonts dir rejected" 2
+mkdir -p "$bs/licence-only"
+make_text "$bs/licence-only/OFL.txt" "SIL Open Font License"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/licence-only" "$bs/out.exe"
+expect_status "bundle fonts dir without a face rejected" 2
+mkdir -p "$bs/garbage-fonts"
+make_file "$bs/garbage-fonts/Geist-Regular.ttf" 70000
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/garbage-fonts" "$bs/out.exe"
+expect_status "bundle garbage font rejected" 2
+mkdir -p "$bs/nested-fonts/sub"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/nested-fonts/sub/"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/nested-fonts/"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/nested-fonts" "$bs/out.exe"
+expect_status "bundle nested fonts dir rejected" 2
+mkdir -p "$bs/case-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/case-fonts/Geist.ttf"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/case-fonts/geist.ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/case-fonts" "$bs/out.exe"
+expect_status "bundle case-duplicate fonts rejected" 2
+mkdir -p "$bs/reserved-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/reserved-fonts/CON.ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/reserved-fonts" "$bs/out.exe"
+expect_status "bundle reserved font name rejected" 2
+# Output aliasing the dll destroyed it after reading: the bundle
+# wearing the dll's name then passed MZ/PE checks as the module.
+dll_size_before=$(wc -c < "$bs/koko_logic.dll" | tr -d ' ')
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/koko_logic.dll"
+expect_status "bundle output aliasing dll rejected" 2
+dll_size_after=$(wc -c < "$bs/koko_logic.dll" | tr -d ' ')
+if [ "$dll_size_before" = "$dll_size_after" ]; then ok; else
+  bad "bundle alias attempt changed the dll"
+fi
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/fonts/koko.exe"
+expect_status "bundle output inside fonts dir rejected" 2
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/app.plan" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle plan aliased as dll rejected" 2
+# A failed bundle must not replace an existing output with a
+# partial file the verifier could misjudge.
+make_text "$bs/out.exe" "sentinel"
+bundle "$bs/host.exe" "$bs/empty.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle failure over existing output" 2
+expect_contains "existing output untouched on failure" "sentinel" \
+  "$(cat "$bs/out.exe")"
+bundle "$bs/host.exe"
+expect_status "bundle usage rejected" 2
+
+# Verifier bundle parse: MZ/PE/size alone counted a bare host
+# copy renamed koko.exe as the single-file build.
+cp -R "$TMP/win-real" "$TMP/win-bare-koko"
+cp "$TMP/win-bare-koko/exact-windows.exe" "$TMP/win-bare-koko/koko.exe"
+head -c 1100000 /dev/zero >> "$TMP/win-bare-koko/koko.exe"
+verify windows-exact "$TMP/win-bare-koko"
+expect_status "windows-exact bare host as koko.exe invalid" 1
+expect_contains "bare koko named" "bad-bundle:koko.exe(no-footer)"
+cp -R "$TMP/win-real" "$TMP/win-truncated-bundle"
+koko_size=$(wc -c < "$TMP/win-truncated-bundle/koko.exe" | tr -d ' ')
+head -c $((koko_size - 100)) "$TMP/win-real/koko.exe" \
+  > "$TMP/win-truncated-bundle/koko.exe"
+verify windows-exact "$TMP/win-truncated-bundle"
+expect_status "windows-exact truncated bundle invalid" 1
+expect_contains "truncated bundle named" "bad-bundle:koko.exe("
+# Forged bundles with a valid footer shape: entry set/floors are
+# the evidence, not the magic alone.
+forge_bundle() { # <out> <host> <name=size>...
+  python3 - "$@" <<'PYEOF'
+import struct, sys
+out, host, specs = sys.argv[1], sys.argv[2], sys.argv[3:]
+entries = []
+for spec in specs:
+    name, size = spec.rsplit("=", 1)
+    data = bytearray(int(size))
+    if name.endswith(".dll"):
+        data[0:2] = b"MZ"
+    if name.endswith((".ttf", ".otf", ".ttc")):
+        data[0:4] = b"\x00\x01\x00\x00"
+    entries.append((name, bytes(data)))
+payload = b""
+for name, data in entries:
+    payload += struct.pack("<H", len(name)) + name.encode()
+    payload += struct.pack("<Q", len(data)) + data
+h = 0xCBF29CE484222325
+for byte in payload:
+    h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+footer = b"EXACTBNDL1\0\0\0\0\0\0" + struct.pack(
+    "<QIQ", len(payload), len(entries), h)
+with open(host, "rb") as fh:
+    exe = fh.read()
+with open(out, "wb") as fh:
+    fh.write(exe + payload + footer)
+PYEOF
+}
+cp -R "$TMP/win-real" "$TMP/win-stub-plan-bundle"
+forge_bundle "$TMP/win-stub-plan-bundle/koko.exe" \
+  "$TMP/win-stub-plan-bundle/exact-windows.exe" \
+  app.plan=100 koko_logic.dll=200000 fonts/Geist-Regular.ttf=130000
+verify windows-exact "$TMP/win-stub-plan-bundle"
+expect_status "windows-exact stub bundled plan invalid" 1
+expect_contains "stub bundled plan named" "trivial-app.plan"
+cp -R "$TMP/win-real" "$TMP/win-no-dll-bundle"
+forge_bundle "$TMP/win-no-dll-bundle/koko.exe" \
+  "$TMP/win-no-dll-bundle/exact-windows.exe" \
+  app.plan=200000 fonts/Geist-Regular.ttf=130000 \
+  fonts/Geist-Bold.ttf=130000
+verify windows-exact "$TMP/win-no-dll-bundle"
+expect_status "windows-exact bundle without dll invalid" 1
+expect_contains "bundle without dll named" "missing-koko_logic.dll"
+cp -R "$TMP/win-real" "$TMP/win-no-font-bundle"
+forge_bundle "$TMP/win-no-font-bundle/koko.exe" \
+  "$TMP/win-no-font-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 fonts/OFL.txt=100
+verify windows-exact "$TMP/win-no-font-bundle"
+expect_status "windows-exact bundle without font invalid" 1
+expect_contains "bundle without font named" "no-font-entry"
+cp -R "$TMP/win-real" "$TMP/win-dup-bundle"
+forge_bundle "$TMP/win-dup-bundle/koko.exe" \
+  "$TMP/win-dup-bundle/exact-windows.exe" \
+  app.plan=200000 app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000
+verify windows-exact "$TMP/win-dup-bundle"
+expect_status "windows-exact duplicate bundle entry invalid" 1
+expect_contains "duplicate bundle entry named" "duplicate-entry"
+cp -R "$TMP/win-real" "$TMP/win-extra-bundle"
+forge_bundle "$TMP/win-extra-bundle/koko.exe" \
+  "$TMP/win-extra-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 evil.exe=200000
+verify windows-exact "$TMP/win-extra-bundle"
+expect_status "windows-exact unexpected bundle entry invalid" 1
+expect_contains "unexpected bundle entry named" "unexpected-entry"
+cp -R "$TMP/win-real" "$TMP/win-count-lie-bundle"
+python3 - "$TMP/win-count-lie-bundle/koko.exe" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+count = struct.unpack_from("<I", data, len(data) - 12)[0]
+struct.pack_into("<I", data, len(data) - 12, count + 1)
+open(path, "wb").write(bytes(data))
+PYEOF
+verify windows-exact "$TMP/win-count-lie-bundle"
+expect_status "windows-exact bundle count lie invalid" 1
+expect_contains "bundle count lie named" "bad-bundle:koko.exe("
 
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
@@ -2194,6 +2402,18 @@ update_manifest_hash "$TMP/dry-pe-stub" exact-windows.exe
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-pe-stub"
 expect_status "dry-run MZ-only exe forged real" 1
 expect_contains "dry-run PE stub named" "kind payload is absent"
+# A bare host exe renamed koko.exe, sums/manifest regenerated so
+# only the bundle parse can fail: dry-run must not count it as
+# the single-file build while the verifier calls it invalid.
+cp -R "$TMP/win-real" "$TMP/dry-bare-koko"
+koko_size=$(wc -c < "$TMP/dry-bare-koko/koko.exe" | tr -d ' ')
+cp "$TMP/dry-bare-koko/exact-windows.exe" "$TMP/dry-bare-koko/koko.exe"
+truncate -s "$koko_size" "$TMP/dry-bare-koko/koko.exe"
+regen_sums "$TMP/dry-bare-koko"
+update_manifest_hash "$TMP/dry-bare-koko" koko.exe
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-bare-koko"
+expect_status "dry-run bare host as koko.exe forged real" 1
+expect_contains "dry-run bare koko named" "kind payload is absent"
 cp -R "$TMP/win-real" "$TMP/dry-font-garbage"
 head -c 130000 /dev/zero > "$TMP/dry-font-garbage/fonts/Geist-Bold.ttf"
 regen_sums "$TMP/dry-font-garbage"

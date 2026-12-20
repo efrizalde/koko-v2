@@ -252,6 +252,153 @@ require_pe() {
   fi
 }
 
+# bundle_check <path>: koko.exe is the single-file build only
+# if it carries the appended bundle scripts/bundle-windows-exe.py
+# writes (payload entries + 36-byte EXACTBNDL1 footer). MZ/PE/size
+# alone counted a bare copy of exact-windows.exe renamed koko.exe
+# as the double-click build -- the file a tester opens first --
+# and the workflow's bundle step failure is only logged, so this
+# gate is the one that must catch a missing/forged bundle.
+# Entries must parse exactly to the footer, with app.plan and
+# koko_logic.dll at the same floors as the loose files and at
+# least one real font face; duplicates (case-insensitive, as
+# Windows extraction sees them) and names the bundler never
+# writes are forged or stale staging. Sets $bundle_reason.
+bundle_reason=""
+bundle_check() {
+  local path=$1 size footer payload_len count pos end i
+  local name_len name name_lower data_len data_start font_magic
+  local seen="" have_plan=0 have_dll=0 have_font=0
+  bundle_reason=""
+  size=$(size_of "$path")
+  case "$size" in ''|*[!0-9]*) bundle_reason=unreadable; return 1 ;; esac
+  if [ "$size" -lt 36 ]; then bundle_reason=no-footer; return 1; fi
+  footer=$(tail -c 36 "$path" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  if [ "${#footer}" -ne 72 ] ||
+     [ "${footer:0:32}" != 4558414354424e444c31000000000000 ]; then
+    bundle_reason=no-footer; return 1
+  fi
+  # payload_len/count are u64/u32; a payload over 4 GiB is not a
+  # preview artifact, and shell arithmetic must never wrap it.
+  if [ "${footer:40:8}" != 00000000 ]; then
+    bundle_reason=payload-outside-file; return 1
+  fi
+  payload_len=$(hex_u32le "$footer" 16)
+  count=$(hex_u32le "$footer" 24)
+  if [ "$count" -lt 3 ] || [ "$count" -gt 1024 ]; then
+    bundle_reason=bad-entry-count; return 1
+  fi
+  end=$((size - 36))
+  pos=$((end - payload_len))
+  # The host exe in front of the payload meets the same floor
+  # as the loose exact-windows.exe.
+  if [ "$pos" -lt "$MIN_EXE" ]; then
+    bundle_reason=payload-outside-file; return 1
+  fi
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    if [ $((pos + 2)) -gt "$end" ]; then
+      bundle_reason=entry-truncated; return 1
+    fi
+    name_len=$(hex_u16le "$(dd if="$path" bs=1 skip="$pos" count=2 \
+      2>/dev/null | od -An -tx1 | tr -d ' \n')" 0)
+    case "$name_len" in ''|*[!0-9]*) bundle_reason=entry-truncated; return 1 ;; esac
+    if [ "$name_len" -lt 1 ] || [ "$name_len" -gt 1024 ] ||
+       [ $((pos + 2 + name_len + 8)) -gt "$end" ]; then
+      bundle_reason=entry-truncated; return 1
+    fi
+    # Printable ASCII only, no backslash: control bytes or a
+    # Windows separator in an entry name do not extract under
+    # the bundled name.
+    name=$(dd if="$path" bs=1 skip=$((pos + 2)) count="$name_len" \
+      2>/dev/null | od -An -tx1 | tr -d ' \n' | awk '
+      function hv(c) { return index("0123456789abcdef", c) - 1 }
+      { hex = hex $0 }
+      END {
+        name = ""
+        for (j = 1; j <= length(hex); j += 2) {
+          b = hv(substr(hex, j, 1)) * 16 + hv(substr(hex, j + 1, 1))
+          if (b < 32 || b > 126 || b == 92) exit 1
+          name = name sprintf("%c", b)
+        }
+        print name
+      }') || { bundle_reason=unsafe-entry-name; return 1; }
+    if [ "${#name}" -ne "$name_len" ]; then
+      bundle_reason=unsafe-entry-name; return 1
+    fi
+    local len_hex
+    len_hex=$(dd if="$path" bs=1 skip=$((pos + 2 + name_len)) count=8 \
+      2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "${#len_hex}" -ne 16 ] || [ "${len_hex:8:8}" != 00000000 ]; then
+      bundle_reason=entry-truncated; return 1
+    fi
+    data_len=$(hex_u32le "$len_hex" 0)
+    data_start=$((pos + 2 + name_len + 8))
+    if [ "$data_len" -lt 1 ] || [ $((data_start + data_len)) -gt "$end" ]; then
+      bundle_reason=entry-truncated; return 1
+    fi
+    name_lower=$(printf '%s' "$name" | tr 'A-Z' 'a-z')
+    case " $seen " in
+      *" $name_lower "*)
+        bundle_reason=duplicate-entry; return 1 ;;
+    esac
+    seen="$seen $name_lower"
+    case "$name" in
+      app.plan)
+        have_plan=1
+        [ "$data_len" -ge "$MIN_PLAN" ] ||
+          { bundle_reason=trivial-app.plan; return 1; } ;;
+      koko_logic.dll)
+        have_dll=1
+        [ "$data_len" -ge "$MIN_LIB" ] ||
+          { bundle_reason=trivial-koko_logic.dll; return 1; }
+        [ "$(dd if="$path" bs=1 skip="$data_start" count=2 \
+             2>/dev/null | tr -d '\0')" = MZ ] ||
+          { bundle_reason=bad-dll-magic; return 1; } ;;
+      fonts/*.ttf|fonts/*.otf|fonts/*.ttc|fonts/*.TTF|fonts/*.OTF|fonts/*.TTC)
+        case "${name#fonts/}" in
+          */*|.*|*' '*|*.)
+            bundle_reason=unsafe-entry-name; return 1 ;;
+        esac
+        have_font=1
+        [ "$data_len" -ge "$MIN_FONT" ] ||
+          { bundle_reason=trivial-font-entry; return 1; }
+        font_magic=$(dd if="$path" bs=1 skip="$data_start" count=4 \
+          2>/dev/null | od -An -tx1 | tr -d ' \n')
+        case "$font_magic" in
+          00010000|74727565|4f54544f|74746366) ;;
+          *) bundle_reason=bad-font-magic; return 1 ;;
+        esac ;;
+      fonts/*)
+        # Licence/readme companions the bundler copies verbatim;
+        # anything else under fonts/ is not a staged face.
+        case "${name#fonts/}" in
+          */*|.*|*' '*|*.)
+            bundle_reason=unsafe-entry-name; return 1 ;;
+        esac ;;
+      *)
+        bundle_reason=unexpected-entry; return 1 ;;
+    esac
+    pos=$((data_start + data_len))
+    i=$((i + 1))
+  done
+  if [ "$pos" -ne "$end" ]; then
+    bundle_reason=trailing-payload; return 1
+  fi
+  [ "$have_plan" -eq 1 ] || { bundle_reason=missing-app.plan; return 1; }
+  [ "$have_dll" -eq 1 ] || { bundle_reason=missing-koko_logic.dll; return 1; }
+  [ "$have_font" -eq 1 ] || { bundle_reason=no-font-entry; return 1; }
+  return 0
+}
+
+# require_bundle <path> <label>
+require_bundle() {
+  [ -f "$1" ] || return 0
+  if ! bundle_check "$1"; then
+    problems="$problems bad-bundle:$2($bundle_reason)"
+  fi
+}
+
 # zip_cd_has_entry <path> <entry-name-or-empty>: the central
 # directory (not stored file data, not the archive comment)
 # lists an entry named <entry-name>, as a whole name, a path
@@ -592,6 +739,7 @@ case "$kind" in
       require_file "$dir/koko.exe" "$MIN_EXE" koko.exe
       require_magic "$dir/koko.exe" MZ koko.exe
       require_pe "$dir/koko.exe" koko.exe
+      require_bundle "$dir/koko.exe" koko.exe
       # The preview is inert without the logic module: the
       # README runs exact-windows.exe with EXACT_WINDOWS_MODULE
       # pointing at koko_logic.dll, and the workflow refuses to
