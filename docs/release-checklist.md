@@ -1,7 +1,7 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `ba4b9bf`
-(round 59 merged; CI run 50636862494 at `ba4b9bf`, 10/10;
+State at 2026-12-20, integration HEAD `9a71111`
+(round 60 merged; CI run 50639192443 at `9a71111`, 10/10;
 windows-installer `4d3db02` merged in `fc2cd5f`), Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut and nothing is
