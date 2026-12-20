@@ -289,3 +289,212 @@ fn user_input_tool_names_match_exactly() {
     sorted.dedup();
     assert_eq!(sorted.len(), USER_INPUT_TOOLS.len());
 }
+
+#[test]
+fn answers_attachment_limits_and_empty_text() {
+    let attachment = || UserInputAttachment {
+        kind: "file".into(),
+        name: "a.txt".into(),
+        ..Default::default()
+    };
+    let mut q = question("Attach?", false, true);
+    q.attachments = true;
+    q.options = Vec::new();
+    let answer = |texts: Vec<&str>, count: usize| {
+        vec![UserInputAnswer {
+            id: "Attach?".into(),
+            answers: texts.into_iter().map(str::to_string).collect(),
+            attachments: (0..count).map(|_| attachment()).collect(),
+        }]
+    };
+    // Attachment-only answers count; the cap is inclusive.
+    assert_eq!(
+        validate_answers(
+            std::slice::from_ref(&q),
+            &answer(vec![], MAX_ANSWER_ATTACHMENTS)
+        ),
+        None
+    );
+    assert!(
+        validate_answers(
+            std::slice::from_ref(&q),
+            &answer(vec!["see file"], MAX_ANSWER_ATTACHMENTS + 1)
+        )
+        .is_some()
+    );
+    // Whitespace-only text is no text, with or without files.
+    assert!(validate_answers(std::slice::from_ref(&q), &answer(vec!["  ", "\t"], 0)).is_some());
+    assert_eq!(
+        validate_answers(std::slice::from_ref(&q), &answer(vec!["  "], 1)),
+        None
+    );
+    // A question that takes no attachments rejects them even
+    // beside a valid text answer.
+    q.attachments = false;
+    assert!(validate_answers(&[q], &answer(vec!["here"], 1)).is_some());
+}
+
+#[test]
+fn answers_shape_mismatches_and_secret_notes() {
+    let questions = vec![
+        question("Layout?", false, true),
+        question("Theme?", true, false),
+    ];
+    let ok = vec![
+        UserInputAnswer {
+            id: "Layout?".into(),
+            answers: vec!["Grid".into()],
+            attachments: Vec::new(),
+        },
+        UserInputAnswer {
+            id: "Theme?".into(),
+            answers: vec!["Grid".into(), "List".into()],
+            attachments: Vec::new(),
+        },
+    ];
+    assert_eq!(validate_answers(&questions, &ok), None);
+    // Count and id order both have to line up.
+    assert!(validate_answers(&questions, &ok[..1]).is_some());
+    let mut swapped = ok.clone();
+    swapped.swap(0, 1);
+    assert!(validate_answers(&questions, &swapped).is_some());
+    // Multi-select still rejects labels outside the options
+    // when custom answers are off.
+    let mut bad = ok.clone();
+    bad[1].answers.push("Masonry".into());
+    assert!(validate_answers(&questions, &bad).is_some());
+
+    // A secret single choice never carries the option+note form,
+    // and three texts are never an option plus one note.
+    let mut secret = question("Token?", false, true);
+    secret.secret = true;
+    let noted = vec![UserInputAnswer {
+        id: "Token?".into(),
+        answers: vec!["Grid".into(), "note".into()],
+        attachments: Vec::new(),
+    }];
+    assert!(validate_answers(&[secret], &noted).is_some());
+    let open = vec![question("Layout?", false, true)];
+    let three = vec![UserInputAnswer {
+        id: "Layout?".into(),
+        answers: vec!["Grid".into(), "note".into(), "extra".into()],
+        attachments: Vec::new(),
+    }];
+    assert!(validate_answers(&open, &three).is_some());
+    // Surrounding whitespace on the picked option still picks it.
+    let padded = vec![UserInputAnswer {
+        id: "Layout?".into(),
+        answers: vec!["  Grid ".into(), "note".into()],
+        attachments: Vec::new(),
+    }];
+    assert_eq!(validate_answers(&open, &padded), None);
+}
+
+#[test]
+fn plan_exit_form_rejects_malformed_presentations() {
+    let form = |shown: Value, exit_options: Value, approve: &str| {
+        approval(
+            "AskUserQuestion",
+            serde_json::json!({
+                "questions": [{ "question": "Proceed?", "options": shown }],
+                "koko_plan_exit": { "approve_option_id": approve, "options": exit_options }
+            }),
+            "Proceed?",
+        )
+    };
+    let shown = serde_json::json!([{ "label": "Proceed" }, { "label": "Refine" }]);
+    let options = serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "refine", "label": "Refine" }]);
+    let good = form(shown.clone(), options.clone(), "proceed");
+    let parsed = plan_exit_form(&good).expect("well-formed");
+    assert_eq!(parsed.approve_label, "Proceed");
+    assert_eq!(parsed.option_labels, ["Proceed", "Refine"]);
+
+    // Shown order differs from the marked form.
+    let reordered = form(
+        serde_json::json!([{ "label": "Refine" }, { "label": "Proceed" }]),
+        options.clone(),
+        "proceed",
+    );
+    assert!(plan_exit_form(&reordered).is_none());
+    // Approval id names no option; duplicate labels; one option;
+    // empty ids/labels are all malformed, never guessed at.
+    assert!(plan_exit_form(&form(shown.clone(), options.clone(), "missing")).is_none());
+    assert!(plan_exit_form(&form(
+        shown.clone(),
+        serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "again", "label": "Proceed" }]),
+        "proceed"
+    ))
+    .is_none());
+    assert!(
+        plan_exit_form(&form(
+            serde_json::json!([{ "label": "Proceed" }]),
+            serde_json::json!([{ "id": "proceed", "label": "Proceed" }]),
+            "proceed"
+        ))
+        .is_none()
+    );
+    assert!(
+        plan_exit_form(&form(
+            serde_json::json!([{ "label": "" }, { "label": "Refine" }]),
+            serde_json::json!([{ "id": "", "label": "" }, { "id": "refine", "label": "Refine" }]),
+            ""
+        ))
+        .is_none()
+    );
+    // A second question beside the form disqualifies it.
+    let mut two = good.clone();
+    two.input["questions"] = serde_json::json!([
+        { "question": "Proceed?", "options": [{ "label": "Proceed" }, { "label": "Refine" }] },
+        { "question": "Also?", "options": [] }
+    ]);
+    assert!(plan_exit_form(&two).is_none());
+}
+
+#[test]
+fn catastrophic_target_and_expired_question_exactness() {
+    // Targets with spaces, dots and unicode round-trip; empty
+    // and multi-line targets are not the daemon's card.
+    for target in ["/home/user/My Docs", "C:\\Users\\x", "/srv/データ.旧"] {
+        let card = approval(
+            "Bash",
+            Value::Null,
+            &catastrophic_confirmation_reason(target),
+        );
+        assert_eq!(catastrophic_delete_target(&card), Some(target));
+    }
+    for summary in [
+        catastrophic_confirmation_reason(""),
+        catastrophic_confirmation_reason("/srv/a\n/srv/b"),
+        format!("{} ", catastrophic_confirmation_reason("/srv/a")),
+        format!(" {}", catastrophic_confirmation_reason("/srv/a")),
+    ] {
+        let card = approval("Bash", Value::Null, &summary);
+        assert_eq!(catastrophic_delete_target(&card), None, "{summary:?}");
+    }
+
+    // Expiry reads questions from the raw input too, but only a
+    // real non-empty array, and only the exact restart reason.
+    let restarted = ApprovalDecision::Deny {
+        reason: Some("daemon restarted".into()),
+    };
+    let raw = approval(
+        "AskUserQuestion",
+        serde_json::json!({ "questions": [{ "question": "Layout?" }] }),
+        "",
+    );
+    assert!(expired_question(&raw, Some(&restarted)));
+    for input in [
+        serde_json::json!({ "questions": [] }),
+        serde_json::json!({ "questions": "Layout?" }),
+        serde_json::json!({}),
+    ] {
+        let request = approval("AskUserQuestion", input, "");
+        assert!(!expired_question(&request, Some(&restarted)));
+    }
+    for reason in ["Daemon restarted", "daemon restarted ", "restarted"] {
+        let deny = ApprovalDecision::Deny {
+            reason: Some(reason.into()),
+        };
+        assert!(!expired_question(&raw, Some(&deny)), "{reason}");
+    }
+}

@@ -473,4 +473,75 @@ mod tests {
         );
         assert_eq!(IconKind::for_file_name(""), IconKind::File);
     }
+
+    #[test]
+    fn every_pack_and_kind_encodes_a_clean_data_url() {
+        // The whole matrix, not just folder/code/file: a raw
+        // `#`, `;`, space, quote or angle bracket anywhere in a
+        // glyph breaks the data URL it rides in.
+        let kinds = [
+            IconKind::Folder,
+            IconKind::Code,
+            IconKind::Image,
+            IconKind::Doc,
+            IconKind::Config,
+            IconKind::Archive,
+            IconKind::Audio,
+            IconKind::Video,
+            IconKind::File,
+        ];
+        for pack in PREDOWNLOADED_PACKS {
+            for kind in kinds {
+                let url = icon_data_url(pack.id, kind);
+                assert!(url.starts_with("data:image/svg+xml,%3Csvg"), "{url}");
+                assert!(url.ends_with("%3E"), "{url}");
+                for raw in ['#', ';', ' ', '"', '<', '>', '\n'] {
+                    assert!(!url.contains(raw), "{pack:?} {kind:?} raw {raw:?}: {url}");
+                }
+                assert!(url.is_ascii(), "{url}");
+            }
+        }
+        // Kinds sharing a fill family still draw distinct marks.
+        let marks: Vec<String> = kinds
+            .iter()
+            .map(|kind| icon_data_url("anime", *kind))
+            .collect();
+        for (i, a) in marks.iter().enumerate() {
+            for b in &marks[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        // Pack ids are exact: a differently-cased id is unknown
+        // and draws the default set, like a deleted pack.
+        assert_eq!(
+            icon_data_url("Kawaii", IconKind::Folder),
+            icon_data_url("anime", IconKind::Folder)
+        );
+    }
+
+    #[test]
+    fn classification_precedence_and_path_edges() {
+        // Well-known prefixes beat the extension they carry.
+        assert_eq!(IconKind::for_file_name("Dockerfile.txt"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("LICENSE.rs"), IconKind::Doc);
+        assert_eq!(IconKind::for_file_name(".env.production"), IconKind::Config);
+        // But a merely similar stem classifies by extension.
+        assert_eq!(IconKind::for_file_name("Makefile.toml"), IconKind::Config);
+        assert_eq!(IconKind::for_file_name("dockerfiles.rs"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("mylicense"), IconKind::File);
+        // Extension needs a stem: bare names and dotfiles with no
+        // known name stay plain files.
+        assert_eq!(IconKind::for_file_name("env"), IconKind::File);
+        assert_eq!(IconKind::for_file_name("x.env"), IconKind::Config);
+        assert_eq!(IconKind::for_file_name(".rs"), IconKind::File);
+        // Trailing separators and bare directories have no name.
+        assert_eq!(IconKind::for_file_name("src/"), IconKind::File);
+        assert_eq!(IconKind::for_file_name("a/b.rs/"), IconKind::File);
+        assert_eq!(IconKind::for_file_name("/"), IconKind::File);
+        // Only the last extension counts, and unicode stems are
+        // fine while the extension fold is ASCII-only.
+        assert_eq!(IconKind::for_file_name("backup.tar"), IconKind::Archive);
+        assert_eq!(IconKind::for_file_name("résumé.PDF"), IconKind::Doc);
+        assert_eq!(IconKind::for_file_name("photo.HEİC"), IconKind::File);
+    }
 }

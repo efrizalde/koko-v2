@@ -508,3 +508,144 @@ fn patch_lines_huge_hunk_start_saturates() {
     assert_eq!(lines[1].line, u32::MAX);
     assert_eq!(lines[2].line, u32::MAX);
 }
+
+#[test]
+fn patch_lines_malformed_hunk_never_numbers_lines_zero() {
+    // A hunk header whose ranges do not parse must not turn the
+    // following lines into commentable line-0 rows (line 0 means
+    // file-level to the composer); they render as headers until
+    // a well-formed hunk resets the counters.
+    for header in [
+        "@@ -x,2 +y,2 @@",
+        "@@ -1,abc +1,2 @@",
+        "@@ -1,2 @@",
+        "@@ +1,2 -1,2 @@",
+        "@@ -1,-2 +1,2 @@",
+        "@@ -99999999999999999999,1 +1,1 @@",
+    ] {
+        let patch = format!("{header}\n-old\n+new\n ctx");
+        let lines = parse_patch_lines(&patch);
+        assert!(
+            lines.iter().all(|l| l.line == 0 && l.side.is_empty()),
+            "{header}: {lines:?}"
+        );
+        assert_eq!(lines[0].kind, "hunk", "{header}");
+        assert!(
+            lines[1..].iter().all(|l| l.kind == "header"),
+            "{header}: {lines:?}"
+        );
+    }
+    // Recovery: a later well-formed hunk numbers lines again.
+    let lines = parse_patch_lines("@@ -x +y @@\n+junk\n@@ -5 +7 @@\n+real");
+    assert_eq!(lines[1].kind, "header");
+    assert_eq!(
+        (
+            lines[3].line,
+            lines[3].side.as_str(),
+            lines[3].kind.as_str()
+        ),
+        (7, "RIGHT", "added")
+    );
+}
+
+#[test]
+fn patch_lines_empty_crlf_and_bare_context() {
+    assert_eq!(parse_patch_lines("").len(), 0);
+    // CRLF patches: the carriage return is not line content.
+    let lines = parse_patch_lines("@@ -1,2 +1,2 @@\r\n ctx\r\n+new\r\n");
+    assert_eq!(lines[1].text, "ctx");
+    assert_eq!(lines[2].text, "new");
+    // A bare empty line inside a hunk is an empty context line
+    // (some producers strip the leading space), advancing both
+    // counters; unicode content survives verbatim.
+    let lines = parse_patch_lines("@@ -3,3 +3,3 @@\n\n+héllo 🌍\n tail");
+    let coords: Vec<(u32, &str, &str)> = lines
+        .iter()
+        .map(|l| (l.line, l.side.as_str(), l.text.as_str()))
+        .collect();
+    assert_eq!(
+        coords,
+        vec![
+            (0, "", "@@ -3,3 +3,3 @@"),
+            (3, "RIGHT", ""),
+            (4, "RIGHT", "héllo 🌍"),
+            (5, "RIGHT", "tail"),
+        ]
+    );
+}
+
+#[test]
+fn history_rows_query_trim_case_and_failure_filter() {
+    let entry = |cmd: &str, cwd: &str, exit: Option<i32>| CommandHistoryEntry {
+        display_command: cmd.into(),
+        cwd: cwd.into(),
+        exit_code: exit,
+        ..Default::default()
+    };
+    let mut s = DockState {
+        history: vec![
+            entry("cargo test", "/work/Äpfel", Some(0)),
+            entry("cargo build", "/work/other", Some(101)),
+            entry("ls", "/work/other", None),
+        ],
+        ..DockState::default()
+    };
+    // Surrounding whitespace in the query is not significant,
+    // and matching folds unicode case on command and cwd.
+    s.history_query = "  CARGO ".into();
+    assert_eq!(s.history_rows().len(), 2);
+    s.history_query = "äpfel".into();
+    assert_eq!(s.history_rows().len(), 1);
+    s.history_query = "   ".into();
+    assert_eq!(s.history_rows().len(), 3);
+    // Failures-only keeps known non-zero exits: success and
+    // unknown (still running / unreported) both drop out.
+    s.history_query = String::new();
+    s.history_failures_only = true;
+    let rows = s.history_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].display_command, "cargo build");
+}
+
+#[test]
+fn pull_rows_sort_modes_and_readiness_order() {
+    let pr = |n: u64, draft: bool, mss: Option<&str>, updated: &str| PullRequest {
+        number: n,
+        is_draft: draft,
+        merge_state_status: mss.map(str::to_string),
+        updated_at: updated.into(),
+        ..Default::default()
+    };
+    let mut s = DockState {
+        pulls: vec![
+            pr(5, true, Some("CLEAN"), "2026-12-01"),
+            pr(2, false, Some("DIRTY"), "2026-12-03"),
+            pr(9, false, None, "2026-12-03"),
+            pr(1, false, Some("CLEAN"), "2026-12-02"),
+        ],
+        ..DockState::default()
+    };
+    // Readiness: clean, unknown, dirty, draft (draft sinks even
+    // when its merge state reads clean).
+    let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, vec![1, 9, 2, 5]);
+    // Updated: newest first, ties keep daemon order.
+    s.pull_sort = PullSort::Updated;
+    let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, vec![2, 9, 1, 5]);
+    s.pull_sort = PullSort::Number;
+    let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, vec![1, 2, 5, 9]);
+    // No merge queue, no label; state folds to lowercase.
+    assert_eq!(DockState::queue_label(&s.pulls[0]), None);
+    let mut queued = pr(3, false, None, "");
+    queued.merge_queue = Some(PrMergeQueue {
+        position: 12,
+        state: "AwaitingChecks".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        DockState::queue_label(&queued).as_deref(),
+        Some("Queued #12 (awaitingchecks)")
+    );
+}

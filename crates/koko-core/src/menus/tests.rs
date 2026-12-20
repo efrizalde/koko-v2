@@ -392,3 +392,154 @@ fn app_menu_agent_detail_states() {
     assert_eq!(item(&app, "reload-agents").detail, "");
     assert_eq!(item(&app, "about").detail, "");
 }
+
+#[test]
+fn thread_menu_pinned_unread_and_separator_invariants() {
+    // Pinned threads are already out of Older's reach: no
+    // move-out row even when in_older is stale-set.
+    let menu = thread_menu(&ThreadMenuInput {
+        thread_id: "t9".to_string(),
+        pinned: true,
+        unread: true,
+        in_older: true,
+        ..Default::default()
+    });
+    assert!(!labels(&menu).contains(&"Move out of Older"));
+    assert_eq!(item(&menu, "pin").label, "Unpin");
+    assert_eq!(item(&menu, "pin").icon, "pin-filled");
+    // Already unread: marking again is disabled, not hidden.
+    assert!(item(&menu, "mark-unread").disabled);
+    // Separators are inert and never the first or last row.
+    assert!(!menu.items.first().expect("rows").separator);
+    assert!(!menu.items.last().expect("rows").separator);
+    for row in menu.items.iter().filter(|i| i.separator) {
+        assert!(row.disabled);
+        assert_eq!(row.action, MenuAction::None);
+        assert_eq!(row.label, "");
+    }
+    // Archive is the destructive tail; rename carries the id.
+    let archive = menu.items.last().expect("rows");
+    assert_eq!(archive.id, "archive");
+    assert!(archive.destructive);
+    assert_eq!(item(&menu, "rename").test_id, "thread-menu-rename-t9");
+}
+
+#[test]
+fn titlebar_menu_refreshing_and_subagent_gates() {
+    // Refreshing copy wins over the token count, and either
+    // busy flag disables the row.
+    let menu = titlebar_menu(&TitlebarMenuInput {
+        coordinator: true,
+        refreshing_context: true,
+        context_used_tokens: Some(9_999),
+        ..Default::default()
+    });
+    let refresh = item(&menu, "refresh-context");
+    assert!(refresh.disabled);
+    assert_eq!(refresh.detail, "Refreshing context…");
+
+    // Idle coordinator with no token count: enabled, no detail.
+    let menu = titlebar_menu(&TitlebarMenuInput {
+        coordinator: true,
+        ..Default::default()
+    });
+    let refresh = item(&menu, "refresh-context");
+    assert!(!refresh.disabled);
+    assert_eq!(refresh.detail, "");
+
+    // Subagent that cannot stop: parent row stays, stop goes,
+    // and rename/pin/archive stay suppressed.
+    let menu = titlebar_menu(&TitlebarMenuInput {
+        is_subagent: true,
+        can_stop_subagent: false,
+        pinned: true,
+        ..Default::default()
+    });
+    assert!(labels(&menu).contains(&"Open parent thread"));
+    assert!(!labels(&menu).contains(&"Stop subagent"));
+    assert!(!labels(&menu).contains(&"Rename thread"));
+    assert!(!labels(&menu).contains(&"Unpin"));
+}
+
+#[test]
+fn project_menu_space_submenu_edges() {
+    // Spaces unsupported: no submenu row at all.
+    let menu = project_menu(&ProjectMenuInput {
+        project_id: "p1".to_string(),
+        spaces: vec![SpaceChoice {
+            id: "s1".to_string(),
+            name: "Work".to_string(),
+            current: false,
+        }],
+        ..Default::default()
+    });
+    assert!(!labels(&menu).contains(&"Move to space"));
+    assert!(!labels(&menu).contains(&"Repositories…"));
+    assert!(!labels(&menu).contains(&"Add to another machine…"));
+
+    // Every space is current (or none exist): the submenu is
+    // just "New space…", never empty.
+    for spaces in [
+        vec![SpaceChoice {
+            id: "s1".to_string(),
+            name: "Work".to_string(),
+            current: true,
+        }],
+        Vec::new(),
+    ] {
+        let menu = project_menu(&ProjectMenuInput {
+            project_id: "p1".to_string(),
+            spaces_supported: true,
+            spaces,
+            ..Default::default()
+        });
+        let space = item(&menu, "space");
+        assert_eq!(space.submenu.len(), 1);
+        assert_eq!(
+            space.submenu[0].action,
+            MenuAction::MoveToSpace { space_id: None }
+        );
+    }
+}
+
+#[test]
+fn child_and_bell_menu_gates() {
+    // Stop needs both working and can_stop; either alone hides it.
+    for (working, can_stop) in [(true, false), (false, true), (false, false)] {
+        let menu = child_menu(&ChildMenuInput {
+            child_id: "c1".to_string(),
+            working,
+            can_stop,
+            ..Default::default()
+        });
+        assert!(!labels(&menu).contains(&"Stop"), "{working} {can_stop}");
+        assert!(!labels(&menu).contains(&"Open parent"));
+    }
+    // A subagent mirror stops via tasks, a delegated child via
+    // interrupt, and only delegated children archive.
+    let mirror = child_menu(&ChildMenuInput {
+        child_id: "c1".to_string(),
+        working: true,
+        can_stop: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        item(&mirror, "stop").action,
+        MenuAction::StopChild {
+            route: StopRoute::TasksStop
+        }
+    );
+    assert_eq!(StopRoute::TasksStop.method(), "tasks.stop");
+    assert_eq!(StopRoute::ThreadsInterrupt.method(), "threads.interrupt");
+
+    // The bell header is an inert label; dismiss enables at 1.
+    let bell = bell_menu(&BellMenuInput {
+        attention_filter: false,
+        attention_count: 1,
+    });
+    let header = &bell.items[0];
+    assert_eq!(header.label, "Notifications");
+    assert!(header.disabled);
+    assert_eq!(header.action, MenuAction::None);
+    assert!(!item(&bell, "dismiss").disabled);
+}
