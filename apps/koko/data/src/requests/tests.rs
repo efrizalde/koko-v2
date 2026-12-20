@@ -1052,6 +1052,56 @@ fn git_proposal_unknown_action_opens_a_pull_request() {
 }
 
 #[test]
+fn proposal_change_paths_fold_canonical() {
+    let item = approval(
+        "koko_coordinator_settings",
+        serde_json::json!({
+            "changes": [
+                {"path": " lead_autonomy ", "label": " Before ",
+                 "old": " Act ", "new": " Propose large "},
+                {"path": "lead_autonomy", "label": "Twin"},
+                {"path": "  ", "label": "Blank"},
+                {"label": "Missing"},
+                {"path": "role_defaults.review", "label": "Reviewer"}
+            ]
+        }),
+    );
+    let StackItem::Approval(request) = &item else {
+        panic!("approval");
+    };
+    let card = build_proposal(request).expect("proposal");
+    // Padded/blank/repeated paths twin or name nothing:
+    // one canonical row each, first mention wins.
+    assert_eq!(card.changes.len(), 2);
+    assert_eq!(card.changes[0].path, "lead_autonomy");
+    assert_eq!(card.changes[0].label, "Before");
+    assert_eq!(card.changes[0].old_label, "Act");
+    assert_eq!(card.changes[0].new_label, "Propose large");
+    assert_eq!(
+        card.accepted_paths(),
+        vec!["lead_autonomy", "role_defaults.review"]
+    );
+    assert_eq!(card.current_accept_label(), "Apply 2 changes");
+}
+
+#[test]
+fn git_proposal_padded_action_and_refs_fold_canonical() {
+    // A padded action word fell through to the open-PR card.
+    let card = git_proposal(serde_json::json!({
+        "action": " push ", "branch": " feat/x ", "remote": "  ",
+        "ahead": 1
+    }));
+    assert_eq!(card.title, "Push feat/x?");
+    assert_eq!(card.detail, "1 commit to send to origin.");
+    assert_eq!(card.accept_label, "Push");
+    let card = git_proposal(serde_json::json!({
+        "action": " merge ", "number": 12, "title": " Fix parser "
+    }));
+    assert_eq!(card.title, "Squash-merge PR #12?");
+    assert_eq!(card.detail, "Fix parser");
+}
+
+#[test]
 fn panel_test_id_and_hint_line_name_each_card_kind() {
     assert_eq!(panel_test_id("question"), "question-panel");
     assert_eq!(panel_test_id("form"), "question-panel");

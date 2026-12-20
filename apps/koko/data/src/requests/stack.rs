@@ -364,33 +364,36 @@ pub fn build_proposal(request: &ApprovalRequest) -> Option<ProposalCard> {
             ))
         }
         ProposalKind::Settings | ProposalKind::Notes => {
+            // Change paths address the setting/note verbatim
+            // (toggle, test id, accepted list): a padded
+            // spelling twins the canonical row, a blank one
+            // renders a selected row naming nothing, and a
+            // repeat applies twice. First mention wins.
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
             let changes = input
                 .get("changes")
                 .and_then(serde_json::Value::as_array)
                 .map_or_default(|rows| {
                     rows.iter()
-                        .map(|row| ProposalChange {
-                            path: row
-                                .get("path")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            label: row
-                                .get("label")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            old_label: row
-                                .get("old")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            new_label: row
-                                .get("new")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or_default()
-                                .to_string(),
-                            selected: true,
+                        .filter_map(|row| {
+                            let text = |key: &str| {
+                                row.get(key)
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .trim()
+                                    .to_string()
+                            };
+                            let path = text("path");
+                            if path.is_empty() || !seen.insert(path.clone()) {
+                                return None;
+                            }
+                            Some(ProposalChange {
+                                path,
+                                label: text("label"),
+                                old_label: text("old"),
+                                new_label: text("new"),
+                                selected: true,
+                            })
                         })
                         .collect()
                 });
@@ -408,11 +411,16 @@ pub fn build_proposal(request: &ApprovalRequest) -> Option<ProposalCard> {
 }
 
 fn git_action(input: &serde_json::Value) -> GitAction {
+    // The action word selects the card verbatim: a padded
+    // " push " fell through to the open-PR card, and padded
+    // branch/remote/base rendered (and named) a ref nobody
+    // proposed. A blank remote is the default origin.
     let text = |key: &str| {
         input
             .get(key)
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
+            .trim()
             .to_string()
     };
     let word = text("action");

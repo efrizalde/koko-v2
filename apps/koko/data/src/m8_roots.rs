@@ -402,6 +402,11 @@ impl Koko {
         let Some(id) = canonical_id(&project.id) else {
             return;
         };
+        // The added row stores the same nested identities
+        // the list fold canonicalizes; storing it raw left
+        // padded members/roots/coordinator overrides in
+        // state until the next list answer replaced it.
+        project = canonical_project_detail(project);
         project.id = id.clone();
         if let Some(existing) = self.m8.projects.iter_mut().find(|p| same_id(&p.id, &id)) {
             *existing = project;
