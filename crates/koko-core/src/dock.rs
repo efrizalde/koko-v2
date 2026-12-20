@@ -548,7 +548,7 @@ impl DockState {
     /// match on their masked display form only.
     #[must_use]
     pub fn history_rows(&self) -> Vec<&CommandHistoryEntry> {
-        let q = self.history_query.to_lowercase();
+        let q = self.history_query.trim().to_lowercase();
         self.history
             .iter()
             .filter(|e| !self.history_failures_only || e.exit_code.is_some_and(|c| c != 0))
@@ -631,18 +631,30 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
         if let Some(rest) = raw.strip_prefix("@@ ") {
             // @@ -old[,n] +new[,n] @@ (an omitted count is 1)
             let mut parts = rest.split_whitespace();
-            let parse_range = |tok: Option<&str>, sign: char| {
-                let Some(range) = tok.and_then(|t| t.strip_prefix(sign)) else {
-                    return (0, 0);
-                };
+            // A range that does not parse makes the whole header
+            // malformed: both counts drop to zero so following
+            // lines render as headers, never as commentable
+            // lines numbered 0 (which would attach to the file).
+            let parse_range = |tok: Option<&str>, sign: char| -> Option<(u32, u32)> {
+                let range = tok.and_then(|t| t.strip_prefix(sign))?;
                 let (start, count) = match range.split_once(',') {
-                    Some((start, count)) => (start, count.parse::<u32>().unwrap_or(0)),
+                    Some((start, count)) => (start, count.parse::<u32>().ok()?),
                     None => (range, 1),
                 };
-                (start.parse::<u32>().unwrap_or(0), count)
+                Some((start.parse::<u32>().ok()?, count))
             };
-            (old_line, old_left) = parse_range(parts.next(), '-');
-            (new_line, new_left) = parse_range(parts.next(), '+');
+            match (
+                parse_range(parts.next(), '-'),
+                parse_range(parts.next(), '+'),
+            ) {
+                (Some(old), Some(new)) => {
+                    (old_line, old_left) = old;
+                    (new_line, new_left) = new;
+                }
+                _ => {
+                    (old_line, old_left, new_line, new_left) = (0, 0, 0, 0);
+                }
+            }
             out.push(PatchLine {
                 line: 0,
                 side: String::new(),

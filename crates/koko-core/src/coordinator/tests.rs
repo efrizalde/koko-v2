@@ -789,3 +789,68 @@ fn setting_value_label_paths() {
         "Default"
     );
 }
+
+#[test]
+fn role_default_blank_provider_kind_is_no_provider() {
+    // A kind-less provider must not persist as {"kind":""} or
+    // label the chip blank; model/effort beside it still count.
+    let blank_kind = RoleDefault {
+        provider: Some(ProviderInstance {
+            kind: "  ".to_string(),
+            instance: "work".to_string(),
+        }),
+        model: None,
+        effort: None,
+    };
+    assert_eq!(blank_kind.cleaned(), None);
+    assert_eq!(blank_kind.label(&[]), None);
+
+    let with_model = RoleDefault {
+        model: Some("opus".to_string()),
+        ..blank_kind.clone()
+    };
+    let cleaned = with_model.cleaned().expect("model keeps it");
+    assert_eq!(cleaned.provider, None);
+    assert_eq!(cleaned.label(&[]).as_deref(), Some("opus"));
+
+    // Padded kind/instance trim instead of persisting verbatim.
+    let padded = RoleDefault {
+        provider: Some(ProviderInstance {
+            kind: " codex ".to_string(),
+            instance: " work ".to_string(),
+        }),
+        model: None,
+        effort: None,
+    };
+    let cleaned = padded.cleaned().expect("kept");
+    let provider = cleaned.provider.as_ref().expect("provider");
+    assert_eq!(provider.kind, "codex");
+    assert_eq!(provider.instance, "work");
+    assert_eq!(cleaned.label(&[]).as_deref(), Some("Codex"));
+}
+
+#[test]
+fn role_chip_blank_kind_falls_back_to_inherited() {
+    let defaults = CoordinatorDefaults {
+        role_defaults: [(CoordinatorRole::Review, role_default(Some("opus"), None))]
+            .into_iter()
+            .collect(),
+        ..CoordinatorDefaults::default()
+    };
+    let project = CoordinatorOverrides::default().with_role(
+        CoordinatorRole::Review,
+        Some(RoleDefault {
+            provider: Some(ProviderInstance {
+                kind: String::new(),
+                instance: String::new(),
+            }),
+            model: None,
+            effort: None,
+        }),
+    );
+    assert!(matches!(
+        role_chip(CoordinatorRole::Review, &defaults, Some(&project), &[]),
+        RoleChip::Inherited { .. }
+    ));
+    assert_eq!(project.to_json(), Value::Null);
+}

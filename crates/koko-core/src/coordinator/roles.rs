@@ -76,11 +76,19 @@ impl RoleDefault {
     /// Drops empty fields; None when nothing is left.
     #[must_use]
     pub fn cleaned(&self) -> Option<Self> {
-        let provider = self.provider.clone().map(|mut provider| {
-            if provider.instance.trim().is_empty() {
+        // A provider with no kind is no provider: keeping it would
+        // persist `{"kind":""}` and label the chip blank instead
+        // of falling back to the inherited default.
+        let provider = self.provider.clone().and_then(|mut provider| {
+            provider.kind = provider.kind.trim().to_string();
+            if provider.kind.is_empty() {
+                return None;
+            }
+            provider.instance = provider.instance.trim().to_string();
+            if provider.instance.is_empty() {
                 provider.instance = "default".to_string();
             }
-            provider
+            Some(provider)
         });
         let model = self
             .model

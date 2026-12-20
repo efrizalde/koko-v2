@@ -267,7 +267,7 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
     for option in options {
         let id = option.get("id").and_then(Value::as_str)?;
         let label = option.get("label").and_then(Value::as_str)?;
-        if !ids.insert(id) || !labels.insert(label) {
+        if id.is_empty() || label.is_empty() || !ids.insert(id) || !labels.insert(label) {
             return None;
         }
         if id == approve_id {

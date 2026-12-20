@@ -293,4 +293,45 @@ mod tests {
         let err = resolve_with(None, None, Some(&dir.0)).unwrap_err();
         assert!(err.to_string().contains("no daemon.port"), "{err}");
     }
+
+    #[test]
+    fn normalize_path_suffix_and_fragment_edges() {
+        // Only a final `/ws` segment counts: lookalike endings
+        // still get the suffix appended.
+        assert_eq!(normalize_ws_url("host:9/aws"), "ws://host:9/aws/ws");
+        assert_eq!(normalize_ws_url("host:9/ws2"), "ws://host:9/ws2/ws");
+        assert_eq!(normalize_ws_url("host:9/a/ws"), "ws://host:9/a/ws");
+        // Path case is significant (the daemon route is /ws).
+        assert_eq!(normalize_ws_url("host:9/WS"), "ws://host:9/WS/ws");
+        // Fragments ride after the appended path like queries,
+        // and a query already naming /ws changes nothing.
+        assert_eq!(normalize_ws_url("host:9#frag"), "ws://host:9/ws#frag");
+        assert_eq!(
+            normalize_ws_url("host:9/custom?x=1#frag"),
+            "ws://host:9/custom/ws?x=1#frag"
+        );
+        // Unknown schemes fall back to plain ws; https/wss are
+        // the only secure spellings.
+        assert_eq!(normalize_ws_url("ftp://host"), "ws://host:4173/ws");
+        assert_eq!(normalize_ws_url("HTTPS://host"), "wss://host:4173/ws");
+    }
+
+    #[test]
+    fn normalize_authority_edges() {
+        // Userinfo may itself contain '@' (last one splits) and
+        // a port-like colon; the host still gets its default.
+        assert_eq!(
+            normalize_ws_url("a@b:pass@host"),
+            "ws://a@b:pass@host:4173/ws"
+        );
+        // Bare IPv6 with a path, and bracketed with userinfo.
+        assert_eq!(normalize_ws_url("::1/custom"), "ws://[::1]:4173/custom/ws");
+        assert_eq!(normalize_ws_url("user@[::1]"), "ws://user@[::1]:4173/ws");
+        // An explicit non-default port is never rewritten, and
+        // host case is preserved for the socket layer.
+        assert_eq!(
+            normalize_ws_url("EXAMPLE.Test:8443"),
+            "ws://EXAMPLE.Test:8443/ws"
+        );
+    }
 }
