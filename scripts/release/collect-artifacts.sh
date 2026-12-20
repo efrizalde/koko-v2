@@ -379,6 +379,23 @@ check_magic() { # <path>
          [ "$sections" -gt 96 ] || [ "$opt_size" -lt 2 ]; then
         echo "error: PE file has a bad COFF header: $1" >&2; exit 1
       fi
+      # IMAGE_FILE_DLL must match the extension: an exe image
+      # renamed .dll (or the reverse) is a PE the loader
+      # refuses, checksummed here as the distributable.
+      local characteristics
+      characteristics=$(hex_u16le "$coff" 18)
+      case "$lower" in
+        *.dll)
+          if [ $((characteristics & 8192)) -eq 0 ]; then
+            echo "error: .dll has no DLL characteristic: $1" >&2
+            exit 1
+          fi ;;
+        *.exe)
+          if [ $((characteristics & 8192)) -ne 0 ]; then
+            echo "error: .exe carries the DLL characteristic: $1" >&2
+            exit 1
+          fi ;;
+      esac
       opt_magic=$(dd if="$1" bs=1 skip=$((off + 24)) count=2 \
         2>/dev/null | od -An -tx1 | tr -d ' \n')
       case "$opt_magic" in

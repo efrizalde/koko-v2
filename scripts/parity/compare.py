@@ -241,6 +241,14 @@ def _decode_png(path):
             if not chunk or len(chunk) % 3 or len(chunk) > 768:
                 raise PngError("%s: bad PLTE length %d"
                                % (path, len(chunk)))
+            if ihdr[3] == 3 and ihdr[2] in (1, 2, 4, 8) \
+                    and len(chunk) // 3 > (1 << ihdr[2]):
+                # More entries than the bit depth can address:
+                # identical copies compared clean in a file no
+                # reader renders as written.
+                raise PngError(
+                    "%s: PLTE has %d entries at bit depth %d"
+                    % (path, len(chunk) // 3, ihdr[2]))
             palette = chunk
         elif ctype == b"tRNS":
             if trns is not None:
@@ -278,6 +286,59 @@ def _decode_png(path):
             if ctype == b"sRGB" and chunk[0] > 3:
                 raise PngError("%s: bad sRGB rendering intent %d"
                                % (path, chunk[0]))
+            # Values, not just lengths: two copies of the same
+            # malformed rendering chunk (zero gamma, a pHYs
+            # unit byte no reader accepts, sBIT/bKGD shaped
+            # for another colour type, an iCCP with no profile
+            # name terminator) compared as identical rendering
+            # metadata in a file no reader renders that way.
+            bit_depth, color_type = ihdr[2], ihdr[3]
+            if ctype == b"gAMA" and struct.unpack(">I", chunk)[0] == 0:
+                raise PngError("%s: gAMA value is zero" % path)
+            if ctype == b"pHYs" and chunk[8] > 1:
+                raise PngError("%s: bad pHYs unit %d"
+                               % (path, chunk[8]))
+            if ctype == b"sBIT":
+                want = {0: 1, 2: 3, 3: 3, 4: 2, 6: 4}.get(color_type)
+                cap = 8 if color_type == 3 else bit_depth
+                if want is None or length != want or any(
+                        v == 0 or v > cap for v in chunk):
+                    raise PngError(
+                        "%s: bad sBIT for colour type %d"
+                        % (path, color_type))
+            if ctype == b"bKGD":
+                want = {0: 2, 2: 6, 3: 1, 4: 2, 6: 6}.get(color_type)
+                if want is None or length != want:
+                    raise PngError(
+                        "%s: bad bKGD for colour type %d"
+                        % (path, color_type))
+                if color_type == 3 and (
+                        palette is None
+                        or chunk[0] >= len(palette) // 3):
+                    raise PngError(
+                        "%s: bKGD palette index out of range" % path)
+            if ctype == b"cICP" and (chunk[2] != 0 or chunk[3] > 1):
+                raise PngError("%s: bad cICP matrix/range" % path)
+            if ctype == b"eXIf" and chunk[:4] not in (
+                    b"MM\x00*", b"II*\x00"):
+                raise PngError("%s: eXIf has no TIFF header" % path)
+            if ctype == b"iCCP":
+                nul = chunk.find(b"\x00")
+                if nul <= 0 or nul > 79 or nul + 1 >= length \
+                        or chunk[nul + 1] != 0:
+                    raise PngError(
+                        "%s: malformed iCCP profile header" % path)
+                try:
+                    decomp = zlib.decompressobj()
+                    decomp.decompress(chunk[nul + 2:], 16_777_217)
+                    if not decomp.eof or decomp.unused_data \
+                            or decomp.unconsumed_tail:
+                        raise PngError(
+                            "%s: malformed iCCP profile stream"
+                            % path)
+                except zlib.error:
+                    raise PngError(
+                        "%s: malformed iCCP profile stream" % path)
             meta[ctype] = chunk
         elif ctype == b"acTL":
             # APNG: only the first frame would compare; an
@@ -330,8 +391,8 @@ def _decode_png(path):
         # colour is transparent compared as identical.
         max_sample = (1 << bit_depth) - 1
         if color_type == 3:
-            if len(trns) > len(palette) // 3:
-                raise PngError("%s: tRNS longer than palette" % path)
+            if not trns or len(trns) > len(palette) // 3:
+                raise PngError("%s: bad palette tRNS length" % path)
         elif color_type == 0:
             if len(trns) != 2 or struct.unpack(">H", trns)[0] > max_sample:
                 raise PngError("%s: bad gray tRNS" % path)
@@ -737,6 +798,18 @@ def load_manifest(path):
 
 
 def cmd_tree(args):
+    # Explicit empty values are caller bugs, not defaults: an
+    # empty --surface compared every surface, and an empty
+    # --root compared whatever tree the cwd happened to hold.
+    if args.surface == "":
+        print("ERROR: --surface is empty", file=sys.stderr)
+        return 2
+    if not args.root:
+        print("ERROR: --root is empty", file=sys.stderr)
+        return 2
+    if not args.manifest:
+        print("ERROR: --manifest is empty", file=sys.stderr)
+        return 2
     try:
         rows = load_manifest(args.manifest)
     except (PngError, OSError, UnicodeDecodeError) as exc:

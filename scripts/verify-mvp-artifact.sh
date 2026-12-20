@@ -244,9 +244,10 @@ hex_u32le() { # <hex> <byte-offset>
 # inside the range, and section raw data inside the range.
 # Sets $pe_reason on failure.
 pe_reason=""
-pe_at_ok() {
-  local path=$1 base=$2 size=$3 off_hex off sig coff machine sections
+pe_at_ok() { # <path> <offset> <length> [exe|dll]
+  local path=$1 base=$2 size=$3 kind=${4:-} off_hex off sig coff machine sections
   local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
+  local characteristics
   pe_reason=""
   off_hex=$(dd if="$path" bs=1 skip=$((base + 60)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
@@ -272,6 +273,19 @@ pe_at_ok() {
      [ "$sections" -gt 96 ] || [ "$opt_size" -lt 2 ]; then
     pe_reason=bad-coff-header; return 1
   fi
+  # IMAGE_FILE_DLL (0x2000): an exe image wearing a .dll name
+  # (or a dll image as an .exe) is structurally a PE the
+  # loader refuses; name alone must not count it as the kind
+  # it claims. Kind comes from the caller/extension.
+  characteristics=$(hex_u16le "$coff" 18)
+  case "$kind" in
+    dll)
+      [ $((characteristics & 8192)) -ne 0 ] ||
+        { pe_reason=missing-dll-characteristic; return 1; } ;;
+    exe)
+      [ $((characteristics & 8192)) -eq 0 ] ||
+        { pe_reason=dll-characteristic-on-exe; return 1; } ;;
+  esac
   opt_magic=$(dd if="$path" bs=1 skip=$((base + off + 24)) count=2 \
     2>/dev/null | od -An -tx1 | tr -d ' \n')
   case "$opt_magic" in
@@ -301,13 +315,18 @@ pe_at_ok() {
   return 1
 }
 
-# require_pe <path> <label>
+# require_pe <path> <label>: kind from the path extension, so
+# a .dll must carry IMAGE_FILE_DLL and an .exe must not.
 require_pe() {
   [ -f "$1" ] || return 0
-  local size
+  local size kind=""
   size=$(size_of "$1")
   case "$size" in ''|*[!0-9]*) size=0 ;; esac
-  pe_at_ok "$1" 0 "$size" ||
+  case "$(basename "$1" | tr 'A-Z' 'a-z')" in
+    *.dll) kind=dll ;;
+    *.exe) kind=exe ;;
+  esac
+  pe_at_ok "$1" 0 "$size" "$kind" ||
     problems="$problems bad-pe:$2($pe_reason)"
 }
 
@@ -605,7 +624,7 @@ bundle_check() {
         have_dll=1
         [ "$data_len" -ge "$MIN_LIB" ] ||
           { bundle_reason=trivial-koko_logic.dll; return 1; }
-        pe_at_ok "$path" "$data_start" "$data_len" ||
+        pe_at_ok "$path" "$data_start" "$data_len" dll ||
           { bundle_reason=bad-dll-pe; return 1; } ;;
       fonts/*.ttf|fonts/*.otf|fonts/*.ttc|fonts/*.TTF|fonts/*.OTF|fonts/*.TTC)
         case "${name#fonts/}" in

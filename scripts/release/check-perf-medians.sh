@@ -81,10 +81,14 @@ while IFS= read -r line || [ -n "$line" ]; do
   # $line below; anything median/verdict-shaped in another case
   # is unparseable drift, never silence.
   lower=$(printf '%s' "$line" | tr 'A-Z' 'a-z')
+  # Leading whitespace is drift too: an indented
+  # '  perf gate: FAIL' spliced beside the canonical PASS was
+  # ignored outright, so the log passed on the PASS alone.
+  trimmed=$(printf '%s' "$lower" | sed 's/^[[:space:]]*//')
   case "$line" in
     "perf gate: PASS"|"perf gate: FAIL") ;;
     *)
-      case "$lower" in
+      case "$trimmed" in
         "perf gate:"*)
           echo "perf medians: unparseable verdict line: $line" >&2
           fail=1
