@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `1e64d51`, framework
+State as of 2026-12-20 at integration HEAD `ba4b9bf`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).

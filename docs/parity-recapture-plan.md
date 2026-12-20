@@ -121,6 +121,13 @@ staged the Geist font assets beside the dark scratch
 lower-font-unreadable); scratch boot shell only, no
 daemon, not a manifest capture; fork pin unchanged at
 `a6be2ba2be`, nothing re-captured for the manifest, no
+parity claim follows), and again at
+`ba4b9bf` (round 59 merged, CI run 50636862494 10/10;
+data/crates/scripts fixes only — missing-numeric-arg
+refusals and the dead cancel-turn button in data,
+blank/padded-identity edges in the crates, script
+silent-pass holes closed; fork pin unchanged at
+`a6be2ba2be`, nothing re-captured for the manifest, no
 parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
