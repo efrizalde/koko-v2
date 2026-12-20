@@ -8,13 +8,35 @@ and no environment variables.
 
 Usage:
   bundle-windows-exe.py <exact-windows.exe> <app.plan> <koko_logic.dll> <fonts-dir> <out.exe>
+
+Inputs are validated before anything is written: an empty plan,
+a non-PE dll, an empty/garbage fonts dir, or an output path that
+aliases an input used to bundle silently into a koko.exe that
+only failed on the tester's machine (the workflow logs the
+bundle step and relies on verify-mvp-artifact.sh to gate, and
+that gate now parses the bundle footer too). Exit 2 on any
+invalid input, with no output file written or replaced.
 """
 
+import os
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 MAGIC = b"EXACTBNDL1\0\0\0\0\0\0"
+FOOTER_LEN = len(MAGIC) + 8 + 4 + 8
+FONT_MAGICS = (b"\x00\x01\x00\x00", b"true", b"OTTO", b"ttcf")
+FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
+RESERVED_STEMS = (
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
+
+class BundleError(Exception):
+    pass
 
 
 def fnv1a(data: bytes) -> int:
@@ -27,10 +49,103 @@ def fnv1a(data: bytes) -> int:
 def bundle(exe: bytes, entries: list[tuple[str, bytes]]) -> bytes:
     payload = b""
     for name, data in entries:
-        payload += struct.pack("<H", len(name)) + name.encode()
+        payload += struct.pack("<H", len(name.encode())) + name.encode()
         payload += struct.pack("<Q", len(data)) + data
     footer = MAGIC + struct.pack("<QIQ", len(payload), len(entries), fnv1a(payload))
     return exe + payload + footer
+
+
+def check_round_trip(out: bytes, entries: list[tuple[str, bytes]]) -> None:
+    """Re-parse the built bundle the way the host will; a mismatch
+    here is a bundler bug and must not ship as a plausible exe."""
+    if len(out) < FOOTER_LEN or out[-FOOTER_LEN:-FOOTER_LEN + len(MAGIC)] != MAGIC:
+        raise BundleError("internal: built bundle has no footer magic")
+    payload_len, count, checksum = struct.unpack("<QIQ", out[-20:])
+    payload = out[len(out) - FOOTER_LEN - payload_len:len(out) - FOOTER_LEN]
+    if len(payload) != payload_len or count != len(entries):
+        raise BundleError("internal: built bundle footer disagrees with entries")
+    if fnv1a(payload) != checksum:
+        raise BundleError("internal: built bundle checksum mismatch")
+    pos = 0
+    for name, data in entries:
+        if pos + 2 > len(payload):
+            raise BundleError("internal: built bundle payload truncated")
+        (name_len,) = struct.unpack_from("<H", payload, pos)
+        pos += 2
+        got_name = payload[pos:pos + name_len]
+        pos += name_len
+        if pos + 8 > len(payload):
+            raise BundleError("internal: built bundle payload truncated")
+        (data_len,) = struct.unpack_from("<Q", payload, pos)
+        pos += 8
+        if got_name != name.encode() or payload[pos:pos + data_len] != data:
+            raise BundleError(f"internal: built bundle entry {name} corrupted")
+        pos += data_len
+    if pos != len(payload):
+        raise BundleError("internal: built bundle payload has trailing bytes")
+
+
+def read_input(path: Path, label: str) -> bytes:
+    if not path.is_file():
+        raise BundleError(f"{label} is not a regular file: {path}")
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise BundleError(f"cannot read {label} {path}: {exc}") from exc
+    if not data:
+        raise BundleError(f"{label} is empty: {path}")
+    return data
+
+
+def check_entry_name(name: str) -> None:
+    encoded = name.encode("utf-8", "surrogateescape")
+    if len(encoded) > 0xFFFF:
+        raise BundleError(f"entry name too long: {name!r}")
+    # The host extracts entries under LocalAppData on Windows:
+    # control chars, backslashes, trailing dots/spaces and
+    # reserved device stems do not survive that round-trip
+    # under the bundled name.
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name) or "\\" in name:
+        raise BundleError(f"entry name has unsafe characters: {name!r}")
+    leaf = name.rsplit("/", 1)[-1]
+    if leaf in ("", ".", "..") or leaf.endswith((".", " ")):
+        raise BundleError(f"entry name is not a plain file name: {name!r}")
+    if leaf.split(".", 1)[0].lower() in RESERVED_STEMS:
+        raise BundleError(f"entry name is a reserved Windows name: {name!r}")
+
+
+def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
+    if not fonts_dir.is_dir():
+        raise BundleError(f"fonts dir is not a directory: {fonts_dir}")
+    entries: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    font_count = 0
+    for child in sorted(fonts_dir.iterdir(), key=lambda p: p.name):
+        # A subdirectory (or fifo/broken symlink) used to be
+        # skipped silently: a nested font simply never shipped.
+        if not child.is_file():
+            raise BundleError(
+                f"fonts dir entry is not a regular file: {child} "
+                "(nested fonts are not bundled; flatten the dir)")
+        name = f"fonts/{child.name}"
+        check_entry_name(name)
+        # Windows extraction is case-insensitive: Geist.ttf and
+        # geist.ttf would collide and one face would win silently.
+        if name.lower() in seen:
+            raise BundleError(f"duplicate font entry (case-insensitive): {name}")
+        seen.add(name.lower())
+        data = read_input(child, f"font entry {child.name}")
+        if child.suffix.lower() in FONT_SUFFIXES:
+            if not data.startswith(FONT_MAGICS):
+                raise BundleError(
+                    f"font entry {child.name} has no TTF/OTF/TTC magic")
+            font_count += 1
+        entries.append((name, data))
+    if font_count == 0:
+        raise BundleError(
+            f"fonts dir holds no .ttf/.otf/.ttc face: {fonts_dir} "
+            "(the plan would silently fall back to Segoe UI)")
+    return entries
 
 
 def main(argv: list[str]) -> int:
@@ -38,15 +153,67 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     exe_path, plan_path, dll_path, fonts_dir, out_path = map(Path, argv[1:])
-    entries = [
-        ("app.plan", plan_path.read_bytes()),
-        ("koko_logic.dll", dll_path.read_bytes()),
-    ]
-    for font in sorted(fonts_dir.iterdir()):
-        if font.is_file():
-            entries.append((f"fonts/{font.name}", font.read_bytes()))
-    out = bundle(exe_path.read_bytes(), entries)
-    out_path.write_bytes(out)
+    try:
+        # Output aliasing an input destroys that input after it is
+        # read (out == dll leaves a bundle wearing the dll's name,
+        # which the artifact verifier's MZ/PE check then passes),
+        # and an output inside the fonts dir pollutes the next
+        # bundle's font set. Inputs aliasing each other bundle
+        # one file under two names.
+        resolved = [p.resolve() for p in (exe_path, plan_path, dll_path)]
+        if len(set(resolved)) != len(resolved):
+            raise BundleError("exe, plan and dll paths must be distinct files")
+        if out_path.resolve() in resolved:
+            raise BundleError(f"output path aliases an input: {out_path}")
+        if out_path.resolve().parent == fonts_dir.resolve():
+            raise BundleError(
+                f"output path is inside the fonts dir: {out_path}")
+        if not out_path.resolve().parent.is_dir():
+            raise BundleError(
+                f"output directory does not exist: {out_path.parent}")
+
+        exe = read_input(exe_path, "host exe")
+        if not exe.startswith(b"MZ"):
+            raise BundleError(f"host exe has no MZ magic: {exe_path}")
+        if len(exe) >= FOOTER_LEN and \
+                exe[-FOOTER_LEN:-FOOTER_LEN + len(MAGIC)] == MAGIC:
+            raise BundleError(
+                f"host exe is already a bundle: {exe_path} "
+                "(bundling it again buries a stale payload)")
+        plan = read_input(plan_path, "app.plan")
+        dll = read_input(dll_path, "koko_logic.dll")
+        if not dll.startswith(b"MZ"):
+            raise BundleError(f"koko_logic.dll has no MZ magic: {dll_path}")
+
+        entries = [("app.plan", plan), ("koko_logic.dll", dll)]
+        entries += collect_fonts(fonts_dir)
+        for name, _ in entries:
+            check_entry_name(name)
+
+        out = bundle(exe, entries)
+        check_round_trip(out, entries)
+
+        # Write via a temp file in the output dir + rename, so a
+        # failed/interrupted write never leaves a truncated
+        # koko.exe for the verifier to misjudge.
+        fd, tmp_name = tempfile.mkstemp(
+            dir=out_path.resolve().parent, prefix=".koko-bundle-")
+        try:
+            with os.fdopen(fd, "wb") as tmp:
+                tmp.write(out)
+            os.replace(tmp_name, out_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    except BundleError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     print(f"{out_path}: {len(out)} bytes, {len(entries)} bundled entries")
     return 0
 
