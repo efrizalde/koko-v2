@@ -4861,6 +4861,9 @@ expect_contains "diluted elapsed named" "far exceeds"
 wait
 rm -f "$procfix/uptime"
 mkdir -p "$TMP/fakebin"
+# fakebin/getconf is a symlink to the real tool (collect12
+# fixture); writing through it would fail or corrupt it.
+rm -f "$TMP/fakebin/getconf"
 printf '#!/bin/sh\necho 999999999\n' > "$TMP/fakebin/getconf"
 chmod +x "$TMP/fakebin/getconf"
 write_stat 100 555
