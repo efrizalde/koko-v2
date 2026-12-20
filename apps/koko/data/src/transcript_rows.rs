@@ -444,7 +444,10 @@ impl Koko {
                 order
             })
             .unwrap_or_default();
-        self.filter.threads = match v.get("filterKind").and_then(|k| k.as_str()) {
+        // A persisted filter word folds trimmed: ` pinned `
+        // reading as All would silently drop the chosen
+        // filter on every restart.
+        self.filter.threads = match v.get("filterKind").and_then(|k| k.as_str()).map(str::trim) {
             Some("pinned") => ThreadFilterKind::Pinned,
             Some("working") => ThreadFilterKind::Working,
             _ => ThreadFilterKind::All,
@@ -464,7 +467,13 @@ impl Koko {
             self.attention_dismissals = map
                 .iter()
                 .filter(|(id, _)| is_canonical_id(id))
-                .filter_map(|(id, seq)| seq.as_i64().map(|seq| (id.clone(), seq)))
+                // A negative seq names no message: it can
+                // never suppress a signal, yet re-persists.
+                .filter_map(|(id, seq)| {
+                    seq.as_i64()
+                        .filter(|seq| *seq >= 0)
+                        .map(|seq| (id.clone(), seq))
+                })
                 .collect();
         }
         if let Some(map) = v.get("childrenExpanded").and_then(|m| m.as_object()) {
@@ -479,7 +488,15 @@ impl Koko {
             self.snooze_woke_seen = map
                 .iter()
                 .filter(|(id, _)| is_canonical_id(id))
-                .filter_map(|(id, woke)| woke.as_str().map(|woke| (id.clone(), woke.to_string())))
+                // The woke stamp compares verbatim against
+                // the daemon's: a padded one never matches,
+                // so the wake toast repeats every restart,
+                // and a blank one matches nothing at all.
+                .filter_map(|(id, woke)| {
+                    woke.as_str()
+                        .and_then(canonical_id)
+                        .map(|woke| (id.clone(), woke))
+                })
                 .collect();
         }
         if let Some(baseline) = v.get("snoozeWokeBaseline").and_then(|b| b.as_bool()) {

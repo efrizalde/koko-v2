@@ -944,3 +944,34 @@ fn json_accessors_default_on_missing_or_wrong_types() {
     assert_eq!(json_u64(&json!({"count": -1}), "count"), 0);
     assert_eq!(json_u64(&json!(null), "count"), 0);
 }
+
+#[test]
+fn prefs_padded_words_restore_the_chosen_values() {
+    let mut koko = Koko::default();
+    koko.settings_apply_appearance(&json!({
+        "theme": " dark ",
+        "window": {
+            "dark": { "material": " solid " },
+            "light": { "material": " translucent " }
+        }
+    }));
+    assert_eq!(koko.settings_page.prefs.theme, ThemePreference::Dark);
+    assert_eq!(
+        koko.settings_page.prefs.dark_material.material,
+        MaterialKind::Solid
+    );
+    assert_eq!(
+        koko.settings_page.prefs.light_material.material,
+        MaterialKind::Translucent
+    );
+    koko.settings_apply_app_prefs(&json!({ "transcript.density": " minimal " }));
+    assert_eq!(
+        koko.settings_page.prefs.transcript_density,
+        TranscriptDensity::Minimal
+    );
+    koko.settings_apply_notes_home(&json!({ "globalHome": " separate " }));
+    assert_eq!(
+        koko.settings_page.prefs.global_notes_home,
+        GlobalNotesHome::Separate
+    );
+}

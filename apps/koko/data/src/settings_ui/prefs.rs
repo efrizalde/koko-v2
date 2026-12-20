@@ -38,10 +38,14 @@ pub fn material_from_json(
             .map_or(fallback, |number| number.min(255) as u8)
     };
     VariantMaterial {
+        // Persisted words fold trimmed (as the backdrop
+        // word does): a padded ` solid ` reading as the
+        // translucent default would silently change the
+        // chosen material on every restart.
         material: value
             .get("material")
             .and_then(Json::as_str)
-            .map_or(defaults.material, material_from_wire),
+            .map_or(defaults.material, |word| material_from_wire(word.trim())),
         sidebar_opacity: get_u8("sidebarOpacity", defaults.sidebar_opacity),
         content_opacity: get_u8("contentOpacity", defaults.content_opacity),
         last_content_opacity: get_u8("lastContentOpacity", defaults.last_content_opacity),
@@ -134,7 +138,7 @@ impl Koko {
         self.settings_page.prefs.theme = parsed
             .get("theme")
             .and_then(Json::as_str)
-            .map_or(ThemePreference::System, theme_from_wire);
+            .map_or(ThemePreference::System, |word| theme_from_wire(word.trim()));
         if let Some(window) = parsed.get("window") {
             if let Some(dark) = window.get("dark") {
                 self.settings_page.prefs.dark_material =
@@ -162,7 +166,7 @@ impl Koko {
             self.settings_page.prefs.ui_zoom = ZOOM_STEPS[nearest_zoom_index(zoom)];
         }
         if let Some(density) = parsed.get("transcript.density").and_then(Json::as_str) {
-            self.settings_page.prefs.transcript_density = density_from_wire(density);
+            self.settings_page.prefs.transcript_density = density_from_wire(density.trim());
         }
     }
 
@@ -187,7 +191,7 @@ impl Koko {
 
     pub(super) fn settings_apply_notes_home(&mut self, parsed: &Json) {
         if let Some(home) = parsed.get("globalHome").and_then(Json::as_str) {
-            self.settings_page.prefs.global_notes_home = notes_home_from_wire(home);
+            self.settings_page.prefs.global_notes_home = notes_home_from_wire(home.trim());
         }
     }
 
