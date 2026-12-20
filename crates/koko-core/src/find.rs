@@ -45,6 +45,15 @@ pub struct FindState {
     pub case_sensitive: bool,
 }
 
+/// Whether two hits are the same match: padding is not part
+/// of a part name or item id, so a padded repeat is a repeat.
+fn same_hit(a: &ThreadFindHit, b: &ThreadFindHit) -> bool {
+    a.seq == b.seq
+        && a.part.trim() == b.part.trim()
+        && a.item_id.trim() == b.item_id.trim()
+        && a.offset == b.offset
+}
+
 impl FindState {
     /// A fresh, empty find state.
     #[must_use]
@@ -78,12 +87,7 @@ impl FindState {
         // a repeated hit must not be stepped onto twice.
         let mut hits: Vec<_> = Vec::new();
         for hit in result.hits {
-            if !hits.iter().any(|h: &ThreadFindHit| {
-                h.seq == hit.seq
-                    && h.part == hit.part
-                    && h.item_id == hit.item_id
-                    && h.offset == hit.offset
-            }) {
+            if !hits.iter().any(|h: &ThreadFindHit| same_hit(h, &hit)) {
                 hits.push(hit);
             }
         }
@@ -132,12 +136,7 @@ impl FindState {
             // The part is part of the identity: one tool call
             // can match in its input and its output at the
             // same offset, and those are two hits, not a repeat.
-            if !self.hits.iter().any(|h| {
-                h.seq == hit.seq
-                    && h.part == hit.part
-                    && h.item_id == hit.item_id
-                    && h.offset == hit.offset
-            }) {
+            if !self.hits.iter().any(|h| same_hit(h, &hit)) {
                 self.hits.push(hit);
             }
         }
@@ -740,5 +739,38 @@ mod tests {
         // Raw fetched still drives the next page offset.
         assert_eq!(find.fetched, 3);
         assert_eq!(find.count_label(), "1 of 2+");
+    }
+
+    #[test]
+    fn padded_hit_repeat_dedupes_on_apply_and_append() {
+        // Padding is not part of a part name or item id: the
+        // same match spelled with padding must not be stepped
+        // onto twice.
+        let padded = ThreadFindHit {
+            part: " message ".to_string(),
+            item_id: " m1 ".to_string(),
+            ..hit(1, 0)
+        };
+        let mut find = FindState::new();
+        find.apply_result(result(vec![hit(1, 0), padded, hit(5, 0)], true), None);
+        let seqs: Vec<i64> = find.hits.iter().map(|h| h.seq).collect();
+        assert_eq!(seqs, [1, 5]);
+        assert_eq!(find.fetched, 3, "raw count drives the offset");
+        // Same on append: a padded repeat of hit 5 adds nothing.
+        let padded_five = ThreadFindHit {
+            item_id: "m5 ".to_string(),
+            ..hit(5, 0)
+        };
+        assert!(find.append_result(result(vec![padded_five], false), 3));
+        assert_eq!(find.hits.len(), 2);
+        // A different part at the same offset is still a
+        // different hit, padded or not.
+        let other_part = ThreadFindHit {
+            part: " reasoning".to_string(),
+            ..hit(5, 0)
+        };
+        find.fetched = 4;
+        assert!(find.append_result(result(vec![other_part], false), 4));
+        assert_eq!(find.hits.len(), 3);
     }
 }

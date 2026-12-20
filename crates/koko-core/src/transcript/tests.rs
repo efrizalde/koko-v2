@@ -2108,3 +2108,137 @@ fn pr_blank_check_words_and_unknown_mergeability_fail_closed() {
     assert!(!text.trim_end().ends_with("Allowed"), "{text}");
     assert!(text.contains("cargo test"), "{text}");
 }
+
+#[test]
+fn padded_and_blank_request_ids_fold_by_identity() {
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snapshot(&[], 0));
+    macro_rules! ev {
+        ($seq:expr, $kind:expr) => {{
+            let event = koko_protocol::transcript::decode_event(&$kind);
+            state.apply_event($seq, Some("turn1"), "2026-12-09T06:00:00Z", &event)
+        }};
+    }
+    // The same approval requested twice, once padded, is
+    // pending once; a blank id is never pending (it can
+    // neither be answered nor resolved).
+    assert!(ev!(
+        1,
+        json!({"kind": "approval_requested",
+        "approval": {"id": "a1", "summary": "run it"}})
+    ));
+    assert!(ev!(
+        2,
+        json!({"kind": "approval_requested",
+        "approval": {"id": " a1 ", "summary": "run it"}})
+    ));
+    assert!(ev!(
+        3,
+        json!({"kind": "approval_requested",
+        "approval": {"id": "  ", "summary": "nameless"}})
+    ));
+    assert_eq!(state.pending_approvals.len(), 1);
+    // A blank resolution clears nothing; a padded one
+    // resolves the request it names.
+    assert!(ev!(
+        4,
+        json!({"kind": "approval_resolved", "approval_id": " "})
+    ));
+    assert_eq!(state.pending_approvals.len(), 1);
+    assert!(ev!(
+        5,
+        json!({"kind": "approval_resolved", "approval_id": " a1"})
+    ));
+    assert_eq!(state.pending_approvals.len(), 0);
+    // Async questions fold the same way.
+    assert!(ev!(
+        6,
+        json!({"kind": "async_questions_requested",
+        "request": {"id": "q1", "questions": []}})
+    ));
+    assert!(ev!(
+        7,
+        json!({"kind": "async_questions_requested",
+        "request": {"id": "q1 ", "questions": []}})
+    ));
+    assert!(ev!(
+        8,
+        json!({"kind": "async_questions_requested",
+        "request": {"id": "", "questions": []}})
+    ));
+    assert_eq!(state.pending_questions.len(), 1);
+    assert!(ev!(
+        9,
+        json!({"kind": "async_questions_answered",
+        "request_id": " q1 ", "answers": [], "message_id": "m1"})
+    ));
+    assert_eq!(state.pending_questions.len(), 0);
+}
+
+#[test]
+fn blank_runtime_task_ids_never_merge_and_padded_ids_update() {
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snapshot(&[], 0));
+    macro_rules! ev {
+        ($seq:expr, $kind:expr) => {{
+            let event = koko_protocol::transcript::decode_event(&$kind);
+            state.apply_event($seq, Some("turn1"), "2026-12-09T06:00:00Z", &event)
+        }};
+    }
+    assert!(ev!(
+        1,
+        json!({"kind": "runtime_task_started",
+        "task": {"id": "job1", "title": "build", "status": "running"}})
+    ));
+    // Padded spelling updates the same task block.
+    assert!(ev!(
+        2,
+        json!({"kind": "runtime_task_updated",
+        "task": {"id": " job1 ", "title": "build", "status": "done"}})
+    ));
+    // Blank ids name no task: each lists its own block
+    // instead of collapsing into one another.
+    assert!(ev!(
+        3,
+        json!({"kind": "runtime_task_started",
+        "task": {"id": "", "title": "one", "status": "running"}})
+    ));
+    assert!(ev!(
+        4,
+        json!({"kind": "runtime_task_started",
+        "task": {"id": " ", "title": "two", "status": "running"}})
+    ));
+    let tasks = state
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, Block::RuntimeTask { .. }))
+        .count();
+    assert_eq!(tasks, 3);
+    // Block identity ignores padding, so page merges dedupe
+    // a padded copy against the original.
+    let padded = state.blocks[0].id();
+    assert_eq!(padded, "task:job1");
+}
+
+#[test]
+fn seed_dedupes_pending_requests_and_drops_blank_ids() {
+    let mut snap = snapshot(&[], 0);
+    snap.pending_approvals = vec![
+        ApprovalRequest {
+            id: "a1".into(),
+            ..Default::default()
+        },
+        ApprovalRequest {
+            id: " a1".into(),
+            ..Default::default()
+        },
+        ApprovalRequest {
+            id: " ".into(),
+            ..Default::default()
+        },
+    ];
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snap);
+    assert_eq!(state.pending_approvals.len(), 1);
+    assert_eq!(state.pending_approvals[0].id, "a1");
+}

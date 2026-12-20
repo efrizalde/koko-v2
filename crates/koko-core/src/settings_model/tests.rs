@@ -738,6 +738,12 @@ fn search_multi_token_case_and_ranking() {
     // Unknown ids resolve to nothing; known ids round-trip.
     assert_eq!(SettingsTab::from_id("nope"), None);
     assert_eq!(SettingsTab::from_id(""), None);
+    // A persisted id may carry padding; blank names no tab.
+    assert_eq!(
+        SettingsTab::from_id(" devices "),
+        Some(SettingsTab::Devices)
+    );
+    assert_eq!(SettingsTab::from_id("  "), None);
     for info in SETTINGS_TABS {
         assert_eq!(SettingsTab::from_id(info.id), Some(info.tab));
     }

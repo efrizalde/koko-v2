@@ -9,6 +9,13 @@ use super::{
     TranscriptState, Usage,
 };
 
+/// Whether two wire ids name the same thing: padding is not
+/// part of an identity, and a blank id names nothing, so it
+/// never matches — not even another blank.
+fn same_id(a: &str, b: &str) -> bool {
+    !a.trim().is_empty() && a.trim() == b.trim()
+}
+
 impl TranscriptState {
     /// A fresh state for a thread.
     #[must_use]
@@ -41,10 +48,31 @@ impl TranscriptState {
         }
         self.next_before_seq = snapshot.next_before_seq;
         self.through_seq = self.last_seq;
-        self.pending_approvals
-            .clone_from(&snapshot.pending_approvals);
-        self.pending_questions
-            .clone_from(&snapshot.pending_questions);
+        // A snapshot listing one request twice (padded copy
+        // included) still asks once; a blank id can never be
+        // answered or resolved, so it is not pending.
+        self.pending_approvals.clear();
+        for approval in &snapshot.pending_approvals {
+            if !approval.id.trim().is_empty()
+                && !self
+                    .pending_approvals
+                    .iter()
+                    .any(|kept| same_id(&kept.id, &approval.id))
+            {
+                self.pending_approvals.push(approval.clone());
+            }
+        }
+        self.pending_questions.clear();
+        for request in &snapshot.pending_questions {
+            if !request.id.trim().is_empty()
+                && !self
+                    .pending_questions
+                    .iter()
+                    .any(|kept| same_id(&kept.id, &request.id))
+            {
+                self.pending_questions.push(request.clone());
+            }
+        }
         self.page_in_flight = None;
         self.page_failed = None;
         self.page_error = None;
@@ -365,7 +393,7 @@ impl TranscriptState {
             }
             TranscriptEvent::RuntimeTask { task } => {
                 let existing = self.blocks.iter_mut().find_map(|b| match b {
-                    Block::RuntimeTask { task: t, .. } if t.id == task.id => Some(t),
+                    Block::RuntimeTask { task: t, .. } if same_id(&t.id, &task.id) => Some(t),
                     _ => None,
                 });
                 match existing {
@@ -426,7 +454,12 @@ impl TranscriptState {
         let turn = turn.to_string();
         match event {
             TranscriptEvent::ApprovalRequested { approval } => {
-                if !self.pending_approvals.iter().any(|a| a.id == approval.id) {
+                if !approval.id.trim().is_empty()
+                    && !self
+                        .pending_approvals
+                        .iter()
+                        .any(|a| same_id(&a.id, &approval.id))
+                {
                     self.pending_approvals.push(approval.clone());
                 }
                 self.blocks.push(Block::Approval {
@@ -443,7 +476,8 @@ impl TranscriptState {
                 decision,
                 answered_by,
             } => {
-                self.pending_approvals.retain(|a| a.id != *approval_id);
+                self.pending_approvals
+                    .retain(|a| !same_id(&a.id, approval_id));
                 for block in self.blocks.iter_mut().rev() {
                     if let Block::Approval {
                         approval,
@@ -451,7 +485,7 @@ impl TranscriptState {
                         answered_by: by_slot,
                         ..
                     } = block
-                        && approval.id == *approval_id
+                        && same_id(&approval.id, approval_id)
                     {
                         slot.clone_from(decision);
                         by_slot.clone_from(answered_by);
@@ -460,12 +494,18 @@ impl TranscriptState {
                 }
             }
             TranscriptEvent::AsyncQuestionsRequested { request } => {
-                if !self.pending_questions.iter().any(|q| q.id == request.id) {
+                if !request.id.trim().is_empty()
+                    && !self
+                        .pending_questions
+                        .iter()
+                        .any(|q| same_id(&q.id, &request.id))
+                {
                     self.pending_questions.push(request.clone());
                 }
             }
             TranscriptEvent::AsyncQuestionsAnswered { request_id, .. } => {
-                self.pending_questions.retain(|q| q.id != *request_id);
+                self.pending_questions
+                    .retain(|q| !same_id(&q.id, request_id));
             }
             TranscriptEvent::ApprovalAutoAllowed { approval } => {
                 self.blocks.push(Block::Approval {
@@ -582,7 +622,7 @@ impl TranscriptState {
 
     fn tool_block_mut(&mut self, tool_call_id: &str) -> Option<&mut Block> {
         self.blocks.iter_mut().rev().find(|b| match b {
-            Block::Tool { call, .. } => call.id == tool_call_id,
+            Block::Tool { call, .. } => same_id(&call.id, tool_call_id),
             _ => false,
         })
     }

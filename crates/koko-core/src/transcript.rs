@@ -267,16 +267,19 @@ impl Block {
     /// derive from it).
     #[must_use]
     pub fn id(&self) -> String {
+        // Padding is not part of an identity: a padded copy
+        // of a block must dedupe (and key disclosure) as the
+        // same block, not list beside itself.
         match self {
-            Self::User { id, .. } => format!("user:{id}"),
-            Self::Assistant { id, segment, .. } => format!("{id}#{segment}"),
-            Self::Tool { call, .. } => format!("tool:{}", call.id),
-            Self::Image { id, .. } => format!("image:{id}"),
-            Self::Approval { approval, .. } => format!("approval:{}", approval.id),
+            Self::User { id, .. } => format!("user:{}", id.trim()),
+            Self::Assistant { id, segment, .. } => format!("{}#{segment}", id.trim()),
+            Self::Tool { call, .. } => format!("tool:{}", call.id.trim()),
+            Self::Image { id, .. } => format!("image:{}", id.trim()),
+            Self::Approval { approval, .. } => format!("approval:{}", approval.id.trim()),
             Self::Notice { seq, .. } => format!("notice:{seq}"),
-            Self::RuntimeTask { task, .. } => format!("task:{}", task.id),
-            Self::TurnEnd { turn_id, .. } => format!("end:{turn_id}"),
-            Self::Visual { visual, .. } => format!("visual:{}", visual.id),
+            Self::RuntimeTask { task, .. } => format!("task:{}", task.id.trim()),
+            Self::TurnEnd { turn_id, .. } => format!("end:{}", turn_id.trim()),
+            Self::Visual { visual, .. } => format!("visual:{}", visual.id.trim()),
             Self::Marker { seq, kind, .. } => {
                 let name = match kind {
                     MarkerKind::SessionCleared => "cleared",
