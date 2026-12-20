@@ -156,6 +156,8 @@ mod stale_editor_tests;
 mod surfaces_bogus_tests;
 #[cfg(test)]
 mod value_rows_tests;
+#[cfg(test)]
+mod whitespace_bogus_tests;
 
 /// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";

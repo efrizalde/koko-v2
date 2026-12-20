@@ -16,7 +16,7 @@ impl Koko {
                 // An empty id names no row; toggling it would
                 // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     Self::toggle(&mut self.collapsed, &id);
                 }
                 Ok(self.persist_ui())
@@ -25,7 +25,7 @@ impl Koko {
                 // An empty id names no row; toggling it would
                 // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     Self::toggle(&mut self.show_all, &id);
                 }
                 Ok(self.persist_ui())
@@ -34,7 +34,7 @@ impl Koko {
                 // An empty id names no row; toggling it would
                 // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     Self::toggle(&mut self.older_open, &id);
                 }
                 Ok(self.persist_ui())
@@ -274,7 +274,7 @@ impl Koko {
                 // nobody chose to pause. An empty id names no
                 // schedule either.
                 let id = arg_str(args, 0);
-                if !id.is_empty()
+                if !id.trim().is_empty()
                     && let Some(Value::Bool(enabled)) = args.get(1)
                 {
                     let req = projects::schedules_set_enabled(
@@ -291,7 +291,7 @@ impl Koko {
             }
             "scheduleRun" => {
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     let req = projects::schedules_run(&id);
                     self.send_m8(store, req);
                 }
@@ -299,7 +299,7 @@ impl Koko {
             }
             "scheduleDelete" => {
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     let req = projects::schedules_delete(&id);
                     self.send_m8(store, req);
                 }
@@ -371,7 +371,7 @@ impl Koko {
                 // As scheduleSetEnabled: a non-bool arg names
                 // no pin state, and an empty id names no note.
                 let id = arg_str(args, 0);
-                if !id.is_empty()
+                if !id.trim().is_empty()
                     && let Some(Value::Bool(pinned)) = args.get(1)
                 {
                     let req = projects::notes_pin(
@@ -388,7 +388,7 @@ impl Koko {
             }
             "noteDelete" => {
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     let req = projects::notes_delete(&id);
                     self.send_m8(store, req);
                 }
@@ -396,7 +396,7 @@ impl Koko {
             }
             "taskDelete" => {
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     let req = projects::tasks_delete(&id);
                     self.send_m8(store, req);
                 }

@@ -45,6 +45,13 @@ impl Koko {
                 let Some(id) = arg_str_opt(args, 1) else {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 };
+                // A whitespace-only id is not the "" new form
+                // either: it names no row, and opening it
+                // wipes the open editor (a note editor then
+                // loads forever on a detail that never lands).
+                if !id.is_empty() && id.trim().is_empty() {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                }
                 self.m8_browse = None;
                 self.m8_scan = None;
                 self.m8_scan_selected.clear();
@@ -55,7 +62,7 @@ impl Koko {
                     ..M8Editor::default()
                 };
                 match kind.as_str() {
-                    "schedule" if !id.is_empty() => {
+                    "schedule" if !id.trim().is_empty() => {
                         if let Some(sc) = self.m8.schedules.iter().find(|sc| sc.id == id) {
                             self.m8_editor.title = sc.name.clone();
                             self.m8_editor.body = sc.prompt.clone();
@@ -156,7 +163,7 @@ impl Koko {
                         // An empty id names no note: fetching it
                         // would leave the editor loading forever
                         // on a detail that can never match.
-                        if !id.is_empty() {
+                        if !id.trim().is_empty() {
                             self.m8_editor.loading = true;
                             let req = projects::notes_get(&id);
                             self.send_m8(store, req);
@@ -454,7 +461,7 @@ impl Koko {
                 let action = org_action(&arg_str(args, 1));
                 let id = arg_str(args, 0);
                 if let Some(effect) = action
-                    .filter(|_| !id.is_empty())
+                    .filter(|_| !id.trim().is_empty())
                     .and_then(|a| koko_core::projects::org_effect(&id, a, None))
                 {
                     let out = self.link.call_m8(effect.method, effect.params);
@@ -472,7 +479,7 @@ impl Koko {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 };
                 let pinned = *pinned;
-                if !id.is_empty() && self.link.is_live() {
+                if !id.trim().is_empty() && self.link.is_live() {
                     // Typed M8 route: the answer folds summary +
                     // org, failures surface on the M8 surface.
                     let out = self.link.call_m8(
@@ -485,7 +492,7 @@ impl Koko {
             }
             "archiveThread" => {
                 let id = arg_str(args, 0);
-                if !id.is_empty() && self.link.is_live() {
+                if !id.trim().is_empty() && self.link.is_live() {
                     let out = self
                         .link
                         .call_raw("threads.archive", json!({ "thread_id": id }));

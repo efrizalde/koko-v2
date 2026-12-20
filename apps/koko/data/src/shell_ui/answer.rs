@@ -484,11 +484,15 @@ impl Koko {
             }
             "dockTabClose" => {
                 let key = arg_str(args, 0);
+                // A refused close (unknown key, non-closable
+                // chat tab) removes nothing and must not
+                // switch the active tab to the last one.
+                let before = self.shell.dock.tabs.len();
                 self.shell
                     .dock
                     .tabs
                     .retain(|tab| tab.key != key || !tab.closable());
-                if self.shell.dock.active_tab == key {
+                if self.shell.dock.tabs.len() != before && self.shell.dock.active_tab == key {
                     self.shell.dock.active_tab = self
                         .shell
                         .dock
@@ -604,7 +608,9 @@ impl Koko {
             "spacePick" => {
                 // Explicit "" picks no space; a bogus arg
                 // keeps the chosen one (and does not persist).
-                if let Some(id) = arg_str_opt(args, 0) {
+                if let Some(id) = arg_str_opt(args, 0)
+                    && (id.is_empty() || !id.trim().is_empty())
+                {
                     self.shell.active_space = if id.is_empty() { None } else { Some(id) };
                     self.shell.persist_dirty = true;
                 }
@@ -639,7 +645,9 @@ impl Koko {
             "newSpaceCancel" => self.shell.new_space = None,
             "machineRow" => frames.extend(self.shell_machine_row_press(store)),
             "machinePick" => {
-                if let Some(id) = arg_str_opt(args, 0) {
+                if let Some(id) = arg_str_opt(args, 0)
+                    && (id.is_empty() || !id.trim().is_empty())
+                {
                     self.shell.machine_filter = if id.is_empty() { None } else { Some(id) };
                     self.shell.menu = None;
                     self.shell.persist_dirty = true;
@@ -728,7 +736,7 @@ impl Koko {
             "worktreeClose" => self.shell.worktree = None,
             "childToggle" => {
                 let parent = arg_str(args, 0);
-                if !parent.is_empty() {
+                if !parent.trim().is_empty() {
                     let open = self.children_expanded.get(&parent).copied().unwrap_or(true);
                     self.children_expanded.insert(parent, !open);
                     self.shell.persist_dirty = true;
@@ -736,7 +744,7 @@ impl Koko {
             }
             "childDismiss" => {
                 let child = arg_str(args, 0);
-                if !child.is_empty() {
+                if !child.trim().is_empty() {
                     self.dismissed_children.insert(child);
                     self.shell.persist_dirty = true;
                 }
