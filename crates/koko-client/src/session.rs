@@ -76,6 +76,7 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
     let sub_value = transport.call(events::SUBSCRIBE, sub_params).await?;
     let sub: EventsSubscribeResult =
         serde_json::from_value(sub_value).map_err(|e| ClientError::Protocol(e.into()))?;
+    let subscription_id = canonical_subscription_id(&sub.subscription_id)?;
 
     Ok((
         transport,
@@ -83,10 +84,28 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
             info,
             projects,
             threads,
-            subscription_id: sub.subscription_id,
+            subscription_id,
             head_seq: sub.head_seq.max(0),
         },
     ))
+}
+
+/// The subscription id to store and unsubscribe with.
+/// Padding is not part of the id, and a blank one can never
+/// be matched or unsubscribed: it is as unusable as an
+/// undecodable reply, not a live session (the link layer
+/// rejects it the same way).
+fn canonical_subscription_id(raw: &str) -> Result<String, ClientError> {
+    use serde::de::Error as _;
+    let id = raw.trim();
+    if id.is_empty() {
+        return Err(ClientError::Protocol(
+            koko_protocol::error::ProtocolError::Malformed(serde_json::Error::custom(
+                "blank subscription_id",
+            )),
+        ));
+    }
+    Ok(id.to_string())
 }
 
 /// Subscribe cursor from a raw `threads.list` result. Seqs
@@ -123,8 +142,18 @@ pub async fn heartbeat(transport: Transport, mut stop: broadcast::Receiver<()>) 
 
 #[cfg(test)]
 mod tests {
-    use super::head_seq_of;
+    use super::{canonical_subscription_id, head_seq_of};
     use serde_json::json;
+
+    #[test]
+    fn subscription_id_folds_padding_and_rejects_blank() {
+        // Padding is not part of the id stored for
+        // unsubscribe; a blank id is not a live session.
+        assert_eq!(canonical_subscription_id(" s1 ").unwrap(), "s1");
+        assert_eq!(canonical_subscription_id("s1").unwrap(), "s1");
+        assert!(canonical_subscription_id("").is_err());
+        assert!(canonical_subscription_id("   ").is_err());
+    }
 
     #[test]
     fn head_seq_clamps_and_saturates() {
