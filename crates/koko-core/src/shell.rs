@@ -304,4 +304,56 @@ mod tests {
             ShellPhase::Unavailable
         );
     }
+
+    #[test]
+    fn reconnect_states_keep_content_only_after_a_session() {
+        // Every in-flight state behaves the same: before any
+        // session it is Connecting (spinner past the delay),
+        // after one it keeps the last content under the
+        // Reconnecting banner instead of blanking the shell.
+        for conn in [
+            ConnectionState::Disconnected,
+            ConnectionState::Connecting,
+            ConnectionState::Authenticating,
+        ] {
+            let mut fresh = ready_inputs();
+            fresh.ever_connected = false;
+            fresh.connecting_for_ms = u64::MAX;
+            assert_eq!(
+                phase(&conn, &fresh),
+                ShellPhase::Connecting { show_spinner: true },
+                "{conn:?}"
+            );
+            assert_eq!(banner(&conn, &fresh, None), Banner::Hidden);
+
+            let mut i = ready_inputs();
+            i.selected_thread = Some("t1".to_string());
+            assert_eq!(
+                phase(&conn, &i),
+                ShellPhase::ThreadOpen {
+                    thread_id: "t1".to_string()
+                },
+                "{conn:?}"
+            );
+            assert_eq!(banner(&conn, &i, None), Banner::Reconnecting);
+            // No selection after a session: draft, never welcome,
+            // even though the lists are empty and onboarding is
+            // unfinished in these inputs.
+            i.selected_thread = None;
+            assert_eq!(phase(&conn, &i), ShellPhase::Draft, "{conn:?}");
+        }
+        // Welcome-empty needs both counts at zero: projects
+        // alone (no threads yet) is already past welcome.
+        let mut i = ready_inputs();
+        i.project_count = 1;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // An empty failure line is still a recorded failure:
+        // it wins over the reconnecting pill.
+        assert_eq!(
+            banner(&ConnectionState::Connecting, &ready_inputs(), Some("")),
+            Banner::Failed {
+                message: String::new()
+            }
+        );
+    }
 }

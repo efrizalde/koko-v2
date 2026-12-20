@@ -40,7 +40,9 @@ impl Link {
         params: Value,
     ) {
         let id = self.next_id;
-        self.next_id += 1;
+        // Wrap rather than overflow-panic (debug) after 2^63
+        // calls; ids only need to differ from in-flight ones.
+        self.next_id = self.next_id.wrapping_add(1);
         self.pending.insert(id, kind);
         let req = Request::new(RequestId::Number(id), method, params);
         if let Ok(frame) = serde_json::to_string(&req) {

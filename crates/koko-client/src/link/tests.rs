@@ -1270,3 +1270,45 @@ fn terminal_output_segmented_and_invalid_base64() {
         if terminal_id == "t1" && text.is_empty()));
     assert!(link.is_live());
 }
+
+#[test]
+fn request_ids_wrap_instead_of_overflowing() {
+    // A link that somehow issued i64::MAX requests must keep
+    // issuing distinct ids, not overflow-panic (debug builds)
+    // or reuse the in-flight id.
+    let mut link = Link::new();
+    link.next_id = i64::MAX;
+    let out = link.on_open();
+    assert!(
+        out.send[0].contains(&format!("\"id\":{}", i64::MAX)),
+        "{}",
+        out.send[0]
+    );
+    let out = link.on_open();
+    assert!(
+        out.send[0].contains(&format!("\"id\":{}", i64::MIN)),
+        "{}",
+        out.send[0]
+    );
+    assert_eq!(link.pending.len(), 2);
+}
+
+#[test]
+fn m8_seq_wraps_and_lists_done_saturates() {
+    let mut link = live_link();
+    link.m8_next_seq = u64::MAX;
+    let out = link.call_m8(
+        koko_protocol::projects::methods::THREADS_SEARCH,
+        json!({"query": "x"}),
+    );
+    assert_eq!(out.send.len(), 1);
+    // Wrapped to 0 and recorded as the latest search seq, so
+    // its answer is not mistaken for a stale pre-wrap one.
+    assert_eq!(link.latest_search_seq, 0);
+    // Duplicate list completions can never overflow the u8.
+    link.lists_done = u8::MAX;
+    let mut out = super::LinkOutput::default();
+    link.list_done(&mut out);
+    assert_eq!(link.lists_done, u8::MAX);
+    assert!(out.send.is_empty(), "already live: no resubscribe");
+}
