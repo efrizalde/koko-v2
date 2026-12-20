@@ -133,19 +133,50 @@ def check_pe(data: bytes, label: str, path: Path,
     if bool(characteristics & 0x2000) != want_dll:
         fail("DLL characteristic set" if characteristics & 0x2000
              else "DLL characteristic missing")
+    if not characteristics & 0x0002:
+        fail("executable characteristic missing")
     (opt_magic,) = struct.unpack_from("<H", data, off + 24)
-    if opt_magic not in (0x10B, 0x20B, 0x107):
+    # PE32/PE32+ only (a ROM optional header is not a Win32
+    # image), long enough for the standard+Windows fields,
+    # and matching the machine width: see the verifier.
+    machines_32 = {0x014C, 0x01C0, 0x01C4, 0x01F0, 0x5032, 0x6232}
+    machines_64 = {0x8664, 0xAA64, 0xA641, 0xA64E, 0x0200,
+                   0x5064, 0x5128, 0x6264}
+    if opt_magic == 0x10B:
+        if opt_size < 96 or machine not in machines_32:
+            fail("bad optional header")
+    elif opt_magic == 0x20B:
+        if opt_size < 112 or machine not in machines_64:
+            fail("bad optional header")
+    else:
         fail("bad optional header")
+    if off + 24 + opt_size > len(data):
+        fail("section table outside file")
+    (entry_rva,) = struct.unpack_from("<I", data, off + 40)
     table = off + 24 + opt_size
     if table + sections * 40 > len(data):
         fail("section table outside file")
+    have_raw = False
+    entry_ok = want_dll and entry_rva == 0
     for i in range(sections):
-        raw_size, raw_ptr = struct.unpack_from(
-            "<II", data, table + i * 40 + 16)
+        vsize, va, raw_size, raw_ptr = struct.unpack_from(
+            "<IIII", data, table + i * 40 + 8)
+        (sec_chars,) = struct.unpack_from(
+            "<I", data, table + i * 40 + 36)
         if raw_size and table + sections * 40 <= raw_ptr \
                 and raw_ptr + raw_size <= len(data):
-            return machine
-    fail("no section data in file")
+            have_raw = True
+            # Entry point in raw bytes of an executable
+            # section (a dll may have entry 0; a host may not).
+            if va <= entry_rva < va + max(vsize, raw_size) \
+                    and entry_rva - va < raw_size \
+                    and sec_chars & 0x20000000:
+                entry_ok = True
+    if not have_raw:
+        fail("no section data in file")
+    if not entry_ok:
+        fail("entry point outside executable section")
+    return machine
 
 
 def check_entry_name(name: str) -> None:
@@ -243,6 +274,15 @@ def main(argv: list[str]) -> int:
         resolved = [p.resolve() for p in (exe_path, plan_path, dll_path)]
         if len(set(resolved)) != len(resolved):
             raise BundleError("exe, plan and dll paths must be distinct files")
+        # Hardlinks alias under different resolved paths: one
+        # file bundled as both plan and dll (or host) is the
+        # same silent alias the path check refuses.
+        for a in (exe_path, plan_path, dll_path):
+            for b in (exe_path, plan_path, dll_path):
+                if a is not b and a.exists() and b.exists() \
+                        and os.path.samefile(a, b):
+                    raise BundleError(
+                        "exe, plan and dll paths must be distinct files")
         if out_path.resolve() in resolved:
             raise BundleError(f"output path aliases an input: {out_path}")
         if out_path.resolve().parent == fonts_dir.resolve():

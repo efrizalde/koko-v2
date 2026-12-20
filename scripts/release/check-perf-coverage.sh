@@ -160,6 +160,17 @@ if [ -f "$ci" ]; then
     echo "perf coverage: workflow env sets PATH; gate commands may be shadowed" >&2
     fail=1
   fi
+  # BASH_ENV is sourced by the non-interactive bash running
+  # the medians step (it can exit 0 before the script runs),
+  # LD_PRELOAD/DYLD_* inject into cargo/bash, and a rustc
+  # wrapper replaces the compiler the gate builds with; any
+  # of them in env keeps every guarded step text while
+  # changing what executes.
+  if top_block env |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER)[\"']?[[:space:]]*:"; then
+    echo "perf coverage: workflow env sets a shell/loader/compiler hook; gate may not run" >&2
+    fail=1
+  fi
 fi
 
 # CI must actually run the gate, in release mode (debug timings
@@ -253,6 +264,38 @@ else
   if printf '%s\n' "$perf_job_code" |
        grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?PATH[\"']?[[:space:]]*:"; then
     echo "perf coverage: perf job env sets PATH; gate commands may be shadowed" >&2
+    fail=1
+  fi
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER)[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job env sets a shell/loader/compiler hook; gate may not run" >&2
+    fail=1
+  fi
+  # Ceilings are calibrated to ubuntu-24.04 runners: a
+  # runs-on change (another OS, a self-hosted label that
+  # never schedules) keeps every step text while the numbers
+  # stop meaning what the doc claims, or the job never runs.
+  runs_on=$(printf '%s\n' "$perf_job_code" |
+    grep -E "^[[:space:]]*[\"']?runs-on[\"']?[[:space:]]*:" || true)
+  if [ "$runs_on" != "    runs-on: ubuntu-24.04" ]; then
+    echo "perf coverage: perf job runs-on is not exactly ubuntu-24.04" >&2
+    fail=1
+  fi
+  # Any other run step can rewrite perf_gate.rs, the medians
+  # checker, or perf-gate.log before the guarded steps run;
+  # the perf job needs exactly the two gate steps.
+  run_count=$(printf '%s\n' "$perf_job_code" |
+    grep -cE "^[[:space:]]*(-[[:space:]]*)?[\"']?run[\"']?[[:space:]]*:" || true)
+  if [ "$run_count" -ne 2 ]; then
+    echo "perf coverage: perf job has $run_count run steps, want exactly 2" >&2
+    fail=1
+  fi
+  # A checkout ref/path pins or relocates the tree the gate
+  # measures: old code, or a subdirectory, under the same
+  # step text.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(ref|path)[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job sets a checkout ref/path; gate may measure another tree" >&2
     fail=1
   fi
   # Exactly one of each gate step, medians after perf_gate: a

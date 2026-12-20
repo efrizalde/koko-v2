@@ -82,6 +82,11 @@ fi
 esc=$(printf '\033')
 bel=$(printf '\007')
 bom=$(printf '\357\273\277')
+nbsp=$(printf '\302\240')
+zwsp=$(printf '\342\200\213')
+zwnj=$(printf '\342\200\214')
+zwj=$(printf '\342\200\215')
+wj=$(printf '\342\201\240')
 # CR is a line separator too: a terminal log's progress line
 # overwritten by a warning ("building...\rwarning[a]: ...")
 # is one physical line, and '^warning' counted none of it.
@@ -95,9 +100,15 @@ bom=$(printf '\357\273\277')
 # 'warning' and the count pattern needs a non-letter there, so
 # every such warning counted as zero. Single-character Fe
 # escapes (ESC M, ESC 7, ...) prefix a warning the same way.
+# NBSP is a separator a terminal/log exporter substitutes for
+# space ("warning<NBSP>: x" counted zero), zero-width
+# joiners/spaces and a mid-line BOM split the diagnostic word
+# itself; normalize all of them before counting.
 clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
   | sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
-  | sed -e "s/^$bom//" -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
+  | sed -e "s/$bom//g" -e "s/$nbsp/ /g" \
+        -e "s/$zwsp//g" -e "s/$zwnj//g" -e "s/$zwj//g" -e "s/$wj//g" \
+        -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
         -e "s/$esc[()][A-Za-z0-9]//g" \
         -e "s/$esc[@-Z\\\\-_]//g")
 # Error diagnostics fail the gate even in logfile mode, where
@@ -163,6 +174,50 @@ count_summary() { # <warning|error>
       while (match(rest, "(^|[^a-z])" word "s?[ \t]*[:=][ \t]*([0-9]+)")) {
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # "error(s): 2" / "2 warning(s)" / "warnings total: 5" /
+      # "warning count: 5" / "5 total warnings" carry the
+      # count with no per-diagnostic lines, exactly like the
+      # spellings above; counting zero of them passed.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word "\\(s\\)[ \t]*[:=][ \t]*([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z0-9])([0-9]+)[ \t]+" word "\\(s\\)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word "s?[ \t]+(total|count)[ \t]*[:=][ \t]*([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z0-9])([0-9]+)[ \t]+total[ \t]+" word "s?([^a-z]|$)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
           num = substr(seg, RSTART, RLENGTH)
           v = (length(num) > 9) ? 999999999 : num + 0
           if (v > best) best = v

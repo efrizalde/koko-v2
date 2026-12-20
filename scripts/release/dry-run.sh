@@ -192,14 +192,11 @@ magic_is() { # <path> <two-char-magic>
 # as real here while the verifier calls the same tree invalid.
 nonblank() { [ -f "$1" ] && grep -aq '[^[:space:]]' "$1" 2>/dev/null; }
 pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
-  # verify's PE check -- MZ + PE signature padded to the floor
-  # is still a stub; COFF header, optional-header magic,
-  # section table and section raw data must all lie inside
-  # the file, and IMAGE_FILE_DLL must match the claimed kind
-  # (from the argument, else the path extension).
-  local off_hex off sig size coff machine sections opt_size
-  local opt_magic table_start table_end i sec raw_size raw_ptr
-  local base=${2:-0} kind=${4:-} characteristics
+  # verify's PE check (see pe_at_ok there for the rationale).
+  local base=${2:-0} kind=${4:-} size off_hex off sig coff machine sections
+  local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
+  local characteristics entry_hex entry_rva have_raw=0 entry_ok=0
+  local vsize va sec_chars span
   if [ -z "$kind" ]; then
     case "$(basename "$1" | tr 'A-Z' 'a-z')" in
       *.dll) kind=dll ;;
@@ -207,49 +204,125 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
     esac
   fi
   [ -f "$1" ] || return 1
+  size=${3:-$(file_size "$1")}
+  case "$size" in ''|*[!0-9]*) size=0 ;; esac
   off_hex=$(dd if="$1" bs=1 skip=$((base + 60)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
-  [ "${#off_hex}" -eq 8 ] || return 1
+  if [ "${#off_hex}" -ne 8 ]; then
+    return 1
+  fi
   off=$((16#${off_hex:6:2}${off_hex:4:2}${off_hex:2:2}${off_hex:0:2}))
-  size=${3:-$(file_size "$1")}; case "$size" in ''|*[!0-9]*) size=0 ;; esac
   sig=$(dd if="$1" bs=1 skip=$((base + off)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
-  [ "$off" -ge 64 ] && [ $((off + 24)) -le "$size" ] &&
-    [ "$sig" = 50450000 ] || return 1
+  if [ "$off" -lt 64 ] || [ $((off + 24)) -gt "$size" ] ||
+     [ "$sig" != 50450000 ]; then
+    return 1
+  fi
   coff=$(dd if="$1" bs=1 skip=$((base + off + 4)) count=20 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
-  [ "${#coff}" -eq 40 ] || return 1
+  if [ "${#coff}" -ne 40 ]; then
+    return 1
+  fi
   machine=$(hex_u16le "$coff" 0)
   sections=$(hex_u16le "$coff" 2)
   opt_size=$(hex_u16le "$coff" 16)
-  [ "$machine" -ne 0 ] && [ "$sections" -ge 1 ] &&
-    [ "$sections" -le 96 ] && [ "$opt_size" -ge 2 ] || return 1
+  if [ "$machine" -eq 0 ] || [ "$sections" -lt 1 ] ||
+     [ "$sections" -gt 96 ] || [ "$opt_size" -lt 2 ]; then
+    return 1
+  fi
+  # IMAGE_FILE_DLL (0x2000): an exe image wearing a .dll name
+  # (or a dll image as an .exe) is structurally a PE the
+  # loader refuses; name alone must not count it as the kind
+  # it claims. Kind comes from the caller/extension.
+  # IMAGE_FILE_EXECUTABLE_IMAGE (0x0002) likewise: without it
+  # the file claims not to be a runnable image at all.
   characteristics=$(hex_u16le "$coff" 18)
+  if [ $((characteristics & 2)) -eq 0 ]; then
+    return 1
+  fi
   case "$kind" in
-    dll) [ $((characteristics & 8192)) -ne 0 ] || return 1 ;;
-    exe) [ $((characteristics & 8192)) -eq 0 ] || return 1 ;;
+    dll)
+      [ $((characteristics & 8192)) -ne 0 ] ||
+        return 1 ;;
+    exe)
+      [ $((characteristics & 8192)) -eq 0 ] ||
+        return 1 ;;
   esac
   opt_magic=$(dd if="$1" bs=1 skip=$((base + off + 24)) count=2 \
     2>/dev/null | od -An -tx1 | tr -d ' \n')
-  case "$opt_magic" in 0b01|0b02|0701) ;; *) return 1 ;; esac
+  # PE32 / PE32+ only: a ROM optional header (0x107) is not a
+  # Win32 image the loader runs, and an optional header too
+  # short for the standard+Windows fields (96/112 bytes) has
+  # no entry point, image base or subsystem to load with.
+  # The magic must match the machine width: an AMD64 header
+  # over a PE32 optional header (or I386 over PE32+) is
+  # refused as an invalid image however real each half looks.
+  case "$opt_magic" in
+    0b01)
+      [ "$opt_size" -ge 96 ] ||
+        return 1
+      case "$machine" in
+        332|448|452|496|20530|25138) ;; # I386 ARM ARMNT PPC RV32 LA32
+        *) return 1 ;;
+      esac ;;
+    0b02)
+      [ "$opt_size" -ge 112 ] ||
+        return 1
+      case "$machine" in
+        34404|43620|42561|42574|512|20580|20776|25188) ;;
+        *) return 1 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+  entry_hex=$(dd if="$1" bs=1 skip=$((base + off + 40)) count=4 \
+    2>/dev/null | od -An -tx1 | tr -d ' \n')
+  if [ "${#entry_hex}" -ne 8 ]; then
+    return 1
+  fi
+  entry_rva=$(hex_u32le "$entry_hex" 0)
   table_start=$((off + 24 + opt_size))
   table_end=$((table_start + sections * 40))
-  [ "$table_end" -le "$size" ] || return 1
+  if [ "$table_end" -gt "$size" ]; then
+    return 1
+  fi
   i=0
   while [ "$i" -lt "$sections" ]; do
     sec=$(dd if="$1" bs=1 skip=$((base + table_start + i * 40)) \
       count=40 2>/dev/null | od -An -tx1 | tr -d ' \n')
     if [ "${#sec}" -eq 80 ]; then
+      vsize=$(hex_u32le "$sec" 8)
+      va=$(hex_u32le "$sec" 12)
       raw_size=$(hex_u32le "$sec" 16)
       raw_ptr=$(hex_u32le "$sec" 20)
+      sec_chars=$(hex_u32le "$sec" 36)
       if [ "$raw_size" -gt 0 ] && [ "$raw_ptr" -ge "$table_end" ] &&
          [ $((raw_ptr + raw_size)) -le "$size" ]; then
-        return 0
+        have_raw=1
+        # The entry point must land in raw bytes of a section
+        # marked executable: entry RVA 0, or one pointing at
+        # headers/data/a non-executable section, starts
+        # nowhere the loader can run. A dll may have no
+        # DllMain (entry 0); an exe may not.
+        span=$vsize
+        [ "$raw_size" -gt "$span" ] && span=$raw_size
+        if [ "$entry_rva" -ge "$va" ] &&
+           [ "$entry_rva" -lt $((va + span)) ] &&
+           [ $((entry_rva - va)) -lt "$raw_size" ] &&
+           [ $((sec_chars & 536870912)) -ne 0 ]; then
+          entry_ok=1
+        fi
       fi
     fi
     i=$((i + 1))
   done
-  return 1
+  if [ "$have_raw" -ne 1 ]; then
+    return 1
+  fi
+  if [ "$entry_ok" -ne 1 ] &&
+     ! { [ "$kind" = dll ] && [ "$entry_rva" -eq 0 ]; }; then
+    return 1
+  fi
+  return 0
 }
 # Little-endian field readers over a hex string.
 hex_u16le() { # <hex> <byte-offset>
@@ -341,18 +414,171 @@ elf_ok() {
      [ $((phoff + phnum * phentsize)) -gt "$size" ]; then
     elf_reason=program-headers-outside-file; return 1
   fi
+  # The table existing is not a loadable image: a header over
+  # zeroed program headers (PT_NULL only) maps nothing. At
+  # least one PT_LOAD must carry file bytes inside the file,
+  # with memsz covering filesz and a power-of-two alignment
+  # the vaddr/offset pair actually satisfies.
+  local i ph ptype poff pvaddr pfilesz pmemsz palign have_load=0
+  i=0
+  while [ "$i" -lt "$phnum" ]; do
+    ph=$(dd if="$path" bs=1 skip=$((phoff + i * phentsize)) \
+      count="$phentsize" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "${#ph}" -ne $((phentsize * 2)) ]; then
+      elf_reason=program-headers-outside-file; return 1
+    fi
+    if [ "$class" = 02 ]; then
+      # u64 fields: offset/filesz/memsz/align beyond 4 GiB is
+      # not a dev library; the high halves must be zero so
+      # shell arithmetic never wraps them into range.
+      if [ "$data" = 01 ]; then
+        ptype=$(hex_u32le "$ph" 0)
+        [ "${ph:24:8}" = 00000000 ] && [ "${ph:72:8}" = 00000000 ] &&
+          [ "${ph:88:8}" = 00000000 ] && [ "${ph:104:8}" = 00000000 ] ||
+          { elf_reason=load-segment-outside-file; return 1; }
+        poff=$(hex_u32le "$ph" 8); pvaddr=$(hex_u32le "$ph" 16)
+        pfilesz=$(hex_u32le "$ph" 32); pmemsz=$(hex_u32le "$ph" 40)
+        palign=$(hex_u32le "$ph" 48)
+      else
+        ptype=$(hex_u32be "$ph" 0)
+        [ "${ph:16:8}" = 00000000 ] && [ "${ph:64:8}" = 00000000 ] &&
+          [ "${ph:80:8}" = 00000000 ] && [ "${ph:96:8}" = 00000000 ] ||
+          { elf_reason=load-segment-outside-file; return 1; }
+        poff=$(hex_u32be "$ph" 12); pvaddr=$(hex_u32be "$ph" 20)
+        pfilesz=$(hex_u32be "$ph" 36); pmemsz=$(hex_u32be "$ph" 44)
+        palign=$(hex_u32be "$ph" 52)
+      fi
+    elif [ "$data" = 01 ]; then
+      ptype=$(hex_u32le "$ph" 0); poff=$(hex_u32le "$ph" 4)
+      pvaddr=$(hex_u32le "$ph" 8); pfilesz=$(hex_u32le "$ph" 16)
+      pmemsz=$(hex_u32le "$ph" 20); palign=$(hex_u32le "$ph" 28)
+    else
+      ptype=$(hex_u32be "$ph" 0); poff=$(hex_u32be "$ph" 4)
+      pvaddr=$(hex_u32be "$ph" 8); pfilesz=$(hex_u32be "$ph" 16)
+      pmemsz=$(hex_u32be "$ph" 20); palign=$(hex_u32be "$ph" 28)
+    fi
+    if [ "$ptype" -eq 1 ]; then
+      if [ "$pfilesz" -lt 1 ] || [ "$pmemsz" -lt "$pfilesz" ] ||
+         [ $((poff + pfilesz)) -gt "$size" ]; then
+        elf_reason=load-segment-outside-file; return 1
+      fi
+      if [ "$palign" -gt 1 ]; then
+        if [ $((palign & (palign - 1))) -ne 0 ] ||
+           [ $((pvaddr % palign)) -ne $((poff % palign)) ]; then
+          elf_reason=load-segment-misaligned; return 1
+        fi
+      fi
+      have_load=1
+    fi
+    i=$((i + 1))
+  done
+  [ "$have_load" -eq 1 ] ||
+    { elf_reason=no-load-segment; return 1; }
   return 0
 }
 
 
+# macho_thin_ok <path> <base> <size>: one thin 64-bit Mach-O
+# inside a byte range. Sets $macho_reason on failure.
+macho_thin_ok() {
+  local path=$1 base=$2 size=$3 hdr magic cputype filetype ncmds
+  local sizeofcmds endian pos end i cmd_hex cmd cmdsize seg
+  local fileoff filesize have_segment=0
+  hdr=$(dd if="$path" bs=1 skip="$base" count=32 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  magic=${hdr:0:8}
+  case "$magic" in
+    feedfacf) endian=be ;;
+    cffaedfe) endian=le ;;
+    *) macho_reason=no-macho-header; return 1 ;;
+  esac
+  [ "${#hdr}" -eq 64 ] || { macho_reason=no-header; return 1; }
+  if [ "$endian" = be ]; then
+    cputype=$(hex_u32be "$hdr" 4); filetype=$(hex_u32be "$hdr" 12)
+    ncmds=$(hex_u32be "$hdr" 16); sizeofcmds=$(hex_u32be "$hdr" 20)
+  else
+    cputype=$(hex_u32le "$hdr" 4); filetype=$(hex_u32le "$hdr" 12)
+    ncmds=$(hex_u32le "$hdr" 16); sizeofcmds=$(hex_u32le "$hdr" 20)
+  fi
+  # A 64-bit magic over a 32-bit (or zero) cputype is not an
+  # image dyld maps; CPU_ARCH_ABI64 must be set.
+  if [ $((cputype & 16777216)) -eq 0 ] ||
+     [ $((cputype & 16777215)) -eq 0 ]; then
+    macho_reason=bad-cputype; return 1
+  fi
+  case "$filetype" in
+    2|6|8) ;; # EXECUTE / DYLIB / BUNDLE
+    *) macho_reason=bad-filetype; return 1 ;;
+  esac
+  if [ "$ncmds" -lt 1 ] || [ "$sizeofcmds" -lt $((ncmds * 8)) ] ||
+     [ $((32 + sizeofcmds)) -gt "$size" ]; then
+    macho_reason=load-commands-outside-file; return 1
+  fi
+  # The command bytes existing is not a loadable image: zeroed
+  # commands (cmd=0, cmdsize=0) map nothing. Every command
+  # must be a known, 8-aligned size landing exactly on the
+  # next, the sizes must sum to sizeofcmds, and at least one
+  # LC_SEGMENT_64 must carry file bytes inside the range.
+  pos=$((base + 32)); end=$((pos + sizeofcmds)); i=0
+  while [ "$i" -lt "$ncmds" ]; do
+    cmd_hex=$(dd if="$path" bs=1 skip="$pos" count=8 2>/dev/null |
+      od -An -tx1 | tr -d ' \n')
+    [ "${#cmd_hex}" -eq 16 ] ||
+      { macho_reason=load-commands-outside-file; return 1; }
+    if [ "$endian" = be ]; then
+      cmd=$(hex_u32be "$cmd_hex" 0); cmdsize=$(hex_u32be "$cmd_hex" 4)
+    else
+      cmd=$(hex_u32le "$cmd_hex" 0); cmdsize=$(hex_u32le "$cmd_hex" 4)
+    fi
+    cmd=$((cmd & 2147483647)) # strip LC_REQ_DYLD
+    if [ "$cmd" -lt 1 ] || [ "$cmd" -gt 96 ] ||
+       [ "$cmdsize" -lt 8 ] || [ $((cmdsize % 8)) -ne 0 ] ||
+       [ $((pos + cmdsize)) -gt "$end" ]; then
+      macho_reason=bad-load-command; return 1
+    fi
+    if [ "$cmd" -eq 25 ]; then # LC_SEGMENT_64
+      [ "$cmdsize" -ge 72 ] ||
+        { macho_reason=bad-load-command; return 1; }
+      seg=$(dd if="$path" bs=1 skip="$pos" count=72 2>/dev/null |
+        od -An -tx1 | tr -d ' \n')
+      [ "${#seg}" -eq 144 ] ||
+        { macho_reason=bad-load-command; return 1; }
+      if [ "$endian" = be ]; then
+        [ "${seg:80:8}" = 00000000 ] && [ "${seg:96:8}" = 00000000 ] ||
+          { macho_reason=segment-outside-file; return 1; }
+        fileoff=$(hex_u32be "$seg" 44); filesize=$(hex_u32be "$seg" 52)
+      else
+        [ "${seg:88:8}" = 00000000 ] && [ "${seg:104:8}" = 00000000 ] ||
+          { macho_reason=segment-outside-file; return 1; }
+        fileoff=$(hex_u32le "$seg" 40); filesize=$(hex_u32le "$seg" 48)
+      fi
+      if [ "$filesize" -gt 0 ]; then
+        [ $((fileoff + filesize)) -le "$size" ] ||
+          { macho_reason=segment-outside-file; return 1; }
+        have_segment=1
+      fi
+    fi
+    pos=$((pos + cmdsize)); i=$((i + 1))
+  done
+  [ "$pos" -eq "$end" ] ||
+    { macho_reason=bad-load-command; return 1; }
+  [ "$have_segment" -eq 1 ] ||
+    { macho_reason=no-segment-data; return 1; }
+  # Stash for the fat-slice cputype cross-check.
+  macho_cputype=$cputype
+  return 0
+}
+
 # macho_ok <path>: Mach-O magic padded to the floor is the same
 # stub. A real 64-bit Mach-O carries a filetype, load commands
-# inside the file; a fat binary's arch slices lie inside it.
+# inside the file; a fat binary's arch slices lie inside it
+# and are themselves real thin images, not padding.
 # Sets $macho_reason on failure.
 macho_reason=""
+macho_cputype=0
 macho_ok() {
-  local path=$1 size hdr magic filetype ncmds sizeofcmds
-  local nfat i off sz
+  local path=$1 size hdr magic
+  local nfat i off sz fat_cputype fat_align
   macho_reason=""
   size=$(file_size "$path")
   case "$size" in ''|*[!0-9]*) macho_reason=unreadable; return 1 ;; esac
@@ -360,23 +586,7 @@ macho_ok() {
   magic=${hdr:0:8}
   case "$magic" in
     feedfacf|cffaedfe)
-      [ "${#hdr}" -ge 64 ] || { macho_reason=no-header; return 1; }
-      if [ "$magic" = feedfacf ]; then
-        filetype=$(hex_u32be "$hdr" 12); ncmds=$(hex_u32be "$hdr" 16)
-        sizeofcmds=$(hex_u32be "$hdr" 20)
-      else
-        filetype=$(hex_u32le "$hdr" 12); ncmds=$(hex_u32le "$hdr" 16)
-        sizeofcmds=$(hex_u32le "$hdr" 20)
-      fi
-      case "$filetype" in
-        2|6|8) ;; # EXECUTE / DYLIB / BUNDLE
-        *) macho_reason=bad-filetype; return 1 ;;
-      esac
-      if [ "$ncmds" -lt 1 ] || [ "$sizeofcmds" -lt $((ncmds * 8)) ] ||
-         [ $((32 + sizeofcmds)) -gt "$size" ]; then
-        macho_reason=load-commands-outside-file; return 1
-      fi
-      ;;
+      macho_thin_ok "$path" 0 "$size" ;;
     cafebabe|bebafeca)
       [ "${#hdr}" -ge 16 ] || { macho_reason=no-header; return 1; }
       if [ "$magic" = cafebabe ]; then
@@ -391,24 +601,37 @@ macho_ok() {
       i=0
       while [ "$i" -lt "$nfat" ]; do
         if [ "$magic" = cafebabe ]; then
+          fat_cputype=$(hex_u32be "$hdr" $((8 + i * 20)))
           off=$(hex_u32be "$hdr" $((8 + i * 20 + 8)))
           sz=$(hex_u32be "$hdr" $((8 + i * 20 + 12)))
+          fat_align=$(hex_u32be "$hdr" $((8 + i * 20 + 16)))
         else
+          fat_cputype=$(hex_u32le "$hdr" $((8 + i * 20)))
           off=$(hex_u32le "$hdr" $((8 + i * 20 + 8)))
           sz=$(hex_u32le "$hdr" $((8 + i * 20 + 12)))
+          fat_align=$(hex_u32le "$hdr" $((8 + i * 20 + 16)))
         fi
         if [ "$sz" -lt 32 ] || [ "$off" -lt $((8 + nfat * 20)) ] ||
-           [ $((off + sz)) -gt "$size" ]; then
+           [ $((off + sz)) -gt "$size" ] ||
+           [ "$fat_align" -gt 15 ] ||
+           [ $((off % (1 << fat_align))) -ne 0 ]; then
           macho_reason=fat-slice-outside-file; return 1
         fi
+        # The slice content is the evidence: padding at the
+        # claimed offset/size, or a slice for another arch
+        # than the fat header names, is not a universal
+        # binary dyld can pick from.
+        macho_thin_ok "$path" "$off" "$sz" || return 1
+        [ "$macho_cputype" -eq "$fat_cputype" ] ||
+          { macho_reason=fat-slice-cputype-mismatch; return 1; }
         i=$((i + 1))
       done
       ;;
     *)
       macho_reason=no-macho-header; return 1 ;;
   esac
-  return 0
 }
+
 
 
 # bundle_ok <path>: mirror the verifier's bundle parse -- a bare
@@ -447,6 +670,10 @@ bundle_ok() {
   if [ "$pos" -lt 1048576 ]; then
     bundle_reason=payload-outside-file; return 1
   fi
+  # Host PE whole within its own range, as in the verifier:
+  # section data running into the payload is not a host exe.
+  pe_ok "$path" 0 "$pos" exe ||
+    { bundle_reason=bad-host-pe; return 1; }
   # Mirror the verifier's footer checksum: a bit-flipped or
   # spliced payload under a copied footer is not the build.
   local want="" got
@@ -594,6 +821,9 @@ zip_cd_has_entry() {
   local path=$1 needle=$2 size tail_len meta cd_offset cd_size
   local count match local_offset name_len name_hex local_hex
   local comp_size uncomp_size nonempty local_extra
+  local entries entry method flags crc matched ranges range_start
+  local range_end prev_end local_method local_flags local_crc
+  local local_comp local_uncomp
   size=$(file_size "$path")
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   [ "$size" -ge 22 ] || return 1
@@ -693,7 +923,7 @@ zip_cd_has_entry() {
   [ "$cd_size" -ge $((count * 46)) ] || return 1
   [ "$cd_size" -le 67108864 ] || return 1
   [ $((cd_offset + cd_size)) -le "$size" ] || return 1
-  match=$(tail -c +$((cd_offset + 1)) "$path" 2>/dev/null |
+  entries=$(tail -c +$((cd_offset + 1)) "$path" 2>/dev/null |
     head -c "$cd_size" | od -v -An -tx1 | tr -d ' \n' | awk \
     -v count="$count" -v cd_size="$cd_size" -v needle="$needle" '
     function hv(c) { return index("0123456789abcdef", c) - 1 }
@@ -705,73 +935,168 @@ zip_cd_has_entry() {
     function u32(p) { return u16(p) + u16(p + 2) * 65536 }
     { hex = hex $0 }
     END {
-      if (length(hex) != cd_size * 2) exit
-      pos = 0; found = ""
+      if (length(hex) != cd_size * 2) exit 1
+      pos = 0; matched = 0; nonempty = 0
       for (i = 0; i < count; i++) {
-        if (substr(hex, pos * 2 + 1, 8) != "504b0102") exit
+        if (substr(hex, pos * 2 + 1, 8) != "504b0102") exit 1
+        made_by = u16(pos + 4)
+        flags = u16(pos + 8)
+        method = u16(pos + 10)
+        crc = u32(pos + 16)
+        comp_size = u32(pos + 20)
+        uncomp_size = u32(pos + 24)
         name_len = u16(pos + 28)
         extra_len = u16(pos + 30)
         comment_len = u16(pos + 32)
         local_offset = u32(pos + 42)
-        comp_size = u32(pos + 20)
-        uncomp_size = u32(pos + 24)
-        if (uncomp_size > 0) nonempty = 1
+        ext_attrs = u32(pos + 38)
         if (pos + 46 + name_len + extra_len + comment_len \
-            > cd_size) exit
+            > cd_size) exit 1
+        if (name_len < 1) exit 1
+        # Encrypted/strong-encrypted entries extract to
+        # nothing without a password; methods beyond
+        # stored/deflate are not what any artifact tool here
+        # writes and several extractors refuse them. A
+        # directory listing either is not a payload.
+        if (flags % 2 == 1 || int(flags / 64) % 2 == 1) exit 1
+        if (method != 0 && method != 8) exit 1
+        # Zip64 extra field carries the real values for
+        # saturated fields, in uncomp/comp/offset order.
+        # Reading them (instead of waving the directory match
+        # through) keeps a forged saturated entry from
+        # claiming bytes no local header backs. Values past
+        # 4 GiB are not these artifacts.
+        if (uncomp_size == 4294967295 || comp_size == 4294967295 \
+            || local_offset == 4294967295) {
+          epos = pos + 46 + name_len; eend = epos + extra_len
+          z64 = -1
+          while (epos + 4 <= eend) {
+            if (u16(epos) == 1) { z64 = epos + 4; zlen = u16(epos + 2); break }
+            epos += 4 + u16(epos + 2)
+          }
+          if (z64 < 0 || z64 + zlen > eend) exit 1
+          if (uncomp_size == 4294967295) {
+            if (zlen < 8 || u32(z64 + 4) != 0) exit 1
+            uncomp_size = u32(z64); z64 += 8; zlen -= 8
+          }
+          if (comp_size == 4294967295) {
+            if (zlen < 8 || u32(z64 + 4) != 0) exit 1
+            comp_size = u32(z64); z64 += 8; zlen -= 8
+          }
+          if (local_offset == 4294967295) {
+            if (zlen < 8 || u32(z64 + 4) != 0) exit 1
+            local_offset = u32(z64); z64 += 8; zlen -= 8
+          }
+        }
+        if (method == 0 && comp_size != uncomp_size) exit 1
+        if (uncomp_size > 0) nonempty = 1
         name = ""
-        for (j = 0; j < name_len; j++)
-          name = name sprintf("%c", byte_at(pos + 46 + j))
-        if (needle == "" || name == needle \
+        for (j = 0; j < name_len; j++) {
+          b = byte_at(pos + 46 + j)
+          # Control bytes and backslash separators do not
+          # extract under the listed name.
+          if (b < 32 || b == 127 || b == 92) exit 1
+          name = name sprintf("%c", b)
+        }
+        # Absolute paths, drive letters and .. components
+        # extract outside the destination tree; a payload
+        # zip carrying one beside the real entry is hostile
+        # or forged, never a build artifact.
+        if (substr(name, 1, 1) == "/") exit 1
+        if (name ~ /^[A-Za-z]:/) exit 1
+        nparts = split(name, parts, "/")
+        for (j = 1; j <= nparts; j++)
+          if (parts[j] == "..") exit 1
+        is_dir = (substr(name, length(name), 1) == "/")
+        if (is_dir && (comp_size != 0 || uncomp_size != 0)) exit 1
+        # Duplicate names (case-insensitive, ./ and trailing
+        # slash normalized) overwrite each other on
+        # extraction; which bytes survive is unzip order.
+        norm = tolower(name)
+        while (substr(norm, 1, 2) == "./") norm = substr(norm, 3)
+        if (substr(norm, length(norm), 1) == "/")
+          norm = substr(norm, 1, length(norm) - 1)
+        if (norm == "" || (norm in seen)) exit 1
+        seen[norm] = 1
+        # Unix symlink/fifo/device entries extract as links
+        # or special files, not payload bytes.
+        if (int(made_by / 256) == 3) {
+          mode = int(ext_attrs / 65536)
+          ftype = int(mode / 4096) % 16
+          if (ftype != 0 && ftype != 8 && ftype != 4) exit 1
+        }
+        is_match = (needle != "" && (name == needle \
             || substr(name, length(name) - length(needle)) \
                == "/" needle \
             || (substr(needle, 1, 1) == "." \
                 && substr(name, \
                      length(name) - length(needle) + 1) \
-                   == needle)) {
-          if (found == "")
-            found = local_offset " " name_len " " \
-              substr(hex, (pos + 46) * 2 + 1, name_len * 2) \
-              " " comp_size " " uncomp_size
+                   == needle)))
+        if (is_match) {
+          if (uncomp_size == 0) exit 1
+          matched = 1
         }
+        printf "%.0f %d %s %.0f %.0f %d %d %.0f %d\n", local_offset, \
+          name_len, substr(hex, (pos + 46) * 2 + 1, name_len * 2), \
+          comp_size, uncomp_size, method, flags, crc, is_match
         pos += 46 + name_len + extra_len + comment_len
       }
-      if (pos != cd_size) exit
-      if (found != "") print found, nonempty + 0
+      if (pos != cd_size) exit 1
+      if (needle != "" && !matched) exit 1
+      if (needle == "" && !nonempty) exit 1
     }')
-  [ -n "$match" ] || return 1
-  set -- $match
-  local_offset=$1; name_len=$2; name_hex=$3
-  comp_size=$4; uncomp_size=$5; nonempty=$6
-  if [ -z "$needle" ]; then
-    # A directory of empty entries is a forged payload zip:
-    # every entry extracts to nothing.
-    [ "$nonempty" = 1 ]
-    return
-  fi
-  # The matched entry must carry bytes: an empty Info.plist /
-  # AndroidManifest.xml entry (or a directory entry wearing
-  # the name) is not the payload. Zip64-saturated sizes live
-  # in the extra field; the directory match is the evidence
-  # available there, as with the local offset below.
-  if [ "$uncomp_size" -eq 0 ]; then return 1; fi
-  # A zip64 local offset lives in the extra field; the
-  # directory match alone is the evidence available there.
-  [ "$local_offset" -ne 4294967295 ] || return 0
-  [ $((local_offset + 30 + name_len)) -le "$size" ] || return 1
-  local_hex=$(tail -c +$((local_offset + 1)) "$path" 2>/dev/null |
-    head -c $((30 + name_len)) | od -v -An -tx1 | tr -d ' \n')
-  [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
-  [ "${local_hex:0:8}" = 504b0304 ] || return 1
-  [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
-  [ "${local_hex:60}" = "$name_hex" ] || return 1
-  # The entry data must lie before the central directory: a
-  # directory claiming compressed bytes past the directory (or
-  # past EOF) names data no unzip could extract.
-  if [ "$comp_size" -ne 4294967295 ]; then
+  # awk exits mid-list on an invalid entry after printing the
+  # valid prefix; the status, not non-emptiness, is the verdict.
+  [ $? -eq 0 ] && [ -n "$entries" ] || return 1
+  # Every entry, not just the matched one, must have the
+  # local header its directory record claims, with the same
+  # name/method and (absent a data descriptor) crc/sizes,
+  # and its data must lie before the central directory. A
+  # directory forged over padding -- or one real entry
+  # beside forged siblings -- names bytes no unzip extracts.
+  ranges=""
+  while IFS=' ' read -r local_offset name_len name_hex comp_size \
+        uncomp_size method flags crc matched; do
+    [ $((local_offset + 30 + name_len)) -le "$cd_offset" ] || return 1
+    local_hex=$(tail -c +$((local_offset + 1)) "$path" 2>/dev/null |
+      head -c $((30 + name_len)) | od -v -An -tx1 | tr -d ' \n')
+    [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
+    [ "${local_hex:0:8}" = 504b0304 ] || return 1
+    [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
+    [ "${local_hex:60}" = "$name_hex" ] || return 1
+    local_flags=$(hex_u16le "$local_hex" 6)
+    local_method=$(hex_u16le "$local_hex" 8)
+    [ "$local_method" -eq "$method" ] || return 1
+    [ $((local_flags % 2)) -eq 0 ] || return 1
+    if [ $((flags / 8 % 2)) -eq 0 ]; then
+      local_crc=$(hex_u32le "$local_hex" 14)
+      local_comp=$(hex_u32le "$local_hex" 18)
+      local_uncomp=$(hex_u32le "$local_hex" 22)
+      [ "$local_crc" -eq "$crc" ] || return 1
+      if [ "$local_comp" -ne 4294967295 ]; then
+        [ "$local_comp" -eq "$comp_size" ] || return 1
+      fi
+      if [ "$local_uncomp" -ne 4294967295 ]; then
+        [ "$local_uncomp" -eq "$uncomp_size" ] || return 1
+      fi
+    fi
     local_extra=$(hex_u16le "$local_hex" 28)
-    [ $((local_offset + 30 + name_len + local_extra + comp_size)) \
-      -le "$cd_offset" ] || return 1
-  fi
+    range_start=$local_offset
+    range_end=$((local_offset + 30 + name_len + local_extra + comp_size))
+    [ "$range_end" -le "$cd_offset" ] || return 1
+    ranges="$ranges$range_start $range_end
+"
+  done <<EOF
+$entries
+EOF
+  # Entry ranges (header + data) must not overlap: two
+  # records claiming the same bytes extract one payload
+  # under two names.
+  printf '%s' "$ranges" | sort -n | awk '
+    NR > 1 && $1 < prev_end { bad = 1 }
+    { if ($2 > prev_end) prev_end = $2 }
+    END { exit bad }' || return 1
+  return 0
 }
 
 zip_ok() { # <path> <entry-name>: central directory must list

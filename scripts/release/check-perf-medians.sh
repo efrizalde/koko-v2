@@ -74,6 +74,22 @@ while IFS= read -r line || [ -n "$line" ]; do
   # A log saved on Windows arrives CRLF; the CR is not part of
   # the verdict and must not make every line unparseable.
   line=${line%$'\r'}
+  # A log saved from a terminal (or a colour-forcing runner)
+  # wraps the verdict in ANSI escapes, a BOM, or NBSP/ZWSP
+  # padding: 'ESC[31mperf gate: FAIL' spliced beside the
+  # canonical PASS matched no verdict spelling and was
+  # ignored, so the log passed on the PASS alone. Strip the
+  # decoration before any matching, as check-exact-warnings
+  # does for diagnostics.
+  esc=$(printf '\033'); bel=$(printf '\007')
+  bom=$(printf '\357\273\277'); nbsp=$(printf '\302\240')
+  zwsp=$(printf '\342\200\213')
+  line=$(printf '%s' "$line" \
+    | sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
+    | sed -e "s/$bom//g" -e "s/$nbsp/ /g" -e "s/$zwsp//g" \
+          -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
+          -e "s/$esc[()][A-Za-z0-9]//g" \
+          -e "s/$esc[@-Z\\\\-_]//g")
   # Drift detection is case-insensitive: an extra measurement
   # spelled 'Median' or a 'PERF GATE: FAIL' line was ignored
   # outright, so a spliced log carrying both still passed on

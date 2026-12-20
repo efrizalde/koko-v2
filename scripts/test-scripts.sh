@@ -91,13 +91,28 @@ make_file() {
         esac
         printf "\144\206\001\000\000\000\000\000\000\000\000\000\000\000\000\000\360\000$pe_chars" |
           dd of="$1" bs=1 seek=68 conv=notrunc 2>/dev/null
-        # Optional header magic PE32+ at 88.
+        # Optional header magic PE32+ at 88, entry RVA 0x1000
+        # at +16: an exe with no entry point (or one outside an
+        # executable section) is a stub the loader refuses.
         printf '\013\002' |
           dd of="$1" bs=1 seek=88 conv=notrunc 2>/dev/null
-        # Section header at 328: .text, raw size/ptr at +16/+20.
+        printf '\000\020\000\000' |
+          dd of="$1" bs=1 seek=104 conv=notrunc 2>/dev/null
+        # Section header at 328: .text, virtual size/address
+        # at +8/+12, raw size/ptr at +16/+20, characteristics
+        # CODE|EXECUTE|READ (0x60000020) at +36.
         raw_size=$(($2 - 512))
         printf '.text\000\000\000' |
           dd of="$1" bs=1 seek=328 conv=notrunc 2>/dev/null
+        printf "$(printf '\\%03o\\%03o\\%03o\\%03o' \
+          $((raw_size % 256)) $(((raw_size / 256) % 256)) \
+          $(((raw_size / 65536) % 256)) \
+          $(((raw_size / 16777216) % 256)))" |
+          dd of="$1" bs=1 seek=336 conv=notrunc 2>/dev/null
+        printf '\000\020\000\000' |
+          dd of="$1" bs=1 seek=340 conv=notrunc 2>/dev/null
+        printf '\040\000\000\140' |
+          dd of="$1" bs=1 seek=364 conv=notrunc 2>/dev/null
         printf "$(printf '\\%03o\\%03o\\%03o\\%03o' \
           $((raw_size % 256)) $(((raw_size / 256) % 256)) \
           $(((raw_size / 65536) % 256)) \
@@ -146,6 +161,10 @@ data[0:16] = b"\x7fELF\x02\x01\x01" + b"\0" * 9
 # e_phentsize=56, e_phnum=1, rest 0.
 struct.pack_into("<HHIQQQIHHHHHH", data, 16,
                  3, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+# One PT_LOAD covering the file: a zeroed program header
+# (PT_NULL) maps nothing, however real the ELF header looks.
+struct.pack_into("<IIQQQQQQ", data, 64,
+                 1, 5, 0, 0, 0, size, size, 0x1000)
 open(path, "wb").write(bytes(data))
 PYEOF
 }
@@ -158,9 +177,14 @@ import struct, sys
 path, size = sys.argv[1], int(sys.argv[2])
 data = bytearray(size)
 # magic (LE 64), cputype x86_64, subtype, filetype=DYLIB,
-# ncmds=1, sizeofcmds=56, flags, reserved.
+# ncmds=1, sizeofcmds=72, flags, reserved.
 struct.pack_into("<IIIIIIII", data, 0,
-                 0xFEEDFACF, 0x01000007, 3, 6, 1, 56, 0, 0)
+                 0xFEEDFACF, 0x01000007, 3, 6, 1, 72, 0, 0)
+# One LC_SEGMENT_64 covering the file: a zeroed load command
+# (cmd=0, cmdsize=0) maps nothing, however real the header.
+struct.pack_into("<II16sQQQQiiII", data, 32,
+                 0x19, 72, b"__TEXT\0\0\0\0\0\0\0\0\0\0",
+                 0, size, 0, size, 7, 5, 0, 0)
 open(path, "wb").write(bytes(data))
 PYEOF
 }
@@ -3490,9 +3514,9 @@ open(root + "/gamma-b.png", "wb").write(
 open(root + "/gamma-c.png", "wb").write(
     png(chunk(b"gAMA", struct.pack(">I", 100000))))
 open(root + "/exif-a.png", "wb").write(
-    png(chunk(b"eXIf", b"MM\x00*\x00\x00\x00\x08\x00\x00")))
+    png(chunk(b"eXIf", b"MM\x00*\x00\x00\x00\x08\x00\x00\x00\x00\x00\x00")))
 open(root + "/exif-b.png", "wb").write(
-    png(chunk(b"eXIf", b"II*\x00\x08\x00\x00\x00\x00\x00")))
+    png(chunk(b"eXIf", b"II*\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00")))
 open(root + "/cicp-a.png", "wb").write(
     png(chunk(b"cICP", bytes([9, 13, 0, 1]))))
 open(root + "/cicp-b.png", "wb").write(
@@ -3598,6 +3622,319 @@ run python3 "$ROOT/scripts/parity/compare.py" tree \
   --allow-missing
 expect_status "parity case-duplicate scene rejected" 2
 expect_contains "parity case-duplicate named" "duplicate scene"
+
+echo "== structural container gates =="
+# PE/ELF/Mach-O headers over zeroed load structures, ROM or
+# width-mismatched optional headers, and entry points outside
+# executable sections are stubs the loader refuses; magic +
+# size + a table inside the file counted them as libraries.
+poke() { # <file> <offset> <printf-format>
+  printf "$3" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+q47_lib() { # <name>: fresh release-lib dir, echoes path
+  mkdir -p "$TMP/q47-$1"
+  make_text "$TMP/q47-$1/README.txt" "dev libraries"
+  printf '%s' "$TMP/q47-$1"
+}
+d=$(q47_lib pe-real); make_file "$d/libkoko_logic.dll" 200000 MZ
+verify release-lib "$d"
+expect_status "release-lib structural PE passes" 0
+d=$(q47_lib pe-rom); make_file "$d/libkoko_logic.dll" 200000 MZ
+poke "$d/libkoko_logic.dll" 88 '\007\001'
+verify release-lib "$d"
+expect_status "release-lib ROM optional header rejected" 1
+d=$(q47_lib pe-mismatch); make_file "$d/libkoko_logic.dll" 200000 MZ
+poke "$d/libkoko_logic.dll" 68 '\114\001'
+verify release-lib "$d"
+expect_status "release-lib I386 over PE32+ rejected" 1
+d=$(q47_lib pe-truncopt); make_file "$d/libkoko_logic.dll" 200000 MZ
+poke "$d/libkoko_logic.dll" 84 '\002\000'
+verify release-lib "$d"
+expect_status "release-lib truncated optional header rejected" 1
+d=$(q47_lib pe-noexec); make_file "$d/libkoko_logic.dll" 200000 MZ
+poke "$d/libkoko_logic.dll" 86 '\040\040'
+verify release-lib "$d"
+expect_status "release-lib no executable characteristic rejected" 1
+d=$(q47_lib pe-entry0); make_file "$d/koko.exe" 200000 MZ
+poke "$d/koko.exe" 104 '\000\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib exe entry point zero rejected" 1
+d=$(q47_lib pe-entrydata); make_file "$d/koko.exe" 200000 MZ
+poke "$d/koko.exe" 364 '\100\000\000\100'
+verify release-lib "$d"
+expect_status "release-lib entry in non-executable section rejected" 1
+d=$(q47_lib elf-real); make_elf "$d/libkoko_logic.so" 200000
+verify release-lib "$d"
+expect_status "release-lib PT_LOAD ELF passes" 0
+d=$(q47_lib elf-null); make_elf "$d/libkoko_logic.so" 200000
+poke "$d/libkoko_logic.so" 64 '\000\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib PT_NULL-only ELF rejected" 1
+d=$(q47_lib elf-outside); make_elf "$d/libkoko_logic.so" 200000
+poke "$d/libkoko_logic.so" 96 '\377\377\377\177'
+verify release-lib "$d"
+expect_status "release-lib PT_LOAD past EOF rejected" 1
+d=$(q47_lib macho-real); make_macho "$d/libkoko_logic.dylib" 200000
+verify release-lib "$d"
+expect_status "release-lib LC_SEGMENT_64 Mach-O passes" 0
+d=$(q47_lib macho-zero); make_macho "$d/libkoko_logic.dylib" 200000
+poke "$d/libkoko_logic.dylib" 32 '\000\000\000\000\000\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib zeroed load command rejected" 1
+# Fat slices are evidence too: padding at the claimed slice,
+# or a slice for another arch than the fat header names.
+python3 - "$TMP" <<'PYEOF2'
+import struct, sys
+root = sys.argv[1]
+def fat(path, cputype, slice_bytes):
+    hdr = struct.pack(">II", 0xCAFEBABE, 1) + struct.pack(
+        ">IIIII", cputype, 3, 4096, len(slice_bytes), 12)
+    open(path, "wb").write(hdr + b"\0" * (4096 - len(hdr))
+                           + slice_bytes)
+import os
+os.makedirs(root + "/q47-fatpad", exist_ok=True)
+os.makedirs(root + "/q47-fatarch", exist_ok=True)
+open(root + "/q47-fatpad/README.txt", "w").write("dev libraries\n")
+open(root + "/q47-fatarch/README.txt", "w").write("dev libraries\n")
+fat(root + "/q47-fatpad/libkoko_logic.dylib", 0x01000007,
+    b"\0" * 200000)
+thin = bytearray(200000)
+struct.pack_into("<IIIIIIII", thin, 0,
+                 0xFEEDFACF, 0x01000007, 3, 6, 1, 72, 0, 0)
+struct.pack_into("<II16sQQQQiiII", thin, 32,
+                 0x19, 72, b"__TEXT\0\0\0\0\0\0\0\0\0\0",
+                 0, 200000, 0, 200000, 7, 5, 0, 0)
+fat(root + "/q47-fatarch/libkoko_logic.dylib", 0x0100000C,
+    bytes(thin))
+PYEOF2
+verify release-lib "$TMP/q47-fatpad"
+expect_status "release-lib fat padding slice rejected" 1
+verify release-lib "$TMP/q47-fatarch"
+expect_status "release-lib fat slice arch mismatch rejected" 1
+# A forged dry-run artifact over a PT_NULL ELF: checksums and
+# manifest agree, the payload still maps nothing.
+d=$(q47_lib dry-elf); make_elf "$d/libkoko_logic.so" 200000
+verify release-lib "$d"
+expect_status "dry-run ELF fixture verifies real" 0
+poke "$d/libkoko_logic.so" 64 '\000\000\000\000'
+regen_sums "$d"; update_manifest_hash "$d" libkoko_logic.so
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run PT_NULL ELF forged real rejected" 1
+# Bundler mirrors the PE gate, and hardlinks alias inputs
+# under different resolved paths.
+mkdir -p "$TMP/q47-bundle/fonts"
+make_file "$TMP/q47-bundle/host.exe" 1100000 MZ
+make_file "$TMP/q47-bundle/app.plan" 200000
+make_file "$TMP/q47-bundle/koko_logic.dll" 200000 MZ
+poke "$TMP/q47-bundle/koko_logic.dll" 88 '\007\001'
+make_win_fonts "$TMP/q47-bundle"
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q47-bundle/host.exe" "$TMP/q47-bundle/app.plan" \
+  "$TMP/q47-bundle/koko_logic.dll" "$TMP/q47-bundle/fonts" \
+  "$TMP/q47-bundle/koko.exe"
+expect_status "bundler ROM dll rejected" 2
+make_file "$TMP/q47-bundle/koko_logic.dll" 200000 MZ
+ln "$TMP/q47-bundle/koko_logic.dll" "$TMP/q47-bundle/plan-link.plan"
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q47-bundle/host.exe" "$TMP/q47-bundle/plan-link.plan" \
+  "$TMP/q47-bundle/koko_logic.dll" "$TMP/q47-bundle/fonts" \
+  "$TMP/q47-bundle/koko.exe"
+expect_status "bundler hardlinked plan/dll rejected" 2
+# Collect mirrors it too.
+mkdir -p "$TMP/q47-collect/build"
+make_file "$TMP/q47-collect/build/koko.exe" 200000 MZ
+poke "$TMP/q47-collect/build/koko.exe" 104 '\000\000\000\000'
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q47-collect" "$ROOT"
+expect_status "collect entry-point-zero exe rejected" 1
+
+echo "== zip entry gates =="
+# A payload zip is every entry, not the matched one: traversal,
+# duplicate, symlink, encrypted, exotic-method or forged
+# sibling entries beside a real Info.plist shipped as the app.
+python3 - "$TMP" <<'PYEOF2'
+import os, struct, sys, warnings, zipfile
+root = sys.argv[1]
+def build(name, add):
+    d = os.path.join(root, "q47-zip-" + name)
+    os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, "macos-build.log"), "w").write("built\n")
+    path = os.path.join(d, "Koko-macos-unsigned-x.zip")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("Koko.app/Contents/Info.plist", b"x" * 1024)
+            add(z)
+            z.writestr("pad.bin", b"\0" * 1100000)
+    return path
+def patch(path, fn):
+    data = bytearray(open(path, "rb").read())
+    fn(data)
+    open(path, "wb").write(bytes(data))
+build("traversal", lambda z: z.writestr("../evil.txt", b"x"))
+build("absolute", lambda z: z.writestr("/evil.txt", b"x"))
+build("backslash", lambda z: z.writestr("a\\evil.txt", b"x"))
+build("duplicate", lambda z: z.writestr(
+    "Koko.app/Contents/Info.plist", b"y" * 1024))
+def symlink(z):
+    info = zipfile.ZipInfo("Koko.app/Contents/link")
+    info.create_system = 3
+    info.external_attr = 0o120777 << 16
+    z.writestr(info, b"/etc/passwd")
+build("symlink", symlink)
+build("bzip2", lambda z: z.writestr(
+    "extra.bin", b"x" * 4096, compress_type=zipfile.ZIP_BZIP2))
+p = build("crc", lambda z: None)
+patch(p, lambda d: d.__setitem__(14, d[14] ^ 0xFF))
+def encrypt(d):
+    d[6] |= 1
+    cd = d.find(b"PK\x01\x02")
+    d[cd + 8] |= 1
+p = build("encrypted", lambda z: None)
+patch(p, encrypt)
+def overlap(d):
+    first = d.find(b"PK\x01\x02")
+    second = d.find(b"PK\x01\x02", first + 4)
+    struct.pack_into("<I", d, second + 42, 0)
+p = build("overlap", lambda z: z.writestr("other.bin", b"z" * 64))
+patch(p, overlap)
+PYEOF2
+for z in traversal absolute backslash duplicate symlink bzip2 \
+         crc encrypted overlap; do
+  verify macos "$TMP/q47-zip-$z"
+  expect_status "macos zip $z entry rejected" 1
+done
+# Collect: the same traversal entry in an apk.
+mkdir -p "$TMP/q47-apk/build"
+python3 - "$TMP/q47-apk/build/koko.apk" <<'PYEOF2'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+    z.writestr("AndroidManifest.xml", b"x" * 1024)
+    z.writestr("../evil.txt", b"x")
+    z.writestr("pad.bin", b"\0" * 200000)
+PYEOF2
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android build' _ "$TMP/q47-apk" "$ROOT"
+expect_status "collect apk traversal entry rejected" 1
+# Refusal marker must not write through a symlink.
+mkdir -p "$TMP/q47-refusal"
+make_text "$TMP/q47-refusal/macos-build.log" "refused"
+make_text "$TMP/q47-victim.txt" "victim"
+ln -s "$TMP/q47-victim.txt" "$TMP/q47-refusal/NOT-A-BUILD.txt"
+verify macos "$TMP/q47-refusal"
+expect_status "refusal symlink marker invalid" 1
+run cat "$TMP/q47-victim.txt"
+expect_contains "refusal marker did not write through symlink" "victim"
+
+echo "== log spelling gates =="
+for spelling in 'error(s): 2' 'warning(s): 5' 'warnings total: 5' \
+                '5 total warnings' 'warning count: 5'; do
+  printf '%s\nok\n' "$spelling" > "$TMP/q47-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q47-exact.log"
+  expect_status "exact summary '$spelling' counted" 1
+done
+printf 'warning\302\240: x\nwarning: y\n' > "$TMP/q47-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q47-exact.log"
+expect_status "exact NBSP diagnostic counted" 1
+printf 'warn\342\200\213ing: x\nwarning: y\n' > "$TMP/q47-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q47-exact.log"
+expect_status "exact zero-width diagnostic counted" 1
+# A decorated FAIL spliced beside the canonical PASS.
+head -n 6 "$perf_log" > "$TMP/q47-perf.log"
+printf '\033[31mperf gate: FAIL\033[0m\nperf gate: PASS\n' \
+  >> "$TMP/q47-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q47-perf.log"
+expect_status "perf ANSI FAIL spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/q47-perf.log"
+printf '\357\273\277perf gate: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/q47-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q47-perf.log"
+expect_status "perf BOM FAIL spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/q47-perf.log"
+printf '\302\240perf gate: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/q47-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q47-perf.log"
+expect_status "perf NBSP FAIL spliced rejected" 1
+
+echo "== perf coverage gates =="
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^  perf:/,/^  deny:/ s/runs-on: ubuntu-24.04/runs-on: windows-latest/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage runs-on change rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/check-perf-medians/a\        run: echo tamper' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage extra run step rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's/^env:/env:\n  BASH_ENV: \/tmp\/evil.sh/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage BASH_ENV rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+python3 - "$covfix/.github/workflows/ci.yml" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+perf = text.index("\n  perf:")
+checkout = text.index("uses: actions/checkout@", perf)
+line_end = text.index("\n", checkout)
+text = text[:line_end] + "\n        with:\n          ref: main~50" \
+    + text[line_end:]
+open(path, "w").write(text)
+PYEOF2
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage checkout ref rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+
+echo "== measure-idle range gates =="
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 0.2 \
+  999999999999999999999
+expect_status "idle absurd budget rejected" 2
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 999999999 1
+expect_status "idle absurd window rejected" 2
+write_stat 9999999999999999 555
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "idle overflowing tick field rejected" 1
+
+echo "== parity metadata gates =="
+python3 - "$TMP" <<'PYEOF2'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b"", color=2, palette=b""):
+    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, color, 0, 0, 0)
+    raw = (b"\x00\xff\x00\x00\x00\xff\x00\x00\x00\x00\xff\xff\xff\xff"
+           if color == 2 else b"\x00\x00\x01\x00\x01\x00")
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + palette + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+plte = chunk(b"PLTE", b"\xff\x00\x00\x00\xff\x00")
+cases = {
+    "hist": png(plte + chunk(b"hIST", b"\x00\x01"), color=3),
+    "chrm": png(chunk(b"cHRM", struct.pack(">8I", *([0] * 8)))),
+    "iccp": png(chunk(b"iCCP", b"name\x00\x00"
+                      + zlib.compress(b"garbage profile"))),
+    "exif": png(chunk(b"eXIf", b"MM\x00*\x00\x00\x10\x00")),
+    "splt": png(chunk(b"sPLT", b"name\x00\x07garbage")),
+    "scal": png(chunk(b"sCAL", b"\x01inf\x001")),
+    "time": png(chunk(b"tIME", struct.pack(">HBBBBB",
+                                           2026, 13, 1, 0, 0, 0))),
+    "gama-plte": png(plte + chunk(b"gAMA",
+                                   struct.pack(">I", 45455)),
+                     color=3),
+}
+for name, data in cases.items():
+    open(root + "/q47-" + name + "-a.png", "wb").write(data)
+    open(root + "/q47-" + name + "-b.png", "wb").write(data)
+PYEOF2
+for bad in hist chrm iccp exif splt scal time gama-plte; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q47-$bad-a.png" "$TMP/q47-$bad-b.png"
+  expect_status "parity malformed $bad rejected" 2
+done
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
