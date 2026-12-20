@@ -94,10 +94,11 @@ clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
 # Count occurrences, not lines: grep -c counted a line holding
 # two diagnostics ("warning: a; warning: b", or adjacent
 # "warning:warning:") once, so a spliced/compacted log passed
-# the ceiling with warnings to spare. The awk scan advances one
-# character into each matched word, so the same diagnostic
-# cannot rematch but a following one sharing its prefix
-# character still counts.
+# the ceiling with warnings to spare. The awk scan consumes
+# each whole diagnostic, including a bracketed code: the real
+# format "warning[check.warning] finding: ..." is ONE warning,
+# and rescanning inside the brackets counted its code as a
+# second one.
 count_diag() { # <error|warning>
   printf '%s\n' "$clean" | awk -v word="$1" '
     {
@@ -106,8 +107,12 @@ count_diag() { # <error|warning>
             "[ \t]*(\\]|\\[|:|\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\):)"
       while (match(line, pat)) {
         n++
-        at = RSTART + index(substr(line, RSTART, RLENGTH), word)
-        line = substr(line, at + 1)
+        matched = substr(line, RSTART, RLENGTH)
+        line = substr(line, RSTART + RLENGTH)
+        if (substr(matched, length(matched)) == "[") {
+          close_at = index(line, "]")
+          if (close_at > 0) line = substr(line, close_at + 1)
+        }
       }
     }
     END { print n + 0 }'

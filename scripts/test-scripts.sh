@@ -1370,6 +1370,19 @@ printf 'error: a; error: b\n' > "$TMP/log-same-line-error"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-same-line-error"
 expect_status "same-line errors counted" 1
 expect_contains "same-line error count" "reported 2 error"
+# The real exact format carries the word inside its bracketed
+# code ("warning[check.warning]"); that is one diagnostic, not
+# two, and must pass the ceiling of 1.
+printf 'warning[check.warning] finding: reported a warning\npass\n' \
+  > "$TMP/log-real-format"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-real-format"
+expect_status "real-format single warning within ceiling" 0
+expect_contains "real-format warning count" "warnings: 1"
+printf 'warning[check.warning] one\nwarning[check.warning] two\n' \
+  > "$TMP/log-real-format-two"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-real-format-two"
+expect_status "real-format two warnings exceed ceiling" 1
+expect_contains "real-format two warning count" "warnings: 2"
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
