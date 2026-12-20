@@ -1636,3 +1636,77 @@ fn root_draft_unc_needs_server_and_share() {
     assert_eq!(kinds(""), [RootProblemKind::NotAbsolute]);
     assert_eq!(kinds("C:"), [RootProblemKind::NotAbsolute]);
 }
+
+#[test]
+fn org_snooze_needs_a_real_deadline_and_blank_coordinator_settles() {
+    for blank in [None, Some(""), Some("   ")] {
+        assert!(org_effect("t1", OrgAction::SnoozeUntil, blank).is_none());
+    }
+    assert!(org_effect("t1", OrgAction::SnoozeUntil, Some("2026-12-20T09:00:00Z")).is_some());
+    // A blank coordinator_project_id does not protect a
+    // thread from settling; a real one does.
+    let mut ordinary = thread("t1", "p1", "2026-12-19T00:00:00Z");
+    ordinary.coordinator_project_id = Some(String::new());
+    assert_eq!(settle_refusal(&ordinary, None), Ok(()));
+    ordinary.coordinator_project_id = Some("p1".to_string());
+    assert_eq!(
+        settle_refusal(&ordinary, None),
+        Err(SettleRefusal::Coordinator)
+    );
+}
+
+#[test]
+fn notes_and_tasks_ordering_ties_are_deterministic() {
+    let note = |id: &str, pinned: bool, updated: &str, deleted: bool| -> NoteSummary {
+        let mut value = serde_json::json!({
+            "id": id, "scope": "global", "title": id, "preview": "",
+            "pinned": pinned, "updated_at": updated
+        });
+        if deleted {
+            value["deleted_at"] = serde_json::json!("2026-12-19T00:00:00Z");
+        }
+        serde_json::from_value(value).unwrap()
+    };
+    let notes = [
+        note("n-b", false, "2026-12-19T00:00:00Z", false),
+        note("n-a", false, "2026-12-19T00:00:00Z", false),
+        note("n-pin-old", true, "2026-12-01T00:00:00Z", false),
+        note("n-gone", true, "2026-12-20T00:00:00Z", true),
+    ];
+    let mut refs: Vec<&NoteSummary> = notes.iter().collect();
+    sort_notes(&mut refs, DeletedNotes::Exclude);
+    let ids: Vec<&str> = refs.iter().map(|n| n.id.as_str()).collect();
+    // Pinned first; equal timestamps break by id so the list
+    // does not reshuffle between renders.
+    assert_eq!(ids, vec!["n-pin-old", "n-a", "n-b"]);
+    let mut refs: Vec<&NoteSummary> = notes.iter().collect();
+    sort_notes(&mut refs, DeletedNotes::Include);
+    assert_eq!(refs[0].id, "n-gone", "deleted pinned note kept on request");
+
+    let task = |key: &str, status: &str, rank: f64| -> TaskItem {
+        serde_json::from_value(serde_json::json!({
+            "id": key, "key": key, "scope": "global", "title": key,
+            "status": status, "rank": rank
+        }))
+        .unwrap()
+    };
+    let tasks = vec![
+        task("ADE-3", "todo", 1.0),
+        task("ADE-1", "todo", -0.0),
+        task("ADE-2", "todo", 0.0),
+        task("ADE-9", "done", -5.0),
+        task("ADE-4", "todo", -1.5),
+    ];
+    let keys: Vec<&str> = tasks_in_column(&tasks, TaskStatus::Todo)
+        .iter()
+        .map(|t| t.key.as_str())
+        .collect();
+    // Rank ascending; -0.0 and 0.0 tie and break by key;
+    // other columns never leak in.
+    assert_eq!(keys, vec!["ADE-4", "ADE-1", "ADE-2", "ADE-3"]);
+    assert_eq!(tasks_in_column(&tasks, TaskStatus::Running).len(), 0);
+    // Every board column is a distinct status, in order.
+    assert_eq!(TASK_COLUMNS.len(), 6);
+    assert_eq!(TASK_COLUMNS[0], TaskStatus::Inbox);
+    assert_eq!(TASK_COLUMNS[5], TaskStatus::Canceled);
+}

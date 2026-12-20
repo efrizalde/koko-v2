@@ -73,12 +73,26 @@ pub struct MixedMark {
     pub menu_label: &'static str,
 }
 
+/// Whether two machines' values are the same setting: unset
+/// only equals unset, and JSON numbers compare by value
+/// (`1` on one machine, `1.0` on another is agreement).
+fn same_value(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => !crate::settings::is_customized(x, y),
+        _ => false,
+    }
+}
+
 /// Whether the machines disagree on a field (unset counts).
 #[must_use]
 pub fn is_mixed(field: &NetworkField) -> bool {
     let mut distinct: Vec<&Option<Value>> = Vec::new();
     for entry in &field.values {
-        if !distinct.contains(&&entry.value) {
+        if !distinct
+            .iter()
+            .any(|seen| same_value(seen.as_ref(), entry.value.as_ref()))
+        {
             distinct.push(&entry.value);
         }
     }
@@ -118,7 +132,10 @@ pub struct MixedUseItem {
 pub fn mixed_use_items(field: &NetworkField) -> Vec<MixedUseItem> {
     let mut items: Vec<MixedUseItem> = Vec::new();
     for entry in &field.values {
-        if let Some(item) = items.iter_mut().find(|item| item.value == entry.value) {
+        if let Some(item) = items
+            .iter_mut()
+            .find(|item| same_value(item.value.as_ref(), entry.value.as_ref()))
+        {
             item.machines.push(entry.machine_name.clone());
         } else {
             items.push(MixedUseItem {
@@ -333,6 +350,10 @@ impl BackgroundField {
     pub fn value_label(self, value: u32) -> String {
         if value == 0 {
             "Off".to_string()
+        } else if value == 1 {
+            // Singular unit: "1 minute" / "1 session".
+            let unit = self.unit();
+            format!("1 {}", unit.strip_suffix('s').unwrap_or(unit))
         } else {
             format!("{value} {}", self.unit())
         }

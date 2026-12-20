@@ -264,9 +264,13 @@ pub fn session_subtitle(session: &SavedSession) -> String {
 }
 
 /// Whether the session already lives in Koko as a thread.
+/// A blank thread id names no thread, so it is not imported.
 #[must_use]
 pub fn session_imported(session: &SavedSession) -> bool {
-    session.thread_id.is_some()
+    session
+        .thread_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
 }
 
 /// One page of merged sessions plus its cursor state.
@@ -483,7 +487,12 @@ impl SessionsDialog {
     /// Goes back a page. Returns the cursor to query with
     /// (None = first page).
     pub fn previous_page(&mut self) -> Option<Option<String>> {
-        self.cursor_stack.pop()?;
+        let popped = self.cursor_stack.pop()?;
+        // The popped cursor is the one that led to the page
+        // being left, so it is exactly the next-page cursor
+        // of the page returned to; without restoring it, Next
+        // would skip a page using the stale cursor.
+        self.next_cursor = popped;
         Some(self.cursor_stack.last().cloned().flatten())
     }
 
@@ -525,9 +534,13 @@ pub enum ResumeDecision {
 /// Decides what resuming a session does.
 #[must_use]
 pub fn resume_decision(session: &SavedSession, project_id: Option<&str>) -> ResumeDecision {
-    match &session.thread_id {
+    match session
+        .thread_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+    {
         Some(thread_id) => ResumeDecision::OpenThread {
-            thread_id: thread_id.clone(),
+            thread_id: thread_id.to_string(),
         },
         None => ResumeDecision::Resume {
             provider: session.provider.clone(),
@@ -941,5 +954,49 @@ mod tests {
         assert_eq!(merged[1].title, "First copy");
         assert_eq!(merge_sessions(&[]).len(), 0);
         assert_eq!(merge_sessions(&[Vec::new(), Vec::new()]).len(), 0);
+    }
+
+    #[test]
+    fn previous_page_restores_next_cursor_for_reentry() {
+        let mut dialog = SessionsDialog::default();
+        dialog.set_rows(Vec::new(), Some("c2".to_string()));
+        assert_eq!(dialog.next_page().as_deref(), Some("c2"));
+        dialog.set_rows(Vec::new(), Some("c3".to_string()));
+        assert_eq!(dialog.next_page().as_deref(), Some("c3"));
+        dialog.set_rows(Vec::new(), None);
+        // Back on page two, Next must offer c3 again — not
+        // stay cursorless, and not skip ahead.
+        assert_eq!(dialog.previous_page(), Some(Some("c2".to_string())));
+        assert_eq!(
+            dialog.footer_buttons(),
+            vec![PREVIOUS_LABEL, NEXT_LABEL, LOAD_MORE_LABEL]
+        );
+        assert_eq!(dialog.next_page().as_deref(), Some("c3"));
+        dialog.set_rows(Vec::new(), None);
+        assert_eq!(dialog.previous_page(), Some(Some("c2".to_string())));
+        assert_eq!(dialog.previous_page(), Some(None));
+        // Back on page one, Next offers c2 (the cursor that
+        // first led to page two), never the stale c3.
+        assert_eq!(dialog.next_page().as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn blank_thread_id_does_not_count_as_imported() {
+        let mut row = session("codex", "a", "2026-12-01T00:00:00Z");
+        for blank in ["", "  "] {
+            row.thread_id = Some(blank.to_string());
+            assert!(!session_imported(&row), "{blank:?}");
+            // Resuming must not try to open a nameless thread.
+            assert_eq!(
+                resume_decision(&row, Some("p1")),
+                ResumeDecision::Resume {
+                    provider: "codex".to_string(),
+                    session_id: "a".to_string(),
+                    project_id: Some("p1".to_string()),
+                }
+            );
+        }
+        row.thread_id = Some("t1".to_string());
+        assert!(session_imported(&row));
     }
 }

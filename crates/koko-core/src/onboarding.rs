@@ -536,7 +536,11 @@ pub fn import_handoff_toast(imported_projects: u32, skipped: u32) -> (String, St
         }
     );
     let detail = if skipped > 0 {
-        format!("Skipped {skipped} chats that were already here.")
+        format!(
+            "Skipped {skipped} {} that {} already here.",
+            if skipped == 1 { "chat" } else { "chats" },
+            if skipped == 1 { "was" } else { "were" }
+        )
     } else {
         "Your past work is in the sidebar.".to_string()
     };
@@ -951,5 +955,69 @@ mod tests {
         assert!(AgentTileState::SignIn.wants_sign_in());
         assert!(AgentTileState::CheckSignIn.wants_sign_in());
         assert!(!AgentTileState::Ready.wants_sign_in());
+    }
+
+    #[test]
+    fn import_handoff_toast_singular_skipped_chat() {
+        assert_eq!(
+            import_handoff_toast(2, 1),
+            (
+                "Imported 2 projects".to_string(),
+                "Skipped 1 chat that was already here.".to_string()
+            )
+        );
+        assert_eq!(import_handoff_toast(0, 0).0, "Imported 0 projects");
+    }
+
+    #[test]
+    fn projects_scene_empty_and_started_edges() {
+        let candidate = |hidden: bool, sessions: u32, imported: u32| ProjectCandidate {
+            id: "a".to_string(),
+            name: "Alpha".to_string(),
+            path: "/alpha".to_string(),
+            session_count: sessions,
+            imported_count: imported,
+            suggested: true,
+            checked: true,
+            hidden,
+            import_state: ImportRowState::Waiting,
+        };
+        // A scan that found only hidden (already-known)
+        // projects reads as empty, like finding none.
+        let mut scene = ProjectsScene {
+            scan: ScanState::Done,
+            candidates: vec![candidate(true, 5, 0)],
+            ..ProjectsScene::default()
+        };
+        assert_eq!(scene.empty_title(), Some("No past chats found"));
+        assert_eq!(scene.primary_label(), "Continue without importing");
+        assert_eq!(scene.primary_action(), ProjectsPrimaryAction::Advance);
+        // A failed scan names the failure even with rows kept.
+        scene.scan = ScanState::Failed("boom".to_string());
+        scene.candidates[0].hidden = false;
+        assert_eq!(
+            scene.empty_title(),
+            Some("Couldn\u{2019}t read your chat history")
+        );
+        // Once an import has started, the primary button
+        // advances instead of restarting it.
+        scene.scan = ScanState::Done;
+        scene.import_started = true;
+        scene.import_done_projects = 1;
+        scene.import_total_projects = 1;
+        assert_eq!(scene.primary_action(), ProjectsPrimaryAction::Advance);
+        assert_eq!(
+            scene.import_progress_line().as_deref(),
+            Some("Importing 1 of 1 projects\u{2026}")
+        );
+        // One fresh chat labels singularly in the total.
+        scene.candidates[0].session_count = 3;
+        scene.candidates[0].imported_count = 2;
+        assert_eq!(scene.total_label(), "1 chat");
+        // Already-imported chats beyond the scan count bring
+        // nothing new, never a negative wrap.
+        scene.candidates[0].imported_count = 99;
+        assert_eq!(scene.chats_to_import(), 0);
+        assert_eq!(scene.total_label(), "0 chats");
     }
 }

@@ -136,7 +136,12 @@ impl CoordinatorDraft {
         if self.purpose != DraftPurpose::Coordinator {
             return Ok(());
         }
-        if self.project_id.is_none() {
+        // A blank project id names no project.
+        if self
+            .project_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+        {
             return Err(NO_PROJECT_REASON);
         }
         if content == DraftContent::ImageOnly || text.trim().is_empty() {
@@ -306,7 +311,8 @@ pub fn decide_before_send(
     existing_coordinator_id: Option<&str>,
     params: CoordinatorOpenParams,
 ) -> CoordinatorSendDecision {
-    match existing_coordinator_id {
+    // A blank existing id names no coordinator to send to.
+    match existing_coordinator_id.filter(|id| !id.trim().is_empty()) {
         Some(thread_id) => CoordinatorSendDecision::SendNormal {
             thread_id: thread_id.to_string(),
         },
@@ -335,7 +341,10 @@ pub fn decide_after_open(
 /// Whether a thread is a project's Coordinator.
 #[must_use]
 pub fn is_coordinator_thread(thread: &ThreadSummary) -> bool {
-    thread.coordinator_project_id.is_some()
+    thread
+        .coordinator_project_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
 }
 
 /// Composer placeholder on an idle coordinator thread.

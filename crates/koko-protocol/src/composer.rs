@@ -1001,4 +1001,32 @@ mod tests {
         assert!(SkillInfo::default().enabled);
         assert_eq!(SkillInfo::default().scope, decoded.scope);
     }
+
+    #[test]
+    fn account_status_unknown_and_missing_are_unknown() {
+        for (wire, expected) in [
+            ("signed_in", AccountStatus::SignedIn),
+            ("needs_sign_in", AccountStatus::NeedsSignIn),
+            ("signed_out", AccountStatus::SignedOut),
+            // A future status must not read as signed in.
+            ("pairing", AccountStatus::Unknown),
+            ("", AccountStatus::Unknown),
+        ] {
+            let account: AccountSummary = serde_json::from_value(json!({"status": wire})).unwrap();
+            assert_eq!(account.status, expected, "{wire}");
+        }
+        // Missing status/identity default; an empty accounts
+        // result decodes instead of failing the list call.
+        let account: AccountSummary = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(account.status, AccountStatus::Unknown);
+        assert!(account.identity.is_none());
+        assert!(!account.is_default);
+        let result: AccountsListResult = serde_json::from_value(json!({})).unwrap();
+        assert!(result.accounts.is_empty());
+        // Default params serialize to an empty object.
+        assert_eq!(
+            serde_json::to_value(AccountsListParams::default()).unwrap(),
+            json!({})
+        );
+    }
 }

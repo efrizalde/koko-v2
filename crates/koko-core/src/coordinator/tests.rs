@@ -1077,3 +1077,32 @@ fn open_params_and_send_decisions() {
         );
     }
 }
+
+#[test]
+fn blank_ids_do_not_count_as_existing_coordinator() {
+    // A blank project id is no project picked.
+    let draft = CoordinatorDraft::coordinator(Some("  ".to_string()), None);
+    assert_eq!(
+        draft.validate_send("hi", DraftContent::Text),
+        Err(NO_PROJECT_REASON)
+    );
+    // A blank existing-coordinator id opens instead of
+    // sending to a nameless thread.
+    let params = build_open_params("p1", &target("codex", "default"), Some("go"), None, None);
+    assert!(matches!(
+        decide_before_send(Some(""), params.clone()),
+        CoordinatorSendDecision::Open { .. }
+    ));
+    assert!(matches!(
+        decide_before_send(Some("   "), params),
+        CoordinatorSendDecision::Open { .. }
+    ));
+    // A blank coordinator_project_id does not make a thread
+    // its project's Coordinator.
+    let thread: ThreadSummary = serde_json::from_value(json!({
+        "id": "t1", "project_id": "p1", "title": "Fix bug",
+        "coordinator_project_id": ""
+    }))
+    .expect("thread");
+    assert!(!is_coordinator_thread(&thread));
+}

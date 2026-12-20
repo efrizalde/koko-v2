@@ -306,8 +306,10 @@ impl ThreadSummary {
     }
 
     /// Whether this thread is its project's Coordinator.
+    /// A blank project id names no project, so it never
+    /// matches — not even a blank coordinator marker.
     pub fn is_coordinator_of(&self, project_id: &str) -> bool {
-        self.coordinator_project_id.as_deref() == Some(project_id)
+        !project_id.trim().is_empty() && self.coordinator_project_id.as_deref() == Some(project_id)
     }
 }
 
@@ -567,5 +569,28 @@ mod tests {
         assert!(!is_free_chat_project(
             "00000000-0000-0000-0000-000000000001 "
         ));
+    }
+
+    #[test]
+    fn thread_summary_blank_coordinator_and_null_child_markers() {
+        // Explicit null markers are absent markers: the
+        // thread is top-level, not a hidden child.
+        let thread: ThreadSummary = serde_json::from_value(json!({
+            "id": "t1", "title": "Hi", "subagent": null,
+            "delegation": null, "coordinator_project_id": ""
+        }))
+        .expect("thread");
+        assert!(!thread.is_child());
+        assert!(!thread.is_coordinator_of(""));
+        assert!(!thread.is_coordinator_of("p1"));
+        // A real marker still only matches its own project,
+        // exactly (no trimming of the stored id).
+        let coordinator: ThreadSummary = serde_json::from_value(json!({
+            "id": "t2", "title": "Coord", "coordinator_project_id": "p1"
+        }))
+        .expect("thread");
+        assert!(coordinator.is_coordinator_of("p1"));
+        assert!(!coordinator.is_coordinator_of(" p1"));
+        assert!(!coordinator.is_coordinator_of(""));
     }
 }

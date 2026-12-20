@@ -37,14 +37,8 @@ impl StashEntry {
     /// One line for the stash list.
     #[must_use]
     pub fn preview(&self) -> String {
-        let collapsed = self.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if !collapsed.is_empty() {
-            let chars: Vec<char> = collapsed.chars().collect();
-            if chars.len() > 80 {
-                let head: String = chars[..79].iter().collect();
-                return format!("{head}\u{2026}");
-            }
-            return collapsed;
+        if let Some(line) = preview_line(&self.text) {
+            return line;
         }
         if !self.attachments.is_empty() {
             return self
@@ -54,11 +48,10 @@ impl StashEntry {
                 .collect::<Vec<_>>()
                 .join(", ");
         }
-        if let Some(quote) = self.quotes.first() {
-            let collapsed = quote.text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !collapsed.is_empty() {
-                return collapsed;
-            }
+        if let Some(quote) = self.quotes.first()
+            && let Some(line) = preview_line(&quote.text)
+        {
+            return line;
         }
         "Empty prompt".to_string()
     }
@@ -71,6 +64,22 @@ impl StashEntry {
             attachments: self.attachments.clone(),
             quotes: self.quotes.clone(),
         }
+    }
+}
+
+/// Whitespace-collapsed one-line preview, capped at 80
+/// chars; `None` when the text is all whitespace.
+fn preview_line(text: &str) -> Option<String> {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = collapsed.chars().collect();
+    if chars.len() > 80 {
+        let head: String = chars[..79].iter().collect();
+        Some(format!("{head}\u{2026}"))
+    } else {
+        Some(collapsed)
     }
 }
 

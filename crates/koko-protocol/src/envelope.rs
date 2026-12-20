@@ -297,4 +297,36 @@ mod tests {
         .unwrap();
         assert_eq!(err.retry_after_ms(), None);
     }
+
+    #[test]
+    fn notification_params_keep_any_json_shape() {
+        // Daemon events are not all objects: array/scalar
+        // params must survive decoding so the link layer can
+        // route or drop them by method, not lose the frame.
+        for params in [json!([1, 2]), json!("ready"), json!(42), json!(true)] {
+            let notif: Inbound =
+                serde_json::from_value(json!({"method": "event", "params": params.clone()}))
+                    .unwrap();
+            assert!(
+                matches!(notif, Inbound::Notification(n) if n.params == params),
+                "{params}"
+            );
+        }
+        // An explicit null params is the same as absent.
+        let notif: Inbound =
+            serde_json::from_value(json!({"method": "event", "params": null})).unwrap();
+        assert!(matches!(
+            notif,
+            Inbound::Notification(n) if n.params.is_null()
+        ));
+        // A response-shaped frame with a non-object error is
+        // not a response at all; with a method beside it, it
+        // reads as a notification instead of vanishing.
+        assert!(serde_json::from_value::<Inbound>(json!({"id": 1, "error": "nope"})).is_err());
+        let notif: Inbound = serde_json::from_value(
+            json!({"id": 1, "method": "event", "error": "nope", "params": {}}),
+        )
+        .unwrap();
+        assert!(matches!(notif, Inbound::Notification(_)));
+    }
 }
