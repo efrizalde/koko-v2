@@ -720,7 +720,7 @@ impl Koko {
             (ShellPanel::Agents, "open") if !row_id.is_empty() => {
                 frames.extend(self.shell_select_thread(row_id));
             }
-            (ShellPanel::Agents, "stop") if !value.is_empty() => {
+            (ShellPanel::Agents, "stop") if crate::is_canonical_id(value) => {
                 let route = self
                     .shell_thread(value)
                     .map(|child| {
@@ -733,7 +733,7 @@ impl Koko {
                     .unwrap_or(StopRoute::ThreadsInterrupt);
                 frames.extend(self.shell_stop_child(value, route));
             }
-            (ShellPanel::Agents, "remove-worktree") if !value.is_empty() => {
+            (ShellPanel::Agents, "remove-worktree") if crate::is_canonical_id(value) => {
                 let title = self
                     .shell_thread(value)
                     .map(thread_title)
@@ -789,7 +789,9 @@ impl Koko {
                     frames.extend(self.shell_select_thread(row_id));
                 }
             }
-            (ShellPanel::Activity | ShellPanel::Tasks, "open") if !row_id.is_empty() => {
+            (ShellPanel::Activity | ShellPanel::Tasks, "open")
+                if crate::is_canonical_id(row_id) =>
+            {
                 frames.extend(self.shell_dock_open_tab(
                     TabKind::Task,
                     row_id.to_string(),

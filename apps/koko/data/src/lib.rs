@@ -110,6 +110,8 @@ mod answer_edge_tests;
 #[cfg(test)]
 mod bogus_arg_tests;
 #[cfg(test)]
+mod canonical_arg_tests;
+#[cfg(test)]
 mod composer_dock_bogus_tests;
 #[cfg(test)]
 mod diff_comment_tests;
