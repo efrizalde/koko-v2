@@ -157,10 +157,13 @@ impl Koko {
                     } else if self.m8_editor.kind == "note" && result.note.is_none() {
                         // The note is gone (deleted under the
                         // editor): no detail will ever match, so
-                        // the loading line must not stick. A
-                        // detail for a different note leaves a
-                        // switched-to editor's own fetch pending.
+                        // the loading line must not stick, and
+                        // save must not write the empty body
+                        // back. A detail for a different note
+                        // leaves a switched-to editor's own
+                        // fetch pending.
                         self.m8_editor.loading = false;
+                        self.m8_editor.target_missing = true;
                     }
                     self.announce();
                 }
