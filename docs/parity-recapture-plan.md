@@ -71,7 +71,16 @@ re-captured, no parity claim follows), and again at
 silent-pass fixes plus the IME/mid-text fork pin
 `a6be2ba2be`, now the data/logic pin; nothing
 re-captured, no parity claim follows; captures owed
-must be taken on the `a6be2ba2be` pin)
+must be taken on the `a6be2ba2be` pin), and again at
+`ffb5e57` (round 54: data/crates tests and docs plus the
+dock Notes panel wired to daemon notes (`aac5455`, a new
+surface joining the owed list below), the draft-composer
+anchor under the checkout bar (`38d52aa`; headless draft
+similarity 93.64% light / 93.75% dark, scratch bitmap-
+harness measurements, not manifest captures), the schedules
+list height cap (`27defc7`), and signed-out account text
+dedupe (`ee72036`); nothing re-captured, no parity claim
+follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
@@ -87,7 +96,8 @@ panels, schedule runs, notes search/tidy offer, icon-pack glyph
 rows, dock history paging, expired-question restore notice,
 cross-machine login handoff card, remote account sign-in
 fallback note, stale-machines usage-summary row, scope-grouped
-notes with scope labels, snooze-wake reminder toast.
+notes with scope labels, snooze-wake reminder toast,
+dock Notes panel.
 
 ## What exists
 
@@ -124,7 +134,8 @@ daemon, clock pinned to capture moment (per existing LOG method).
    privacy on (masked accounts), usage/accounts, icon picker.
 6. **Dock** (first capture): files list, editor dirty/clean,
    changes with staged/unstaged, stash, commit draft, history
-   (masked commands), pulls list, preview tab, terminal.
+   (masked commands), pulls list, preview tab, terminal,
+   notes panel (populated + empty).
 7. **Projects** (first capture): projects list, schedules/
    notes/tasks lists + editor + preview, commit graph, roots.
 8. **Requests** (first capture): approval card, question card,

@@ -7,7 +7,7 @@ Baseline: koko-v2 `5b745c6` (M1–M4). Reference: koko main
 `Project`/`Thread`, `schedule.rs`, `shared_state.rs` federation,
 `fork.rs` side chats.
 
-## Current state (2026-12-19, integration branch)
+## Current state (2026-12-20, integration branch)
 
 Typed M8 link events fold into `ProjectsState`; schedules,
 notes, and tasks pages render with run/pause/delete,
@@ -74,7 +74,22 @@ and opens the members detail panel (`begin_project_members`,
 shared with the projects-page Members button, which keeps its
 toggle), and the Activity dock panel issues `terminals.list`
 so existing terminals load, not only ones created this
-session. The slice notes below are history.
+session. The dock Notes panel is wired to daemon notes
+(`aac5455`): rows come from the folded `notes.list` state
+(re-listed when the panel is chosen) — the selected thread's
+notes, its project's and the Coordinator project's notes
+(brief labelled), and global notes via `notes_in_scope`,
+pinned first then most recently updated, with scope/preview
+detail and checklist/pinned badges; other projects'/threads',
+unknown-scope, and soft-deleted notes stay out, and an empty
+panel reads "No notes for this thread yet." Opening a row
+(or the Project panel brief row, inert with "No brief saved
+yet." when no brief note exists) opens the note in the
+Notes-page editor and fetches `notes.get`; a bogus id opens
+nothing. The schedules page list is height-capped (352px,
+176px while the editor is open; `27defc7`) instead of
+flex-stretching over the runs/Projects sections below it.
+The slice notes below are history.
 
 Paging beyond the first page now exists at core+client level
 for all three paged reads. `git.log` and `threads.find` page
