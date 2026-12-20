@@ -12,8 +12,9 @@ insets, and decorations; MVP run 50550362680, 17.9MB
 real artifact; the artifact now also carries the
 single-file `koko.exe` double-click build), but it is
 still untested on a real Windows
-machine and attachment `body_from` remains (drag-over dispatch
-landed on fork 82036c8df3, device-untested), so a web build
+machine (drag-over dispatch landed on fork 82036c8df3 and
+attachment upload `body_from` plus styled field paint on
+fork 8b8171150e, all device-untested), so a web build
 would still help. The refusal chain below is unchanged.)
 
 ## Restructure landed

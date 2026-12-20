@@ -49,8 +49,9 @@ removed and `--check-plan` admission with only
 50550362680 produced the real 17.9MB no-degrade artifact;
 the artifact now also carries the single-file `koko.exe`
 double-click build; measured in MVP run 50566195978),
-drag-over dispatch landed on fork `82036c8df3` (OLE drop target, device-untested), but attachment `body_from` cannot
-cross the module seam, so it is not a usable build yet.
+drag-over dispatch landed on fork `82036c8df3` (OLE drop target, device-untested) and attachment upload
+`body_from` plus styled field paint landed on fork
+`8b8171150e` (device-untested), so it is not a usable build yet.
 Still owed: hostless driver tests (blocked
 on format-7 constructs — paste/drop/decorations/file picker)
 and parity recapture (needs a running host).

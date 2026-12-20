@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `d546315`, framework
+State as of 2026-12-20 at integration HEAD `877c0d6`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -10,8 +10,10 @@ contract/platform plans, with the data/logic crates on the
 - `apps/koko/data` (`koko-data`) and `apps/koko/logic`
   (`koko-logic`, cdylib) are members of the root workspace.
 - Dependencies are git deps on `efrizalde/exact` at fork rev
-  `59458e6a9849437e1563312e4061e55247044bf0` (based on the
-  upstream pin; the fork adds the topic-announce transport):
+  `8b8171150ec227ba2327609c18da378fb5bbaa06` (based on the
+  upstream pin; the fork adds the topic-announce transport,
+  styled field paint, and the attachment-upload `body_from`
+  wrapper):
   `exact-data-seam` for data, `exact-logic-abi` for logic. Both
   must stay on the same rev so there is one seam instance.
   Reference apps in the framework repo use path deps because
@@ -90,7 +92,8 @@ contract/platform plans, with the data/logic crates on the
   percentage row insets, and decorations, and removed
   `EXACT_WINDOWS_DEGRADE`), drag-over dispatch landed on fork
   `82036c8df3` (OLE drop target, device-untested), attachment
-  `body_from` still cannot cross the module seam, the MVP
+  upload `body_from` and styled field paint landed on fork
+  `8b8171150e` (device-untested), the MVP
   artifact stages the five Geist TTFs + `OFL.txt` in `fonts/`
   for the host to load automatically and now also carries
   the single-file `koko.exe` double-click build (plan, dll,

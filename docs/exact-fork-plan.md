@@ -44,8 +44,8 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    module test a_socket_frame_announce_refreshes_watching_resources_live
    on windows-latest). koko-logic therefore builds against the fork
    rev; a module built at the upstream pin announces nothing and
-   rows update on interaction turns only. Attachment upload
-   body_from cannot cross the seam.
+   rows update on interaction turns only. (Attachment upload
+   body_from has since landed — slice 12 below.)
 4. Native module (rust.module koko-logic): SLICE LANDED on fork
    (host/windows/src/module.rs). EXACT_WINDOWS_MODULE=<dll> loads the
    logic cdylib via LoadLibrary/GetProcAddress, checks exact_logic_abi,
