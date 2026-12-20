@@ -210,6 +210,13 @@ def _decode_png(path):
         # quietly takes the last PLTE, ignores trailing garbage,
         # or accepts PLTE before IHDR compares a file no other
         # PNG reader would render the same way.
+        # Chunk types are four ASCII letters with the reserved
+        # bit (third letter) uppercase; anything else is not a
+        # PNG chunk a reader would render, however good its CRC.
+        if not all(65 <= b <= 90 or 97 <= b <= 122 for b in ctype) \
+                or not 65 <= ctype[2] <= 90:
+            raise PngError("%s: invalid chunk type %r"
+                           % (path, ctype))
         if first_chunk and ctype != b"IHDR":
             raise PngError("%s: first chunk is %s, not IHDR"
                            % (path, ctype.decode("latin-1")))
@@ -222,6 +229,11 @@ def _decode_png(path):
                                % (path, len(chunk)))
             ihdr = struct.unpack(">IIBBBBB", chunk)
         elif ctype == b"PLTE":
+            if ihdr[3] in (0, 4):
+                # PLTE is forbidden for grayscale types; ignoring
+                # it compared an invalid file as a clean shot.
+                raise PngError("%s: PLTE with colour type %d"
+                               % (path, ihdr[3]))
             if palette is not None:
                 raise PngError("%s: duplicate PLTE chunk" % path)
             if seen_idat:
@@ -253,6 +265,19 @@ def _decode_png(path):
             if seen_idat and ctype != b"eXIf":
                 raise PngError("%s: %s chunk after IDAT"
                                % (path, ctype.decode("latin-1")))
+            # Fixed-length rendering chunks with a wrong length
+            # are malformed; two copies of the same malformed
+            # gAMA compared as identical rendering metadata.
+            fixed = {b"gAMA": 4, b"cHRM": 32, b"sRGB": 1,
+                     b"pHYs": 9, b"cICP": 4, b"mDCv": 24,
+                     b"cLLi": 8}
+            if ctype in fixed and length != fixed[ctype]:
+                raise PngError("%s: %s chunk is %d bytes, want %d"
+                               % (path, ctype.decode("latin-1"),
+                                  length, fixed[ctype]))
+            if ctype == b"sRGB" and chunk[0] > 3:
+                raise PngError("%s: bad sRGB rendering intent %d"
+                               % (path, chunk[0]))
             meta[ctype] = chunk
         elif ctype == b"acTL":
             # APNG: only the first frame would compare; an
@@ -684,7 +709,11 @@ def load_manifest(path):
                     raise PngError(
                         "%s:%d: empty or path-escaping manifest field"
                         % (path, lineno))
-                key = (surface, state, theme, size)
+                # Case-only duplicates name the same files on a
+                # case-insensitive capture filesystem and would
+                # count one pair as two scenes.
+                key = tuple(f.lower() for f in
+                            (surface, state, theme, size))
                 if key in seen:
                     raise PngError("%s:%d: duplicate scene %s"
                                    % (path, lineno, "/".join(key)))

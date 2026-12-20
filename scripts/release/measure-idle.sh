@@ -33,6 +33,12 @@ pid=$1
 # different window than the one asked for.
 seconds="${2-30}"
 budget="${3-1}"
+# Set-but-empty is a caller bug, not a request for the real
+# /proc: a fixture run would silently measure a real pid.
+if [ -n "${KOKO_PROC_ROOT+x}" ] && [ -z "$KOKO_PROC_ROOT" ]; then
+  echo "error: KOKO_PROC_ROOT is set but empty" >&2
+  exit 2
+fi
 proc_root="${KOKO_PROC_ROOT:-/proc}"
 
 case "$pid" in

@@ -58,6 +58,15 @@ case "$base" in
     echo "error: artifact base name '$base' has unsafe characters" >&2
     exit 2 ;;
 esac
+# Set-but-empty CI env is a caller bug, not "local"/"no output":
+# an empty GITHUB_OUTPUT silently drops the status the workflow
+# gates on, and an empty GITHUB_SHA mislabels the artifact local.
+for ci_var in GITHUB_SHA GITHUB_OUTPUT GITHUB_STEP_SUMMARY; do
+  if [ -n "${!ci_var+x}" ] && [ -z "${!ci_var}" ]; then
+    echo "error: $ci_var is set but empty" >&2
+    exit 2
+  fi
+done
 case "${GITHUB_SHA:-}" in
   *[!A-Za-z0-9._-]*)
     echo "error: GITHUB_SHA has unsafe characters" >&2
@@ -124,14 +133,61 @@ require_magic() {
   fi
 }
 
-# require_magic_hex <path> <space-separated allowed 4-byte hex> <label>
+# require_magic_hex <path> <space-separated allowed hex prefixes> <label>
 require_magic_hex() {
   [ -f "$1" ] || return 0
-  hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
-  case " $2 " in
-    *" $hex "*) ;;
-    *) problems="$problems bad-magic:$3(got-${hex:-none})" ;;
-  esac
+  hex=$(head -c 16 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  for allowed in $2; do
+    case "$hex" in "$allowed"*) return 0 ;; esac
+  done
+  problems="$problems bad-magic:$3(got-${hex:-none})"
+}
+
+# require_nonblank <path> <label>: a log/README of one newline is
+# no evidence anything ran; size >= 1 counted it as a companion.
+require_nonblank() {
+  if [ ! -f "$1" ]; then
+    problems="$problems missing:$2"
+  elif ! grep -aq '[^[:space:]]' "$1" 2>/dev/null; then
+    problems="$problems blank:$2"
+  fi
+}
+
+# require_pe <path> <label>: MZ alone is a 2-byte stub wearing an
+# .exe/.dll name. A real PE carries e_lfanew at 0x3c pointing at
+# a PE\0\0 signature inside the file.
+require_pe() {
+  [ -f "$1" ] || return 0
+  local off_hex off sig size
+  off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  if [ "${#off_hex}" -ne 8 ]; then
+    problems="$problems bad-pe:$2(no-dos-header)"
+    return
+  fi
+  off=$((16#${off_hex:6:2}${off_hex:4:2}${off_hex:2:2}${off_hex:0:2}))
+  size=$(size_of "$1")
+  case "$size" in ''|*[!0-9]*) size=0 ;; esac
+  sig=$(dd if="$1" bs=1 skip="$off" count=4 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  if [ "$off" -lt 64 ] || [ $((off + 4)) -gt "$size" ] ||
+     [ "$sig" != 50450000 ]; then
+    problems="$problems bad-pe:$2(no-pe-signature)"
+  fi
+}
+
+# require_zip <path> <label> <entry-substring>: PK magic alone is
+# a truncated/renamed zip. A real zip ends with an end-of-central
+# -directory record (within the last 64KiB comment bound) and its
+# central directory names the payload entry.
+require_zip() {
+  [ -f "$1" ] || return 0
+  if ! tail -c 65558 "$1" 2>/dev/null |
+       grep -aqF "$(printf 'PK\005\006')"; then
+    problems="$problems bad-zip:$2(no-end-of-central-directory)"
+  elif ! grep -aqF "$3" "$1" 2>/dev/null; then
+    problems="$problems bad-zip:$2(no-$3-entry)"
+  fi
 }
 
 # -iname: a payload staged as .ZIP/.EXE is still the payload;
@@ -208,6 +264,23 @@ while IFS= read -r -d '' entry; do
   # APP.PLAN, Assets/ beside assets) are distinct here but
   # overwrite each other on a Windows/macOS extraction, so
   # which bits survive is extraction order, not staging.
+  # Windows-unsafe components: reserved device names (CON.txt is
+  # still CON) cannot be created on extraction, and a trailing
+  # dot/space is stripped there, renaming or colliding the file
+  # the checksums describe.
+  old_ifs=$IFS; IFS=/; set -f
+  for component in $rel; do
+    case "$component" in
+      *.|*' ')
+        problems="$problems windows-unsafe-name:$rel" ;;
+    esac
+    comp_base=$(printf '%s' "${component%%.*}" | tr 'a-z' 'A-Z')
+    case "$comp_base" in
+      CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])
+        problems="$problems windows-reserved-name:$rel" ;;
+    esac
+  done
+  IFS=$old_ifs; set +f
   lower=$(printf '%s' "$rel" | tr 'A-Z' 'a-z')
   case $'\n'"$seen_lower"$'\n' in
     *$'\n'"$lower"$'\n'*)
@@ -247,8 +320,8 @@ case "$kind" in
       require_file "$dir/exact-windows-form.exe" "$MIN_EXE" exact-windows-form.exe
       require_file "$dir/exact-windows.exe" "$MIN_EXE" exact-windows.exe
       require_file "$dir/hello.plan" "$MIN_HELLO" hello.plan
-      require_file "$dir/windows-plan.log" 1 windows-plan.log
-      require_file "$dir/README.txt" 1 README.txt
+      require_nonblank "$dir/windows-plan.log" windows-plan.log
+      require_nonblank "$dir/README.txt" README.txt
       # The host loads plan fonts from a fonts/ directory beside
       # the exe (EXACT_WINDOWS_FONTS overrides); without the
       # shipped Geist faces the plan silently falls back to
@@ -257,14 +330,20 @@ case "$kind" in
                   Geist-SemiBold.ttf Geist-Bold.ttf \
                   GeistMono-Regular.ttf; do
         require_file "$dir/fonts/$font" "$MIN_FONT" "fonts/$font"
+        # Size alone counted a padded garbage file as a Geist
+        # face; TTF/OTF/TTC magic is the container evidence.
+        require_magic_hex "$dir/fonts/$font" \
+          "00010000 74727565 4f54544f 74746366" "fonts/$font"
       done
-      require_file "$dir/fonts/OFL.txt" 1 fonts/OFL.txt
+      require_nonblank "$dir/fonts/OFL.txt" fonts/OFL.txt
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
+      require_pe "$dir/exact-windows-form.exe" exact-windows-form.exe
+      require_pe "$dir/exact-windows.exe" exact-windows.exe
       status=real
       detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), only EXACT_WINDOWS_MODULE; declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam; untested on a real device, not a usable app claim yet)"
     else
-      require_file "$dir/windows-plan.log" 1 windows-plan.log
+      require_nonblank "$dir/windows-plan.log" windows-plan.log
       status=refusal
       detail="no app.plan: contract build refused; log only, host exes alone are not Koko"
     fi
@@ -276,10 +355,11 @@ case "$kind" in
       problems="$problems multiple:macos-zip($zip_count)"
     fi
     zip=$(first_match 'Koko-macos-unsigned-*.zip')
-    require_file "$dir/macos-build.log" 1 macos-build.log
+    require_nonblank "$dir/macos-build.log" macos-build.log
     if [ -n "$zip" ]; then
       require_file "$zip" "$MIN_ZIP" "$(safe_label "$zip")"
       require_magic "$zip" PK "$(safe_label "$zip")"
+      require_zip "$zip" "$(safe_label "$zip")" ".app/Contents/Info.plist"
       status=real
       detail="unsigned macOS .app zip present"
     else
@@ -288,7 +368,7 @@ case "$kind" in
     fi
     ;;
   web)
-    require_file "$dir/web-build.log" 1 web-build.log
+    require_nonblank "$dir/web-build.log" web-build.log
     if [ -e "$dir/site" ] && [ ! -d "$dir/site" ]; then
       # A regular file (or FIFO) named site is broken staging,
       # not a refusal: it would ride in a log-only artifact.
@@ -312,7 +392,18 @@ case "$kind" in
         html_size=$(size_of "$html")
         case "$html_size" in
           ''|*[!0-9]*) ;;
-          *) [ "$html_size" -ge "$MIN_HTML" ] && html_ok=1 ;;
+          *)
+            # Size alone counted a padded zero file as a page;
+            # markup starts with '<' (after BOM/whitespace).
+            first_char=$(head -c 4096 "$html" 2>/dev/null |
+              tr -d '\000\357\273\277' |
+              awk 'match($0, /[^ \t\r\n]/) {
+                     print substr($0, RSTART, 1); exit }')
+            if [ "$html_size" -ge "$MIN_HTML" ] &&
+               [ "$first_char" = '<' ]; then
+              html_ok=1
+            fi
+            ;;
         esac
       done < <(find "$dir/site" -iname '*.html' -type f -print0 2>/dev/null)
       if [ "$html_seen" -eq 0 ]; then
@@ -337,10 +428,11 @@ case "$kind" in
     if [ -n "$exe" ]; then
       require_file "$exe" "$MIN_EXE" "$(safe_label "$exe")"
       require_magic "$exe" MZ "$(safe_label "$exe")"
+      require_pe "$exe" "$(safe_label "$exe")"
       status=real
       detail="unsigned Tauri shell exe present"
     else
-      require_file "$dir/README.txt" 1 README.txt
+      require_nonblank "$dir/README.txt" README.txt
       status=refusal
       detail="no .exe: no web site to embed; refusal log only"
     fi
@@ -353,7 +445,7 @@ case "$kind" in
     log_ok=0
     while IFS= read -r -d '' log; do
       log_seen=1
-      [ -s "$log" ] && log_ok=1
+      grep -aq '[^[:space:]]' "$log" 2>/dev/null && log_ok=1
     done < <(find "$dir" -maxdepth 1 -name '*-build.log' -type f -print0 2>/dev/null)
     if [ "$log_seen" -eq 0 ]; then
       problems="$problems missing:build-log"
@@ -379,24 +471,33 @@ case "$kind" in
     # release.yml workspace build. cargo failing already failed the
     # job, so there is no refusal to record: no payload (or only a
     # trivial/wrong-format one) is invalid and nothing uploads.
-    require_file "$dir/README.txt" 1 README.txt
+    require_nonblank "$dir/README.txt" README.txt
     payload_count=0
     while IFS= read -r -d '' payload; do
       payload_count=$((payload_count + 1))
       name=$(basename "$payload" | tr 'A-Z' 'a-z')
       require_file "$payload" "$MIN_LIB" "$(safe_label "$payload")"
       case "$name" in
-        *.dll|*.exe) require_magic "$payload" MZ "$(safe_label "$payload")" ;;
-        *.so) require_magic_hex "$payload" "7f454c46" "$(safe_label "$payload")" ;;
+        *.dll|*.exe)
+          require_magic "$payload" MZ "$(safe_label "$payload")"
+          require_pe "$payload" "$(safe_label "$payload")" ;;
+        # ELF magic plus class/data/version bytes: 7f454c46
+        # alone is a 4-byte stub padded to the size floor.
+        *.so|*.so.*)
+          require_magic_hex "$payload" \
+            "7f454c46010101 7f454c46010201 7f454c46020101 7f454c46020201" \
+            "$(safe_label "$payload")" ;;
         # Mach-O 64-bit either endian, or universal/fat binary.
-        *.dylib)
+        *.dylib|*.dylib.*)
           require_magic_hex "$payload" \
             "feedfacf cffaedfe cafebabe bebafeca" "$(safe_label "$payload")" ;;
       esac
-    # -iname: an uppercase .DLL beside a real .so used to ride
+    # -iname/versioned: an uppercase .DLL or a libkoko.so.1 stub
+    # beside a real .so used to ride
     # along checksummed but never size/magic checked.
     done < <(find "$dir" -maxdepth 1 -type f \
-      \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.so' \
+      \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.dylib.*' \
+         -o -iname '*.so' -o -iname '*.so.*' \
          -o -iname '*.exe' \) -print0 2>/dev/null)
     if [ "$payload_count" -eq 0 ]; then
       problems="$problems missing:payload-library"

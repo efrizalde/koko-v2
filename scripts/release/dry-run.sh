@@ -187,6 +187,36 @@ magic_is() { # <path> <two-char-magic>
   [ -f "$1" ] &&
     [ "$(head -c 2 "$1" 2>/dev/null | tr -d '\0')" = "$2" ]
 }
+# Mirror the verifier's structural checks: a forged manifest over
+# MZ/PK stubs, garbage fonts, or a whitespace log must not count
+# as real here while the verifier calls the same tree invalid.
+nonblank() { [ -f "$1" ] && grep -aq '[^[:space:]]' "$1" 2>/dev/null; }
+pe_ok() { # <path>
+  local off_hex off sig size
+  [ -f "$1" ] || return 1
+  off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  [ "${#off_hex}" -eq 8 ] || return 1
+  off=$((16#${off_hex:6:2}${off_hex:4:2}${off_hex:2:2}${off_hex:0:2}))
+  size=$(file_size "$1"); case "$size" in ''|*[!0-9]*) size=0 ;; esac
+  sig=$(dd if="$1" bs=1 skip="$off" count=4 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  [ "$off" -ge 64 ] && [ $((off + 4)) -le "$size" ] &&
+    [ "$sig" = 50450000 ]
+}
+zip_ok() { # <path> <entry-substring>
+  [ -f "$1" ] &&
+    tail -c 65558 "$1" 2>/dev/null |
+      grep -aqF "$(printf 'PK\005\006')" &&
+    grep -aqF "$2" "$1" 2>/dev/null
+}
+font_ok() { # <path>
+  local hex
+  [ -f "$1" ] || return 1
+  hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  case "$hex" in 00010000|74727565|4f54544f|74746366) return 0 ;; esac
+  return 1
+}
 # ${dirs[@]+...} keeps empty-array expansion safe under set -u on
 # bash 3.2 (macOS system bash).
 for dir in ${dirs[@]+"${dirs[@]}"}; do
@@ -241,6 +271,22 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
     tr 'A-Z' 'a-z' | LC_ALL=C sort | uniq -d | head -1)
   if [ -n "$case_dup" ]; then
     bad "$dir contains case-duplicate path $case_dup"
+    continue
+  fi
+  # Reserved device names / trailing dot-or-space components
+  # cannot survive Windows extraction under the checksummed
+  # name; the verifier rejects them, a forged tree must too.
+  windows_bad=$(cd "$dir" && find . -mindepth 1 -print0 |
+    tr '\0' '\n' | sed 's|^\./||' | awk -F/ '
+      { for (i = 1; i <= NF; i++) {
+          if ($i ~ /\.$/ || $i ~ / $/) { print; exit }
+          base = $i; sub(/\..*/, "", base); base = toupper(base)
+          if (base ~ /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/) {
+            print; exit
+          }
+        } }')
+  if [ -n "$windows_bad" ]; then
+    bad "$dir contains windows-unsafe path $windows_bad"
     continue
   fi
   listed=$(awk '{ print substr($0, 67) }' "$dir/SHA256SUMS.txt" |
@@ -380,14 +426,16 @@ EOF
   companion_refusal=1
   case "$kind" in
     windows-exact)
-      size_at_least "$dir/windows-plan.log" 1 &&
-        size_at_least "$dir/README.txt" 1 || companion_real=0
-      size_at_least "$dir/windows-plan.log" 1 || companion_refusal=0
+      nonblank "$dir/windows-plan.log" &&
+        nonblank "$dir/README.txt" || companion_real=0
+      nonblank "$dir/windows-plan.log" || companion_refusal=0
       if size_at_least "$dir/app.plan" 102400 &&
          size_at_least "$dir/exact-windows.exe" 1048576 &&
          magic_is "$dir/exact-windows.exe" MZ &&
+         pe_ok "$dir/exact-windows.exe" &&
          size_at_least "$dir/exact-windows-form.exe" 1048576 &&
          magic_is "$dir/exact-windows-form.exe" MZ &&
+         pe_ok "$dir/exact-windows-form.exe" &&
          size_at_least "$dir/hello.plan" 128; then
         payload=1
         # Geist faces in fonts/ beside the exes, same floor as
@@ -395,19 +443,21 @@ EOF
         for font in Geist-Regular.ttf Geist-Medium.ttf \
                     Geist-SemiBold.ttf Geist-Bold.ttf \
                     GeistMono-Regular.ttf; do
-          size_at_least "$dir/fonts/$font" 65536 || payload=0
+          { size_at_least "$dir/fonts/$font" 65536 &&
+            font_ok "$dir/fonts/$font"; } || payload=0
         done
-        size_at_least "$dir/fonts/OFL.txt" 1 || payload=0
+        nonblank "$dir/fonts/OFL.txt" || payload=0
       fi
       [ -e "$dir/app.plan" ] && payload_partial=1 || payload_partial=0
       ;;
     macos)
-      size_at_least "$dir/macos-build.log" 1 ||
+      nonblank "$dir/macos-build.log" ||
         { companion_real=0; companion_refusal=0; }
       zip_count=0; zip_ok=0
       while IFS= read -r -d '' zip; do
         zip_count=$((zip_count + 1))
-        if size_at_least "$zip" 1048576 && magic_is "$zip" PK; then
+        if size_at_least "$zip" 1048576 && magic_is "$zip" PK &&
+           zip_ok "$zip" ".app/Contents/Info.plist"; then
           zip_ok=$((zip_ok + 1))
         fi
       done < <(find "$dir" -maxdepth 2 \
@@ -426,7 +476,7 @@ EOF
       fi
       ;;
     web)
-      size_at_least "$dir/web-build.log" 1 ||
+      nonblank "$dir/web-build.log" ||
         { companion_real=0; companion_refusal=0; }
       if [ -d "$dir/site" ]; then
         site_total=0; html_ok=0
@@ -436,7 +486,13 @@ EOF
           site_total=$((site_total + sz))
         done < <(find "$dir/site" -type f -print0 2>/dev/null)
         while IFS= read -r -d '' html; do
-          size_at_least "$html" 512 && html_ok=1
+          first_char=$(head -c 4096 "$html" 2>/dev/null |
+            tr -d '\000\357\273\277' |
+            awk 'match($0, /[^ \t\r\n]/) {
+                   print substr($0, RSTART, 1); exit }')
+          if size_at_least "$html" 512 && [ "$first_char" = '<' ]; then
+            html_ok=1
+          fi
         done < <(find "$dir/site" -iname '*.html' -type f -print0 2>/dev/null)
         [ "$site_total" -ge 10240 ] && [ "$html_ok" -eq 1 ] && payload=1
       fi
@@ -446,11 +502,12 @@ EOF
       fi
       ;;
     windows-tauri)
-      size_at_least "$dir/README.txt" 1 || companion_refusal=0
+      nonblank "$dir/README.txt" || companion_refusal=0
       exe_count=0; exe_ok=0
       while IFS= read -r -d '' exe; do
         exe_count=$((exe_count + 1))
-        if size_at_least "$exe" 1048576 && magic_is "$exe" MZ; then
+        if size_at_least "$exe" 1048576 && magic_is "$exe" MZ &&
+           pe_ok "$exe"; then
           exe_ok=$((exe_ok + 1))
         fi
       done < <(find "$dir" -maxdepth 2 \
@@ -469,7 +526,7 @@ EOF
     attempt)
       attempt_log_ok=0
       while IFS= read -r -d '' attempt_log; do
-        size_at_least "$attempt_log" 1 && attempt_log_ok=1
+        nonblank "$attempt_log" && attempt_log_ok=1
       done < <(find "$dir" -maxdepth 1 -name '*-build.log' \
         -type f -print0 2>/dev/null)
       [ "$attempt_log_ok" -eq 1 ] ||
@@ -484,18 +541,21 @@ EOF
       fi
       ;;
     release-lib)
-      size_at_least "$dir/README.txt" 1 || companion_real=0
+      nonblank "$dir/README.txt" || companion_real=0
       lib_count=0; lib_ok=0
       while IFS= read -r -d '' lib; do
         lib_count=$((lib_count + 1))
         lib_name=$(basename "$lib" | tr 'A-Z' 'a-z')
         lib_magic_ok=0
         case "$lib_name" in
-          *.dll|*.exe) magic_is "$lib" MZ && lib_magic_ok=1 ;;
-          *.so)
-            [ "$(head -c 4 "$lib" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] &&
-              lib_magic_ok=1 ;;
-          *.dylib)
+          *.dll|*.exe)
+            magic_is "$lib" MZ && pe_ok "$lib" && lib_magic_ok=1 ;;
+          *.so|*.so.*)
+            case "$(head -c 7 "$lib" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
+              7f454c46010101|7f454c46010201|7f454c46020101|7f454c46020201)
+                lib_magic_ok=1 ;;
+            esac ;;
+          *.dylib|*.dylib.*)
             case " $(head -c 4 "$lib" 2>/dev/null | od -An -tx1 | tr -d ' \n') " in
               *" feedfacf "*|*" cffaedfe "*|*" cafebabe "*|*" bebafeca "*)
                 lib_magic_ok=1 ;;
@@ -505,12 +565,14 @@ EOF
           lib_ok=$((lib_ok + 1))
         fi
       done < <(find "$dir" -maxdepth 1 -type f \
-        \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.so' \
+        \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.dylib.*' \
+           -o -iname '*.so' -o -iname '*.so.*' \
            -o -iname '*.exe' \) -print0 2>/dev/null)
       [ "$lib_count" -gt 0 ] && [ "$lib_ok" -eq "$lib_count" ] && payload=1
       [ "$lib_count" -gt 0 ] && payload_partial=1 || payload_partial=0
       if [ -n "$(find "$dir" -mindepth 2 -type f \
-             \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.so' \
+             \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.dylib.*' \
+                -o -iname '*.so' -o -iname '*.so.*' \
                 -o -iname '*.exe' \) -print -quit 2>/dev/null)" ]; then
         misplaced=1
       fi
@@ -522,7 +584,8 @@ EOF
   fi
   case "$status" in
     real)
-      if [ -f "$dir/NOT-A-BUILD.txt" ]; then
+      if [ -n "$(find "$dir" -maxdepth 1 -iname 'NOT-A-BUILD.txt' \
+             -print -quit 2>/dev/null)" ]; then
         bad "$dir claims status=real but carries NOT-A-BUILD.txt"
         continue
       fi
