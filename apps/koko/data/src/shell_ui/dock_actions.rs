@@ -201,9 +201,10 @@ impl Koko {
 
     /// Picks a checkpoint turn (Turn scope).
     pub fn shell_changes_pick_turn(&mut self, turn_id: &str) -> Vec<String> {
-        // An empty turn id names no checkpoint; picking it
-        // would clear the shown diff and fetch a bogus one.
-        if turn_id.is_empty() {
+        // An empty/padded turn id names no checkpoint;
+        // picking it would clear the shown diff and fetch
+        // a bogus one.
+        if !crate::is_canonical_id(turn_id) {
             return Vec::new();
         }
         self.shell.changes.turn_id = turn_id.to_string();
@@ -214,8 +215,8 @@ impl Koko {
 
     /// Picks a commit (Commit scope).
     pub fn shell_changes_pick_commit(&mut self, commit: &str) -> Vec<String> {
-        // As pick_turn: an empty commit names nothing.
-        if commit.is_empty() {
+        // As pick_turn: an empty/padded commit names nothing.
+        if !crate::is_canonical_id(commit) {
             return Vec::new();
         }
         self.shell.changes.commit = commit.to_string();
@@ -366,9 +367,9 @@ impl Koko {
 
     /// Closes a terminal.
     pub fn shell_terminal_close(&mut self, terminal_id: &str) -> Vec<String> {
-        // An empty id names no terminal; closing it would
-        // send a bogus close and drop empty-ref tabs.
-        if terminal_id.is_empty() {
+        // An empty/padded id names no terminal; closing it
+        // would send a bogus close and drop empty-ref tabs.
+        if !crate::is_canonical_id(terminal_id) {
             return Vec::new();
         }
         let frames = self

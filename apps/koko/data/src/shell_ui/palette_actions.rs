@@ -145,31 +145,35 @@ impl Koko {
         // thread/project/space id) keeps the palette open
         // instead of closing it over a pick nobody made.
         let command = row_id.strip_prefix("cmd:").unwrap_or(row_id);
-        let known = ["thread:", "project:", "space:"]
-            .iter()
-            .any(|prefix| row_id.strip_prefix(prefix).is_some_and(|id| !id.is_empty()))
-            || matches!(
-                command,
-                "resume-session"
-                    | "new-thread"
-                    | "toggle-dock"
-                    | "split-right"
-                    | "close-pane"
-                    | "go-back"
-                    | "new-space"
-                    | "rename-space"
-                    | "rename-project"
-                    | "add-secret"
-                    | "mark-unread"
-                    | "next-attention"
-                    | "add-project"
-                    | "settings"
-            );
+        let known = ["thread:", "project:", "space:"].iter().any(|prefix| {
+            row_id
+                .strip_prefix(prefix)
+                .is_some_and(crate::is_canonical_id)
+        }) || matches!(
+            command,
+            "resume-session"
+                | "new-thread"
+                | "toggle-dock"
+                | "split-right"
+                | "close-pane"
+                | "go-back"
+                | "new-space"
+                | "rename-space"
+                | "rename-project"
+                | "add-secret"
+                | "mark-unread"
+                | "next-attention"
+                | "add-project"
+                | "settings"
+        );
         if !known {
             return frames;
         }
         self.shell.palette.open = false;
-        if let Some(thread_id) = row_id.strip_prefix("thread:").filter(|id| !id.is_empty()) {
+        if let Some(thread_id) = row_id
+            .strip_prefix("thread:")
+            .filter(|id| crate::is_canonical_id(id))
+        {
             let thread_id = thread_id.to_string();
             let archived = self
                 .shell
@@ -184,11 +188,17 @@ impl Koko {
             }
             return self.shell_select_thread(&thread_id);
         }
-        if let Some(project_id) = row_id.strip_prefix("project:").filter(|id| !id.is_empty()) {
+        if let Some(project_id) = row_id
+            .strip_prefix("project:")
+            .filter(|id| crate::is_canonical_id(id))
+        {
             let project_id = project_id.to_string();
             return self.shell_open_draft(Some(project_id), DraftPurpose::Thread);
         }
-        if let Some(space_id) = row_id.strip_prefix("space:").filter(|id| !id.is_empty()) {
+        if let Some(space_id) = row_id
+            .strip_prefix("space:")
+            .filter(|id| crate::is_canonical_id(id))
+        {
             self.shell.active_space = Some(space_id.to_string());
             self.shell.persist_dirty = true;
             return frames;
@@ -257,9 +267,9 @@ impl Koko {
     /// `Create coordinator` row / action: selects the existing
     /// coordinator, or opens a coordinator draft.
     pub fn shell_create_coordinator(&mut self, project_id: &str) -> Vec<String> {
-        // An empty project id names no project; opening a
-        // coordinator draft for it strands the draft.
-        if project_id.is_empty() {
+        // An empty/padded project id names no project;
+        // opening a coordinator draft for it strands the draft.
+        if !crate::is_canonical_id(project_id) {
             return Vec::new();
         }
         if let Some(existing) = self
@@ -275,8 +285,8 @@ impl Koko {
 
     /// Picks the coordinator draft's project.
     pub fn shell_coordinator_pick_project(&mut self, project_id: &str) -> Vec<String> {
-        // An empty project id names no project to pick.
-        if project_id.is_empty() {
+        // An empty/padded project id names no project to pick.
+        if !crate::is_canonical_id(project_id) {
             return Vec::new();
         }
         let name = self
@@ -490,7 +500,7 @@ impl Koko {
         // chosen override (unknown reads as None) and still
         // send a real projects.update. Only rotation/role
         // have a clear value ("default", role also "").
-        if project_id.is_empty() {
+        if !crate::is_canonical_id(project_id) {
             return Vec::new();
         }
         let role = field
@@ -512,9 +522,9 @@ impl Koko {
                 role.is_some()
                     && (value.is_empty()
                         || value == "default"
-                        || value
-                            .split_once(':')
-                            .is_none_or(|(kind, model)| !kind.is_empty() && !model.is_empty()))
+                        || value.split_once(':').is_none_or(|(kind, model)| {
+                            crate::is_canonical_id(kind) && crate::is_canonical_id(model)
+                        }))
             }
         };
         if !valid {

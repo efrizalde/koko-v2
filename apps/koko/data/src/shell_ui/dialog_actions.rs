@@ -153,8 +153,8 @@ impl Koko {
 
     /// Stops a child thread by its route.
     pub(crate) fn shell_stop_child(&mut self, child_id: &str, route: StopRoute) -> Vec<String> {
-        // An empty id names no child to stop.
-        if child_id.is_empty() {
+        // An empty/padded id names no child to stop.
+        if !crate::is_canonical_id(child_id) {
             return Vec::new();
         }
         match route {
@@ -177,8 +177,9 @@ impl Koko {
         thread_id: &str,
         direction: &'static str,
     ) -> Vec<String> {
-        // An empty id names no thread to split open.
-        if thread_id.is_empty() {
+        // An empty/padded id names no thread to split open:
+        // the pane/tab would be junk before select refuses.
+        if !crate::is_canonical_id(thread_id) {
             return Vec::new();
         }
         let current = self.selected_id.clone();

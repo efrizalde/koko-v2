@@ -203,10 +203,10 @@ impl Koko {
 
     /// Picks a fork/move target machine (fetches the note).
     pub fn shell_fork_pick_machine(&mut self, machine_id: &str) -> Vec<String> {
-        // An empty machine id names no target; picking it
-        // would fetch a bogus note and arm confirm to move
-        // the thread to machine "".
-        if machine_id.is_empty() {
+        // An empty/padded machine id names no target;
+        // picking it would fetch a bogus note and arm
+        // confirm to move the thread to that machine.
+        if !crate::is_canonical_id(machine_id) {
             return Vec::new();
         }
         let Some(fork) = &mut self.shell.fork else {

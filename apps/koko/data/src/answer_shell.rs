@@ -153,7 +153,7 @@ impl Koko {
             "selectThread" => {
                 // As selectThreadShell: an empty/missing id
                 // names no thread and selects nothing.
-                let Some(id) = arg_str_opt(args, 0).filter(|id| !id.trim().is_empty()) else {
+                let Some(id) = arg_str_opt(args, 0).filter(|id| is_canonical_id(id)) else {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 };
                 let mut frames = self.shell_select_thread(&id);
@@ -167,7 +167,7 @@ impl Koko {
                 // explicit "" free-chat form: reading it as
                 // "" would drop the open thread selection.
                 let Some(project) = arg_str_opt(args, 0)
-                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                    .filter(|project| project.is_empty() || is_canonical_id(project))
                 else {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 };
@@ -203,7 +203,7 @@ impl Koko {
                     if !expanded
                         && let Some(rest) = key.strip_prefix("patch:")
                         && let Some((turn_id, path)) = rest.split_once(':')
-                        && !turn_id.is_empty()
+                        && is_canonical_id(turn_id)
                         && !path.is_empty()
                     {
                         let patch_key = format!("{turn_id}:{path}");
@@ -323,7 +323,8 @@ impl Koko {
                         }
                     }
                     "files-show-all" => {
-                        if let Some(turn_id) = key.strip_prefix("files:").filter(|t| !t.is_empty())
+                        if let Some(turn_id) =
+                            key.strip_prefix("files:").filter(|t| is_canonical_id(t))
                         {
                             let all_key = format!("files-all:{turn_id}");
                             if let Some(state) = &mut self.transcript {
@@ -339,7 +340,7 @@ impl Koko {
                         if let (Some(thread_id), Some(turn_id)) = (
                             self.selected_id.clone(),
                             key.strip_prefix("files:")
-                                .filter(|turn| !turn.is_empty())
+                                .filter(|turn| is_canonical_id(turn))
                                 .map(str::to_string),
                         ) {
                             frames.extend(self.link.revert(&thread_id, &turn_id).send);
@@ -348,7 +349,8 @@ impl Koko {
                     "review" => {
                         // As undo: a key naming no turn opens
                         // no empty Diff tab.
-                        if let Some(turn_id) = key.strip_prefix("files:").filter(|t| !t.is_empty())
+                        if let Some(turn_id) =
+                            key.strip_prefix("files:").filter(|t| is_canonical_id(t))
                         {
                             frames.extend(self.shell_dock_open_tab(
                                 shell_ui::TabKind::Diff,
@@ -361,7 +363,10 @@ impl Koko {
                         // A bogus number names no PR; opening a
                         // "#" tab for it would fetch nothing
                         // under a title nobody chose.
-                        if params.parse::<u64>().is_ok_and(|n| n > 0) {
+                        if params
+                            .parse::<u64>()
+                            .is_ok_and(|n| n > 0 && params == n.to_string())
+                        {
                             frames.extend(self.shell_dock_open_tab(
                                 shell_ui::TabKind::Pr,
                                 format!("#{params}"),
@@ -383,7 +388,7 @@ impl Koko {
                     }
                     "open-browser" => {
                         if let Some(thread_id) = self.selected_id.clone()
-                            && !params.is_empty()
+                            && is_canonical_id(&params)
                         {
                             frames.extend(
                                 self.link

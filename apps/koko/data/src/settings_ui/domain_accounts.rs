@@ -225,10 +225,9 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 }
-                if let Some((kind, instance)) = id
-                    .split_once(':')
-                    .filter(|(kind, instance)| !kind.is_empty() && !instance.is_empty())
-                {
+                if let Some((kind, instance)) = id.split_once(':').filter(|(kind, instance)| {
+                    crate::is_canonical_id(kind) && crate::is_canonical_id(instance)
+                }) {
                     let params = AccountsUpdateParams {
                         kind: kind.to_string(),
                         instance: instance.to_string(),
@@ -249,10 +248,9 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
-                if let Some((kind, instance)) = id
-                    .split_once(':')
-                    .filter(|(kind, instance)| !kind.is_empty() && !instance.is_empty())
-                {
+                if let Some((kind, instance)) = id.split_once(':').filter(|(kind, instance)| {
+                    crate::is_canonical_id(kind) && crate::is_canonical_id(instance)
+                }) {
                     let params = AccountsUpdateParams {
                         kind: kind.to_string(),
                         instance: instance.to_string(),
@@ -318,10 +316,9 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
-                if let Some((kind, instance)) = id
-                    .split_once(':')
-                    .filter(|(kind, instance)| !kind.is_empty() && !instance.is_empty())
-                {
+                if let Some((kind, instance)) = id.split_once(':').filter(|(kind, instance)| {
+                    crate::is_canonical_id(kind) && crate::is_canonical_id(instance)
+                }) {
                     let current = self
                         .settings_page
                         .doc()
