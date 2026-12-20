@@ -6,9 +6,9 @@ use super::{
     Answer, ContractValue, DataError, Json, Koko, MaterialKind, MaterialPlatform, MaterialVariant,
     McpAccess, ProviderAccess, SettingsCtx, SettingsSection, SettingsTab, SettingsTabRow,
     SettingsToast, Store, SwitchState, ThemePreference, TranslucencyScope, Value, VariantMaterial,
-    ZOOM_STEPS, arg_bool, arg_f64, arg_index, arg_str, density_from_wire, json, methods,
-    mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value, preview_folders,
-    search_enter_pick, shapes, theme_from_wire, window_from_wire,
+    ZOOM_STEPS, arg_bool, arg_bool_opt, arg_f64, arg_index, arg_str, density_from_wire, json,
+    methods, mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value,
+    preview_folders, search_enter_pick, shapes, theme_from_wire, window_from_wire,
 };
 
 impl Koko {
@@ -145,8 +145,15 @@ impl Koko {
                 self.settings_edit_typed(store, &path, value);
             }
             "settingsToggle" => {
+                // A missing/non-bool switch arg persists
+                // nothing; reading it as off would write
+                // false over a real setting.
                 let path = arg_str(args, 0);
-                self.settings_edit_typed(store, &path, Json::Bool(arg_bool(args, 1)));
+                if !path.is_empty()
+                    && let Some(on) = arg_bool_opt(args, 1)
+                {
+                    self.settings_edit_typed(store, &path, Json::Bool(on));
+                }
             }
             "settingsNumber" => {
                 // Number rows are u32 fields; a bogus number
@@ -195,7 +202,9 @@ impl Koko {
                 self.announce();
             }
             "settingsSystemDark" => {
-                self.settings_page.system_dark = arg_bool(args, 0);
+                if let Some(dark) = arg_bool_opt(args, 0) {
+                    self.settings_page.system_dark = dark;
+                }
                 self.announce();
             }
             "settingsPlatform" => {

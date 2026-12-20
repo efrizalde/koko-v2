@@ -5,7 +5,7 @@
 use super::{
     AccountsCreateParams, AccountsSignOutParams, AccountsUpdateParams, AcpAddLocalParams,
     AcpUpdateParams, AddAccountState, Answer, ContractValue, DataError, Json, Koko, Store, Value,
-    account_cross_key, arg_bool, arg_str, json, methods, shapes,
+    account_cross_key, arg_bool, arg_bool_opt, arg_str, json, methods, shapes,
 };
 
 impl Koko {
@@ -61,11 +61,15 @@ impl Koko {
                 self.announce();
             }
             "accountAddAdvanced" => {
-                self.settings_page.add_account.advanced = arg_bool(args, 0);
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.settings_page.add_account.advanced = on;
+                }
                 self.announce();
             }
             "accountAddMakeDefault" => {
-                self.settings_page.add_account.make_default = arg_bool(args, 0);
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.settings_page.add_account.make_default = on;
+                }
                 self.announce();
             }
             "accountAddMode" => {
