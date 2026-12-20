@@ -128,7 +128,14 @@ refusals and the dead cancel-turn button in data,
 blank/padded-identity edges in the crates, script
 silent-pass holes closed; fork pin unchanged at
 `a6be2ba2be`, nothing re-captured for the manifest, no
-parity claim follows)
+parity claim follows), and again at
+`9a71111` (round 60 merged, CI run 50639192443 10/10;
+data/crates/scripts fixes only — whitespace-only ids
+refuse fail-closed in data, marker-row/cron-range/
+padded-identity edges in the crates, script silent-pass
+holes closed; fork pin unchanged at `a6be2ba2be`,
+nothing re-captured for the manifest, no parity claim
+follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
