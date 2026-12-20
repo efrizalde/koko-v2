@@ -1951,7 +1951,7 @@ cp -R "$TMP/win-real" "$TMP/dry-no-companion"
 rm "$TMP/dry-no-companion/README.txt" \
   "$TMP/dry-no-companion/windows-plan.log"
 (cd "$TMP/dry-no-companion" && sha256sum app.plan \
-  exact-windows.exe exact-windows-form.exe hello.plan \
+  exact-windows.exe exact-windows-form.exe hello.plan koko.exe \
   fonts/* > SHA256SUMS.txt)
 sed -i '/README.txt/d; /windows-plan.log/d' \
   "$TMP/dry-no-companion/MANIFEST.txt"
