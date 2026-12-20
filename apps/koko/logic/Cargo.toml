@@ -15,6 +15,6 @@ bench = false
 koko-data = { path = "../data" }
 # Fork rev: announced topics cross the logic ABI (live refresh);
 # upstream pin has no announce transport. See docs/exact-fork-plan.md.
-exact-logic-abi = { git = "https://github.com/efrizalde/exact.git", rev = "09018564b84540f7ed71da3015927b0fb8ba5015" }
+exact-logic-abi = { git = "https://github.com/efrizalde/exact.git", rev = "3576fac7e35fb0c36d37957b29a8cb3de7e8cc39" }
 
 [lints]

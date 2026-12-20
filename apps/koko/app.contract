@@ -893,6 +893,8 @@ component Koko
       send shellChanged = findClose()
   action spacePick(id: string)
     send shellChanged = spacePick(id)
+  action newSpaceOpen
+    send shellChanged = newSpaceOpen()
   action newSpaceEdit(v: string)
     send shellChanged = newSpaceEdit(v)
   action newSpaceCommit
@@ -1654,23 +1656,26 @@ component Koko
           row flex=1 min-height=0 display="flex" flex-direction="row"
             // Nav rail (52px).
             column width="52px" display="flex" flex-direction="column" align-items="center" padding="6px 0" gap=6 testId="rail"
-              button press=railPickShell("home") testId="rail-home" aria-label="Home" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "home" ? "fill.hover" : "transparent")
+              button press=railPickShell("home") testId="rail-home" aria-label="Home" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "home" ? "fill.railActive" : "transparent")
                 image "symbol:home" color=(shellShell.railPage == "home" ? "text.primary" : "text.rail") width="15px" height="15px"
-              button press=railPanel("notes", "notes") testId="rail-notes" aria-label="Notes" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "notes" ? "fill.hover" : "transparent")
+              button press=railPanel("notes", "notes") testId="rail-notes" aria-label="Notes" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "notes" ? "fill.railActive" : "transparent")
                 image "symbol:document" color=(shellShell.railPage == "notes" ? "text.primary" : "text.rail") width="15px" height="15px"
-              button press=railPanel("tasks", "tasks") testId="rail-tasks" aria-label="Tasks" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "tasks" ? "fill.hover" : "transparent")
+              button press=railPanel("tasks", "tasks") testId="rail-tasks" aria-label="Tasks" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "tasks" ? "fill.railActive" : "transparent")
                 image "symbol:checkmark" color=(shellShell.railPage == "tasks" ? "text.primary" : "text.rail") width="15px" height="15px"
-              button press=railPickShell("schedules") testId="rail-schedules" aria-label="Schedules" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "schedules" ? "fill.hover" : "transparent")
+              button press=railPickShell("schedules") testId="rail-schedules" aria-label="Schedules" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "schedules" ? "fill.railActive" : "transparent")
                 image "symbol:history" color=(shellShell.railPage == "schedules" ? "text.primary" : "text.rail") width="15px" height="15px"
-              button press=railPickShell("prs") testId="rail-prs" aria-label="Pull requests" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "prs" ? "fill.hover" : "transparent")
+              button press=railPickShell("prs") testId="rail-prs" aria-label="Pull requests" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "prs" ? "fill.railActive" : "transparent")
                 image "symbol:layers" color=(shellShell.railPage == "prs" ? "text.primary" : "text.rail") width="15px" height="15px"
-              button press=openRailUsage testId="rail-usage" aria-label="Usage" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "usage" ? "fill.hover" : "transparent")
+              button press=openRailUsage testId="rail-usage" aria-label="Usage" width="36px" height="36px" border-radius="9px" border="none" background-color=(shellShell.railPage == "usage" ? "fill.railActive" : "transparent")
                 image "symbol:chart" color=(shellShell.railPage == "usage" ? "text.primary" : "text.rail") width="15px" height="15px"
+              column width="20px" height="1px" margin="8px 0 6px 0" background-color="fill.railActive" testId="rail-divider"
+              button press=newSpaceOpen testId="rail-new-space" aria-label="New space" width="32px" height="32px" border-radius="9px" border="none" background-color="fill.railAdd" display="flex" align-items="center" justify-content="center"
+                image "symbol:add" color="text.secondary" width="15px" height="15px"
               column flex=1
               for space in shellSpaces key=space.id
                 button press=spacePick(space.id) testId=`space-${space.id}` aria-label=space.name width="28px" height="28px" border-radius="999px" border="none" background-color=(space.active ? "fill.selected" : "transparent") display="flex" align-items="center" justify-content="center"
                   column width="10px" height="10px" border-radius="999px" background-color=(space.color != "" ? space.color : "accent.control")
-              button press=openSettings testId="rail-settings" aria-label="Settings" width="36px" height="36px" border-radius="9px" background-color=(settingsState.open ? "fill.hover" : "transparent") border="none"
+              button press=openSettings testId="rail-settings" aria-label="Settings" width="36px" height="36px" border-radius="9px" background-color=(settingsState.open ? "fill.railActive" : "transparent") border="none"
                 image "symbol:settings" color=(settingsState.open ? "text.primary" : "text.rail") width="15px" height="15px"
             // Workspace card.
             row flex=1 min-width=0 margin="1px 9px 9px 1px" border-radius="12px" border="1px solid" border-color="edge.card" overflow="hidden" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
@@ -1773,7 +1778,7 @@ component Koko
                                 if r.glyph == "pending"
                                   column width="6px" height="6px" border-radius="999px" background-color="status.warning"
                                 elif r.glyph == "working"
-                                  progress
+                                  progress width="12px" height="12px" color="text.secondary"
                                 else
                                   image "symbol:history" width="15px" height="15px"
                             button press=newDraft(r.id) testId=`project-new-${r.id}` aria-label="New thread" width="20px" height="24px" background-color="transparent" border="none"
@@ -1834,7 +1839,7 @@ component Koko
                                 if r.glyph == "pending" && r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="status.warning"
                                 elif r.glyph == "working"
-                                  progress
+                                  progress width="12px" height="12px" color="text.secondary"
                                 elif r.glyph == "failed" && r.attention == ""
                                   column width="6px" height="6px" border-radius="999px" background-color="status.red"
                                 elif r.glyph == "monitoring"
@@ -1855,7 +1860,7 @@ component Koko
                                     path d="M9 6l6 6-6 6" fill="none" stroke="text.tertiary" stroke-width=2.5 stroke-linecap="round" stroke-linejoin="round"
                             column width="12px" height="12px" display="flex" align-items="center" justify-content="center" testId=`child-mark-${r.id}`
                               if r.glyph == "working"
-                                progress
+                                progress width="12px" height="12px" color="text.secondary"
                               else
                                 image "symbol:person" color="text.secondary" width="15px" height="15px"
                             button press=selectThread(r.id) testId=`child-open-${r.id}` flex=1 height="28px" background-color="transparent" border="none" display="flex" align-items="center" gap=6 padding="0"

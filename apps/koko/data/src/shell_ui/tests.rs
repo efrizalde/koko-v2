@@ -1059,3 +1059,17 @@ fn sessions_finish_fetch_ignores_unknown_providers() {
     assert_eq!(sessions_finish_fetch(&partial, &[], "s1").len(), 1);
     assert!(sessions_finish_fetch(&HashMap::new(), &[], "").is_empty());
 }
+
+#[test]
+fn rail_new_space_opens_name_entry() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    koko.shell_answer(&mut store, "newSpaceOpen", &[]);
+    let entry = koko.shell.new_space.as_ref().expect("entry opens");
+    assert_eq!(entry.project_id, "", "rail create moves no project");
+    assert_eq!(entry.name, "");
+    assert!(!entry.sending);
+    assert_eq!(entry.rename_space_id, None);
+    koko.shell_answer(&mut store, "newSpaceCancel", &[]);
+    assert!(koko.shell.new_space.is_none());
+}

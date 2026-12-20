@@ -555,6 +555,16 @@ impl Koko {
                     self.shell.persist_dirty = true;
                 }
             }
+            "newSpaceOpen" => {
+                // Rail "+" opens the same name entry as the
+                // project menu, with no project to move.
+                self.shell.new_space = Some(NewSpaceUi {
+                    project_id: String::new(),
+                    name: String::new(),
+                    sending: false,
+                    rename_space_id: None,
+                });
+            }
             "newSpaceEdit" => {
                 if let Some(entry) = &mut self.shell.new_space {
                     entry.name = arg_str(args, 0);
