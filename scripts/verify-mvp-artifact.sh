@@ -1667,8 +1667,21 @@ case "$kind" in
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
       require_pe "$dir/exact-windows-form.exe" exact-windows-form.exe
+      # Capture per file, guarded: require_pe on a missing file
+      # leaves $pe_machine stale from the previous check.
+      form_machine=""
+      [ -f "$dir/exact-windows-form.exe" ] && form_machine=$pe_machine
       require_pe "$dir/exact-windows.exe" exact-windows.exe
-      host_machine=$pe_machine
+      host_machine=""
+      [ -f "$dir/exact-windows.exe" ] && host_machine=$pe_machine
+      # One machine for the whole set: only the dll was compared
+      # to the host, so an ARM64 form host (or koko.exe, below)
+      # beside x64 hosts labelled real is a preview whose pieces
+      # cannot run on the same tester machine.
+      if [ -n "$host_machine" ] && [ -n "$form_machine" ] &&
+         [ "$form_machine" != "$host_machine" ]; then
+        problems="$problems form-machine-mismatch:exact-windows-form.exe"
+      fi
       # Single-file double-click build: host + plan + dll +
       # fonts appended (scripts/bundle-windows-exe.py). It is
       # the file a tester actually opens, so it must be present
@@ -1676,6 +1689,12 @@ case "$kind" in
       require_file "$dir/koko.exe" "$MIN_EXE" koko.exe
       require_magic "$dir/koko.exe" MZ koko.exe
       require_pe "$dir/koko.exe" koko.exe
+      koko_machine=""
+      [ -f "$dir/koko.exe" ] && koko_machine=$pe_machine
+      if [ -n "$host_machine" ] && [ -n "$koko_machine" ] &&
+         [ "$koko_machine" != "$host_machine" ]; then
+        problems="$problems koko-machine-mismatch:koko.exe"
+      fi
       require_bundle "$dir/koko.exe" koko.exe
       # Unsigned per-user installer wrapping koko.exe
       # (packaging/windows/koko.iss, Inno Setup): the file a
@@ -1686,6 +1705,38 @@ case "$kind" in
       require_file "$dir/koko-setup.exe" "$MIN_EXE" koko-setup.exe
       require_magic "$dir/koko-setup.exe" MZ koko-setup.exe
       require_pe "$dir/koko-setup.exe" koko-setup.exe
+      setup_machine=""
+      [ -f "$dir/koko-setup.exe" ] && setup_machine=$pe_machine
+      # Inno Setup 6's loader is 32-bit I386 (332) even when it
+      # installs a 64-bit app; that or the host machine runs on
+      # the tester's box, an ARM64/other-arch installer does not.
+      if [ -n "$setup_machine" ] && [ "$setup_machine" != 332 ] &&
+         [ -n "$host_machine" ] &&
+         [ "$setup_machine" != "$host_machine" ]; then
+        problems="$problems setup-machine-mismatch:koko-setup.exe"
+      fi
+      if [ -f "$dir/koko-setup.exe" ]; then
+        # Size/MZ/PE alone counted any padded exe renamed
+        # koko-setup.exe -- including a byte copy of the host
+        # or of koko.exe itself -- as the installer a tester
+        # double-clicks. A real Inno Setup installer carries
+        # its SetupID ('Inno Setup Setup Data (<ver>)', the
+        # 64-byte field heading the appended setup data); the
+        # bundled build carrying a copied marker still fails
+        # the bundle/copy checks below.
+        grep -aqF 'Inno Setup Setup Data (' "$dir/koko-setup.exe" ||
+          problems="$problems not-inno-setup:koko-setup.exe"
+        if bundle_check "$dir/koko-setup.exe"; then
+          problems="$problems bundled-installer:koko-setup.exe"
+        fi
+        for other in koko.exe exact-windows.exe \
+                     exact-windows-form.exe; do
+          if [ -f "$dir/$other" ] &&
+             cmp -s "$dir/koko-setup.exe" "$dir/$other"; then
+            problems="$problems installer-copy-of-$other:koko-setup.exe"
+          fi
+        done
+      fi
       # The preview is inert without the logic module: the
       # README runs exact-windows.exe with EXACT_WINDOWS_MODULE
       # pointing at koko_logic.dll, and the workflow refuses to
@@ -1698,7 +1749,8 @@ case "$kind" in
       # Same machine as the host that loads it: an ARM64
       # module beside x64 hosts labelled real is a preview
       # that cannot start (bundled copy checked in bundle).
-      if [ -n "$host_machine" ] && [ -n "$pe_machine" ] &&
+      if [ -f "$dir/koko_logic.dll" ] &&
+         [ -n "$host_machine" ] && [ -n "$pe_machine" ] &&
          [ "$pe_machine" != "$host_machine" ]; then
         problems="$problems dll-machine-mismatch:koko_logic.dll"
       fi
