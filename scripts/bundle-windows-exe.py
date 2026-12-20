@@ -152,6 +152,15 @@ def check_pe(data: bytes, label: str, path: Path,
         fail("bad optional header")
     if off + 24 + opt_size > len(data):
         fail("section table outside file")
+    # Subsystem (optional header +68 in both PE32 and PE32+):
+    # a native (1), WinCE (9) or EFI (10-13) image is
+    # structurally a PE with an entry point in an executable
+    # section, and bundled exit 0, but the Windows loader
+    # refuses it as a Win32 app exactly like a stub. Only
+    # GUI (2) and console (3) run on the tester's machine.
+    (subsystem,) = struct.unpack_from("<H", data, off + 92)
+    if subsystem not in (2, 3):
+        fail(f"subsystem {subsystem} is not Windows GUI/console")
     (entry_rva,) = struct.unpack_from("<I", data, off + 40)
     table = off + 24 + opt_size
     if table + sections * 40 > len(data):

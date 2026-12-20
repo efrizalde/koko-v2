@@ -230,7 +230,7 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
   local base=${2:-0} kind=${4:-} size off_hex off sig coff machine sections
   local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
   local characteristics entry_hex entry_rva have_raw=0 entry_ok=0
-  local vsize va sec_chars span
+  local vsize va sec_chars span subsystem_hex subsystem
   if [ -z "$kind" ]; then
     case "$(basename "$1" | tr 'A-Z' 'a-z')" in
       *.dll) kind=dll ;;
@@ -314,6 +314,17 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
     return 1
   fi
   entry_rva=$(hex_u32le "$entry_hex" 0)
+  # Subsystem must be Windows GUI (2) or console (3): a
+  # native/EFI image is a PE the loader refuses as a Win32
+  # app (see the verifier's pe_at_ok).
+  subsystem_hex=$(dd if="$1" bs=1 skip=$((base + off + 92)) count=2 \
+    2>/dev/null | od -An -tx1 | tr -d ' \n')
+  [ "${#subsystem_hex}" -eq 4 ] || return 1
+  subsystem=$(hex_u16le "$subsystem_hex" 0)
+  case "$subsystem" in
+    2|3) ;;
+    *) return 1 ;;
+  esac
   table_start=$((off + 24 + opt_size))
   table_end=$((table_start + sections * 40))
   if [ "$table_end" -gt "$size" ]; then

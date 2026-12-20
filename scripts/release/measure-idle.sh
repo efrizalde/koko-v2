@@ -181,6 +181,15 @@ case "$hz" in
     echo "error: getconf CLK_TCK returned '$hz'" >&2
     exit 2 ;;
 esac
+# An absurd tick rate dilutes every percentage toward zero:
+# a shimmed getconf answering 999999999 reported a busy loop
+# at 0.000% and passed any budget. USER_HZ is 100 on Linux
+# (1000 on some arches, 1024 on Alpha); nothing honest is
+# outside 10..10000, and outside it nothing was measured.
+if [ "$hz" -lt 10 ] || [ "$hz" -gt 10000 ]; then
+  echo "error: getconf CLK_TCK returned '$hz', not a tick rate" >&2
+  exit 2
+fi
 start_sample=$(sample) || {
   echo "error: cannot read $proc_root/$pid/stat (process gone?)" >&2
   exit 1
@@ -257,6 +266,19 @@ if [ -n "$t0" ] && [ -n "$t1" ]; then
   elapsed=$(LC_ALL=C awk -v a="$t0" -v b="$t1" \
     'BEGIN { d = b - a; print (d > 0) ? d : "" }')
   [ -n "$elapsed" ] || elapsed=$seconds
+fi
+# The denominator must be the window that was asked for, give
+# or take scheduling overshoot: /proc/uptime includes suspend
+# time and the wall-clock fallback steps under NTP, so a
+# laptop suspended (or a clock stepped) mid-window stretched
+# a 1 s request into a claimed 3600 s window and diluted a
+# busy process under any budget. Far past the requested
+# window, the measurement is not of this window at all.
+if LC_ALL=C awk -v e="$elapsed" -v s="$seconds" \
+     'BEGIN { exit !(e > s * 1.5 + 2) }'; then
+  echo "error: elapsed ${elapsed}s far exceeds the requested" \
+       "${seconds}s window (suspend/clock step); not measurable" >&2
+  exit 1
 fi
 
 # LC_ALL=C: the report is parsed by humans and scripts alike;
