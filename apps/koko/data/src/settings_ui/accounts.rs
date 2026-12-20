@@ -60,15 +60,17 @@ impl SettingsUi {
                 "",
             ));
             if group.is_empty() {
-                let mut row = SettingsRow::new(
-                    &format!("account-none-{kind}"),
-                    &format!("account-row-{kind}:@agent"),
-                    "Not signed in",
-                    "account",
-                )
-                .fires("accountSelect", &format!("{kind}:@agent"));
-                row.status = "Not signed in".to_string();
-                rows.push(row);
+                // The title already says it; a status line would
+                // repeat "Not signed in" under the row.
+                rows.push(
+                    SettingsRow::new(
+                        &format!("account-none-{kind}"),
+                        &format!("account-row-{kind}:@agent"),
+                        "Not signed in",
+                        "account",
+                    )
+                    .fires("accountSelect", &format!("{kind}:@agent")),
+                );
             }
             for account in group {
                 let id = format!("{}:{}", account.provider.kind, account.provider.instance);
@@ -135,7 +137,7 @@ impl SettingsUi {
                     button_row(
                         "account-signin",
                         "account-signin",
-                        "Sign in",
+                        "Account",
                         "",
                         "Sign in",
                         "accountSignIn",
