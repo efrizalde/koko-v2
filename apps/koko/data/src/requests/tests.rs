@@ -1066,3 +1066,153 @@ fn panel_test_id_and_hint_line_name_each_card_kind() {
     assert_eq!(hint_line(SendState::Sending), "Sending your choice…");
     assert!(hint_line(SendState::Idle).contains("to choose"));
 }
+
+#[test]
+fn stack_kind_and_blocking_by_tool_family() {
+    let kind = |tool: &str| approval(tool, serde_json::json!({})).kind_word();
+    assert_eq!(kind("koko_visual_answer"), "visual");
+    assert_eq!(kind("koko_coordinator_brief"), "coordinator");
+    assert_eq!(kind("koko_git"), "coordinator");
+    assert_eq!(kind("koko_ask_user"), "question");
+    assert_eq!(kind("ui_confirm"), "form");
+    assert_eq!(kind("ui_input"), "form");
+    assert_eq!(kind("koko_request_secret"), "secret");
+    assert_eq!(kind("koko_askpass"), "secret");
+    assert_eq!(kind("koko_request_login"), "login");
+    assert_eq!(kind("koko_request_permission"), "permission");
+    assert_eq!(kind("koko_request_pick"), "pick");
+    assert_eq!(kind("Bash"), "approval");
+    assert_eq!(kind("some_future_tool"), "approval");
+    assert_eq!(kind(""), "approval");
+
+    // The visual-answer bar replaces the composer even though
+    // its card kind is not in the blocking set; async questions
+    // never block.
+    assert!(approval("koko_visual_answer", serde_json::json!({})).blocking());
+    assert!(approval("koko_ask_user", serde_json::json!({})).blocking());
+    assert!(!approval("Bash", serde_json::json!({"command": "ls"})).blocking());
+    let async_item = StackItem::Async(Box::new(AsyncQuestionRequest {
+        id: "q-async".to_string(),
+        questions: Vec::new(),
+    }));
+    assert_eq!(async_item.id(), "q-async");
+    assert_eq!(async_item.kind_word(), "async");
+    assert!(!async_item.blocking());
+}
+
+#[test]
+fn ensure_active_clears_card_state_and_snapshots_typed_answers() {
+    let question_item = StackItem::Approval(Box::new(ApprovalRequest {
+        id: "q1".to_string(),
+        thread_id: "t1".to_string(),
+        tool_name: "koko_ask_user".to_string(),
+        questions: vec![UserInputQuestion {
+            id: "layout".to_string(),
+            question: "Layout?".to_string(),
+            options: vec![UserInputOption {
+                label: "Grid".to_string(),
+                ..Default::default()
+            }],
+            allow_custom: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut ui = RequestsUi::default();
+    ui.ensure_active(Some(&question_item));
+    assert_eq!(ui.active_id, "q1");
+    // Type an answer, plus card-local state that must not leak
+    // into the next card.
+    let state = ui.question.as_mut().expect("question state");
+    state.custom[0] = "  two columns  ".to_string();
+    state.touched[0] = true;
+    ui.cursor = 3;
+    ui.secret_value = "hunter2".to_string();
+    ui.secret_revealed = true;
+    ui.code_text = "123456".to_string();
+    ui.decline_open = true;
+    ui.decline_note = "no".to_string();
+    ui.error = "boom".to_string();
+
+    // Same card again: a no-op, typed state survives.
+    ui.ensure_active(Some(&question_item));
+    assert_eq!(ui.secret_value, "hunter2");
+    assert!(ui.expired.is_empty());
+
+    // The card leaves unanswered: typed words snapshot for
+    // restore, everything card-local clears.
+    ui.ensure_active(None);
+    assert_eq!(ui.active_id, "");
+    assert_eq!(ui.cursor, 0);
+    assert!(ui.secret_value.is_empty() && !ui.secret_revealed);
+    assert!(ui.code_text.is_empty());
+    assert!(!ui.decline_open && ui.decline_note.is_empty());
+    assert!(ui.error.is_empty());
+    assert!(ui.question.is_none());
+    assert_eq!(ui.expired.len(), 1);
+    assert_eq!(ui.expired[0].key, "q1");
+    assert_eq!(ui.expired[0].thread_id, "t1");
+    assert_eq!(ui.expired[0].lines.len(), 1);
+    assert!(ui.expired[0].lines[0].contains("two columns"));
+
+    // Re-activating and leaving again replaces the snapshot
+    // instead of stacking a second copy.
+    ui.ensure_active(Some(&question_item));
+    let state = ui.question.as_mut().expect("question state");
+    state.custom[0] = "rows".to_string();
+    state.touched[0] = true;
+    ui.ensure_active(None);
+    assert_eq!(ui.expired.len(), 1);
+    assert!(ui.expired[0].lines[0].contains("rows"));
+}
+
+#[test]
+fn form_questions_fallback_parses_malformed_native_input() {
+    let request = |tool: &str, input: serde_json::Value| ApprovalRequest {
+        id: "f1".to_string(),
+        tool_name: tool.to_string(),
+        input,
+        ..Default::default()
+    };
+    // Options mix bare strings, label objects, and junk rows;
+    // junk is dropped, order kept. Text falls through the
+    // question/message/prompt/title keys in order.
+    let questions = form_questions(&request(
+        "ui_select",
+        serde_json::json!({
+            "message": "Pick a colour",
+            "options": ["Red", {"label": "Blue"}, 42, {"name": "Green"}, null],
+        }),
+    ));
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].id, "f1");
+    assert_eq!(questions[0].question, "Pick a colour");
+    let labels: Vec<&str> = questions[0]
+        .options
+        .iter()
+        .map(|option| option.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Red", "Blue"]);
+    assert!(!questions[0].allow_custom, "select is not a text form");
+
+    // Text forms allow custom answers; a non-string question
+    // and non-array options degrade to empty, not a panic.
+    let questions = form_questions(&request(
+        "ui_input",
+        serde_json::json!({ "question": 7, "title": "Name?", "options": "Red" }),
+    ));
+    assert_eq!(questions[0].question, "Name?");
+    assert!(questions[0].options.is_empty());
+    assert!(questions[0].allow_custom);
+
+    // Normalized questions win over the native input entirely.
+    let mut normalized = request("ui_select", serde_json::json!({"message": "native"}));
+    normalized.questions = vec![UserInputQuestion {
+        id: "n1".to_string(),
+        question: "Normalized?".to_string(),
+        ..Default::default()
+    }];
+    let questions = form_questions(&normalized);
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].question, "Normalized?");
+}

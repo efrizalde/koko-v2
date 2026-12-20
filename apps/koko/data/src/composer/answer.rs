@@ -214,7 +214,7 @@ impl Koko {
                 ok()
             }
             "modelMore" => {
-                self.composer.model_cap += 100;
+                self.composer.model_cap = self.composer.model_cap.saturating_add(100);
                 ok()
             }
             "toggleFavorite" => {

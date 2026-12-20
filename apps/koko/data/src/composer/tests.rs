@@ -942,3 +942,205 @@ fn model_label_falls_back_to_model_then_provider() {
     koko.composer.draft_target.model = Some("custom-model".to_string());
     assert_eq!(koko.model_label(), "custom-model");
 }
+
+fn provider_with_models(kind: &str, models: &[&str]) -> ProviderStatus {
+    ProviderStatus {
+        kind: kind.to_string(),
+        models: models
+            .iter()
+            .map(|id| koko_protocol::composer::ProviderModel {
+                id: (*id).to_string(),
+                ..Default::default()
+            })
+            .collect(),
+        ..ProviderStatus::default()
+    }
+}
+
+fn model_rows(koko: &Koko) -> Vec<shapes::ModelRow> {
+    let Value::List(rows) = koko.models_value() else {
+        panic!("models_value is a list");
+    };
+    rows.iter()
+        .map(|row| shapes::ModelRow::from_value(row).expect("ModelRow"))
+        .collect()
+}
+
+#[test]
+fn models_value_sections_favorites_recents_and_stale_entries() {
+    let mut koko = Koko::default();
+    koko.composer.providers = vec![
+        provider_with_models("codex", &["gpt-x", "gpt-y", "gpt-z"]),
+        provider_with_models("claude-code", &["opus"]),
+    ];
+    koko.composer.draft_target.provider.kind = "codex".to_string();
+    koko.composer.draft_target.model = Some("gpt-y".to_string());
+    // Stale favorite/recent (model gone) and another agent's
+    // entries never render; live ones keep their order.
+    koko.composer.favorites = vec![
+        "codex:gone".to_string(),
+        "codex:gpt-z".to_string(),
+        "claude-code:opus".to_string(),
+    ];
+    koko.composer.recents = vec!["codex:gpt-x".to_string(), "codex:gone".to_string()];
+
+    let rows = model_rows(&koko);
+    let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "agent-codex",
+            "agent-claude-code",
+            "model-default",
+            "model-Favorites-gpt-z",
+            "model-Recent-gpt-x",
+            "model-Models-gpt-x",
+            "model-Models-gpt-y",
+            "model-Models-gpt-z",
+        ]
+    );
+    assert!(rows[0].selected, "target agent selected");
+    assert!(!rows[1].selected);
+    assert!(!rows[2].selected, "a model is picked, not the default");
+    // First row of each named section carries the header flag.
+    assert!(rows[3].first_in_section && rows[3].favorite);
+    assert!(rows[4].first_in_section && !rows[4].favorite);
+    assert!(rows[5].first_in_section);
+    assert!(!rows[6].first_in_section && rows[6].selected);
+    // Shortcuts number across sections in render order.
+    assert_eq!(rows[3].shortcut, "Ctrl 1");
+    assert_eq!(rows[4].shortcut, "Ctrl 2");
+    assert_eq!(rows[5].shortcut, "Ctrl 3");
+    assert!(
+        rows.iter()
+            .all(|row| row.provider_kind == "codex" || row.kind == "agent")
+    );
+}
+
+#[test]
+fn models_value_cap_more_row_and_search_truncation() {
+    let mut koko = Koko::default();
+    let ids: Vec<String> = (0..200).map(|i| format!("model-{i:03}")).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    koko.composer.providers = vec![provider_with_models("codex", &refs)];
+    koko.composer.draft_target.provider.kind = "codex".to_string();
+    koko.composer.draft_target.model = None;
+
+    // Default cap floors at 12 even when model_cap is 0.
+    let rows = model_rows(&koko);
+    let models = rows.iter().filter(|row| row.section == "Models");
+    assert_eq!(models.count(), 13, "12 models + the more row");
+    let more = rows.last().expect("more row");
+    assert_eq!(more.kind, "more");
+    assert_eq!(more.title, "Show 188 more");
+    assert!(rows[1].selected, "no model picked: default selected");
+    // Only the first nine models carry a Ctrl shortcut.
+    let shortcuts: Vec<&str> = rows
+        .iter()
+        .map(|row| row.shortcut.as_str())
+        .filter(|shortcut| !shortcut.is_empty())
+        .collect();
+    assert_eq!(shortcuts.len(), 9);
+    assert_eq!(shortcuts[8], "Ctrl 9");
+
+    koko.composer.model_cap = 500;
+    let rows = model_rows(&koko);
+    assert_eq!(rows.iter().filter(|row| row.kind == "model").count(), 200);
+    assert!(!rows.iter().any(|row| row.kind == "more"));
+
+    // Search truncates at 150 matches, reports the true total,
+    // and always offers the trimmed text as a custom id.
+    koko.composer.model_search = "  MODEL- ".to_string();
+    let rows = model_rows(&koko);
+    assert_eq!(rows.iter().filter(|row| row.kind == "model").count(), 150);
+    let showing = rows.iter().find(|row| row.kind == "info").expect("info");
+    assert_eq!(showing.title, "Showing 150 of 200");
+    let custom = rows.last().expect("custom row");
+    assert_eq!(custom.kind, "custom");
+    assert_eq!(custom.model_id, "MODEL-");
+    assert_eq!(custom.title, "Use \"MODEL-\"");
+
+    // No match at all: just the custom row past the agent rows.
+    koko.composer.model_search = "caf\u{e9}-only".to_string();
+    let rows = model_rows(&koko);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].kind, "custom");
+    assert_eq!(rows[1].model_id, "caf\u{e9}-only");
+}
+
+#[test]
+fn models_value_stale_agent_pick_falls_back_to_target() {
+    let mut koko = Koko::default();
+    koko.composer.providers = vec![provider_with_models("codex", &["gpt-x"])];
+    koko.composer.draft_target.provider.kind = "codex".to_string();
+    koko.composer.draft_target.model = Some("gpt-x".to_string());
+    // The picked agent vanished from the provider list: rows
+    // must not render the target catalog under the dead kind.
+    koko.composer.model_agent = "removed-agent".to_string();
+    let rows = model_rows(&koko);
+    assert!(rows.iter().all(|row| row.provider_kind == "codex"));
+    assert!(rows[0].selected);
+    assert!(
+        rows.iter()
+            .any(|row| row.model_id == "gpt-x" && row.selected)
+    );
+
+    // No providers at all: no rows, no panic.
+    koko.composer.providers.clear();
+    assert!(model_rows(&koko).is_empty());
+}
+
+#[test]
+fn add_attachment_refuses_queued_source_path_and_oversize() {
+    let store = Store::default();
+    let mut koko = Koko::default();
+    koko.add_attachment(&store, "/tmp/pic.png", "pic.png", 0, "");
+    let draft = koko.draft().expect("draft");
+    assert_eq!(draft.attachments.len(), 1);
+    assert_eq!(draft.attachments[0].media_type, "image/png");
+    assert_eq!(koko.composer.uploads.len(), 1);
+
+    // Same source again while queued, size still unknown (0):
+    // refused by path, not added as a second upload.
+    koko.add_attachment(&store, "/tmp/pic.png", "pic.png", 0, "");
+    assert_eq!(koko.draft().expect("draft").attachments.len(), 1);
+    assert_eq!(koko.composer.uploads.len(), 1);
+    assert_eq!(koko.composer.feedback, "That file is already attached.");
+
+    // A different path with the same name and a known size is
+    // still a duplicate by name+size once size is known.
+    koko.add_attachment(&store, "/other/pic.png", "pic.png", 42, "");
+    assert_eq!(koko.draft().expect("draft").attachments.len(), 2);
+    koko.add_attachment(&store, "/elsewhere/pic.png", "pic.png", 42, "");
+    assert_eq!(koko.draft().expect("draft").attachments.len(), 2);
+
+    // Oversize is refused by budget and queues nothing.
+    let uploads = koko.composer.uploads.len();
+    koko.add_attachment(&store, "/tmp/huge.bin", "huge.bin", u64::MAX, "");
+    assert_eq!(koko.draft().expect("draft").attachments.len(), 2);
+    assert_eq!(koko.composer.uploads.len(), uploads);
+    assert!(!koko.composer.feedback.is_empty());
+}
+
+#[test]
+fn paste_large_threshold_and_budget_refusal() {
+    let store = Store::default();
+    let mut koko = Koko::default();
+    // One byte under the threshold stays inline: no attachment.
+    koko.paste_large(&store, &"x".repeat(LARGE_PASTE_BYTES - 1));
+    assert!(koko.draft().is_none() || koko.draft().unwrap().attachments.is_empty());
+    assert!(koko.composer.uploads.is_empty());
+
+    // Exactly at the threshold it becomes a pasted-text file;
+    // multibyte text counts bytes, not chars.
+    let text = "\u{e9}".repeat(LARGE_PASTE_BYTES / 2);
+    assert_eq!(text.len(), LARGE_PASTE_BYTES);
+    koko.paste_large(&store, &text);
+    let draft = koko.draft().expect("draft");
+    assert_eq!(draft.attachments.len(), 1);
+    assert_eq!(draft.attachments[0].name, "pasted-text.txt");
+    assert_eq!(draft.attachments[0].size, LARGE_PASTE_BYTES as u64);
+    assert_eq!(koko.composer.uploads.len(), 1);
+    assert_eq!(koko.composer.uploads[0].stage, 2);
+    assert_eq!(koko.composer.feedback, "Pasted as a file attachment.");
+}

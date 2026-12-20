@@ -929,3 +929,137 @@ fn json_opt_str_and_hash7_edge_cases() {
     // Char-safe: a multibyte hash truncates on char boundaries.
     assert_eq!(hash7("éééééééé"), "ééééééé");
 }
+
+#[test]
+fn numeric_casts_saturate_on_malformed_contract_numbers() {
+    // Contract numbers arrive as f64: NaN, infinities, and
+    // negatives must clamp, never wrap or panic.
+    assert_eq!(f64_usize(f64::NAN), 0);
+    assert_eq!(f64_usize(-3.9), 0);
+    assert_eq!(f64_usize(f64::INFINITY), usize::MAX);
+    assert_eq!(f64_usize(3.9), 3);
+    assert_eq!(f64_i64(f64::NAN), 0);
+    assert_eq!(f64_i64(f64::NEG_INFINITY), i64::MIN);
+    assert_eq!(f64_i64(-3.9), -3);
+    assert_eq!(usize_f64(0), 0.0);
+    assert_eq!(u64_f64(42), 42.0);
+    assert_eq!(usize_i64(7), 7);
+}
+
+fn palette_thread(id: &str, title: &str, updated_at: &str) -> ThreadSummary {
+    serde_json::from_value(json!({
+        "id": id,
+        "title": title,
+        "project_id": "p1",
+        "updated_at": updated_at,
+    }))
+    .expect("thread")
+}
+
+#[test]
+fn palette_recent_threads_sort_cap_and_skip_children() {
+    let mut threads: Vec<ThreadSummary> = (0..45)
+        .map(|i| {
+            palette_thread(
+                &format!("t{i:02}"),
+                &format!("Thread {i}"),
+                &format!("2026-12-{:02}T00:00:00Z", (i % 28) + 1),
+            )
+        })
+        .collect();
+    // Same timestamp ties break by id; children and archived
+    // threads never take a recent slot.
+    let mut child = palette_thread("child", "Child", "2027-01-01T00:00:00Z");
+    child.delegation = Some(json!({}));
+    threads.push(child);
+    let mut archived = palette_thread("arch", "Archived", "2027-01-01T00:00:00Z");
+    archived.status = ThreadStatus::Archived;
+    threads.push(archived);
+
+    let rows = palette_rows_build(&threads, &[], &[], &[], "  ", PaletteContext::default());
+    let thread_rows: Vec<&PaletteRow> = rows.iter().filter(|row| row.group == "Threads").collect();
+    assert_eq!(thread_rows.len(), 40, "recent list caps at 40");
+    assert!(!thread_rows.iter().any(|row| row.id == "thread:child"));
+    assert!(!thread_rows.iter().any(|row| row.id == "thread:arch"));
+    // Newest day first (28th), lowest id among that day first.
+    assert_eq!(thread_rows[0].id, "thread:t27");
+}
+
+#[test]
+fn palette_search_dedupes_hits_caps_and_matches_unicode() {
+    let hit = |id: &str, title: &str, archived: bool| {
+        let mut thread = palette_thread(id, title, "2026-12-10T00:00:00Z");
+        if archived {
+            thread.status = ThreadStatus::Archived;
+        }
+        koko_protocol::model::ThreadSearchHit {
+            thread,
+            snippet: None,
+            matched_at: None,
+        }
+    };
+    let mut hits: Vec<_> = (0..45)
+        .map(|i| hit(&format!("h{i:02}"), "Caf\u{e9} fix", i == 0))
+        .collect();
+    // A duplicate hit for an already-listed thread is dropped,
+    // and does not consume one of the 40 slots past the cap
+    // check order: take(40) runs before dedupe, so 39 unique
+    // rows survive a duplicate inside the first 40.
+    hits.insert(1, hit("h00", "Caf\u{e9} fix", true));
+
+    let rows = palette_rows_build(&[], &[], &hits, &[], "CAF\u{c9}", PaletteContext::default());
+    let thread_rows: Vec<&PaletteRow> = rows.iter().filter(|row| row.group == "Threads").collect();
+    assert_eq!(thread_rows.len(), 39);
+    assert_eq!(thread_rows[0].id, "thread:h00");
+    assert!(thread_rows[0].archived, "archived chip on search hit");
+    assert_eq!(
+        thread_rows
+            .iter()
+            .filter(|row| row.id == "thread:h00")
+            .count(),
+        1
+    );
+    // No snippet: detail falls back to the project name (empty
+    // here, the project list is empty).
+    assert_eq!(thread_rows[0].detail, "");
+}
+
+#[test]
+fn sessions_finish_fetch_ignores_unknown_providers() {
+    let session = |provider: &str, id: &str, updated_at: &str| SavedSession {
+        provider: provider.to_string(),
+        id: id.to_string(),
+        title: format!("Session {id}"),
+        cwd: "/alpha".to_string(),
+        updated_at: updated_at.to_string(),
+        model: None,
+        thread_id: None,
+    };
+    let mut partial: HashMap<String, Vec<SavedSession>> = HashMap::new();
+    partial.insert(
+        "codex".to_string(),
+        vec![
+            session("codex", "s1", "2026-12-09T00:00:00Z"),
+            session("codex", "s1", "2026-12-09T00:00:00Z"),
+        ],
+    );
+    partial.insert(
+        "claude-code".to_string(),
+        vec![session("claude-code", "s2", "2026-12-10T00:00:00Z")],
+    );
+    // A provider kind outside the known list (stale partial
+    // from a removed harness) never reaches the dialog.
+    partial.insert(
+        "removed-harness".to_string(),
+        vec![session("removed-harness", "s3", "2026-12-11T00:00:00Z")],
+    );
+
+    let rows = sessions_finish_fetch(&partial, &[], "");
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["s2", "s1"], "newest first, deduped, unknown dropped");
+
+    // Query and visible-project filters still apply on top.
+    assert!(sessions_finish_fetch(&partial, &["/beta".to_string()], "").is_empty());
+    assert_eq!(sessions_finish_fetch(&partial, &[], "s1").len(), 1);
+    assert!(sessions_finish_fetch(&HashMap::new(), &[], "").is_empty());
+}

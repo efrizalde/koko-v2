@@ -7,7 +7,17 @@ impl Koko {
     pub fn models_value(&self) -> Value {
         let mut rows: Vec<Value> = Vec::new();
         let target = self.active_target();
-        let agent = if self.composer.model_agent.is_empty() {
+        // A picked agent the provider list no longer carries
+        // (removed account, stale pick) falls back to the
+        // target's kind: otherwise the target's catalog rows
+        // render under the dead kind and a pick would send it.
+        let agent = if self.composer.model_agent.is_empty()
+            || !self
+                .composer
+                .providers
+                .iter()
+                .any(|p| p.kind == self.composer.model_agent)
+        {
             target.provider.kind.clone()
         } else {
             self.composer.model_agent.clone()
