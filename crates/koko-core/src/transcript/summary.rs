@@ -15,6 +15,9 @@ fn basename(path: &str) -> String {
 }
 
 pub(super) fn cut(text: &str, max: usize) -> String {
+    if max == 0 {
+        return String::new();
+    }
     if text.chars().count() > max {
         let kept: String = text.chars().take(max - 1).collect();
         format!("{}…", kept.trim_end())
@@ -358,5 +361,28 @@ pub(super) fn failed_tool_label(tl: &ToolLine) -> String {
         format!("Failed to {action}")
     } else {
         format!("Failed to {action} {}", tl.detail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cut_caps_at_max_chars_including_zero_and_one() {
+        assert_eq!(cut("hello", 10), "hello");
+        assert_eq!(cut("hello", 5), "hello");
+        assert_eq!(cut("hello", 4), "hel\u{2026}");
+        assert_eq!(cut("hello", 1), "\u{2026}");
+        // A zero cap keeps nothing; it must not underflow
+        // the kept-char count.
+        assert_eq!(cut("hello", 0), "");
+        assert_eq!(cut("", 0), "");
+        // The cap counts chars, not bytes, and the ellipsis
+        // replaces the last kept char's slot.
+        assert_eq!(cut("\u{e9}\u{e9}\u{e9}", 2), "\u{e9}\u{2026}");
+        // Trailing space before the cut is trimmed, so the
+        // ellipsis never dangles after a blank.
+        assert_eq!(cut("ab cd", 4), "ab\u{2026}");
     }
 }

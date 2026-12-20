@@ -823,3 +823,10 @@ fn store_remote_change_mid_flight_survives_write_failure() {
     assert!(store.take_toast().is_some());
     assert!(store.take_toast().is_none());
 }
+
+#[test]
+fn switch_state_resolves_to_its_boolean() {
+    assert!(SwitchState::On.is_on());
+    assert!(!SwitchState::Off.is_on());
+    assert_ne!(SwitchState::On, SwitchState::Off);
+}
