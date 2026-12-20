@@ -168,7 +168,10 @@ on the page error.
 The notes page groups rows by scope (global, each project's,
 thread, unknown-scope last; pinned then recency inside a
 group) and labels each row with its scope, naming the owning
-project/thread when loaded. A timed snooze that wakes owes
+project/thread when loaded. Its empty line is
+loading-aware (`e613a6b`): "Loading notes…" before the
+first notes load lands, "No notes yet." only once loaded
+empty. A timed snooze that wakes owes
 one reminder toast ("Snooze ended — this thread is back."):
 the seen `snooze_woke_at` per thread persists in sidebar UI
 state, the first scan on a fresh client seeds historical

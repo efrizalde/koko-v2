@@ -135,7 +135,14 @@ refuse fail-closed in data, marker-row/cron-range/
 padded-identity edges in the crates, script silent-pass
 holes closed; fork pin unchanged at `a6be2ba2be`,
 nothing re-captured for the manifest, no parity claim
-follows)
+follows), and again at
+`822eaf4` (round 61 merged — data/crates fixes, notes
+page loading copy before first load (`e613a6b`), and
+DirectWrite label unit tests added to the MVP fork step
+(`ee0caa9`); CI run 50645475029 was red only on a stale
+test and the fix `822eaf4` is pushed, its CI result not
+claimed here; fork pin unchanged at `a6be2ba2be`, nothing
+re-captured for the manifest, no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
