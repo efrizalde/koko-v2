@@ -44,7 +44,7 @@ use koko_protocol::surfaces::{DaemonUpdateStatus, StorageStats};
 use serde_json::{Value as Json, json};
 
 use crate::shapes::{self, ContractValue};
-use crate::{Koko, arg_f64, arg_index, arg_str, arg_u64};
+use crate::{Koko, arg_f64, arg_index, arg_str, arg_str_opt, arg_u64};
 
 /// App-storage file holding theme + window materials.
 pub const APPEARANCE_PATH: &str = "app:/data/appearance.json";

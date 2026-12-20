@@ -5,7 +5,7 @@
 use super::{
     AccountsCreateParams, AccountsSignOutParams, AccountsUpdateParams, AcpAddLocalParams,
     AcpUpdateParams, AddAccountState, Answer, ContractValue, DataError, Json, Koko, Store, Value,
-    account_cross_key, arg_bool, arg_bool_opt, arg_str, json, methods, shapes,
+    account_cross_key, arg_bool_opt, arg_str, arg_str_opt, json, methods, shapes,
 };
 
 impl Koko {
@@ -17,7 +17,12 @@ impl Koko {
     ) -> Option<Result<Answer, DataError>> {
         match source {
             "accountSelect" => {
-                let id = arg_str(args, 0);
+                // An empty/bogus id names no account; it
+                // cleared the chosen selection.
+                let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.settings_page.selected_account = id.clone();
                 if let Some((kind, instance)) = id.split_once(':')
                     && instance != "@agent"
@@ -49,15 +54,23 @@ impl Koko {
                 self.announce();
             }
             "accountAddProvider" => {
-                self.settings_page.add_account.kind = arg_str(args, 0);
+                if let Some(kind) = arg_str_opt(args, 0).filter(|kind| !kind.is_empty()) {
+                    self.settings_page.add_account.kind = kind;
+                }
                 self.announce();
             }
             "accountAddName" => {
-                self.settings_page.add_account.name = arg_str(args, 0);
+                // Bogus text read as "" and wiped the draft;
+                // an explicit "" still clears.
+                if let Some(name) = arg_str_opt(args, 0) {
+                    self.settings_page.add_account.name = name;
+                }
                 self.announce();
             }
             "accountAddFolder" => {
-                self.settings_page.add_account.folder = arg_str(args, 0);
+                if let Some(folder) = arg_str_opt(args, 0) {
+                    self.settings_page.add_account.folder = folder;
+                }
                 self.announce();
             }
             "accountAddAdvanced" => {
@@ -73,7 +86,16 @@ impl Koko {
                 self.announce();
             }
             "accountAddMode" => {
-                self.settings_page.add_account.mode = arg_str(args, 0);
+                // Only the sign-in modes exist; a bogus word
+                // rode to the daemon verbatim on start.
+                if let Some(mode) = arg_str_opt(args, 0).filter(|mode| {
+                    matches!(
+                        mode.as_str(),
+                        "browser" | "paste" | "device_code" | "terminal"
+                    )
+                }) {
+                    self.settings_page.add_account.mode = mode;
+                }
                 self.announce();
             }
             "accountStart" => {
@@ -115,7 +137,12 @@ impl Koko {
                 self.announce();
             }
             "accountLoginInput" => {
-                let code = arg_str(args, 0);
+                // Bogus text wiped the paste draft and sent
+                // an empty code to the daemon.
+                let Some(code) = arg_str_opt(args, 0) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.settings_page.add_account.paste_code = code.clone();
                 let id = self.settings_page.add_account.login_id.clone();
                 self.surface_call(
@@ -138,22 +165,34 @@ impl Koko {
                 self.announce();
             }
             "accountLoginFinish" => {
+                // A bogus flag read as make_default off and
+                // finished the login anyway.
+                let Some(make_default) = arg_bool_opt(args, 0) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let add = self.settings_page.add_account.clone();
-                self.surface_call(
-                    store,
-                    "settings.login",
-                    "providers.accounts.login.finish",
-                    json!({
-                        "id": add.login_id,
-                        "name": add.name,
-                        "make_default": arg_bool(args, 0),
-                    }),
-                );
+                if !add.login_id.is_empty() {
+                    self.surface_call(
+                        store,
+                        "settings.login",
+                        "providers.accounts.login.finish",
+                        json!({
+                            "id": add.login_id,
+                            "name": add.name,
+                            "make_default": make_default,
+                        }),
+                    );
+                }
                 self.announce();
             }
             "accountRename" => {
-                let id = arg_str(args, 0);
-                let name = arg_str(args, 1);
+                // Bogus text read as "" and renamed the
+                // account to nothing.
+                let (Some(id), Some(name)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 if name.chars().count() > 120 {
                     self.settings_page
                         .row_status
@@ -161,7 +200,10 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 }
-                if let Some((kind, instance)) = id.split_once(':') {
+                if let Some((kind, instance)) = id
+                    .split_once(':')
+                    .filter(|(kind, instance)| !kind.is_empty() && !instance.is_empty())
+                {
                     let params = AccountsUpdateParams {
                         kind: kind.to_string(),
                         instance: instance.to_string(),
@@ -178,13 +220,19 @@ impl Koko {
                 self.announce();
             }
             "accountColor" => {
-                let id = arg_str(args, 0);
-                if let Some((kind, instance)) = id.split_once(':') {
+                let (Some(id), Some(color)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
+                if let Some((kind, instance)) = id
+                    .split_once(':')
+                    .filter(|(kind, instance)| !kind.is_empty() && !instance.is_empty())
+                {
                     let params = AccountsUpdateParams {
                         kind: kind.to_string(),
                         instance: instance.to_string(),
                         name: None,
-                        color: Some(arg_str(args, 1)),
+                        color: Some(color),
                     };
                     self.surface_call(
                         store,
@@ -210,8 +258,12 @@ impl Koko {
                 }
             }
             "accountSuggest" => {
-                let id = arg_str(args, 0);
-                let on = arg_bool(args, 1);
+                // A bogus switch read as off and persisted
+                // manual_only for the account.
+                let (Some(id), Some(on)) = (arg_str_opt(args, 0), arg_bool_opt(args, 1)) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 if let Some(account) = self.settings_page.accounts.iter().find(|account| {
                     format!("{}:{}", account.provider.kind, account.provider.instance) == id
                 }) {
@@ -224,14 +276,27 @@ impl Koko {
                 }
             }
             "accountProjectsOpen" => {
-                self.settings_page.projects_account = arg_str(args, 0);
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.settings_page.projects_account = id;
+                }
                 self.announce();
             }
             "accountProjectsSave" => {
-                let id = arg_str(args, 0);
-                let paths: Vec<String> =
-                    serde_json::from_str(&arg_str(args, 1)).unwrap_or_default();
-                if let Some((kind, instance)) = id.split_once(':') {
+                // A bogus/unparseable path list read as []
+                // and wiped every assignment for the account;
+                // a real "[]" still clears.
+                let (Some(id), Some(paths)) = (
+                    arg_str_opt(args, 0),
+                    arg_str_opt(args, 1)
+                        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
+                ) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
+                if let Some((kind, instance)) = id
+                    .split_once(':')
+                    .filter(|(kind, instance)| !kind.is_empty() && !instance.is_empty())
+                {
                     let current = self
                         .settings_page
                         .doc()
@@ -251,11 +316,14 @@ impl Koko {
                         &format!("providers.{kind}.project_accounts"),
                         serde_json::to_value(next).unwrap_or_else(|_| json!({})),
                     );
+                    self.settings_page.projects_account.clear();
                 }
-                self.settings_page.projects_account.clear();
             }
             "accountSignIn" => {
-                let kind = arg_str(args, 0);
+                let Some(kind) = arg_str_opt(args, 0).filter(|kind| !kind.is_empty()) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let locality = if self.daemon_remote {
                     crate::account_login::DaemonLocality::Remote
                 } else {
@@ -276,7 +344,11 @@ impl Koko {
                 self.announce();
             }
             "accountSignOut" => {
-                self.settings_page.sign_out_account = arg_str(args, 0);
+                // A bogus/empty id cleared the pending
+                // confirm target.
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.settings_page.sign_out_account = id;
+                }
                 self.announce();
             }
             "accountSignOutConfirm" => {
@@ -297,7 +369,11 @@ impl Koko {
                 self.announce();
             }
             "accountRemove" => {
-                self.settings_page.remove_account = arg_str(args, 0);
+                // A bogus/empty id cleared the pending
+                // confirm target.
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.settings_page.remove_account = id;
+                }
                 self.announce();
             }
             "accountRemoveConfirm" => {
@@ -318,8 +394,13 @@ impl Koko {
                 self.announce();
             }
             "accountCreate" => {
-                let kind = arg_str(args, 0);
-                let name = arg_str(args, 1);
+                let (Some(kind), Some(name)) = (
+                    arg_str_opt(args, 0).filter(|kind| !kind.is_empty()),
+                    arg_str_opt(args, 1).filter(|name| !name.is_empty()),
+                ) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let params = AccountsCreateParams {
                     kind,
                     name,
@@ -334,8 +415,19 @@ impl Koko {
                 self.announce();
             }
             "accountSharing" => {
-                let kind = arg_str(args, 0);
-                let shared = arg_str(args, 1) == "shared";
+                // A bogus word read as "own" and persisted
+                // allow_lending false.
+                let (Some(kind), Some(shared)) = (
+                    arg_str_opt(args, 0).filter(|kind| !kind.is_empty()),
+                    match arg_str_opt(args, 1).as_deref() {
+                        Some("shared") => Some(true),
+                        Some("own") => Some(false),
+                        _ => None,
+                    },
+                ) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.settings_edit(
                     store,
                     &format!("providers.{kind}.allow_lending"),
@@ -343,7 +435,9 @@ impl Koko {
                 );
             }
             "acpSearch" => {
-                self.settings_page.acp_search = arg_str(args, 0);
+                if let Some(search) = arg_str_opt(args, 0) {
+                    self.settings_page.acp_search = search;
+                }
                 self.announce();
             }
             "acpShowAll" => {
@@ -355,17 +449,21 @@ impl Koko {
                 self.announce();
             }
             "acpInstall" => {
-                self.settings_page.acp_install_confirm = arg_str(args, 0);
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.settings_page.acp_install_confirm = id;
+                }
                 self.announce();
             }
             "acpInstallConfirm" => {
                 let id = self.settings_page.acp_install_confirm.clone();
-                self.surface_call(
-                    store,
-                    "settings.acp.changed",
-                    methods::acp::AGENTS_INSTALL,
-                    json!({ "registry_id": id }),
-                );
+                if !id.is_empty() {
+                    self.surface_call(
+                        store,
+                        "settings.acp.changed",
+                        methods::acp::AGENTS_INSTALL,
+                        json!({ "registry_id": id }),
+                    );
+                }
                 self.announce();
             }
             "acpInstallCancel" => {
@@ -373,8 +471,13 @@ impl Koko {
                 self.announce();
             }
             "acpOwn" => {
-                let id = arg_str(args, 0);
-                let program = arg_str(args, 1);
+                let (Some(id), Some(program)) = (
+                    arg_str_opt(args, 0).filter(|id| !id.is_empty()),
+                    arg_str_opt(args, 1).filter(|program| !program.is_empty()),
+                ) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.surface_call(
                     store,
                     "settings.acp.changed",
@@ -388,13 +491,18 @@ impl Koko {
                 self.announce();
             }
             "acpAddLocal" => {
+                let (Some(name), Some(program), Some(extra)) = (
+                    arg_str_opt(args, 0).filter(|name| !name.is_empty()),
+                    arg_str_opt(args, 1).filter(|program| !program.is_empty()),
+                    arg_str_opt(args, 2),
+                ) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let params = AcpAddLocalParams {
-                    name: arg_str(args, 0),
-                    program: arg_str(args, 1),
-                    args: arg_str(args, 2)
-                        .split_whitespace()
-                        .map(str::to_string)
-                        .collect(),
+                    name,
+                    program,
+                    args: extra.split_whitespace().map(str::to_string).collect(),
                     env: std::collections::BTreeMap::new(),
                 };
                 self.surface_call(
@@ -406,19 +514,33 @@ impl Koko {
                 self.announce();
             }
             "acpPanel" => {
-                let instance = arg_str(args, 0);
-                let panel = arg_str(args, 1);
-                self.settings_page.acp_panel = format!("{instance}:{panel}");
+                if let (Some(instance), Some(panel)) = (
+                    arg_str_opt(args, 0).filter(|instance| !instance.is_empty()),
+                    arg_str_opt(args, 1),
+                ) {
+                    self.settings_page.acp_panel = format!("{instance}:{panel}");
+                }
                 self.announce();
             }
             "acpForm" => {
-                self.settings_page
-                    .acp_form
-                    .insert(arg_str(args, 0), arg_str(args, 1));
+                // Bogus text wiped the form draft (the API
+                // key included); a bogus field name filed
+                // junk entries in the form map.
+                if let (Some(field), Some(value)) = (
+                    arg_str_opt(args, 0)
+                        .filter(|field| matches!(field.as_str(), "program" | "args" | "key_value")),
+                    arg_str_opt(args, 1),
+                ) {
+                    self.settings_page.acp_form.insert(field, value);
+                }
                 self.announce();
             }
             "acpUpdate" => {
-                let instance = arg_str(args, 0);
+                let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
+                else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let params = AcpUpdateParams {
                     instance,
                     name: None,
@@ -440,8 +562,13 @@ impl Koko {
                 self.announce();
             }
             "acpUpgrade" => {
+                let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
+                else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let params = AcpUpdateParams {
-                    instance: arg_str(args, 0),
+                    instance,
                     name: None,
                     program: None,
                     args: None,
@@ -457,7 +584,13 @@ impl Koko {
                 self.announce();
             }
             "acpSetSecret" => {
-                let instance = arg_str(args, 0);
+                // A bogus instance sent the secret to ""
+                // and dropped the typed key draft.
+                let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
+                else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let value = self
                     .settings_page
                     .acp_form
@@ -474,7 +607,9 @@ impl Koko {
                 self.announce();
             }
             "acpRemoveOpen" => {
-                self.settings_page.acp_remove_confirm = arg_str(args, 0);
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.settings_page.acp_remove_confirm = id;
+                }
                 self.announce();
             }
             "acpRemoveCancel" => {
@@ -483,21 +618,26 @@ impl Koko {
             }
             "acpRemove" => {
                 let instance = self.settings_page.acp_remove_confirm.clone();
-                self.surface_call(
-                    store,
-                    "settings.acp.changed",
-                    methods::acp::AGENTS_REMOVE,
-                    json!({ "instance": instance }),
-                );
+                if !instance.is_empty() {
+                    self.surface_call(
+                        store,
+                        "settings.acp.changed",
+                        methods::acp::AGENTS_REMOVE,
+                        json!({ "instance": instance }),
+                    );
+                }
                 self.announce();
             }
             "acpSignIn" => {
-                self.surface_call(
-                    store,
-                    "settings.acp.changed",
-                    methods::providers::ACCOUNTS_SIGN_IN,
-                    json!({ "kind": "acp", "instance": arg_str(args, 0) }),
-                );
+                if let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
+                {
+                    self.surface_call(
+                        store,
+                        "settings.acp.changed",
+                        methods::providers::ACCOUNTS_SIGN_IN,
+                        json!({ "kind": "acp", "instance": instance }),
+                    );
+                }
                 self.announce();
             }
             _ => return None,

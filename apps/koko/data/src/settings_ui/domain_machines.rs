@@ -3,8 +3,8 @@
 //! re-exported by the parent module.
 
 use super::{
-    Answer, ContractValue, DataError, Json, Koko, StoragePhase, Store, Value, arg_bool,
-    arg_bool_opt, arg_str, arg_u64, json, json_bool, json_str, methods, shapes,
+    Answer, ContractValue, DataError, Json, Koko, StoragePhase, Store, Value, arg_bool_opt,
+    arg_str, arg_str_opt, arg_u64, json, json_bool, json_str, methods, shapes,
 };
 
 impl Koko {
@@ -59,7 +59,9 @@ impl Koko {
                 self.announce();
             }
             "pairingAddress" => {
-                self.settings_page.pairing.address = arg_str(args, 0);
+                if let Some(address) = arg_str_opt(args, 0) {
+                    self.settings_page.pairing.address = address;
+                }
                 self.announce();
             }
             "pairingCreate" => {
@@ -86,12 +88,14 @@ impl Koko {
                 self.announce();
             }
             "tokenRevoke" => {
-                self.surface_call(
-                    store,
-                    "settings.tokens.changed",
-                    methods::access::TOKENS_REVOKE,
-                    json!({ "token_id": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.tokens.changed",
+                        methods::access::TOKENS_REVOKE,
+                        json!({ "token_id": id }),
+                    );
+                }
                 self.announce();
             }
             "tokenRevokeAll" => {
@@ -104,21 +108,32 @@ impl Koko {
                 self.announce();
             }
             "exposureToggle" => {
-                self.surface_call(
-                    store,
-                    "settings.exposure",
-                    "access.exposure.set",
-                    json!({ "tailscale": arg_bool(args, 0) }),
-                );
+                // A bogus switch read as off and
+                // disconnected Tailscale exposure.
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.surface_call(
+                        store,
+                        "settings.exposure",
+                        "access.exposure.set",
+                        json!({ "tailscale": on }),
+                    );
+                }
                 self.announce();
             }
             "exposureMode" => {
-                self.surface_call(
-                    store,
-                    "settings.exposure",
-                    "access.exposure.set",
-                    json!({ "tailscale": true, "mode": arg_str(args, 0) }),
-                );
+                if let Some(mode) = arg_str_opt(args, 0).filter(|mode| {
+                    matches!(
+                        mode.as_str(),
+                        "magic_dns_https" | "magic_dns_ws" | "tailscale_ip_ws"
+                    )
+                }) {
+                    self.surface_call(
+                        store,
+                        "settings.exposure",
+                        "access.exposure.set",
+                        json!({ "tailscale": true, "mode": mode }),
+                    );
+                }
                 self.announce();
             }
             "storageRefresh" => {
@@ -162,7 +177,10 @@ impl Koko {
                 self.announce();
             }
             "harnessUpdate" => {
-                let kind = arg_str(args, 0);
+                let Some(kind) = arg_str_opt(args, 0).filter(|kind| !kind.is_empty()) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.settings_page.harness_busy.push(kind.clone());
                 self.surface_call(
                     store,
@@ -186,47 +204,63 @@ impl Koko {
                 self.announce();
             }
             "machinesEnabled" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.set_enabled",
-                    json!({ "enabled": arg_bool(args, 0), "only_if_unconfigured": false }),
-                );
+                // A bogus switch read as off and disabled
+                // networking the user never turned off.
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.set_enabled",
+                        json!({ "enabled": on, "only_if_unconfigured": false }),
+                    );
+                }
                 self.announce();
             }
             "machinesFollowUpdates" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.follow_updates.set",
-                    json!({ "enabled": arg_bool(args, 0) }),
-                );
+                // A bogus switch read as off and disabled
+                // networking the user never turned off.
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.follow_updates.set",
+                        json!({ "enabled": on }),
+                    );
+                }
                 self.announce();
             }
             "machinesKeepReachable" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.keep_reachable.set",
-                    json!({ "enabled": arg_bool(args, 0) }),
-                );
+                // A bogus switch read as off and disabled
+                // networking the user never turned off.
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.keep_reachable.set",
+                        json!({ "enabled": on }),
+                    );
+                }
                 self.announce();
             }
             "machinePause" => {
-                let id = arg_str(args, 0);
-                let paused = self
-                    .settings_page
-                    .network_status
-                    .as_ref()
-                    .and_then(|status| status.get("members"))
-                    .and_then(Json::as_array)
-                    .and_then(|members| {
-                        members
-                            .iter()
-                            .find(|member| json_str(member, "machine_id") == id)
-                            .map(|member| json_bool(member, "paused"))
-                    })
-                    .unwrap_or(false);
+                // A bogus/stale id read as not-paused and
+                // sent a pause for no machine.
+                let Some((id, paused)) = arg_str_opt(args, 0).and_then(|id| {
+                    self.settings_page
+                        .network_status
+                        .as_ref()
+                        .and_then(|status| status.get("members"))
+                        .and_then(Json::as_array)
+                        .and_then(|members| {
+                            members
+                                .iter()
+                                .find(|member| json_str(member, "machine_id") == id)
+                                .map(|member| (id, json_bool(member, "paused")))
+                        })
+                }) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.surface_call(
                     store,
                     "settings.network.changed",
@@ -236,17 +270,27 @@ impl Koko {
                 self.announce();
             }
             "machineRename" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.rename",
-                    json!({ "machine_id": arg_str(args, 0), "name": arg_str(args, 1) }),
-                );
+                // Bogus text renamed the machine to "".
+                if let (Some(id), Some(name)) = (
+                    arg_str_opt(args, 0).filter(|id| !id.is_empty()),
+                    arg_str_opt(args, 1),
+                ) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.rename",
+                        json!({ "machine_id": id, "name": name }),
+                    );
+                }
                 self.announce();
             }
             "machineRemoveOpen" => {
-                self.settings_page.remove_machine = arg_str(args, 0);
-                self.settings_page.remove_stolen = false;
+                // A bogus id cleared the pending target
+                // and the stolen checkbox with it.
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.settings_page.remove_machine = id;
+                    self.settings_page.remove_stolen = false;
+                }
                 self.announce();
             }
             "machineRemoveStolen" => {
@@ -257,13 +301,15 @@ impl Koko {
             }
             "machineRemoveConfirm" => {
                 let id = self.settings_page.remove_machine.clone();
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.remove",
-                    json!({ "machine_id": id, "stolen": self.settings_page.remove_stolen, "also_remove": true }),
-                );
-                self.settings_page.remove_machine.clear();
+                if !id.is_empty() {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.remove",
+                        json!({ "machine_id": id, "stolen": self.settings_page.remove_stolen, "also_remove": true }),
+                    );
+                    self.settings_page.remove_machine.clear();
+                }
                 self.announce();
             }
             "machineDoctor" => {
@@ -286,9 +332,15 @@ impl Koko {
                 self.announce();
             }
             "machineJoinField" => {
-                match arg_str(args, 0).as_str() {
-                    "code" => self.settings_page.join_code = arg_str(args, 1),
-                    _ => self.settings_page.join_address = arg_str(args, 1),
+                // An unknown field defaulted to the address
+                // and overwrote it; bogus text wiped either
+                // draft.
+                if let (Some(field), Some(text)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) {
+                    match field.as_str() {
+                        "code" => self.settings_page.join_code = text,
+                        "address" => self.settings_page.join_address = text,
+                        _ => {}
+                    }
                 }
                 self.announce();
             }
@@ -302,21 +354,25 @@ impl Koko {
                 self.announce();
             }
             "machineAddFound" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.add",
-                    json!({ "found_id": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.add",
+                        json!({ "found_id": id }),
+                    );
+                }
                 self.announce();
             }
             "machineMergeFound" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.merge",
-                    json!({ "found_id": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.merge",
+                        json!({ "found_id": id }),
+                    );
+                }
                 self.announce();
             }
             "machinesUpdateAll" => {
@@ -345,21 +401,25 @@ impl Koko {
                 self.announce();
             }
             "outboxRetry" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.outbox.retry",
-                    json!({ "id": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.outbox.retry",
+                        json!({ "id": id }),
+                    );
+                }
                 self.announce();
             }
             "outboxCancel" => {
-                self.surface_call(
-                    store,
-                    "settings.network.changed",
-                    "network.outbox.cancel",
-                    json!({ "id": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.network.changed",
+                        "network.outbox.cancel",
+                        json!({ "id": id }),
+                    );
+                }
                 self.announce();
             }
             "outboxCopy" => {
