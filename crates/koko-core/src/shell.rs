@@ -133,7 +133,10 @@ pub fn banner(connection: &ConnectionState, inputs: &ShellInputs, failure: Optio
         return Banner::Hidden;
     }
     match connection {
-        ConnectionState::Ready => Banner::Hidden,
+        // Pairing owns the shell (Unavailable phase); a
+        // "Reconnecting" pill over it would promise a retry
+        // that cannot succeed until the user pairs.
+        ConnectionState::Ready | ConnectionState::NeedsPairing => Banner::Hidden,
         _ => Banner::Reconnecting,
     }
 }
@@ -390,6 +393,24 @@ mod tests {
             phase(&ConnectionState::Ready, &i),
             ShellPhase::ThreadOpen {
                 thread_id: "t1".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn needs_pairing_shows_no_reconnecting_banner() {
+        // Pairing owns the shell; a Reconnecting pill would
+        // promise a retry that cannot succeed until paired.
+        // A recorded failure still shows over it.
+        let i = ready_inputs();
+        assert_eq!(
+            banner(&ConnectionState::NeedsPairing, &i, None),
+            Banner::Hidden
+        );
+        assert_eq!(
+            banner(&ConnectionState::NeedsPairing, &i, Some("Pair it again.")),
+            Banner::Failed {
+                message: "Pair it again.".to_string()
             }
         );
     }

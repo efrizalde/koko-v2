@@ -240,6 +240,10 @@ pub fn skill_items(
 ) -> Vec<CompletionItem> {
     let mut own: Vec<(i64, &SkillInfo)> = Vec::new();
     let mut other: Vec<(i64, &SkillInfo)> = Vec::new();
+    // Synthetic skills merge ahead of the catalog: the same
+    // skill (name + path) listed by both is one row, and the
+    // synthetic spelling wins.
+    let mut seen: Vec<(&str, &str)> = Vec::new();
     for item in synthetic.iter().chain(skills.iter()) {
         // A blank invocation name can never be picked or
         // tokenized; it must not occupy a completion row.
@@ -249,6 +253,11 @@ pub fn skill_items(
         let Some(score) = skill_rank(query, item) else {
             continue;
         };
+        let key = (item.name.trim(), item.path.trim());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
         if skill_is_other_agent(item) {
             other.push((score, item));
         } else {
@@ -271,6 +280,10 @@ fn skill_items_scored(
 ) -> Vec<(i64, CompletionItem)> {
     let mut own: Vec<(i64, &SkillInfo)> = Vec::new();
     let mut other: Vec<(i64, &SkillInfo)> = Vec::new();
+    // Synthetic skills merge ahead of the catalog: the same
+    // skill (name + path) listed by both is one row, and the
+    // synthetic spelling wins.
+    let mut seen: Vec<(&str, &str)> = Vec::new();
     for item in synthetic.iter().chain(skills.iter()) {
         // A blank invocation name can never be picked or
         // tokenized; it must not occupy a completion row.
@@ -280,6 +293,11 @@ fn skill_items_scored(
         let Some(score) = skill_rank(query, item) else {
             continue;
         };
+        let key = (item.name.trim(), item.path.trim());
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
         if skill_is_other_agent(item) {
             other.push((score, item));
         } else {
@@ -558,6 +576,10 @@ pub fn mention_items(
     refs: &DraftRefs,
 ) -> Vec<CompletionItem> {
     let mut out: Vec<CompletionItem> = Vec::new();
+    // One attached row per token: duplicate attachments or
+    // thread refs naming the same token toggle the same
+    // text, so a second row is a phantom.
+    let mut attached_tokens: Vec<String> = Vec::new();
     // Attached group: items already in the draft lead.
     for attachment in &draft.attachments {
         // A blank label tokenizes every bare `@`; it is not
@@ -567,7 +589,8 @@ pub fn mention_items(
         }
         let token = format!("@{}", attachment.label.trim());
         let in_text = !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty();
-        if in_text {
+        if in_text && !attached_tokens.contains(&token) {
+            attached_tokens.push(token.clone());
             out.push(CompletionItem {
                 section: "Attached".to_string(),
                 title: attachment.chip_title().to_string(),
@@ -587,7 +610,10 @@ pub fn mention_items(
         if r.token.trim().is_empty() || r.thread_id.trim().is_empty() {
             continue;
         }
-        if !find_token(&draft.text, &r.token, CaseSensitivity::Sensitive).is_empty() {
+        if !find_token(&draft.text, &r.token, CaseSensitivity::Sensitive).is_empty()
+            && !attached_tokens.contains(&r.token)
+        {
+            attached_tokens.push(r.token.clone());
             out.push(CompletionItem {
                 section: "Attached".to_string(),
                 title: if r.title.trim().is_empty() {
@@ -610,7 +636,10 @@ pub fn mention_items(
             continue;
         }
         let token = format!("@{path}");
-        if !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty() {
+        if !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty()
+            && !attached_tokens.contains(&token)
+        {
+            attached_tokens.push(token.clone());
             out.push(CompletionItem {
                 section: "Attached".to_string(),
                 title: path.clone(),
@@ -630,11 +659,22 @@ pub fn mention_items(
         }
     };
     if matches!(filter, AtFilter::All | AtFilter::Threads) {
-        // A blank thread id can never be picked; it must not
+        // A blank thread id can never be picked, and a
+        // duplicated candidate is one row; neither must
         // occupy one of the capped rows.
+        let mut seen_threads: Vec<&str> = Vec::new();
         for candidate in threads
             .iter()
             .filter(|c| !c.thread_id.trim().is_empty())
+            .filter(|c| {
+                let id = c.thread_id.trim();
+                if seen_threads.contains(&id) {
+                    false
+                } else {
+                    seen_threads.push(id);
+                    true
+                }
+            })
             .take(cap(threads.len()))
         {
             out.push(CompletionItem {
@@ -663,9 +703,18 @@ pub fn mention_items(
         }
     }
     if matches!(filter, AtFilter::All | AtFilter::Files) {
+        let mut seen_files: Vec<&str> = Vec::new();
         for path in files
             .iter()
             .filter(|path| !path.trim().is_empty())
+            .filter(|path| {
+                if seen_files.contains(&path.as_str()) {
+                    false
+                } else {
+                    seen_files.push(path.as_str());
+                    true
+                }
+            })
             .take(cap(files.len()))
         {
             out.push(CompletionItem {
@@ -678,11 +727,15 @@ pub fn mention_items(
                 attached: false,
             });
         }
-        // Draft attachments are @-addressable too.
+        // Draft attachments are @-addressable too, one row
+        // per label.
+        let mut seen_labels: Vec<&str> = Vec::new();
         for attachment in &draft.attachments {
-            if attachment.label.trim().is_empty() {
+            if attachment.label.trim().is_empty() || seen_labels.contains(&attachment.label.trim())
+            {
                 continue;
             }
+            seen_labels.push(attachment.label.trim());
             let token = format!("@{}", attachment.label.trim());
             if find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty()
                 && fuzzy_score(query, attachment.label.trim()).is_some()
@@ -712,7 +765,20 @@ pub fn mention_items(
             .filter_map(|s| skill_rank(query, s).map(|score| (score, s)))
             .collect();
         plugins.sort_by_key(|r| std::cmp::Reverse(r.0));
-        for (_, item) in plugins.iter().take(cap(plugins.len())) {
+        let mut seen_plugins: Vec<(&str, &str)> = Vec::new();
+        for (_, item) in plugins
+            .iter()
+            .filter(|(_, item)| {
+                let key = (item.name.trim(), item.path.trim());
+                if seen_plugins.contains(&key) {
+                    false
+                } else {
+                    seen_plugins.push(key);
+                    true
+                }
+            })
+            .take(cap(plugins.len()))
+        {
             out.push(CompletionItem {
                 section: "Plugins".to_string(),
                 // Like skill rows: a blank display name falls

@@ -177,14 +177,20 @@ pub struct ProposalCard {
 }
 
 impl ProposalCard {
-    /// Selected change paths (the accepted set).
+    /// Selected change paths (the accepted set). A path
+    /// listed twice is accepted once — the count on the
+    /// accept button must match what applying sends — and a
+    /// blank path names no change to apply.
     #[must_use]
     pub fn accepted_paths(&self) -> Vec<String> {
-        self.changes
-            .iter()
-            .filter(|change| change.selected)
-            .map(|change| change.path.clone())
-            .collect()
+        let mut paths: Vec<String> = Vec::new();
+        for change in self.changes.iter().filter(|change| change.selected) {
+            let path = change.path.trim();
+            if !path.is_empty() && !paths.iter().any(|kept| kept == path) {
+                paths.push(path.to_string());
+            }
+        }
+        paths
     }
 
     /// Accept label for the current selection.
@@ -310,14 +316,28 @@ fn commits_label(count: u32) -> String {
 /// Builds a git proposal card.
 #[must_use]
 pub fn git_card(action: &GitAction) -> ProposalCard {
+    // Blank branch/remote/base/title parts drop out instead
+    // of leaving "Push ?" / "to send to ." dangling, and a
+    // zero PR number names no PR to merge.
+    let send_detail = |ahead: u32, remote: &str| {
+        if remote.trim().is_empty() {
+            format!("{} to send.", commits_label(ahead))
+        } else {
+            format!("{} to send to {}.", commits_label(ahead), remote.trim())
+        }
+    };
     let (title, detail, accept_label, warning, checks) = match action {
         GitAction::Push {
             remote,
             branch,
             ahead,
         } => (
-            format!("Push {}?", branch.trim()),
-            format!("{} to send to {}.", commits_label(*ahead), remote.trim()),
+            if branch.trim().is_empty() {
+                "Push this branch?".to_string()
+            } else {
+                format!("Push {}?", branch.trim())
+            },
+            send_detail(*ahead, remote),
             "Push".to_string(),
             None,
             None,
@@ -329,9 +349,15 @@ pub fn git_card(action: &GitAction) -> ProposalCard {
             base,
             ..
         } => (
-            format!("Push {} and open a pull request?", branch.trim()),
+            if branch.trim().is_empty() {
+                "Push and open a pull request?".to_string()
+            } else {
+                format!("Push {} and open a pull request?", branch.trim())
+            },
             if base.trim().is_empty() {
-                format!("{} to send to {}.", commits_label(*ahead), remote.trim())
+                send_detail(*ahead, remote)
+            } else if remote.trim().is_empty() {
+                format!("{} ahead of {}.", commits_label(*ahead), base.trim())
             } else {
                 format!(
                     "{} ahead of {} on {}.",
@@ -350,10 +376,17 @@ pub fn git_card(action: &GitAction) -> ProposalCard {
             squash,
             checks,
         } => (
-            format!(
-                "{} PR #{number}?",
-                if *squash { "Squash-merge" } else { "Merge" }
-            ),
+            if *number == 0 {
+                format!(
+                    "{} this pull request?",
+                    if *squash { "Squash-merge" } else { "Merge" }
+                )
+            } else {
+                format!(
+                    "{} PR #{number}?",
+                    if *squash { "Squash-merge" } else { "Merge" }
+                )
+            },
             title.trim().to_string(),
             "Merge PR".to_string(),
             Some(MERGE_WARNING.to_string()),

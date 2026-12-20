@@ -55,6 +55,11 @@ impl HistorySearchState {
     pub fn start(&mut self, params: HistorySearchParams) -> Option<Effect> {
         self.params = params;
         self.params.cursor = None;
+        // A zero limit asks for an empty page that still
+        // claims a cursor; restore the default page size.
+        if self.params.limit == 0 {
+            self.params.limit = HistorySearchParams::default().limit;
+        }
         self.hit_ids.clear();
         self.next_cursor = None;
         self.loading = true;
@@ -76,12 +81,21 @@ impl HistorySearchState {
         }
         self.loading = false;
         // A blank cursor names no page; keeping it would
-        // re-query the first page as if it were the next.
+        // re-query the first page as if it were the next. A
+        // cursor identical to the one this page was fetched
+        // with does not advance either: keeping it would
+        // re-query the same page forever, so paging ends.
         self.next_cursor = result
             .next_cursor
             .as_deref()
             .map(str::trim)
             .filter(|cursor| !cursor.is_empty())
+            .filter(|cursor| {
+                self.params
+                    .cursor
+                    .as_deref()
+                    .is_none_or(|used| used.trim() != *cursor)
+            })
             .map(str::to_string);
         let mut seen: HashSet<String> = self
             .hit_ids
@@ -177,6 +191,11 @@ impl FindState {
     pub fn start(&mut self, params: ThreadsFindParams) -> Option<Effect> {
         let mut params = params;
         params.offset = None;
+        // A zero limit fetches an empty page that cannot
+        // advance; let the daemon default apply instead.
+        if params.limit == Some(0) {
+            params.limit = None;
+        }
         self.params = Some(params);
         self.loading = true;
         // The new search has not proven more pages yet: a
@@ -325,7 +344,9 @@ impl GitLogState {
     pub fn start(&mut self, params: GitLogParams) -> Option<Effect> {
         let mut params = params;
         params.offset = None;
-        if params.limit.is_none() {
+        // A zero limit fetches an empty page that cannot
+        // advance; the page-size default applies instead.
+        if params.limit.is_none() || params.limit == Some(0) {
             params.limit = Some(GIT_LOG_PAGE_LIMIT);
         }
         self.params = Some(params);

@@ -7,11 +7,18 @@ use super::work::WorkMember;
 use super::{Block, ToolCall, TranscriptState, Value};
 
 fn basename(path: &str) -> String {
-    path.trim_end_matches(['\\', '/'])
+    let base = path
+        .trim_end_matches(['\\', '/'])
         .rsplit(['\\', '/'])
         .next()
-        .unwrap_or(path)
-        .to_string()
+        .unwrap_or(path);
+    // A root path ("/", "C:\\") has no basename; naming the
+    // path itself beats a dangling "Read " with no target.
+    if base.is_empty() {
+        path.trim().to_string()
+    } else {
+        base.to_string()
+    }
 }
 
 pub(super) fn cut(text: &str, max: usize) -> String {
@@ -430,6 +437,26 @@ mod tests {
         assert_eq!(
             summary_file_keys(&bare, "a.rs, a.rs,  b.rs "),
             ["a.rs".to_string(), "b.rs".to_string()]
+        );
+    }
+
+    #[test]
+    fn basename_of_root_path_names_the_path() {
+        // A root has no basename; the summary must not read
+        // "Read " with the target dropped.
+        assert_eq!(basename("/"), "/");
+        assert_eq!(basename("src/"), "src");
+        assert_eq!(basename("src/main.rs"), "main.rs");
+        assert_eq!(basename(r"C:\work\main.rs"), "main.rs");
+        let call = ToolCall {
+            id: "c1".to_string(),
+            name: "Read".to_string(),
+            input: serde_json::json!({"file_path": "/"}),
+            parent_id: None,
+        };
+        assert_eq!(
+            action_string(&call, ToolCompletion::Complete).as_deref(),
+            Some("Read /")
         );
     }
 }

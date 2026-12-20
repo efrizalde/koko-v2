@@ -14,6 +14,9 @@ pub const STASH_LIMIT: usize = 100;
 /// Full-stash error line.
 pub const STASH_FULL_ERROR: &str =
     "The stash is full (100 prompts). Restore or delete one, then stash again.";
+/// Blank-id error line: a blank id names no entry, so the
+/// stashed draft could never be listed, restored, or deleted.
+pub const STASH_BLANK_ID_ERROR: &str = "That prompt could not be stashed. Try again.";
 /// Feedback after stashing.
 pub const STASHED_FEEDBACK: &str = "Prompt stashed";
 /// Feedback after restoring.
@@ -70,12 +73,17 @@ impl StashEntry {
             .filter(|name| !name.is_empty())
             .collect();
         if !names.is_empty() {
-            return names.join(", ");
+            // Same one-line cap as text previews: a long
+            // attachment list is not a one-line preview.
+            return preview_line(&names.join(", ")).unwrap_or_else(|| names.join(", "));
         }
-        if let Some(quote) = self.quotes.first()
-            && let Some(line) = preview_line(&quote.text)
-        {
-            return line;
+        // The first readable quote, not just the first
+        // quote: a blank chip ahead of a real one must not
+        // preview as an empty prompt.
+        for quote in &self.quotes {
+            if let Some(line) = preview_line(&quote.text) {
+                return line;
+            }
         }
         "Empty prompt".to_string()
     }
@@ -194,7 +202,9 @@ impl PromptStash {
     ///
     /// # Errors
     ///
-    /// Returns [`STASH_FULL_ERROR`] when the stash is full.
+    /// Returns [`STASH_FULL_ERROR`] when the stash is full,
+    /// or [`STASH_BLANK_ID_ERROR`] for a blank entry id (the
+    /// draft stays in the composer either way).
     pub fn stash_draft(
         &mut self,
         id: String,
@@ -204,6 +214,9 @@ impl PromptStash {
         thread_id: Option<String>,
         machine: String,
     ) -> Result<(ComposerDraft, DraftRefs), &'static str> {
+        if id.trim().is_empty() {
+            return Err(STASH_BLANK_ID_ERROR);
+        }
         let entry = StashEntry {
             id: trim_owned(id),
             at: trim_owned(at),
@@ -241,6 +254,12 @@ impl PromptStash {
         // discard the current one: refuse, untouched, so the
         // user can delete an entry first.
         if !current.is_empty() {
+            // A blank auto-stash id would strand the current
+            // draft in an entry nothing can restore or
+            // delete; refuse like the over-cap case.
+            if context.auto_id.trim().is_empty() {
+                return None;
+            }
             let leaving = self
                 .entries
                 .iter()
@@ -269,7 +288,8 @@ impl PromptStash {
             )
             .is_ok()
         {
-            Some(context.auto_id)
+            // The stored id is trimmed; report that spelling.
+            Some(context.auto_id.trim().to_string())
         } else {
             None
         };
