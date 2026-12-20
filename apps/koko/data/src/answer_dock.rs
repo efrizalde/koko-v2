@@ -71,12 +71,20 @@ impl Koko {
                 let path = arg_str(args, 0);
                 let some_path = (!path.is_empty()).then_some(path.clone());
                 match source {
+                    // An empty path names no file: opening it
+                    // would wipe the in-progress comment draft.
+                    "dockM7CommentOpen" if path.is_empty() => {
+                        return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                    }
                     "dockM7CommentOpen" => {
                         self.comment_path = path;
                         self.comment_line = 0;
                         self.comment_side = "RIGHT".to_string();
                         self.comment_draft.clear();
                         self.announce();
+                        return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                    }
+                    "dockM7CommentOpenLine" if path.is_empty() => {
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
                     "dockM7CommentOpenLine" => {
@@ -148,6 +156,23 @@ impl Koko {
                     }
                     _ => {}
                 }
+                // An empty path names no file: toggling it
+                // would put "" in the checked set a bulk stage
+                // sends to the daemon, and opening/previewing
+                // it would act on nothing the user picked.
+                if path.is_empty()
+                    && matches!(
+                        source,
+                        "dockM7ToggleChecked" | "dockM7OpenFile" | "dockM7PreviewOpen"
+                    )
+                {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                }
+                if source == "dockM7HistoryFilter" {
+                    // Read the current filter from the dock the
+                    // intent will land on, not a parked one.
+                    self.dock_switch();
+                }
                 let intent = match source {
                     "dockM7Panel" => match path.as_str() {
                         "changes" => DockIntent::SelectTab(DockTab::Changes),
@@ -183,7 +208,10 @@ impl Koko {
                     "dockM7EditorClose" => DockIntent::EditorClosed(path),
                     "dockM7HistoryFilter" => DockIntent::SetHistoryFilter {
                         query: path,
-                        failures_only: matches!(args.get(1), Some(Value::Bool(true))),
+                        // A bogus switch arg keeps the chosen
+                        // filter instead of reading as off.
+                        failures_only: crate::settings_ui::arg_bool_opt(args, 1)
+                            .unwrap_or(self.dock.history_failures_only),
                     },
                     "dockM7PullAction" => {
                         let (Some(number), Some(action)) = (

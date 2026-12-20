@@ -127,6 +127,8 @@ mod rows_ui_state_tests;
 #[cfg(test)]
 mod save_retry_tests;
 #[cfg(test)]
+mod shell_bogus_tests;
+#[cfg(test)]
 mod shell_dock_tests;
 #[cfg(test)]
 mod shell_rows_tests;

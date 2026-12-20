@@ -4,6 +4,34 @@
 
 use super::*;
 
+/// Rail pages the Contract renders; anything else names no
+/// page (a bogus pick or corrupt saved page would strand the
+/// rail where no button highlights, and persist that).
+fn is_rail_page(page: &str) -> bool {
+    matches!(
+        page,
+        "home" | "notes" | "tasks" | "schedules" | "prs" | "usage"
+    )
+}
+
+/// Saved panels, unknown ids dropped and duplicates collapsed
+/// (a corrupt file listing a panel twice must not render it
+/// twice).
+fn saved_panels(value: Option<&Json>) -> Vec<ShellPanel> {
+    let mut panels: Vec<ShellPanel> = Vec::new();
+    if let Some(list) = value.and_then(Json::as_array) {
+        for panel in list
+            .iter()
+            .filter_map(|panel| panel.as_str().and_then(ShellPanel::from_id))
+        {
+            if !panels.contains(&panel) {
+                panels.push(panel);
+            }
+        }
+    }
+    panels
+}
+
 impl Koko {
     /// Takes a pending OS notification for the platform layer.
     pub fn shell_take_os_notice(&mut self) -> Option<OsNotice> {
@@ -58,7 +86,11 @@ impl Koko {
             // unusable scale.
             self.shell.zoom = ZOOM_STEPS[nearest_zoom_index(zoom)];
         }
-        if let Some(page) = state.get("rail_page").and_then(Json::as_str) {
+        if let Some(page) = state
+            .get("rail_page")
+            .and_then(Json::as_str)
+            .filter(|page| is_rail_page(page))
+        {
             self.shell.rail_page = page.to_string();
         }
         self.shell.machine_filter = json_opt_str(state, "machine_filter");
@@ -68,16 +100,7 @@ impl Koko {
             if let Some(width) = dock.get("width").and_then(Json::as_f64) {
                 self.shell.dock.width = width.clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH);
             }
-            self.shell.dock.panels = dock
-                .get("panels")
-                .and_then(Json::as_array)
-                .map(|panels| {
-                    panels
-                        .iter()
-                        .filter_map(|panel| panel.as_str().and_then(ShellPanel::from_id))
-                        .collect()
-                })
-                .unwrap_or_default();
+            self.shell.dock.panels = saved_panels(dock.get("panels"));
             if let Some(panel) = dock
                 .get("active_panel")
                 .and_then(Json::as_str)
@@ -92,16 +115,10 @@ impl Koko {
             self.shell.dock.per_thread.clear();
             self.shell.dock.per_thread_order.clear();
             for (thread_id, saved) in threads {
-                let panels: Vec<ShellPanel> = saved
-                    .get("panels")
-                    .and_then(Json::as_array)
-                    .map(|panels| {
-                        panels
-                            .iter()
-                            .filter_map(|panel| panel.as_str().and_then(ShellPanel::from_id))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                if thread_id.is_empty() {
+                    continue;
+                }
+                let panels = saved_panels(saved.get("panels"));
                 let tabs: Vec<DockTab> = saved
                     .get("tabs")
                     .and_then(Json::as_array)
@@ -133,8 +150,15 @@ impl Koko {
                             .and_then(Json::as_str)
                             .and_then(ShellPanel::from_id)
                             .unwrap_or(ShellPanel::Agents),
+                        active_tab: {
+                            let active = json_str(saved, "active_tab");
+                            if tabs.iter().any(|tab| tab.key == active) {
+                                active
+                            } else {
+                                tabs.last().map(|tab| tab.key.clone()).unwrap_or_default()
+                            }
+                        },
                         tabs,
-                        active_tab: json_str(saved, "active_tab"),
                     },
                 );
             }
@@ -224,20 +248,29 @@ impl Koko {
                 self.shell.archived.cursor = None;
                 frames.extend(self.shell_archived_fetch());
             }
+            // A bogus switch arg acts on nothing: reading it
+            // as off would reset the chosen filter and refetch.
             "archivedScope" => {
-                self.shell.archived.scope_all = matches!(args.first(), Some(Value::Bool(true)));
-                self.shell.archived.cursor = None;
-                frames.extend(self.shell_archived_fetch());
+                if let Some(scope_all) = crate::settings_ui::arg_bool_opt(args, 0) {
+                    self.shell.archived.scope_all = scope_all;
+                    self.shell.archived.cursor = None;
+                    frames.extend(self.shell_archived_fetch());
+                }
             }
             "archivedDate" => {
-                self.shell.archived.date_range = arg_str(args, 0);
-                self.shell.archived.cursor = None;
-                frames.extend(self.shell_archived_fetch());
+                let range = arg_str(args, 0);
+                if matches!(range.as_str(), "all" | "7" | "30" | "90") {
+                    self.shell.archived.date_range = range;
+                    self.shell.archived.cursor = None;
+                    frames.extend(self.shell_archived_fetch());
+                }
             }
             "archivedChanged" => {
-                self.shell.archived.has_changes = matches!(args.first(), Some(Value::Bool(true)));
-                self.shell.archived.cursor = None;
-                frames.extend(self.shell_archived_fetch());
+                if let Some(has_changes) = crate::settings_ui::arg_bool_opt(args, 0) {
+                    self.shell.archived.has_changes = has_changes;
+                    self.shell.archived.cursor = None;
+                    frames.extend(self.shell_archived_fetch());
+                }
             }
             "archivedSelect" => {
                 let id = arg_str(args, 0);
@@ -484,8 +517,11 @@ impl Koko {
             "terminalClose" => frames.extend(self.shell_terminal_close(&arg_str(args, 0))),
             "usageOpen" => frames.extend(self.shell_usage_open()),
             "usagePeriod" => {
-                self.shell.usage.period = arg_str(args, 0);
-                frames.extend(self.shell_usage_fetch());
+                let period = arg_str(args, 0);
+                if matches!(period.as_str(), "7d" | "30d" | "all") {
+                    self.shell.usage.period = period;
+                    frames.extend(self.shell_usage_fetch());
+                }
             }
             "usageRefresh" => frames.extend(self.shell_usage_fetch()),
             "findOpen" => frames.extend(self.shell_find_open()),
@@ -545,25 +581,33 @@ impl Koko {
                 }
             }
             "forkPush" => {
-                if let Some(fork) = &mut self.shell.fork {
-                    fork.push_origin = matches!(args.first(), Some(Value::Bool(true)));
+                if let Some(fork) = &mut self.shell.fork
+                    && let Some(value) = crate::settings_ui::arg_bool_opt(args, 0)
+                {
+                    fork.push_origin = value;
                 }
             }
             "forkProvision" => {
-                if let Some(fork) = &mut self.shell.fork {
-                    fork.provision = matches!(args.first(), Some(Value::Bool(true)));
+                if let Some(fork) = &mut self.shell.fork
+                    && let Some(value) = crate::settings_ui::arg_bool_opt(args, 0)
+                {
+                    fork.provision = value;
                 }
             }
             "forkConfirm" => frames.extend(self.shell_fork_confirm()),
             "forkClose" => self.shell.fork = None,
             "worktreeForce" => {
-                if let Some(worktree) = &mut self.shell.worktree {
-                    worktree.force = matches!(args.first(), Some(Value::Bool(true)));
+                if let Some(worktree) = &mut self.shell.worktree
+                    && let Some(value) = crate::settings_ui::arg_bool_opt(args, 0)
+                {
+                    worktree.force = value;
                 }
             }
             "worktreeDeleteBranch" => {
-                if let Some(worktree) = &mut self.shell.worktree {
-                    worktree.delete_branch = matches!(args.first(), Some(Value::Bool(true)));
+                if let Some(worktree) = &mut self.shell.worktree
+                    && let Some(value) = crate::settings_ui::arg_bool_opt(args, 0)
+                {
+                    worktree.delete_branch = value;
                 }
             }
             "worktreeRefresh" => {
@@ -604,34 +648,46 @@ impl Koko {
             "worktreeClose" => self.shell.worktree = None,
             "childToggle" => {
                 let parent = arg_str(args, 0);
-                let open = self.children_expanded.get(&parent).copied().unwrap_or(true);
-                self.children_expanded.insert(parent, !open);
-                self.shell.persist_dirty = true;
+                if !parent.is_empty() {
+                    let open = self.children_expanded.get(&parent).copied().unwrap_or(true);
+                    self.children_expanded.insert(parent, !open);
+                    self.shell.persist_dirty = true;
+                }
             }
             "childDismiss" => {
-                self.dismissed_children.insert(arg_str(args, 0));
-                self.shell.persist_dirty = true;
+                let child = arg_str(args, 0);
+                if !child.is_empty() {
+                    self.dismissed_children.insert(child);
+                    self.shell.persist_dirty = true;
+                }
             }
             "railPick" => {
                 let page = arg_str(args, 0);
-                self.shell.rail_page = page.clone();
-                if page == "usage" {
-                    frames.extend(self.shell_usage_fetch());
+                if is_rail_page(&page) {
+                    self.shell.rail_page = page.clone();
+                    if page == "usage" {
+                        frames.extend(self.shell_usage_fetch());
+                    }
+                    self.shell.persist_dirty = true;
                 }
-                self.shell.persist_dirty = true;
             }
             "railPanel" => {
-                self.shell.rail_page = arg_str(args, 0);
-                if let Some(panel) = ShellPanel::from_id(&arg_str(args, 1)) {
-                    frames.extend(self.shell_dock_choose_panel(panel));
+                let page = arg_str(args, 0);
+                if is_rail_page(&page) {
+                    self.shell.rail_page = page;
+                    if let Some(panel) = ShellPanel::from_id(&arg_str(args, 1)) {
+                        frames.extend(self.shell_dock_choose_panel(panel));
+                    }
+                    self.shell.persist_dirty = true;
                 }
-                self.shell.persist_dirty = true;
             }
             "zoomIn" => self.shell_zoom_step(1),
             "zoomOut" => self.shell_zoom_step(-1),
             "zoomActual" => self.shell_set_zoom(1.0),
             "windowFocus" => {
-                self.shell.window_focused = matches!(args.first(), Some(Value::Bool(true)));
+                if let Some(focused) = crate::settings_ui::arg_bool_opt(args, 0) {
+                    self.shell.window_focused = focused;
+                }
             }
             "selectThreadShell" => {
                 frames.extend(self.shell_select_thread(&arg_str(args, 0)));
