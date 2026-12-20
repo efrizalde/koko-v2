@@ -19,7 +19,7 @@ impl Koko {
             "accountSelect" => {
                 // An empty/bogus id names no account; it
                 // cleared the chosen selection.
-                let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) else {
+                let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
@@ -54,7 +54,7 @@ impl Koko {
                 self.announce();
             }
             "accountAddProvider" => {
-                if let Some(kind) = arg_str_opt(args, 0).filter(|kind| !kind.is_empty()) {
+                if let Some(kind) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.add_account.kind = kind;
                 }
                 self.announce();
@@ -301,7 +301,7 @@ impl Koko {
                 }
             }
             "accountProjectsOpen" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.projects_account = id;
                 }
                 self.announce();
@@ -345,7 +345,7 @@ impl Koko {
                 }
             }
             "accountSignIn" => {
-                let Some(kind) = arg_str_opt(args, 0).filter(|kind| !kind.is_empty()) else {
+                let Some(kind) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
@@ -382,7 +382,7 @@ impl Koko {
             "accountSignOut" => {
                 // A bogus/empty id cleared the pending
                 // confirm target.
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.sign_out_account = id;
                 }
                 self.announce();
@@ -411,7 +411,7 @@ impl Koko {
             "accountRemove" => {
                 // A bogus/empty id cleared the pending
                 // confirm target.
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.remove_account = id;
                 }
                 self.announce();
@@ -437,7 +437,7 @@ impl Koko {
             }
             "accountCreate" => {
                 let (Some(kind), Some(name)) = (
-                    arg_str_opt(args, 0).filter(|kind| !kind.is_empty()),
+                    arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
                     arg_str_opt(args, 1).filter(|name| !name.is_empty()),
                 ) else {
                     self.announce();
@@ -460,7 +460,7 @@ impl Koko {
                 // A bogus word read as "own" and persisted
                 // allow_lending false.
                 let (Some(kind), Some(shared)) = (
-                    arg_str_opt(args, 0).filter(|kind| !kind.is_empty()),
+                    arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
                     match arg_str_opt(args, 1).as_deref() {
                         Some("shared") => Some(true),
                         Some("own") => Some(false),
@@ -491,7 +491,7 @@ impl Koko {
                 self.announce();
             }
             "acpInstall" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.acp_install_confirm = id;
                 }
                 self.announce();
@@ -516,7 +516,7 @@ impl Koko {
             }
             "acpOwn" => {
                 let (Some(id), Some(program)) = (
-                    arg_str_opt(args, 0).filter(|id| !id.is_empty()),
+                    arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
                     arg_str_opt(args, 1).filter(|program| !program.is_empty()),
                 ) else {
                     self.announce();
@@ -559,7 +559,7 @@ impl Koko {
             }
             "acpPanel" => {
                 if let (Some(instance), Some(panel)) = (
-                    arg_str_opt(args, 0).filter(|instance| !instance.is_empty()),
+                    arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
                     arg_str_opt(args, 1),
                 ) {
                     self.settings_page.acp_panel = format!("{instance}:{panel}");
@@ -580,7 +580,7 @@ impl Koko {
                 self.announce();
             }
             "acpUpdate" => {
-                let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
+                let Some(instance) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x))
                 else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
@@ -606,7 +606,7 @@ impl Koko {
                 self.announce();
             }
             "acpUpgrade" => {
-                let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
+                let Some(instance) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x))
                 else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
@@ -630,7 +630,7 @@ impl Koko {
             "acpSetSecret" => {
                 // A bogus instance sent the secret to ""
                 // and dropped the typed key draft.
-                let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
+                let Some(instance) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x))
                 else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
@@ -658,7 +658,7 @@ impl Koko {
                 self.announce();
             }
             "acpRemoveOpen" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.acp_remove_confirm = id;
                 }
                 self.announce();
@@ -682,8 +682,7 @@ impl Koko {
                 self.announce();
             }
             "acpSignIn" => {
-                if let Some(instance) = arg_str_opt(args, 0).filter(|instance| !instance.is_empty())
-                {
+                if let Some(instance) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.acp.changed",

@@ -49,7 +49,7 @@ impl Koko {
                 // either: it names no row, and opening it
                 // wipes the open editor (a note editor then
                 // loads forever on a detail that never lands).
-                if !id.is_empty() && id.trim().is_empty() {
+                if !id.is_empty() && !is_canonical_id(&id) {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
                 self.m8_browse = None;
@@ -62,7 +62,7 @@ impl Koko {
                     ..M8Editor::default()
                 };
                 match kind.as_str() {
-                    "schedule" if !id.trim().is_empty() => {
+                    "schedule" if is_canonical_id(&id) => {
                         if let Some(sc) = self.m8.schedules.iter().find(|sc| sc.id == id) {
                             self.m8_editor.title = sc.name.clone();
                             self.m8_editor.body = sc.prompt.clone();
@@ -163,7 +163,7 @@ impl Koko {
                         // An empty id names no note: fetching it
                         // would leave the editor loading forever
                         // on a detail that can never match.
-                        if !id.trim().is_empty() {
+                        if is_canonical_id(&id) {
                             self.m8_editor.loading = true;
                             let req = projects::notes_get(&id);
                             self.send_m8(store, req);
@@ -196,7 +196,7 @@ impl Koko {
                     // No picker row names an empty project or
                     // provider; "" there is a bogus arg, not a
                     // choice (model "" is the default row).
-                    "project" if !value.trim().is_empty() => self.m8_editor.project_id = value,
+                    "project" if is_canonical_id(&value) => self.m8_editor.project_id = value,
                     "timing"
                         if matches!(
                             value.as_str(),
@@ -217,7 +217,7 @@ impl Koko {
                         self.m8_editor.timing_kind = value;
                     }
                     "days" => self.m8_editor.days = value,
-                    "provider" if !value.trim().is_empty() => {
+                    "provider" if is_canonical_id(&value) => {
                         self.m8_editor.provider_kind = value;
                         self.m8_editor.model.clear();
                         self.m8_editor.provider_instance = self
@@ -228,7 +228,7 @@ impl Koko {
                             .and_then(|p| p.instances.first().cloned())
                             .unwrap_or_else(|| "default".to_string());
                     }
-                    "model" if value.is_empty() || !value.trim().is_empty() => {
+                    "model" if value.is_empty() || is_canonical_id(&value) => {
                         self.m8_editor.model = value;
                     }
                     _ => {}
@@ -349,7 +349,7 @@ impl Koko {
                 // the scan root plus a stray slash.
                 let rel = arg_str(args, 0);
                 if self.m8_editor.kind == "roots"
-                    && !rel.is_empty()
+                    && !rel.trim().is_empty()
                     && let Some(scan) = &self.m8_scan
                 {
                     self.m8_editor.body = if rel == "." {
@@ -379,7 +379,7 @@ impl Koko {
                     self.m8_retry_confirm = false;
                     self.m8_detail_kind.clear();
                     self.m8_detail_project.clear();
-                } else if !id.trim().is_empty() {
+                } else if is_canonical_id(&id) {
                     let req = self.begin_project_members(&id);
                     self.send_m8(store, req);
                 }
@@ -390,7 +390,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 // A bogus id names no panel: it must not
                 // dismiss a pending copy-large confirm either.
-                if id.trim().is_empty() {
+                if !is_canonical_id(&id) {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
                 self.m8_retry_confirm = false;
@@ -463,7 +463,7 @@ impl Koko {
                 let action = org_action(&arg_str(args, 1));
                 let id = arg_str(args, 0);
                 if let Some(effect) = action
-                    .filter(|_| !id.trim().is_empty())
+                    .filter(|_| is_canonical_id(&id))
                     .and_then(|a| koko_core::projects::org_effect(&id, a, None))
                 {
                     let out = self.link.call_m8(effect.method, effect.params);
@@ -481,7 +481,7 @@ impl Koko {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 };
                 let pinned = *pinned;
-                if !id.trim().is_empty() && self.link.is_live() {
+                if is_canonical_id(&id) && self.link.is_live() {
                     // Typed M8 route: the answer folds summary +
                     // org, failures surface on the M8 surface.
                     let out = self.link.call_m8(
@@ -494,7 +494,7 @@ impl Koko {
             }
             "archiveThread" => {
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() && self.link.is_live() {
+                if is_canonical_id(&id) && self.link.is_live() {
                     let out = self
                         .link
                         .call_raw("threads.archive", json!({ "thread_id": id }));

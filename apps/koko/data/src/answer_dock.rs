@@ -73,7 +73,7 @@ impl Koko {
                 match source {
                     // An empty path names no file: opening it
                     // would wipe the in-progress comment draft.
-                    "dockM7CommentOpen" if path.is_empty() => {
+                    "dockM7CommentOpen" if path.trim().is_empty() => {
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
                     "dockM7CommentOpen" => {
@@ -84,7 +84,7 @@ impl Koko {
                         self.announce();
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
-                    "dockM7CommentOpenLine" if path.is_empty() => {
+                    "dockM7CommentOpenLine" if path.trim().is_empty() => {
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
                     "dockM7CommentOpenLine" => {
@@ -165,11 +165,21 @@ impl Koko {
                 // would put "" in the checked set a bulk stage
                 // sends to the daemon, and opening/previewing
                 // it would act on nothing the user picked.
-                if path.is_empty()
+                // A whitespace-only path is not the explicit
+                // "" bulk/root form either: stage/unstage/
+                // discard/open-folder on it would act on a
+                // junk path (or, read as bulk, on everything).
+                if (path.trim().is_empty()
                     && matches!(
                         source,
                         "dockM7ToggleChecked" | "dockM7OpenFile" | "dockM7PreviewOpen"
-                    )
+                    ))
+                    || (!path.is_empty()
+                        && path.trim().is_empty()
+                        && matches!(
+                            source,
+                            "dockM7Stage" | "dockM7Unstage" | "dockM7Discard" | "dockM7OpenFolder"
+                        ))
                 {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
