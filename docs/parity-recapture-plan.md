@@ -80,7 +80,11 @@ similarity 93.64% light / 93.75% dark, scratch bitmap-
 harness measurements, not manifest captures), the schedules
 list height cap (`27defc7`), and signed-out account text
 dedupe (`ee72036`); nothing re-captured, no parity claim
-follows)
+follows), and again at `86a5797` (round 55: data bogus
+shell text/filter args keep chosen state (`cc1c4ab`) and
+crates padded/cased wire-word fixes (`03698de`) only, fork
+pin unchanged at `a6be2ba2be`; nothing re-captured, no
+parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
