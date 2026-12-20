@@ -133,9 +133,14 @@ pub struct SidebarFilter {
 }
 
 impl SidebarFilter {
-    /// Whether the thread/agent filter narrows the list.
+    /// Whether the thread/agent filter narrows the list. A
+    /// blank agent names no provider and narrows nothing.
     pub fn is_filtering(&self) -> bool {
-        self.threads != ThreadFilterKind::All || self.agent.is_some()
+        self.threads != ThreadFilterKind::All
+            || self
+                .agent
+                .as_deref()
+                .is_some_and(|agent| !agent.trim().is_empty())
     }
 
     /// Whether any sidebar narrowing (filter, search aside) is on.

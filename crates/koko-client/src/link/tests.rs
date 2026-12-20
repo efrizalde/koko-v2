@@ -612,6 +612,25 @@ fn generic_call_error_fatality_routing() {
 }
 
 #[test]
+fn padded_cased_permission_problem_is_fatal() {
+    // A padded/cased problem kind is still a permission
+    // refusal: non-retryable kills the link instead of
+    // reading as a recoverable error.
+    let mut link = live_link();
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(
+        &json!({"id": 5, "error": {"code": -32000, "message": "raw",
+            "data": {"problem": {"kind": " Permission ", "title": "Denied"}}}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::Failed { message, fatal: true } if message == "Denied"
+    ));
+    assert!(!link.is_live());
+}
+
+#[test]
 fn queue_calls_gate_on_live_and_route_errors() {
     let message = koko_protocol::composer::QueuedMessage {
         id: "q1".to_string(),

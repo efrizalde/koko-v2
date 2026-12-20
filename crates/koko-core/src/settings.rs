@@ -404,21 +404,29 @@ impl SettingsState {
 
 // ---- usage projection: rail card around what is left (#1126) ----
 
-/// Provider display name for a kind; unknown kinds show as-is.
+/// Provider display name for a kind; unknown kinds show trimmed.
+/// Kinds compare trimmed + lowercased, like the composer's label:
+/// a padded/cased wire kind must not fall through to raw text.
 #[must_use]
 pub fn provider_label(kind: &str) -> &str {
-    match kind {
-        "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        "opencode" => "OpenCode",
-        "pi" => "Pi",
-        "omp" => "OMP",
-        "cursor" => "Cursor",
-        "antigravity" => "Antigravity",
-        "grok-build" => "Grok Build",
-        "acp" => "ACP agent",
-        other => other,
-    }
+    let kind = kind.trim();
+    // Case-insensitive compare without allocating: the known
+    // kinds are short ASCII words.
+    let known = [
+        ("claude-code", "Claude Code"),
+        ("codex", "Codex"),
+        ("opencode", "OpenCode"),
+        ("pi", "Pi"),
+        ("omp", "OMP"),
+        ("cursor", "Cursor"),
+        ("antigravity", "Antigravity"),
+        ("grok-build", "Grok Build"),
+        ("acp", "ACP agent"),
+    ];
+    known
+        .iter()
+        .find(|(word, _)| kind.eq_ignore_ascii_case(word))
+        .map_or(kind, |(_, label)| label)
 }
 
 /// Caption for stale limit values; `None` shows no caption (fresh, or
@@ -501,8 +509,12 @@ fn rail_entry(entry: &ProviderLimits, refresh: RefreshState) -> RailUsageEntry {
         })
         .collect();
     windows.sort_by(|a, b| a.remaining_percent.total_cmp(&b.remaining_percent));
-    let label = match &entry.plan {
-        Some(plan) if !plan.is_empty() => format!("{} · {plan}", provider_label(&entry.provider)),
+    // A blank/padded plan is no plan: it must not leave a
+    // dangling separator (or its padding) in the label.
+    let label = match entry.plan.as_deref().map(str::trim) {
+        Some(plan) if !plan.is_empty() => {
+            format!("{} · {plan}", provider_label(&entry.provider))
+        }
         _ => provider_label(&entry.provider).to_string(),
     };
     RailUsageEntry {
@@ -524,6 +536,14 @@ fn rail_entry(entry: &ProviderLimits, refresh: RefreshState) -> RailUsageEntry {
 /// no windows sort last (unknown is not zero).
 #[must_use]
 pub fn rail_usage(result: &UsageLimitsResult, untracked: &BTreeSet<String>) -> Vec<RailUsageEntry> {
+    // Provider kinds compare trimmed + lowercased on both
+    // sides: a padded wire kind still matches its untracked /
+    // refreshing entry instead of leaking onto the rail.
+    fn listed<'a>(words: impl IntoIterator<Item = &'a String>, provider: &str) -> bool {
+        words
+            .into_iter()
+            .any(|word| word.trim().eq_ignore_ascii_case(provider.trim()))
+    }
     let source = if result.accounts.is_empty() {
         &result.providers
     } else {
@@ -531,11 +551,11 @@ pub fn rail_usage(result: &UsageLimitsResult, untracked: &BTreeSet<String>) -> V
     };
     let mut entries: Vec<RailUsageEntry> = source
         .iter()
-        .filter(|entry| !untracked.contains(&entry.provider))
+        .filter(|entry| !listed(untracked, &entry.provider))
         .map(|entry| {
             rail_entry(
                 entry,
-                if result.refreshing.contains(&entry.provider) {
+                if listed(&result.refreshing, &entry.provider) {
                     RefreshState::Refreshing
                 } else {
                     RefreshState::Idle
@@ -1000,5 +1020,37 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].provider, "codex");
         assert_eq!(entries[0].label, "Codex");
+    }
+
+    #[test]
+    fn padded_cased_provider_words_label_and_filter() {
+        // The settings label normalizes like the composer's:
+        // padded/cased kinds get their display name, unknown
+        // kinds show trimmed.
+        assert_eq!(provider_label(" Claude-Code "), "Claude Code");
+        assert_eq!(provider_label("OMP"), "OMP");
+        assert_eq!(provider_label(" acp"), "ACP agent");
+        assert_eq!(provider_label(" some-harness "), "some-harness");
+        assert_eq!(provider_label("  "), "");
+        // A padded wire provider still matches its untracked
+        // and refreshing entries, and a blank/padded plan
+        // leaves no dangling separator in the label.
+        let mut padded = limits(" Codex ", 50.0);
+        padded.plan = Some("  ".to_string());
+        let mut planned = limits("claude-code", 25.0);
+        planned.plan = Some(" Max ".to_string());
+        let result = UsageLimitsResult {
+            providers: vec![padded, planned, limits("pi", 10.0)],
+            refreshing: vec![" CODEX".to_string()],
+            ..Default::default()
+        };
+        let entries = rail_usage(&result, &BTreeSet::from([" Pi ".to_string()]));
+        assert_eq!(entries.len(), 2, "padded untracked kind excluded");
+        let codex = entries.iter().find(|e| e.label == "Codex").unwrap();
+        assert!(codex.refreshing, "padded refreshing kind matches");
+        assert!(
+            entries.iter().any(|e| e.label == "Claude Code · Max"),
+            "plan shows trimmed: {entries:?}"
+        );
     }
 }

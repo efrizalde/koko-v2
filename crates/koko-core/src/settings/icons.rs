@@ -115,10 +115,13 @@ impl IconSelection {
         selection
     }
 
-    /// Whether `id` can draw right now.
+    /// Whether `id` can draw right now. Pack ids are exact;
+    /// a blank id names no pack even if a corrupt installed
+    /// set contains one.
     #[must_use]
     pub fn can_draw(&self, id: &str) -> bool {
-        PREDOWNLOADED_PACKS.iter().any(|p| p.id == id) || self.installed.contains(id)
+        !id.trim().is_empty()
+            && (PREDOWNLOADED_PACKS.iter().any(|p| p.id == id) || self.installed.contains(id))
     }
 
     /// Select a set. A set that cannot draw resolves to the default
@@ -140,7 +143,9 @@ impl IconSelection {
 
     /// Mark a downloadable pack installed (after verified install).
     pub fn mark_installed(&mut self, id: &str) {
-        self.installed.insert(id.to_string());
+        if !id.trim().is_empty() {
+            self.installed.insert(id.to_string());
+        }
     }
 
     /// Mark a pack deleted; deleting the active set falls back to the
@@ -234,5 +239,19 @@ mod tests {
         selection.mark_installed("neon");
         assert_eq!(selection.select("neon"), "neon");
         assert_eq!(selection.installed(), &installed(&["neon"]));
+    }
+
+    #[test]
+    fn blank_pack_id_names_no_pack() {
+        // A corrupt installed set holding a blank id must not
+        // make the blank selectable (it would persist an empty
+        // selection that draws the default under no name).
+        let mut selection = IconSelection::resolve(Some(""), installed(&["", "  "]));
+        assert_eq!(selection.selected(), DEFAULT_ICON_SET);
+        assert!(!selection.can_draw(""));
+        assert!(!selection.can_draw("  "));
+        assert_eq!(selection.select(""), DEFAULT_ICON_SET);
+        selection.mark_installed(" ");
+        assert!(!selection.can_draw(" "));
     }
 }

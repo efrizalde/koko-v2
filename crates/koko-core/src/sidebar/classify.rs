@@ -154,11 +154,12 @@ pub fn thread_matches_filter(
     filter: &SidebarFilter,
     activity: Option<&ThreadActivitySummary>,
 ) -> bool {
-    if filter
-        .agent
-        .as_ref()
-        .is_some_and(|agent| thread.provider.kind.trim() != agent.trim())
-    {
+    // A blank agent names no provider (no narrowing, like the
+    // summary copy); kinds compare trimmed + lowercased.
+    if filter.agent.as_ref().is_some_and(|agent| {
+        let agent = agent.trim();
+        !agent.is_empty() && !thread.provider.kind.trim().eq_ignore_ascii_case(agent)
+    }) {
         return false;
     }
     match filter.threads {
@@ -187,18 +188,26 @@ pub fn thread_matches_search(thread: &ThreadSummary, query: &str) -> bool {
             .is_some_and(|p| p.to_lowercase().contains(&q))
 }
 
-/// Provider display label for filter summaries.
+/// Provider display label for filter summaries. Kinds compare
+/// trimmed + lowercased (like the composer's label); unknown
+/// kinds show trimmed.
 pub fn provider_label(kind: &str) -> &str {
-    match kind {
-        "claude-code" => "Claude Code",
-        "codex" => "Codex",
-        "opencode" => "OpenCode",
-        "pi" => "pi",
-        "omp" => "Oh My Pi",
-        "cursor" => "Cursor",
-        "grok-build" => "Grok Build",
-        other => other,
-    }
+    let kind = kind.trim();
+    let known = [
+        ("claude-code", "Claude Code"),
+        ("codex", "Codex"),
+        ("opencode", "OpenCode"),
+        ("pi", "pi"),
+        ("omp", "Oh My Pi"),
+        ("cursor", "Cursor"),
+        ("antigravity", "Antigravity"),
+        ("grok-build", "Grok Build"),
+        ("acp", "ACP"),
+    ];
+    known
+        .iter()
+        .find(|(word, _)| kind.eq_ignore_ascii_case(word))
+        .map_or(kind, |(_, label)| label)
 }
 
 /// "Pinned", "Codex", or "Pinned Codex" — the filter summary shown
@@ -209,7 +218,13 @@ pub fn filter_summary(filter: &SidebarFilter) -> String {
         ThreadFilterKind::Working => Some("Working"),
         ThreadFilterKind::All => None,
     };
-    let agent = filter.agent.as_deref().map(provider_label);
+    // A blank agent filter names no provider; it must not
+    // leave a dangling space in the summary.
+    let agent = filter
+        .agent
+        .as_deref()
+        .map(provider_label)
+        .filter(|label| !label.is_empty());
     [threads, agent]
         .into_iter()
         .flatten()
@@ -222,7 +237,9 @@ pub fn filter_empty_text(filter: &SidebarFilter) -> String {
     let agent = filter
         .agent
         .as_deref()
-        .map_or_default(|k| format!("{} ", provider_label(k)));
+        .map(provider_label)
+        .filter(|label| !label.is_empty())
+        .map_or_default(|label| format!("{label} "));
     match filter.threads {
         ThreadFilterKind::Pinned => format!("No pinned {agent}threads"),
         ThreadFilterKind::Working => format!("No {agent}threads are working"),
@@ -582,6 +599,28 @@ mod tests {
         );
         assert_eq!(provider_label("claude-code"), "Claude Code");
         assert_eq!(provider_label("pi"), "pi");
+        // Padded/cased kinds label like the composer's, and
+        // every known kind has a label here too.
+        assert_eq!(provider_label(" Claude-Code "), "Claude Code");
+        assert_eq!(provider_label("ANTIGRAVITY"), "Antigravity");
+        assert_eq!(provider_label(" acp "), "ACP");
+        assert_eq!(provider_label(" some-harness "), "some-harness");
+        // A blank agent filter narrows nothing and leaves no
+        // dangling space in the copy.
+        let blank = SidebarFilter {
+            threads: ThreadFilterKind::Pinned,
+            agent: Some("  ".to_string()),
+            attention: false,
+        };
+        assert_eq!(filter_summary(&blank), "Pinned");
+        assert_eq!(filter_empty_text(&blank), "No pinned threads");
+        assert!(
+            !SidebarFilter {
+                agent: Some(" ".to_string()),
+                ..SidebarFilter::default()
+            }
+            .is_filtering()
+        );
     }
 
     #[test]
@@ -606,6 +645,16 @@ mod tests {
             attention: false,
         };
         assert!(!thread_matches_filter(&t, &wrong_agent, None));
+        // Agent kinds compare padded/cased-insensitively, and
+        // a blank agent narrows nothing.
+        for agent in [" Codex ", "CODEX", "  "] {
+            let filter = SidebarFilter {
+                threads: ThreadFilterKind::All,
+                agent: Some(agent.to_string()),
+                attention: false,
+            };
+            assert!(thread_matches_filter(&t, &filter, None), "{agent:?}");
+        }
         // Search is trimmed, case-insensitive, title or preview.
         assert!(thread_matches_search(&t, "  thread T1 "));
         assert!(thread_matches_search(&t, "checkout"));

@@ -273,10 +273,13 @@ impl Link {
         out: &mut LinkOutput,
     ) {
         let problem = err.problem();
+        // Problem kinds compare trimmed + lowercased: a
+        // padded/cased permission refusal is still fatal,
+        // not a recoverable error to retry against.
         let fatal = matches!(err.code, -32001 | -32002)
             || problem
                 .as_ref()
-                .is_some_and(|p| p.kind == "permission" && !p.retryable);
+                .is_some_and(|p| p.kind.trim().eq_ignore_ascii_case("permission") && !p.retryable);
         let message = problem
             .and_then(|p| p.title.or(p.hint))
             .unwrap_or(err.message);
