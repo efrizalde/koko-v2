@@ -2,7 +2,7 @@
 
 Status: accepted (M1)
 
-> Re-audit note (2026-12-20, HEAD `877c0d6`): the quality-gate
+> Re-audit note (2026-12-20, HEAD `aeaac4b`): the quality-gate
 > list below is the decision, not all of it is wired. fmt/clippy
 > `-D warnings`, workspace `unsafe_code = "forbid"`, and typed
 > errors are in force and CI-gated (10 jobs, including the

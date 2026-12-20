@@ -14,7 +14,8 @@ single-file `koko.exe` double-click build), but it is
 still untested on a real Windows
 machine (drag-over dispatch landed on fork 82036c8df3 and
 attachment upload `body_from` plus styled field paint on
-fork 8b8171150e, all device-untested), so a web build
+fork 8b8171150e and line-clamp on fork 02147f8d00, all
+device-untested), so a web build
 would still help. The refusal chain below is unchanged.)
 
 ## Restructure landed

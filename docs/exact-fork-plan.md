@@ -110,11 +110,11 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 paste/selection/pan/drop -> 8 end lists/insets/decorations
 (degrade removed) -> 9 drag-over dispatch -> 10 single-file
 double-click build -> 11 styled field paint -> 12 attachment
-upload body_from.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, and 12 have landed,
+upload body_from -> 13 line-clamp.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, and 13 have landed,
 including live daemon-event refresh via the announce
-transport (fork rev `8b8171150e`, which koko-data/koko-logic
-now build against): staged daemon HTTP/WebSocket/storage work runs
+transport (koko-data/koko-logic now build against fork rev
+`02147f8d00`, slice 13): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
 watching resources with no input turn. Images landed after that
 (51c82860d2): data:/symbol: sources decode and render. Text
@@ -234,8 +234,9 @@ fork diff minimal for rebase.
     host-side (64 MiB cap; a missing file fails as NotFound
     before any request) and runs the exchange under the
     module's deadline instead of the agent's 15 s global one.
-    koko-data/koko-logic now pin fork rev 8b8171150e so the
-    shipped dll encodes the wrapper. Proven by
+    koko-data/koko-logic pinned fork rev 8b8171150e at this
+    slice so the shipped dll encodes the wrapper (pin has
+    since moved to 02147f8d00, slice 13). Proven by
     a_body_from_a_file_crosses_the_module_seam_by_path (codec
     round-trip and refusals) and
     later_upload_posts_the_staged_file_body (local server

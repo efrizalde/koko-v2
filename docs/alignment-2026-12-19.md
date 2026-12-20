@@ -1,8 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `877c0d6`; CI is 10 jobs including `cargo-deny`
-> (run 50587411981 at `877c0d6`, all passing), and
+> HEAD `aeaac4b`; CI is 10 jobs including `cargo-deny`
+> (run 50589988731 at `aeaac4b`, all passing), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -14,7 +14,8 @@
 > untested on a real Windows machine (drag-over dispatch
 > landed on fork `82036c8df3`, device-untested; attachment
 > upload `body_from` and styled field paint landed on fork
-> `8b8171150e`, device-untested), and the MVP artifact now stages the five
+> `8b8171150e` and line-clamp on fork `02147f8d00`, all
+> device-untested), and the MVP artifact now stages the five
 > Geist TTFs + `OFL.txt` in `fonts/` for the host to load
 > automatically, and the artifact now also carries the
 > single-file `koko.exe` double-click build (plan, dll, and

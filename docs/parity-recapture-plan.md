@@ -36,7 +36,17 @@ re-captured, no parity claim follows), and again at
 `877c0d6` (round 47: tests/scripts/docs plus the fork pin
 for styled field paint and attachment upload — host paint
 changed, so captures owed below must be taken on the new
-pin; nothing re-captured, no parity claim follows)
+pin; nothing re-captured, no parity claim follows), and
+again at `aeaac4b` (round 48: tests/scripts/docs plus the
+parity slice `e05c675` — sidebar duplicate Projects pill
+dropped for one quiet Activity toggle, active project row
+no longer fills or dots a draft, fork pin moved to
+`02147f8d00` for line-clamp; its headless light recapture
+similarity numbers are recorded in
+`docs/exact-fork-plan.md` slice 13, are scratch/bitmap-
+harness measurements, not manifest captures, so nothing
+below is re-captured and no parity claim follows; captures
+owed must be taken on the `09018564b8` pin)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
@@ -59,7 +69,7 @@ notes with scope labels, snooze-wake reminder toast.
 | Surface | Captures | Era | Status |
 | :--- | :--- | :--- | :--- |
 | shell | 22 files, paired | M1, 2026-12-09 | Stale: dock, settings gear, search palette, org controls added since |
-| sidebar | 32 files, paired | M2 | Stale: snooze/promote/reopen hover, Activity/Projects toggle, search paging |
+| sidebar | 32 files, paired | M2 | Stale: snooze/promote/reopen hover, Activity toggle (duplicate Projects pill dropped in `e05c675`), search paging |
 | transcript | 33 files, paired | M3 | Stale: export button, compact chips, find segments, diff comments |
 | composer | 61 files, 15 states × 2 themes, 94.4–97.4% | M4, 2026-12-10 | Stale: compact attachment/quote chips, chip wrap, field-sizing/line-height/user-select removed in Exact 3 migration |
 | settings | LOG only, zero screenshots | M6 audit | Never captured |
