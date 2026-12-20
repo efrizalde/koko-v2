@@ -169,13 +169,22 @@ pub fn session_in_visible_projects(session: &SavedSession, project_paths: &[Stri
     if project_paths.is_empty() {
         return true;
     }
-    // Trailing slashes on either side name the same directory;
-    // the root path owns every absolute cwd.
-    let cwd = session.cwd.trim_end_matches('/');
+    // An unknown cwd belongs to no project; without this it
+    // would equal the trimmed root path below.
+    if session.cwd.is_empty() {
+        return false;
+    }
+    // Trailing separators on either side name the same
+    // directory; the root path owns every absolute cwd.
+    // Windows daemons report backslash paths, so compare in
+    // one separator spelling.
+    let cwd = session.cwd.replace('\\', "/");
+    let cwd = cwd.trim_end_matches('/');
     project_paths.iter().any(|path| {
         if path.is_empty() {
             return false;
         }
+        let path = path.replace('\\', "/");
         let path = path.trim_end_matches('/');
         cwd == path
             || cwd
@@ -246,10 +255,11 @@ pub fn session_title(session: &SavedSession) -> String {
 #[must_use]
 pub fn session_subtitle(session: &SavedSession) -> String {
     let provider = crate::composer::provider_label(&session.provider);
-    if session.cwd.is_empty() {
+    let cwd = session.cwd.trim();
+    if cwd.is_empty() {
         provider
     } else {
-        format!("{provider} \u{b7} {}", session.cwd)
+        format!("{provider} \u{b7} {cwd}")
     }
 }
 
@@ -846,5 +856,90 @@ mod tests {
             &row,
             &["/work/alpha".to_string()]
         ));
+    }
+
+    #[test]
+    fn visible_projects_match_windows_separators() {
+        let mut row = session("codex", "a", "2026-12-01T00:00:00Z");
+        // A Windows daemon reports backslash paths: children of
+        // the project must not filter out, and the two
+        // separator spellings name the same directory.
+        row.cwd = "C:\\work\\alpha\\sub".to_string();
+        assert!(session_in_visible_projects(
+            &row,
+            &["C:\\work\\alpha".to_string()]
+        ));
+        assert!(session_in_visible_projects(
+            &row,
+            &["C:/work/alpha/".to_string()]
+        ));
+        row.cwd = "C:/work/alpha".to_string();
+        assert!(session_in_visible_projects(
+            &row,
+            &["C:\\work\\alpha\\".to_string()]
+        ));
+        // A sibling sharing a name prefix is still not a child.
+        row.cwd = "C:\\work\\alphabet".to_string();
+        assert!(!session_in_visible_projects(
+            &row,
+            &["C:\\work\\alpha".to_string()]
+        ));
+        // UNC shares compare the same way.
+        row.cwd = "\\\\server\\share\\repo".to_string();
+        assert!(session_in_visible_projects(
+            &row,
+            &["\\\\server\\share".to_string()]
+        ));
+    }
+
+    #[test]
+    fn unknown_cwd_belongs_to_no_project() {
+        let mut row = session("codex", "a", "2026-12-01T00:00:00Z");
+        row.cwd = String::new();
+        // Not even the root project owns an unknown cwd, but
+        // the unscoped list still shows the session.
+        assert!(!session_in_visible_projects(&row, &["/".to_string()]));
+        assert!(session_in_visible_projects(&row, &[]));
+        assert_eq!(
+            filter_sessions(&[row.clone()], &["/".to_string()], "").len(),
+            0
+        );
+        // A whitespace-only cwd renders no dangling separator.
+        row.cwd = "  ".to_string();
+        assert_eq!(session_subtitle(&row), "Codex");
+        row.cwd = " /work/alpha ".to_string();
+        assert_eq!(session_subtitle(&row), "Codex \u{b7} /work/alpha");
+    }
+
+    #[test]
+    fn merge_ties_break_by_provider_then_id_first_wins() {
+        let at = "2026-12-01T00:00:00Z";
+        let mut stale = session("codex", "a", at);
+        stale.title = "First copy".to_string();
+        let mut newer_dup = session("codex", "a", "2026-12-09T00:00:00Z");
+        newer_dup.title = "Later duplicate".to_string();
+        let merged = merge_sessions(&[
+            vec![session("pi", "b", at), stale, session("codex", "c", at)],
+            vec![newer_dup, session("claude-code", "z", at)],
+        ]);
+        let keys: Vec<(&str, &str)> = merged
+            .iter()
+            .map(|s| (s.provider.as_str(), s.id.as_str()))
+            .collect();
+        // Same timestamp: provider, then id, for a stable order.
+        assert_eq!(
+            keys,
+            vec![
+                ("claude-code", "z"),
+                ("codex", "a"),
+                ("codex", "c"),
+                ("pi", "b")
+            ]
+        );
+        // The first copy of a duplicate wins; a later list
+        // cannot resurrect it with a newer timestamp.
+        assert_eq!(merged[1].title, "First copy");
+        assert_eq!(merge_sessions(&[]).len(), 0);
+        assert_eq!(merge_sessions(&[Vec::new(), Vec::new()]).len(), 0);
     }
 }

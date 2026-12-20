@@ -234,4 +234,38 @@ mod tests {
             ConnectionState::Backoff { delay_ms: 500 }
         );
     }
+
+    #[test]
+    fn out_of_phase_events_never_demote_a_live_connection() {
+        let mut c = Connection::new();
+        c.apply(ConnectionEvent::ConnectStarted, 0.5);
+        // A pairing verdict before the socket opens is stale:
+        // only Authenticating can be rejected for pairing.
+        assert_eq!(
+            *c.apply(ConnectionEvent::AuthNeedsPairing, 0.5),
+            ConnectionState::Connecting
+        );
+        c.apply(ConnectionEvent::SocketOpened, 0.5);
+        // A duplicate open while authenticating changes nothing.
+        assert_eq!(
+            *c.apply(ConnectionEvent::SocketOpened, 0.5),
+            ConnectionState::Authenticating
+        );
+        c.apply(ConnectionEvent::AuthSucceeded, 0.5);
+        // Once Ready, replayed handshake/backoff events from a
+        // previous socket must not demote the live session.
+        for event in [
+            ConnectionEvent::SocketOpened,
+            ConnectionEvent::AuthSucceeded,
+            ConnectionEvent::AuthNeedsPairing,
+            ConnectionEvent::BackoffElapsed,
+        ] {
+            assert_eq!(*c.apply(event, 0.5), ConnectionState::Ready);
+        }
+        // Default is a fresh disconnected machine.
+        assert_eq!(
+            *Connection::default().state(),
+            ConnectionState::Disconnected
+        );
+    }
 }
