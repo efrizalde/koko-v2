@@ -23,7 +23,8 @@ Three outcomes only:
   Exact preview requires `app.plan` (>=100 KiB; verified build is
   537 KB), `exact-windows-form.exe` and `exact-windows.exe`
   (each >=1 MiB with MZ magic; verified host is 8.9 MB),
-  `hello.plan`, `windows-plan.log`, `README.txt`. Likewise a
+  `hello.plan`, `windows-plan.log`, `README.txt`, and `fonts/`
+  with the five Geist TTFs + `OFL.txt`. Likewise a
   macOS `.app` zip (>=1 MiB, PK magic), a Tauri `.exe`
   (>=1 MiB, MZ), a web `site/` (>=10 KiB with real HTML), or a
   release workspace library (>=100 KiB, MZ/ELF/Mach-O magic).
@@ -91,7 +92,11 @@ host-commands + declared-fetches + paste/selection/pan/drop
 `docs/exact-fork-plan.md`) on windows-latest and uploads
 `exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
-as `koko-mvp-windows-exact-preview-<sha>`. Run from PowerShell in
+as `koko-mvp-windows-exact-preview-<sha>`. The artifact also ships
+`fonts/` (Geist + Geist Mono TTFs and `OFL.txt` from
+`apps/koko/assets/fonts/`); the host loads them automatically from
+beside the exe (`EXACT_WINDOWS_FONTS` overrides), so keep the
+folder with the exes. Run from PowerShell in
 the artifact folder (full steps in its `README.txt`):
 
 ```powershell

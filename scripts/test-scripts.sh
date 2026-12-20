@@ -76,6 +76,16 @@ make_text() { # <path> <text>
   mkdir -p "$(dirname "$1")"
   printf '%s\n' "$2" > "$1"
 }
+# make_win_fonts <dir>: the Geist faces a real windows-exact
+# artifact must ship in fonts/ beside the exes.
+make_win_fonts() {
+  for font in Geist-Regular.ttf Geist-Medium.ttf \
+              Geist-SemiBold.ttf Geist-Bold.ttf \
+              GeistMono-Regular.ttf; do
+    make_file "$1/fonts/$font" 130000
+  done
+  make_text "$1/fonts/OFL.txt" "SIL Open Font License"
+}
 
 VERIFY="bash $ROOT/scripts/verify-mvp-artifact.sh"
 # shellcheck disable=SC2086
@@ -94,6 +104,7 @@ make_file "$d/exact-windows.exe" 1100000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/windows-plan.log" "built"
 make_text "$d/README.txt" "preview"
+make_win_fonts "$d"
 GITHUB_OUTPUT=$TMP/gh-out GITHUB_STEP_SUMMARY=$TMP/gh-summary \
   run bash "$ROOT/scripts/verify-mvp-artifact.sh" windows-exact "$d" koko-mvp-windows-exact-preview
 expect_status "windows-exact real" 0
@@ -108,6 +119,8 @@ case "$OUT" in
 esac
 expect_file "windows-exact real manifest" "$d/MANIFEST.txt"
 expect_contains "manifest status real" "status: real" "$(cat "$d/MANIFEST.txt")"
+expect_contains "manifest lists shipped fonts" \
+  "fonts/Geist-Regular.ttf" "$(cat "$d/MANIFEST.txt")"
 expect_no_file "real has no NOT-A-BUILD" "$d/NOT-A-BUILD.txt"
 expect_contains "artifact name has no REFUSAL" \
   "artifact_name=koko-mvp-windows-exact-preview-" "$(cat "$TMP/gh-out")"
@@ -142,6 +155,7 @@ make_file "$d/exact-windows-form.exe" 1100000 MZ
 make_file "$d/exact-windows.exe" 1100000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/README.txt" "preview"
+make_win_fonts "$d"
 verify windows-exact "$d"
 expect_status "refusal dir restaged real" 0
 expect_no_file "stale NOT-A-BUILD removed" "$d/NOT-A-BUILD.txt"
@@ -176,6 +190,33 @@ make_text "$d/README.txt" "preview"
 verify windows-exact "$d"
 expect_status "windows-exact bad magic invalid" 1
 expect_contains "invalid names bad magic" "bad-magic:exact-windows.exe"
+
+# A plan without fonts/ would silently render in Segoe UI instead
+# of Geist; that is broken staging, not a real preview.
+d=$TMP/win-invalid-nofonts
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+verify windows-exact "$d"
+expect_status "windows-exact missing fonts invalid" 1
+expect_contains "invalid names missing font" "missing:fonts/Geist-Regular.ttf"
+expect_contains "invalid names missing font licence" "missing:fonts/OFL.txt"
+
+d=$TMP/win-invalid-stubfont
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+make_win_fonts "$d"
+make_file "$d/fonts/GeistMono-Regular.ttf" 837
+verify windows-exact "$d"
+expect_status "windows-exact stub font invalid" 1
+expect_contains "invalid names trivial font" "trivial:fonts/GeistMono-Regular.ttf"
 
 d=$TMP/win-invalid-nolog
 mkdir -p "$d"
@@ -351,6 +392,7 @@ if [ "$(id -u)" -ne 0 ]; then
   make_file "$d/hello.plan" 257
   make_text "$d/windows-plan.log" "built"
   make_text "$d/README.txt" "preview"
+  make_win_fonts "$d"
   verify windows-exact "$d"
   expect_status "unreadable app.plan invalid" 1
   expect_contains "invalid names unreadable plan" "unreadable:app.plan"
