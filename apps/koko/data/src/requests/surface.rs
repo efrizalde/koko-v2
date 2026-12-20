@@ -273,11 +273,16 @@ impl Koko {
 
     /// Folds `RequestAnswered`.
     pub fn requests_on_answered(&mut self, approval_id: &str) {
+        // A padded id settles the same card; a blank one
+        // settles nothing (and must not clear a live draft).
+        let Some(approval_id) = crate::canonical_id(approval_id) else {
+            return;
+        };
         // An answered question's typed draft is settled, not expired.
         self.requests
             .expired
-            .retain(|draft| draft.key != approval_id);
-        if self.requests.sending_id == approval_id {
+            .retain(|draft| !crate::same_id(&draft.key, &approval_id));
+        if crate::same_id(&self.requests.sending_id, &approval_id) {
             self.requests.sending_id.clear();
         }
         // A settled secret/askpass value must not linger in view
@@ -348,7 +353,10 @@ impl Koko {
 
     /// Folds `RequestFailed`: the card stays with failure copy.
     pub fn requests_on_failed(&mut self, approval_id: &str, message: &str) {
-        if self.requests.sending_id == approval_id {
+        let Some(approval_id) = crate::canonical_id(approval_id) else {
+            return;
+        };
+        if crate::same_id(&self.requests.sending_id, &approval_id) {
             self.requests.sending_id.clear();
         }
         if let Some(state) = &mut self.requests.question {
@@ -357,7 +365,7 @@ impl Koko {
         if let Some(state) = &mut self.requests.async_state {
             state.sending = false;
         }
-        self.requests.error = if message.is_empty() {
+        self.requests.error = if message.trim().is_empty() {
             SEND_FAILED.to_string()
         } else {
             message.to_string()
@@ -368,10 +376,15 @@ impl Koko {
     /// Folds `RequestProgress`. Returns frames when the update
     /// completes an armed cross-machine page open (the handoff
     /// call).
-    pub fn requests_on_progress(&mut self, progress: RequestProgress) -> Vec<String> {
-        self.requests
-            .progress
-            .insert(progress.approval_id.clone(), progress);
+    pub fn requests_on_progress(&mut self, mut progress: RequestProgress) -> Vec<String> {
+        // Progress keys by card identity: padded folds onto
+        // the card, blank keys nothing a card can match.
+        let Some(approval_id) = crate::canonical_id(&progress.approval_id) else {
+            return Vec::new();
+        };
+        progress.approval_id = approval_id.clone();
+        progress.thread_id = progress.thread_id.trim().to_string();
+        self.requests.progress.insert(approval_id, progress);
         let frames = self.login_maybe_handoff();
         self.announce();
         frames
@@ -382,10 +395,22 @@ impl Koko {
     pub fn requests_on_listed(&mut self, approvals: Vec<ApprovalRequest>) {
         if let Some(state) = &mut self.transcript {
             let thread_id = state.thread_id.clone();
-            state.pending_approvals = approvals
+            // Padded ids fold onto their card/thread, blank
+            // ids name no card, duplicates list once. A blank
+            // thread id stays global, as before.
+            let approvals: Vec<ApprovalRequest> = approvals
                 .into_iter()
-                .filter(|a| a.thread_id.is_empty() || a.thread_id == thread_id)
+                .filter(|a| {
+                    a.thread_id.trim().is_empty() || crate::same_id(&a.thread_id, &thread_id)
+                })
+                .map(|mut a| {
+                    a.thread_id = a.thread_id.trim().to_string();
+                    a.turn_id = a.turn_id.trim().to_string();
+                    a.tool_call_id = a.tool_call_id.and_then(|id| crate::canonical_id(&id));
+                    a
+                })
                 .collect();
+            state.pending_approvals = crate::dedupe_by_id(approvals, |a| &mut a.id);
         }
         let _ = self.requests_sync();
         self.announce();

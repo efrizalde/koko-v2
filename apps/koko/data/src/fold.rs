@@ -35,7 +35,7 @@ impl Koko {
             match event {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
-                    self.daemon_version = info.version.clone();
+                    self.daemon_version = info.version.trim().to_string();
                     // Padded machine ids would never match a
                     // request's machine, reading this computer
                     // as remote; blank ones name no machine.
@@ -46,9 +46,9 @@ impl Koko {
                     self.requests.login_handoff_feature = info
                         .features
                         .iter()
-                        .any(|feature| feature == crate::requests::LOGIN_HANDOFF_FEATURE);
+                        .any(|feature| feature.trim() == crate::requests::LOGIN_HANDOFF_FEATURE);
                     self.accounts_login_handoff_feature = info.features.iter().any(|feature| {
-                        feature == crate::account_login::ACCOUNTS_LOGIN_HANDOFF_FEATURE
+                        feature.trim() == crate::account_login::ACCOUNTS_LOGIN_HANDOFF_FEATURE
                     });
                     // No endpoint yet reads as local, matching
                     // the reference client.
@@ -57,10 +57,10 @@ impl Koko {
                         .as_ref()
                         .is_none_or(|ep| endpoint_is_loopback(&ep.ws_url));
                     self.daemon_remote = !local;
-                    if !info.hostname.is_empty() && !local {
+                    if !info.hostname.trim().is_empty() && !local {
                         // Loopback keeps the reference "This computer"
                         // label; remote machines show their hostname.
-                        self.machine_name = info.hostname.clone();
+                        self.machine_name = info.hostname.trim().to_string();
                     }
                 }
                 LinkEvent::Projects(projects) => {
@@ -139,7 +139,10 @@ impl Koko {
                         self.search_results = hits;
                     }
                     self.search_append = false;
-                    self.search_cursor = page.next_cursor;
+                    // A blank cursor pages nowhere (load-more
+                    // would refetch page one forever); a padded
+                    // one is the same cursor trimmed.
+                    self.search_cursor = page.next_cursor.and_then(|c| canonical_id(&c));
                     self.announce();
                 }
                 LinkEvent::SchedulesChanged(note) => {
@@ -156,10 +159,24 @@ impl Koko {
                 }
                 LinkEvent::SchedulePreview(preview) => {
                     if self.m8_editor.kind == "schedule" {
-                        self.m8_editor.preview = match &preview.error {
-                            Some(err) => err.clone(),
-                            None if preview.times.is_empty() => "No upcoming runs.".to_string(),
-                            None => format!("Next runs: {}", preview.times.join(", ")),
+                        // A blank error is no error, and blank or
+                        // repeated times are not runs to list.
+                        let error = preview
+                            .error
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|err| !err.is_empty());
+                        let mut seen = std::collections::HashSet::new();
+                        let times: Vec<&str> = preview
+                            .times
+                            .iter()
+                            .map(|t| t.trim())
+                            .filter(|t| !t.is_empty() && seen.insert(*t))
+                            .collect();
+                        self.m8_editor.preview = match error {
+                            Some(err) => err.to_string(),
+                            None if times.is_empty() => "No upcoming runs.".to_string(),
+                            None => format!("Next runs: {}", times.join(", ")),
                         };
                     }
                     self.announce();
@@ -324,24 +341,46 @@ impl Koko {
                     }
                 }
                 LinkEvent::ThreadSubscribed {
+                    thread_id,
                     snapshot: Some(snapshot),
                     ..
                 } => {
-                    if let Some(state) = &mut self.transcript {
-                        state.seed(&snapshot);
+                    // A gap snapshot for a subscription the
+                    // person already left must not reseed the
+                    // open transcript with another thread.
+                    if self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, &thread_id))
+                        || self
+                            .transcript
+                            .as_ref()
+                            .is_some_and(|state| same_id(&state.thread_id, &thread_id))
+                    {
+                        if let Some(state) = &mut self.transcript
+                            && same_id(&state.thread_id, &thread_id)
+                        {
+                            state.seed(&snapshot);
+                        }
+                        frames.extend(self.request_missing_diffs());
+                        let toasts = self.requests_sync();
+                        let _ = toasts; // shell event toasts cover arrivals
+                        frames.extend(self.requests_refresh());
+                        self.announce();
                     }
-                    frames.extend(self.request_missing_diffs());
-                    let toasts = self.requests_sync();
-                    let _ = toasts; // shell event toasts cover arrivals
-                    frames.extend(self.requests_refresh());
-                    self.announce();
                 }
                 LinkEvent::ToolOutput {
+                    thread_id,
                     tool_call_id,
                     result,
-                    ..
                 } => {
-                    if let Some(state) = &mut self.transcript {
+                    // Another thread's hydration must not paint
+                    // over a same-id call in the open transcript;
+                    // a padded id is still that call.
+                    if let Some(tool_call_id) = canonical_id(&tool_call_id)
+                        && let Some(state) = &mut self.transcript
+                        && same_id(&state.thread_id, &thread_id)
+                    {
                         state.hydrating.remove(&tool_call_id);
                         for block in &mut state.blocks {
                             if let Block::Tool {
@@ -353,7 +392,7 @@ impl Koko {
                                 is_error,
                                 ..
                             } = block
-                                && call.id == tool_call_id
+                                && same_id(&call.id, &tool_call_id)
                             {
                                 *output = Some(result.output.clone());
                                 *output_omitted = false;
@@ -367,8 +406,22 @@ impl Koko {
                     }
                     self.announce();
                 }
-                LinkEvent::TurnDiff { turn_id, diff, .. } => {
-                    if let Some(state) = &mut self.transcript {
+                LinkEvent::TurnDiff {
+                    thread_id,
+                    turn_id,
+                    diff,
+                } => {
+                    if let Some(turn_id) = canonical_id(&turn_id)
+                        && let Some(state) = &mut self.transcript
+                        && same_id(&state.thread_id, &thread_id)
+                    {
+                        // Blank/duplicate file rows are one file
+                        // (or none), in the stored diff too.
+                        let mut diff = *diff;
+                        let mut seen_paths = std::collections::HashSet::new();
+                        diff.files.retain(|file| {
+                            !file.path.trim().is_empty() && seen_paths.insert(file.path.clone())
+                        });
                         if !diff.patch.is_empty() {
                             for (path, text) in split_patch_files(&diff.patch) {
                                 state.patches.insert(
@@ -392,14 +445,17 @@ impl Koko {
                             }
                         }
                         let entry = state.diffs.entry(turn_id).or_default();
-                        entry.diff = Some(*diff);
+                        entry.diff = Some(diff);
                     }
                     self.announce();
                 }
-                LinkEvent::TurnDiffFailed { turn_id, .. } => {
+                LinkEvent::TurnDiffFailed { thread_id, turn_id } => {
                     // Silent: no card, no banner (reference behaviour).
                     // `requested` stays set so the turn is not refetched.
-                    if let Some(state) = &mut self.transcript {
+                    if let Some(turn_id) = canonical_id(&turn_id)
+                        && let Some(state) = &mut self.transcript
+                        && same_id(&state.thread_id, &thread_id)
+                    {
                         let prefix = format!("{turn_id}:");
                         for (patch_key, patch_state) in &mut state.patches {
                             if patch_key.starts_with(&prefix)
@@ -413,20 +469,46 @@ impl Koko {
                         entry.diff = None;
                     }
                 }
-                LinkEvent::ToolOutputFailed { tool_call_id, .. } => {
-                    if let Some(state) = &mut self.transcript {
+                LinkEvent::ToolOutputFailed {
+                    thread_id,
+                    tool_call_id,
+                } => {
+                    if let Some(tool_call_id) = canonical_id(&tool_call_id)
+                        && let Some(state) = &mut self.transcript
+                        && same_id(&state.thread_id, &thread_id)
+                    {
                         state.hydrating.remove(&tool_call_id);
                     }
                 }
-                LinkEvent::ThreadLoadFailed { page, message, .. } => {
+                LinkEvent::ThreadLoadFailed {
+                    thread_id,
+                    page,
+                    message,
+                } => {
+                    let message = if message.trim().is_empty() {
+                        "This thread couldn't load. Try again.".to_string()
+                    } else {
+                        message
+                    };
                     if page {
                         if let Some(state) = &mut self.transcript
+                            && same_id(&state.thread_id, &thread_id)
                             && let Some(cursor) = state.page_in_flight.take()
                         {
                             state.note_page_failed(cursor, message);
                         }
                         self.announce();
-                    } else {
+                    } else if self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, &thread_id))
+                        || self
+                            .transcript
+                            .as_ref()
+                            .is_some_and(|state| same_id(&state.thread_id, &thread_id))
+                    {
+                        // A stale load failure for a thread the
+                        // person left must not banner the open one.
                         self.failure = Some(message);
                     }
                 }
@@ -464,30 +546,34 @@ impl Koko {
                             self.pr_details.insert(number, detail);
                         }
                         self.announce();
-                    } else if let Some(visual_id) = tag.strip_prefix("visual.frame:") {
+                    } else if let Some(visual_id) =
+                        tag.strip_prefix("visual.frame:").and_then(canonical_id)
+                    {
                         if let Ok(frame) =
                             koko_protocol::surfaces::VisualFrameResult::deserialize(&result)
                             && let Ok(endpoint) = self.endpoint()
                         {
                             let base = daemon_http_base(&endpoint.ws_url);
-                            let url = if frame.url.starts_with("http://")
-                                || frame.url.starts_with("https://")
+                            let frame_url = frame.url.trim();
+                            let ticket = frame.ticket.trim();
+                            let url = if frame_url.starts_with("http://")
+                                || frame_url.starts_with("https://")
                             {
-                                Some(frame.url)
-                            } else if frame.url.starts_with('/') {
-                                Some(format!("{base}{}", frame.url))
-                            } else if !frame.url.is_empty() {
-                                Some(format!("{base}/{}", frame.url))
-                            } else if !frame.ticket.is_empty() {
+                                Some(frame_url.to_string())
+                            } else if frame_url.starts_with('/') {
+                                Some(format!("{base}{frame_url}"))
+                            } else if !frame_url.is_empty() {
+                                Some(format!("{base}/{frame_url}"))
+                            } else if !ticket.is_empty() {
                                 Some(format!(
                                     "{base}/visual-frame/{}",
-                                    url_encode(&frame.ticket).replace('/', "%2F")
+                                    url_encode(ticket).replace('/', "%2F")
                                 ))
                             } else {
                                 None
                             };
                             if let Some(url) = url {
-                                self.visual_urls.insert(visual_id.to_string(), url);
+                                self.visual_urls.insert(visual_id, url);
                             }
                         }
                         self.announce();
@@ -522,8 +608,10 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::TerminalOutput { terminal_id, text } => {
-                    self.shell_on_terminal_output(&terminal_id, &text);
-                    self.announce();
+                    if let Some(terminal_id) = canonical_id(&terminal_id) {
+                        self.shell_on_terminal_output(&terminal_id, &text);
+                        self.announce();
+                    }
                 }
                 LinkEvent::Live { .. } => {
                     self.connection = ConnectionState::Ready;

@@ -164,6 +164,8 @@ mod stale_confirm_tests;
 #[cfg(test)]
 mod stale_editor_tests;
 #[cfg(test)]
+mod stale_fold_tests;
+#[cfg(test)]
 mod surfaces_bogus_tests;
 #[cfg(test)]
 mod value_rows_tests;
