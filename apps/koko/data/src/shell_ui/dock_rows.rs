@@ -377,12 +377,138 @@ impl Koko {
                     }
                 }
             }
-            ShellPanel::Notes => {}
+            ShellPanel::Notes => rows.extend(self.shell_dock_note_rows(&selected)),
             ShellPanel::Project => {
                 rows.extend(self.shell_project_panel_rows());
             }
         }
         rows
+    }
+
+    /// Notes dock rows: the selected thread's notes, its
+    /// project's (and Coordinator project's) notes, and global
+    /// notes, pinned first then most recently updated. Other
+    /// projects'/threads' notes, unknown-scope notes, and
+    /// soft-deleted notes stay out; the Notes page lists all.
+    pub(crate) fn shell_dock_note_rows(&self, selected: &str) -> Vec<DockRow> {
+        use koko_protocol::projects::NoteScope;
+        let thread = self.shell_thread(selected);
+        let mut project_ids: Vec<&str> = Vec::new();
+        if let Some(thread) = thread {
+            if !thread.project_id.is_empty() {
+                project_ids.push(&thread.project_id);
+            }
+            if let Some(coordinator) = thread.coordinator_project_id.as_deref()
+                && !coordinator.is_empty()
+                && !project_ids.contains(&coordinator)
+            {
+                project_ids.push(coordinator);
+            }
+        }
+        let mut notes =
+            koko_core::projects::notes_in_scope(&self.m8.notes, NoteScope::Global, None);
+        for project_id in &project_ids {
+            notes.extend(koko_core::projects::notes_in_scope(
+                &self.m8.notes,
+                NoteScope::Project,
+                Some(project_id),
+            ));
+        }
+        notes.extend(
+            koko_core::projects::notes_in_scope(&self.m8.notes, NoteScope::Thread, None)
+                .into_iter()
+                .filter(|note| note.thread_id.as_deref() == Some(selected)),
+        );
+        koko_core::projects::sort_notes(&mut notes, koko_core::projects::DeletedNotes::Exclude);
+        notes
+            .into_iter()
+            .map(|note| {
+                let scope = match note.scope {
+                    NoteScope::Global => "Global".to_string(),
+                    NoteScope::Thread => "This thread".to_string(),
+                    NoteScope::Project => {
+                        let name = note
+                            .project_id
+                            .as_deref()
+                            .map(|id| project_name_of(&self.projects, id))
+                            .unwrap_or_default();
+                        let label = if note.project_role
+                            == Some(koko_protocol::projects::ProjectNoteRole::Brief)
+                        {
+                            "Project brief"
+                        } else {
+                            "Project"
+                        };
+                        if name.is_empty() {
+                            label.to_string()
+                        } else {
+                            format!("{label} \u{b7} {name}")
+                        }
+                    }
+                    NoteScope::Unknown => String::new(),
+                };
+                let preview = note.preview.trim();
+                let detail = if preview.is_empty() {
+                    scope
+                } else if scope.is_empty() {
+                    preview.to_string()
+                } else {
+                    format!("{scope} \u{b7} {preview}")
+                };
+                let checklist = koko_core::projects::checklist_label(note);
+                DockRow {
+                    id: note.id.clone(),
+                    test_id: format!("dock-note-{}", note.id),
+                    title: if note.title.trim().is_empty() {
+                        "Untitled note".to_string()
+                    } else {
+                        note.title.clone()
+                    },
+                    detail,
+                    badge: if !checklist.is_empty() {
+                        checklist
+                    } else if note.pinned {
+                        "Pinned".to_string()
+                    } else {
+                        String::new()
+                    },
+                    kind: "note",
+                    depth: 0,
+                    action: "open".to_string(),
+                    value: String::new(),
+                }
+            })
+            .collect()
+    }
+
+    /// Opens a loaded note in the Notes-page editor (the only
+    /// note editor surface) and fetches its body. An id naming
+    /// no live note opens nothing.
+    pub(crate) fn shell_open_note_editor(&mut self, store: &mut Store, id: &str) {
+        let Some(note) = self
+            .m8
+            .notes
+            .iter()
+            .find(|note| note.id == id && note.deleted_at.is_none())
+        else {
+            return;
+        };
+        let (title, revision) = (note.title.clone(), note.revision);
+        self.m8_browse = None;
+        self.m8_scan = None;
+        self.m8_scan_selected.clear();
+        self.m8_editor = crate::M8Editor {
+            kind: "note".to_string(),
+            id: id.to_string(),
+            title,
+            revision,
+            loading: true,
+            time: "09:00".to_string(),
+            ..crate::M8Editor::default()
+        };
+        self.shell.rail_page = "notes".to_string();
+        let req = crate::projects::notes_get(id);
+        self.send_m8(store, req);
     }
 
     /// Coordinator project-pane rows (Project dock panel).
@@ -416,16 +542,32 @@ impl Koko {
                     value,
                 }
             };
+        let brief_id = koko_core::projects::notes_in_scope(
+            &self.m8.notes,
+            koko_protocol::projects::NoteScope::Project,
+            Some(&project_id),
+        )
+        .into_iter()
+        .find(|note| note.project_role == Some(koko_protocol::projects::ProjectNoteRole::Brief))
+        .map(|note| note.id.clone());
         rows.push(DockRow {
             id: "brief".to_string(),
             test_id: "dock-project-brief".to_string(),
             title: format!("{project_name} brief"),
-            detail: "Saved in the project notes.".to_string(),
+            detail: if brief_id.is_some() {
+                "Saved in the project notes.".to_string()
+            } else {
+                "No brief saved yet.".to_string()
+            },
             badge: String::new(),
             kind: "note",
             depth: 0,
-            action: "open".to_string(),
-            value: String::new(),
+            action: if brief_id.is_some() {
+                "open".to_string()
+            } else {
+                String::new()
+            },
+            value: brief_id.unwrap_or_default(),
         });
         rows.push(setting(
             "autonomy",
@@ -607,6 +749,12 @@ impl Koko {
                     row_id.to_string(),
                 ));
             }
+            (ShellPanel::Notes, "open") => {
+                self.shell_open_note_editor(store, row_id);
+            }
+            (ShellPanel::Project, "open") if !value.is_empty() => {
+                self.shell_open_note_editor(store, value);
+            }
             (ShellPanel::Project, "set") => {
                 if let Some(project_id) = self
                     .selected_thread()
@@ -633,7 +781,6 @@ impl Koko {
             }
             _ => {}
         }
-        let _ = store;
         frames
     }
 }

@@ -113,6 +113,8 @@ mod composer_dock_bogus_tests;
 #[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]
+mod dock_notes_tests;
+#[cfg(test)]
 mod edge_tests;
 #[cfg(test)]
 mod enum_bogus_tests;
