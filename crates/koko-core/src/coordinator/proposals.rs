@@ -316,8 +316,8 @@ pub fn git_card(action: &GitAction) -> ProposalCard {
             branch,
             ahead,
         } => (
-            format!("Push {branch}?"),
-            format!("{} to send to {remote}.", commits_label(*ahead)),
+            format!("Push {}?", branch.trim()),
+            format!("{} to send to {}.", commits_label(*ahead), remote.trim()),
             "Push".to_string(),
             None,
             None,
@@ -329,11 +329,16 @@ pub fn git_card(action: &GitAction) -> ProposalCard {
             base,
             ..
         } => (
-            format!("Push {branch} and open a pull request?"),
-            if base.is_empty() {
-                format!("{} to send to {remote}.", commits_label(*ahead))
+            format!("Push {} and open a pull request?", branch.trim()),
+            if base.trim().is_empty() {
+                format!("{} to send to {}.", commits_label(*ahead), remote.trim())
             } else {
-                format!("{} ahead of {base} on {remote}.", commits_label(*ahead))
+                format!(
+                    "{} ahead of {} on {}.",
+                    commits_label(*ahead),
+                    base.trim(),
+                    remote.trim()
+                )
             },
             "Push and open PR".to_string(),
             None,
@@ -349,7 +354,7 @@ pub fn git_card(action: &GitAction) -> ProposalCard {
                 "{} PR #{number}?",
                 if *squash { "Squash-merge" } else { "Merge" }
             ),
-            title.clone(),
+            title.trim().to_string(),
             "Merge PR".to_string(),
             Some(MERGE_WARNING.to_string()),
             checks_label(*checks),
@@ -380,7 +385,23 @@ pub fn setting_value_label(
     let Some(value) = value else {
         return "Default".to_string();
     };
-    match path {
+    // Integral floats (2.0) are the same count a JSON
+    // encoder may spell either way; fractional/negative
+    // values stay raw rather than rounding into a label.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "guarded finite integral float in u64 range"
+    )]
+    let value_u64 = value.as_u64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|n| {
+                n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n < 18_446_744_073_709_551_616.0
+            })
+            .map(|n| n as u64)
+    });
+    match path.trim() {
         "lead_autonomy" => value
             .as_str()
             .and_then(CoordinatorAutonomy::from_wire)
@@ -402,18 +423,21 @@ pub fn setting_value_label(
                 "Ask first".to_string()
             }
         }
-        "rotation_budget_tokens" => value
-            .as_u64()
-            .map_or_else(|| value.to_string(), rotation_budget_label),
-        "lead_max_children" => value.as_u64().map_or_else(
+        "rotation_budget_tokens" => {
+            value_u64.map_or_else(|| value.to_string(), rotation_budget_label)
+        }
+        "lead_max_children" => value_u64.map_or_else(
             || value.to_string(),
             |count| format!("{count} {}", if count == 1 { "agent" } else { "agents" }),
         ),
-        _ if path.starts_with("role_defaults.") => role_default_from_json(value)
+        _ if path.trim().starts_with("role_defaults.") => role_default_from_json(value)
             .and_then(|role| role.label(statuses))
             .unwrap_or_else(|| "Default".to_string()),
         _ => match value {
-            Value::String(text) => text.clone(),
+            // A blank proposed value reads as no value, not
+            // as an empty row label.
+            Value::String(text) if text.trim().is_empty() => "Default".to_string(),
+            Value::String(text) => text.trim().to_string(),
             other => other.to_string(),
         },
     }

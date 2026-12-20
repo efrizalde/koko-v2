@@ -438,7 +438,12 @@ impl GitStatus {
     /// Writes pause while a git operation runs or conflicts exist.
     #[must_use]
     pub fn writes_paused(&self) -> bool {
-        self.operation.is_some() || self.conflicted_files > 0
+        // A blank operation name is no operation; pausing on
+        // it would block writes with nothing to wait for.
+        self.operation
+            .as_deref()
+            .is_some_and(|operation| !operation.trim().is_empty())
+            || self.conflicted_files > 0
     }
 }
 
@@ -476,6 +481,26 @@ mod tests {
             ..clean
         };
         assert!(conflicted.writes_paused());
+    }
+
+    #[test]
+    fn writes_do_not_pause_on_blank_operation() {
+        // A blank operation name is no operation: pausing
+        // on it blocks writes with nothing to wait for.
+        for operation in [None, Some(String::new()), Some("   ".to_string())] {
+            let status = GitStatus {
+                is_git: true,
+                operation,
+                ..GitStatus::default()
+            };
+            assert!(!status.writes_paused());
+        }
+        let status = GitStatus {
+            is_git: true,
+            operation: Some(" rebase ".to_string()),
+            ..GitStatus::default()
+        };
+        assert!(status.writes_paused());
     }
 
     #[test]

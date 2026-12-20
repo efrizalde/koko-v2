@@ -156,22 +156,25 @@ impl RoleDefault {
 /// A model's catalog name, else its id.
 #[must_use]
 pub fn model_display_name(statuses: &[ProviderStatus], kind: &str, model: &str) -> String {
+    let kind = kind.trim();
+    let model = model.trim();
     statuses
         .iter()
-        .find(|status| status.kind == kind)
+        .find(|status| status.kind.trim() == kind)
         .and_then(|status| {
             status.models.iter().find(|candidate| {
-                candidate.id == model || candidate.resolved_id.as_deref() == Some(model)
+                candidate.id.trim() == model
+                    || candidate
+                        .resolved_id
+                        .as_deref()
+                        .is_some_and(|resolved| resolved.trim() == model)
             })
         })
         .map_or_else(
             || model.to_string(),
-            |candidate| {
-                if candidate.display_name.is_empty() {
-                    model.to_string()
-                } else {
-                    candidate.display_name.clone()
-                }
+            |candidate| match candidate.display_name.trim() {
+                "" => model.to_string(),
+                display => display.to_string(),
             },
         )
 }
@@ -332,7 +335,14 @@ pub fn effective_settings(
     defaults: &CoordinatorDefaults,
     project: Option<&CoordinatorOverrides>,
 ) -> EffectiveCoordinatorSettings {
-    let mut role_defaults = defaults.role_defaults.clone();
+    // Global defaults clean like project overrides: a blank
+    // or padded stored default is unset/trimmed, not an
+    // effective role that labels blank.
+    let mut role_defaults: BTreeMap<CoordinatorRole, RoleDefault> = defaults
+        .role_defaults
+        .iter()
+        .filter_map(|(role, value)| value.cleaned().map(|cleaned| (*role, cleaned)))
+        .collect();
     if let Some(project) = project {
         for (role, value) in &project.role_defaults {
             // An empty role default is unset (the chip reads it as

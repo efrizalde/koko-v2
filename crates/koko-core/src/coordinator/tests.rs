@@ -1293,3 +1293,100 @@ fn checks_label_clamps_breakdown_to_total() {
         Some(("2 checks skipped".to_string(), ChecksTone::Ok))
     );
 }
+
+#[test]
+fn effective_settings_clean_global_role_defaults() {
+    // Stored global defaults clean like project overrides:
+    // blank roles drop out, padded fields trim, instead of
+    // becoming effective roles that label blank.
+    let mut defaults = CoordinatorDefaults::default();
+    defaults.role_defaults.insert(
+        CoordinatorRole::Research,
+        RoleDefault {
+            provider: None,
+            model: Some("   ".to_string()),
+            effort: None,
+        },
+    );
+    defaults.role_defaults.insert(
+        CoordinatorRole::Review,
+        RoleDefault {
+            provider: None,
+            model: Some(" opus ".to_string()),
+            effort: Some(" high ".to_string()),
+        },
+    );
+    let effective = effective_settings(&defaults, None);
+    assert!(
+        !effective
+            .role_defaults
+            .contains_key(&CoordinatorRole::Research)
+    );
+    let review = &effective.role_defaults[&CoordinatorRole::Review];
+    assert_eq!(review.model.as_deref(), Some("opus"));
+    assert_eq!(review.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn model_display_name_blank_and_padded_catalog_entries() {
+    let mut statuses = vec![status("claude-code", Vec::new())];
+    statuses[0].models = vec![ProviderModel {
+        id: "opus".to_string(),
+        display_name: "   ".to_string(),
+        ..Default::default()
+    }];
+    // A blank catalog name falls back to the model id, and
+    // padded kind/model still find the entry.
+    assert_eq!(
+        model_display_name(&statuses, " claude-code ", " opus "),
+        "opus"
+    );
+    statuses[0].models[0].display_name = " Opus 5.5 ".to_string();
+    assert_eq!(
+        model_display_name(&statuses, "claude-code", "opus"),
+        "Opus 5.5"
+    );
+}
+
+#[test]
+fn setting_value_label_padded_path_integral_float_and_blank() {
+    let label = |path: &str, value: Value| setting_value_label(path, Some(&value), &[]);
+    assert_eq!(label(" lead_max_children ", json!(2.0)), "2 agents");
+    assert_eq!(label("rotation_budget_tokens", json!(200_000.0)), "200k");
+    // Fractional/negative counts stay raw, never rounded
+    // into a plausible label.
+    assert_eq!(label("lead_max_children", json!(1.5)), "1.5");
+    assert_eq!(label("lead_max_children", json!(-2)), "-2");
+    assert_eq!(label("lead_max_children", json!(0)), "0 agents");
+    // A blank proposed string is no value; a padded one
+    // labels trimmed.
+    assert_eq!(label("brief", json!("   ")), "Default");
+    assert_eq!(label("brief", json!("  hello  ")), "hello");
+}
+
+#[test]
+fn git_card_padded_names_and_blank_base() {
+    let push = git_card(&GitAction::Push {
+        remote: " origin ".to_string(),
+        branch: " feat/x ".to_string(),
+        ahead: 1,
+    });
+    assert_eq!(push.title, "Push feat/x?");
+    assert_eq!(push.detail, "1 commit to send to origin.");
+    // A whitespace-only base is no base, not "ahead of   on".
+    let open = git_card(&GitAction::OpenPr {
+        remote: "origin".to_string(),
+        branch: "feat/x".to_string(),
+        ahead: 2,
+        title: "  Title  ".to_string(),
+        base: "   ".to_string(),
+    });
+    assert_eq!(open.detail, "2 commits to send to origin.");
+    let merge = git_card(&GitAction::MergePr {
+        number: 7,
+        title: "  Title  ".to_string(),
+        squash: false,
+        checks: ChecksSummary::default(),
+    });
+    assert_eq!(merge.detail, "Title");
+}

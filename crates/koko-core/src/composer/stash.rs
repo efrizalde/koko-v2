@@ -40,13 +40,17 @@ impl StashEntry {
         if let Some(line) = preview_line(&self.text) {
             return line;
         }
-        if !self.attachments.is_empty() {
-            return self
-                .attachments
-                .iter()
-                .map(|attachment| attachment.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+        // Blank attachment names preview as nothing (", ,"),
+        // not as a prompt; fall through to the quote/empty
+        // preview when no name is readable.
+        let names: Vec<&str> = self
+            .attachments
+            .iter()
+            .map(|attachment| attachment.name.trim())
+            .filter(|name| !name.is_empty())
+            .collect();
+        if !names.is_empty() {
+            return names.join(", ");
         }
         if let Some(quote) = self.quotes.first()
             && let Some(line) = preview_line(&quote.text)
@@ -203,6 +207,18 @@ impl PromptStash {
         current_refs: &DraftRefs,
         context: StashRestoreContext,
     ) -> Option<(ComposerDraft, DraftRefs, Option<String>)> {
+        // A persisted stash can exceed the cap (never
+        // silently pruned on load). Restoring then cannot
+        // auto-stash the current draft even after this entry
+        // leaves, and installing the restored draft would
+        // discard the current one: refuse, untouched, so the
+        // user can delete an entry first.
+        if !current.is_empty() {
+            let leaving = self.entries.iter().filter(|entry| entry.id == id).count();
+            if leaving == 0 || self.entries.len() - leaving >= STASH_LIMIT {
+                return None;
+            }
+        }
         // Take the entry out instead of cloning it (and then
         // cloning its fields again into the draft); any
         // duplicate-id entries still leave with it, as before.

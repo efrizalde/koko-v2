@@ -136,4 +136,26 @@ mod tests {
         // absent would replay the whole event log.
         assert_eq!(head_seq_of(&json!({"head_seq": u64::MAX})), i64::MAX);
     }
+
+    #[test]
+    fn head_seq_malformed_shapes_replay_from_zero() {
+        // Non-integer heads are malformed, not cursors:
+        // replaying from 0 is safe, inventing a cursor
+        // (rounding 41.9, saturating 1e30) would skip events.
+        for value in [
+            json!({"head_seq": 41.0}),
+            json!({"head_seq": 41.9}),
+            json!({"head_seq": 1e30}),
+            json!({"head_seq": true}),
+            json!({"head_seq": null}),
+            json!({"head_seq": [41]}),
+            json!({"head_seq": {"seq": 41}}),
+            json!([41]),
+            json!(null),
+        ] {
+            assert_eq!(head_seq_of(&value), 0, "{value}");
+        }
+        assert_eq!(head_seq_of(&json!({"head_seq": 0})), 0);
+        assert_eq!(head_seq_of(&json!({"head_seq": i64::MAX})), i64::MAX);
+    }
 }

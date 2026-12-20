@@ -513,8 +513,11 @@ impl RuntimeTask {
     /// Whether the task is still active.
     #[must_use]
     pub fn is_active(&self) -> bool {
+        // Same normalization the work-row phase applies: a
+        // padded/cased status is still that status, or the
+        // row reads live in one place and done in another.
         matches!(
-            self.status.as_str(),
+            self.status.trim().to_lowercase().as_str(),
             "pending" | "running" | "waiting" | "stopping"
         )
     }
@@ -650,6 +653,27 @@ mod tests {
                 ..RuntimeTask::default()
             };
             assert_eq!(task.is_active(), active, "{status}");
+        }
+    }
+
+    #[test]
+    fn runtime_task_padded_or_cased_status_stays_active() {
+        // The work-row phase trims/lowercases the same
+        // status; is_active must agree or the row reads
+        // live in one place and done in another.
+        for status in [" running ", "Running", "PENDING", "\twaiting\n"] {
+            let task = RuntimeTask {
+                status: status.to_string(),
+                ..RuntimeTask::default()
+            };
+            assert!(task.is_active(), "{status:?}");
+        }
+        for status in [" completed ", "Failed", "  "] {
+            let task = RuntimeTask {
+                status: status.to_string(),
+                ..RuntimeTask::default()
+            };
+            assert!(!task.is_active(), "{status:?}");
         }
     }
 
