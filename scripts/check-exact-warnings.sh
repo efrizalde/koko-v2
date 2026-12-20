@@ -296,12 +296,24 @@ count_diag() { # <error|warning|fatal>
       # The hash spelling carries no separator at all
       # ("#warning message"), so it is its own alternative;
       # the hash stays in the main prefix for "#warning: x".
+      # A dotted code (the real code shape, check.warning)
+      # after the level counted zero in every wrapper but
+      # brackets: "warning (check.x):", "warning <check.x>:",
+      # "warning {check.x}:" and the bare "warning check.x:"
+      # are the same diagnostic the bracketed form counts.
+      # The @/# code prefixes ("warning @check.x:",
+      # "warning #123:") did the same.
       pat = "(^|[^a-z])(#" word "([ \t]|$)|" \
             "(\\[[ \t]*|\\([ \t]*|\\{[ \t]*|#[ \t]*)?" word \
             "[ \t]*(s|\\(s\\))?[ \t]*[\"\047]?[ \t]*" \
             "(\\]|\\[|\\)|\\}|:|;|!|\\.|,|\\||/|>|=|~|" \
             "--|- |\342\200\224|\342\200\223[ \t]|" \
-            "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?))"
+            "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?|" \
+            "\\([a-z0-9_-]+(\\.[a-z0-9_-]+)+\\)[ \t]*:?|" \
+            "<[a-z0-9_-]+(\\.[a-z0-9_-]+)*>[ \t]*:?|" \
+            "\\{[a-z0-9_-]+(\\.[a-z0-9_-]+)*\\}[ \t]*:?|" \
+            "[@#][a-z0-9_-]+(\\.[a-z0-9_-]+)*[ \t]*:|" \
+            "[a-z0-9_-]+(\\.[a-z0-9_-]+)+[ \t]*:))"
       while (match(line, pat)) {
         n++
         matched = substr(line, RSTART, RLENGTH)
@@ -539,8 +551,21 @@ if [ "$errors" -gt 0 ]; then
 fi
 count=$(count_diag warning)
 warns=$(count_diag warn)
-count=$((count + warns))
+# Caution/notice are the warning level in other vocabularies
+# (notice is syslog's level below warning, caution the same
+# diagnostic renamed): a log in only those spellings, per-
+# diagnostic or summary ("cautions: 5"), passed the ceiling
+# exactly like a warn-only log did.
+cautions=$(count_diag caution)
+notices=$(count_diag notice)
+count=$((count + warns + cautions + notices))
 warning_summary=$(count_summary warning)
+caution_summary=$(count_summary caution)
+notice_summary=$(count_summary notice)
+[ "$caution_summary" -gt "$warning_summary" ] && \
+  warning_summary=$caution_summary
+[ "$notice_summary" -gt "$warning_summary" ] && \
+  warning_summary=$notice_summary
 [ "$warning_summary" -gt "$count" ] && count=$warning_summary
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then

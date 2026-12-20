@@ -187,6 +187,30 @@ if [ -f "$ci" ]; then
     echo "perf coverage: ci.yml uses a YAML merge key; gate keys may be imported unseen" >&2
     fail=1
   fi
+  # A duplicate mapping key is the same unseen import without
+  # an anchor: a second top-level on:/env:/defaults:/jobs:
+  # (or a second perf job under jobs:) is a definition every
+  # block extraction above reads past -- the first env block
+  # was checked for PATH while a second env: set it, and the
+  # first perf job's steps were counted while a second perf:
+  # replaced them under a last-wins YAML reader. Quoted keys
+  # are the same key. Exactly one definition each.
+  for dup_key in on env defaults jobs; do
+    dup_n=$(grep -vE '^[[:space:]]*#' "$ci" |
+      sed 's/[[:space:]]#.*$//' |
+      grep -cE "^[\"']?${dup_key}[\"']?[[:space:]]*:" || true)
+    if [ "$dup_n" -gt 1 ]; then
+      echo "perf coverage: ci.yml defines top-level '$dup_key:' $dup_n times; later definitions are unseen" >&2
+      fail=1
+    fi
+  done
+  dup_n=$(grep -vE '^[[:space:]]*#' "$ci" |
+    sed 's/[[:space:]]#.*$//' |
+    grep -cE "^  [\"']?perf[\"']?[[:space:]]*:" || true)
+  if [ "$dup_n" -gt 1 ]; then
+    echo "perf coverage: ci.yml defines the perf job $dup_n times; later definitions are unseen" >&2
+    fail=1
+  fi
   # A workflow-level concurrency group queues or cancels
   # whole runs exactly like the job-level one guarded below:
   # 'concurrency: {group: x, cancel-in-progress: true}' at
