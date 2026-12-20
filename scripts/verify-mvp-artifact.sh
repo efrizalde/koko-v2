@@ -261,8 +261,14 @@ case "$kind" in
       require_file "$dir/fonts/OFL.txt" 1 fonts/OFL.txt
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
+      # Single-file double-click build: host + plan + dll +
+      # fonts appended (scripts/bundle-windows-exe.py). It is
+      # the file a tester actually opens, so it must be present
+      # and larger than the bare host it wraps.
+      require_file "$dir/koko.exe" "$MIN_EXE" koko.exe
+      require_magic "$dir/koko.exe" MZ koko.exe
       status=real
-      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), only EXACT_WINDOWS_MODULE; declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam; untested on a real device, not a usable app claim yet)"
+      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam; untested on a real device, not a usable app claim yet)"
     else
       require_file "$dir/windows-plan.log" 1 windows-plan.log
       status=refusal

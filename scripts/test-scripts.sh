@@ -101,6 +101,7 @@ d=$TMP/win-real
 make_file "$d/app.plan" 200000
 make_file "$d/exact-windows-form.exe" 1100000 MZ
 make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/koko.exe" 2100000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/windows-plan.log" "built"
 make_text "$d/README.txt" "preview"
@@ -157,6 +158,7 @@ sums_verify "windows-exact refusal" "$d"
 make_file "$d/app.plan" 200000
 make_file "$d/exact-windows-form.exe" 1100000 MZ
 make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/koko.exe" 2100000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
