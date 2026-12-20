@@ -873,3 +873,49 @@ fn pending_kind_spelling_and_dismissal_monotonic_edges() {
     let (_, dismissals) = dismiss_attention_signals(&[item(5), item(12), item(7)], &HashMap::new());
     assert_eq!(dismissals.get("t1"), Some(&12));
 }
+
+#[test]
+fn padded_child_status_and_activity_state_still_read_live() {
+    // Wire words are not padding/case-normalized by every
+    // daemon build; every sidebar surface must agree.
+    let mut child = child_thread("c1", "t1", " Running ", None);
+    assert_eq!(child_phase(&child, None).0, ChildPhase::Working);
+    assert!(is_child_working(&child));
+    child.subagent = Some(serde_json::json!({
+        "status": "FAILED",
+        "capabilities": {"stop": true},
+    }));
+    assert_eq!(child_phase(&child, None), (ChildPhase::Failed, "Failed"));
+    let mut delegated = thread("d1", "p1", "Helper", "2026-12-09T00:00:00Z");
+    delegated.delegation = Some(serde_json::json!({"status": " running "}));
+    assert_eq!(child_stop_route(&delegated), Some("threads.interrupt"));
+    let activity = ThreadActivitySummary {
+        thread_id: "t1".into(),
+        state: Some(" Working ".into()),
+        active_agents: 0,
+        active_processes: 0,
+        active_monitors: 0,
+        active_children: 0,
+        pending_request: None,
+        pending_child_request: None,
+    };
+    let plain = thread("t1", "p1", "One", "2026-12-09T00:00:00Z");
+    assert_eq!(
+        glyph_state(&plain, Some(&activity), ReadState::Read),
+        GlyphState::Working
+    );
+    let filter = SidebarFilter {
+        threads: ThreadFilterKind::Working,
+        agent: Some(" claude-code ".into()),
+        attention: false,
+    };
+    assert!(thread_matches_filter(&plain, &filter, Some(&activity)));
+    let monitoring = ThreadActivitySummary {
+        state: Some("MONITORING".into()),
+        ..activity.clone()
+    };
+    assert_eq!(
+        glyph_state(&plain, Some(&monitoring), ReadState::Read),
+        GlyphState::Monitoring
+    );
+}

@@ -602,3 +602,66 @@ fn merge_restore_text_dedupes_within_the_batch() {
     // Nothing fresh: the draft is returned byte-identical.
     assert_eq!(merge_restore_text("draft  \n", &[]), "draft  \n");
 }
+
+#[test]
+fn padded_tool_and_provider_words_still_classify() {
+    assert_eq!(agent_name(" Claude-Code "), "Claude");
+    let card = approval_card(
+        &request(" Bash ", serde_json::json!({"command": "ls"})),
+        " Claude-Code ",
+        "",
+    );
+    assert_eq!(card.title, "Run this command?");
+    assert!(card.reason_forwards);
+    assert_eq!(
+        card.options.last().unwrap().label,
+        "Decline and tell Claude what to do instead"
+    );
+    let codex = approval_card(
+        &request(
+            "Edit",
+            serde_json::json!({
+                "file_path": "a.rs", "old_string": "a", "new_string": "b"
+            }),
+        ),
+        " CODEX ",
+        "",
+    );
+    assert_eq!(
+        codex.options[1].description,
+        "Until the permission mode changes"
+    );
+}
+
+#[test]
+fn blank_command_spellings_and_deep_raw_do_not_hide_command() {
+    // A blank `command` must not shadow argv; an empty
+    // argv word is still a real (quoted) argument.
+    let card = approval_card(
+        &request(
+            "Bash",
+            serde_json::json!({"command": "  ", "argv": ["git", "", "status"]}),
+        ),
+        "codex",
+        "",
+    );
+    assert_eq!(card.well.lines, vec!["git '' status"]);
+    // Deeply nested `raw` wrappers terminate instead of
+    // recursing without bound on a malformed payload.
+    let mut input = serde_json::json!({"command": "ls"});
+    for _ in 0..64 {
+        input = serde_json::json!({"raw": input});
+    }
+    let deep = approval_card(&request("Bash", input), "codex", "");
+    assert!(deep.well.lines.iter().all(|line| line.trim().is_empty()));
+    // A shallow wrapper still unwraps.
+    let shallow = approval_card(
+        &request(
+            "Bash",
+            serde_json::json!({"raw": {"raw": {"command": "ls -la"}}}),
+        ),
+        "codex",
+        "",
+    );
+    assert_eq!(shallow.well.lines, vec!["ls -la"]);
+}

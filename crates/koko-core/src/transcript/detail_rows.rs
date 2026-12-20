@@ -220,9 +220,13 @@ pub(super) fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<Transcr
                 prose_rows(&prose, &format!("{key_prefix}:p{i}"), rows);
             }
             MarkdownPart::Code { lang, code } => {
-                if lang == "diff" || lang == "patch" {
+                // Fence info strings are case-insensitive in
+                // practice (```Diff, ```MERMAID); the special
+                // renderings must not depend on the casing.
+                let lang_word = lang.trim().to_lowercase();
+                if lang_word == "diff" || lang_word == "patch" {
                     let mut r = row("diff", format!("{key_prefix}:c{i}"));
-                    r.extra = lang;
+                    r.extra = lang_word;
                     r.text.clone_from(&code);
                     rows.push(r);
                     for (j, run) in split_diff_runs(&code).into_iter().enumerate() {
@@ -232,7 +236,7 @@ pub(super) fn markdown_rows(text: &str, key_prefix: &str, rows: &mut Vec<Transcr
                         rows.push(rr);
                     }
                 } else {
-                    let mermaid = lang == "mermaid";
+                    let mermaid = lang_word == "mermaid";
                     let mut r = row("code", format!("{key_prefix}:c{i}"));
                     r.extra = if mermaid {
                         "Mermaid diagram".to_string()
@@ -401,10 +405,12 @@ pub(super) fn marker_row(block: &Block, kind: &MarkerKind) -> TranscriptRow {
             r.text = format!("{}/{} #{}", link.owner, link.repo, link.number);
             r.detail = format!("{}/{}", link.owner, link.repo);
             r.extra.clone_from(&link.url);
-            r.meta = match link.reason.as_str() {
+            r.meta = match link.reason.trim().to_lowercase().as_str() {
                 "created" => "Opened".to_string(),
                 "pushed" => "Pushed".to_string(),
-                other => other.to_string(),
+                // An unknown reason shows trimmed, never as
+                // blank padding around a word.
+                _ => link.reason.trim().to_string(),
             };
             r.action_id = "open-pr".to_string();
             r.secondary_id = "pr-detail".to_string();

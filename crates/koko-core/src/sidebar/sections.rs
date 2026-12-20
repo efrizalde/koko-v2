@@ -5,7 +5,7 @@
 use super::build::{
     NestedRow, ProjectOrder, RowNesting, SidebarScope, child_root_in_older, nested_thread_rows,
 };
-use super::classify::child_value_str;
+use super::classify::{activity_state_is, child_value_str};
 use super::{
     ChildPhase, GlyphState, MAX_CHILD_DEPTH, MAX_PROJECT_THREADS, ReadState,
     SUBAGENT_SIDEBAR_HOLD_MS, SidebarInput, SidebarRow, child_phase, child_stop_route, glyph_state,
@@ -416,8 +416,8 @@ fn project_status(
         running |= t.status == ThreadStatus::Running;
         if let Some(a) = activity.get(&t.id) {
             waiting |= a.pending_child_request.is_some();
-            working |= a.state.as_deref() == Some("working");
-            monitoring |= a.state.as_deref() == Some("monitoring");
+            working |= activity_state_is(Some(a), "working");
+            monitoring |= activity_state_is(Some(a), "monitoring");
         }
     }
     let activity_state = if working {

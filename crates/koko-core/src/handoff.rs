@@ -136,8 +136,11 @@ pub fn handoff_targets<'a>(
 ) -> Vec<&'a str> {
     let mut targets: Vec<&str> = Vec::new();
     for provider in available {
-        // A blank provider names no agent to hand off to.
-        if !provider.trim().is_empty() && provider != current && !targets.contains(&provider) {
+        // A blank provider names no agent to hand off to,
+        // and padding is not identity: " codex " is the
+        // current provider / a duplicate, offered trimmed.
+        let provider = provider.trim();
+        if !provider.is_empty() && provider != current.trim() && !targets.contains(&provider) {
             targets.push(provider);
         }
     }
@@ -156,12 +159,13 @@ pub fn validate_handoff_target(
     current: &str,
     available: &[&str],
 ) -> Result<(), HandoffError> {
-    if target == current {
+    if target.trim() == current.trim() && !target.trim().is_empty() {
         return Err(HandoffError::SameProvider);
     }
     // A blank target is unavailable even if a malformed
-    // catalog lists it.
-    if target.trim().is_empty() || !available.contains(&target) {
+    // catalog lists it; padding does not make a listed
+    // provider a different one.
+    if target.trim().is_empty() || !available.iter().any(|a| a.trim() == target.trim()) {
         return Err(HandoffError::NotAvailable);
     }
     Ok(())
@@ -434,6 +438,25 @@ mod tests {
         assert_eq!(
             validate_handoff_target("  ", "claude-code", &["  ", "codex"]),
             Err(HandoffError::NotAvailable)
+        );
+    }
+
+    #[test]
+    fn padded_providers_are_the_same_provider() {
+        assert_eq!(
+            handoff_targets(
+                [" codex ", "codex", " claude-code", "cursor"],
+                "claude-code"
+            ),
+            vec!["codex", "cursor"]
+        );
+        assert_eq!(
+            validate_handoff_target(" codex ", "claude-code", &["codex"]),
+            Ok(())
+        );
+        assert_eq!(
+            validate_handoff_target("codex", " codex ", &["codex", "cursor"]),
+            Err(HandoffError::SameProvider)
         );
     }
 }

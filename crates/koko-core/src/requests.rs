@@ -62,7 +62,7 @@ pub enum CardKind {
 /// Classifies a request into its card kind.
 #[must_use]
 pub fn card_kind(request: &ApprovalRequest) -> CardKind {
-    match request.tool_name.as_str() {
+    match request.tool_name.trim() {
         "koko_request_login" => CardKind::Login,
         "koko_request_permission" => CardKind::Permission,
         "koko_request_secret" => CardKind::Secret,
@@ -132,7 +132,7 @@ pub fn is_blocking(kind: CardKind) -> bool {
 /// Agent display name used in card copy.
 #[must_use]
 pub fn agent_name(provider_kind: &str) -> &'static str {
-    match provider_kind {
+    match provider_kind.trim().to_lowercase().as_str() {
         "claude-code" => "Claude",
         "codex" => "Codex",
         "opencode" => "OpenCode",
@@ -199,19 +199,36 @@ fn input_str<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
 }
 
 fn command_text(input: &Value) -> String {
-    if let Some(cmd) = input_str(input, &["command", "cmd"]) {
+    command_text_depth(input, 0)
+}
+
+fn command_text_depth(input: &Value, depth: usize) -> String {
+    // A blank command spelling names nothing; it must not
+    // shadow a real argv/raw command under another key.
+    if let Some(cmd) = ["command", "cmd"]
+        .iter()
+        .filter_map(|k| input.get(k).and_then(Value::as_str))
+        .find(|cmd| !cmd.trim().is_empty())
+    {
         return cmd.to_string();
     }
     if let Some(argv) = input.get("argv").and_then(Value::as_array) {
-        return argv
+        let joined = argv
             .iter()
             .filter_map(Value::as_str)
             .map(shell_quote)
             .collect::<Vec<_>>()
             .join(" ");
+        if !joined.is_empty() {
+            return joined;
+        }
     }
-    if let Some(raw) = input.get("raw") {
-        return command_text(raw);
+    // `raw` wrappers nest only a level or two in practice;
+    // a malformed payload must not recurse without bound.
+    if depth < 8
+        && let Some(raw) = input.get("raw")
+    {
+        return command_text_depth(raw, depth + 1);
     }
     String::new()
 }
@@ -420,7 +437,7 @@ fn diff_well(request: &ApprovalRequest) -> CardWell {
 /// Whether the harness supports a session/always row for this
 /// request, and its label. `None` hides the row.
 fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -> Option<String> {
-    match provider_kind {
+    match provider_kind.trim().to_lowercase().as_str() {
         "claude-code" => {
             if request.suggestions.is_empty() {
                 Some("Allow for this session".to_string())
@@ -445,7 +462,10 @@ fn session_row(request: &ApprovalRequest, provider_kind: &str, kind: CardKind) -
             }
             .to_string()
         }),
-        "opencode" => Some(format!("Always allow every {} request", request.tool_name)),
+        "opencode" => Some(format!(
+            "Always allow every {} request",
+            request.tool_name.trim()
+        )),
         // Generic ACP: the reference card offers the session row
         // with the generic scope; persistence stays provider-owned
         // (the daemon degrades to once without a session grant).
@@ -494,8 +514,8 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) 
             "Grant once",
         ),
         _ => (
-            if request.summary.is_empty() {
-                format!("Allow {}?", request.tool_name)
+            if request.summary.trim().is_empty() {
+                format!("Allow {}?", request.tool_name.trim())
             } else {
                 format!("{}?", request.summary.trim_end_matches('?'))
             },
@@ -555,7 +575,7 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) 
     {
         options.push(CardOption {
             label,
-            description: if provider_kind == "codex" {
+            description: if provider_kind.trim().eq_ignore_ascii_case("codex") {
                 "Until the permission mode changes".to_string()
             } else {
                 String::new()
@@ -589,7 +609,8 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) 
         chip: chip_for(request, kind, cwd),
         options,
         well,
-        reason_forwards: provider_kind == "claude-code" || request.tool_name.starts_with("koko_"),
+        reason_forwards: provider_kind.trim().eq_ignore_ascii_case("claude-code")
+            || request.tool_name.trim_start().starts_with("koko_"),
     }
 }
 
@@ -598,8 +619,12 @@ pub fn approval_card(request: &ApprovalRequest, provider_kind: &str, cwd: &str) 
 /// last. Copy matches the reference card.
 fn computer_consent_card(request: &ApprovalRequest, provider_kind: &str) -> ApprovalCard {
     let agent = agent_name(provider_kind);
-    let app = input_str(&request.input, &["app"]).unwrap_or("this app");
-    let foreground = input_str(&request.input, &["mode"]) == Some("foreground");
+    let app = input_str(&request.input, &["app"])
+        .map(str::trim)
+        .filter(|app| !app.is_empty())
+        .unwrap_or("this app");
+    let foreground = input_str(&request.input, &["mode"])
+        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("foreground"));
     let mut options = vec![
         CardOption {
             label: "Allow for this turn".to_string(),

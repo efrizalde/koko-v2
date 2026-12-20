@@ -264,19 +264,25 @@ const OMP_TERMINAL_COMMANDS: [&str; 10] = [
     "fullscreen",
 ];
 
+/// Provider kinds are wire words: padding/casing from a
+/// daemon build must not change gating or labels.
+fn kind_word(kind: &str) -> String {
+    kind.trim().to_lowercase()
+}
+
 fn provider_short_name(kind: &str) -> &str {
-    match kind {
+    match kind_word(kind).as_str() {
         "claude-code" => "claude",
         "antigravity" => "agy",
         "grok-build" => "grok",
-        other => other,
+        _ => kind.trim(),
     }
 }
 
 /// Provider display label (`Claude Code`, `Codex`, ...).
 #[must_use]
 pub fn provider_label(kind: &str) -> String {
-    match kind {
+    match kind_word(kind).as_str() {
         "claude-code" => "Claude Code".to_string(),
         "codex" => "Codex".to_string(),
         "opencode" => "OpenCode".to_string(),
@@ -286,7 +292,7 @@ pub fn provider_label(kind: &str) -> String {
         "antigravity" => "Antigravity".to_string(),
         "grok-build" => "Grok Build".to_string(),
         "acp" => "ACP".to_string(),
-        other => other.to_string(),
+        _ => kind.trim().to_string(),
     }
 }
 
@@ -294,7 +300,10 @@ pub fn provider_label(kind: &str) -> String {
 /// the daemon is authoritative and may fall back to queueing).
 #[must_use]
 pub fn can_steer(kind: &str) -> bool {
-    matches!(kind, "claude-code" | "codex" | "cursor" | "pi" | "omp")
+    matches!(
+        kind_word(kind).as_str(),
+        "claude-code" | "codex" | "cursor" | "pi" | "omp"
+    )
 }
 
 /// Whether the thread has a live provider session.
@@ -311,7 +320,7 @@ pub enum ProviderSession {
 pub fn can_compact(kind: &str, session: ProviderSession) -> bool {
     session == ProviderSession::Present
         && matches!(
-            kind,
+            kind_word(kind).as_str(),
             "codex" | "pi" | "omp" | "opencode" | "cursor" | "claude-code"
         )
 }
@@ -322,20 +331,20 @@ pub fn agent_command_skills(commands: &[ProviderCommand], provider_kind: &str) -
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out = Vec::new();
     for command in commands {
-        if provider_kind != "acp" || !command.name.starts_with('$') {
+        if kind_word(provider_kind) != "acp" || !command.name.trim_start().starts_with('$') {
             continue;
         }
-        let name = command.name[1..].trim();
+        let name = command.name.trim_start()[1..].trim();
         if name.is_empty() || !seen.insert(name.to_lowercase()) {
             continue;
         }
         out.push(SkillInfo {
             name: name.to_string(),
             display_name: None,
-            description: if command.description.is_empty() {
+            description: if command.description.trim().is_empty() {
                 None
             } else {
-                Some(command.description.clone())
+                Some(command.description.trim().to_string())
             },
             path: format!("acp://skill/{}", percent_encode(name)),
             scope: SkillScope::Other,
@@ -379,34 +388,57 @@ pub fn native_command_specs(
     commands: &[ProviderCommand],
     provider_kind: &str,
 ) -> Vec<NativeCommandSpec> {
+    let kind = kind_word(provider_kind);
     commands
         .iter()
         .filter(|c| {
-            if c.source.as_deref() == Some("skill") || CONTROL_COMMANDS.contains(&c.name.as_str()) {
-                return false;
-            }
-            if provider_kind == "acp" && c.name.starts_with('$') {
-                return false;
-            }
-            if provider_kind == "omp" && OMP_TERMINAL_COMMANDS.contains(&c.name.as_str()) {
-                return false;
-            }
-            if provider_kind == "antigravity" && ["browser", "schedule"].contains(&c.name.as_str())
+            let name = c.name.trim();
+            // A blank name invokes nothing; padded/cased
+            // control names are still control commands.
+            if name.is_empty()
+                || c.source
+                    .as_deref()
+                    .is_some_and(|source| source.trim().eq_ignore_ascii_case("skill"))
+                || CONTROL_COMMANDS
+                    .iter()
+                    .any(|control| name.eq_ignore_ascii_case(control))
             {
                 return false;
             }
-            c.name != "compact" || (provider_kind == "omp" && !c.subcommands.is_empty())
+            if kind == "acp" && name.starts_with('$') {
+                return false;
+            }
+            if kind == "omp"
+                && OMP_TERMINAL_COMMANDS
+                    .iter()
+                    .any(|terminal| name.eq_ignore_ascii_case(terminal))
+            {
+                return false;
+            }
+            if kind == "antigravity"
+                && ["browser", "schedule"]
+                    .iter()
+                    .any(|hidden| name.eq_ignore_ascii_case(hidden))
+            {
+                return false;
+            }
+            !name.eq_ignore_ascii_case("compact") || (kind == "omp" && !c.subcommands.is_empty())
         })
         .map(|c| {
-            let name = if c.name == "compact" || LOCAL_COMMAND_NAMES.contains(&c.name.as_str()) {
-                format!("{}:{}", provider_short_name(provider_kind), c.name)
+            let raw = c.name.trim();
+            let name = if raw.eq_ignore_ascii_case("compact")
+                || LOCAL_COMMAND_NAMES
+                    .iter()
+                    .any(|local| raw.eq_ignore_ascii_case(local))
+            {
+                format!("{}:{}", provider_short_name(provider_kind), raw)
             } else {
-                c.name.clone()
+                raw.to_string()
             };
             NativeCommandSpec {
                 label: command_label(&name),
                 name,
-                invocation: c.name.clone(),
+                invocation: raw.to_string(),
                 description: c.description.clone(),
             }
         })

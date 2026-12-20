@@ -1798,3 +1798,50 @@ fn failure_card_blank_daemon_action_keeps_builtin() {
         );
     }
 }
+
+#[test]
+fn markdown_fence_language_case_keeps_special_renderings() {
+    let mut rows = Vec::new();
+    markdown_rows(
+        "```Diff\n@@ -1 +1 @@\n-a\n+b\n```\n\n```MERMAID\ngraph TD\n```",
+        "k",
+        &mut rows,
+    );
+    assert!(rows.iter().any(|r| r.kind == "diff" && r.extra == "diff"));
+    assert!(rows.iter().any(|r| r.kind == "diffrun"));
+    assert!(
+        rows.iter()
+            .any(|r| r.kind == "code" && r.extra == "Mermaid diagram")
+    );
+    assert!(rows.iter().any(|r| r.kind == "caption"));
+}
+
+#[test]
+fn pr_marker_reason_padded_or_cased_still_labels() {
+    for (reason, meta) in [
+        (" created ", "Opened"),
+        ("PUSHED", "Pushed"),
+        (" reopened ", "reopened"),
+        ("  ", ""),
+    ] {
+        let block = Block::Marker {
+            turn_id: "t1".into(),
+            seq: 1,
+            at: String::new(),
+            kind: MarkerKind::PullRequest {
+                link: PullRequestLink {
+                    owner: "o".into(),
+                    repo: "r".into(),
+                    number: 7,
+                    url: "https://example.invalid/7".into(),
+                    reason: reason.into(),
+                },
+            },
+        };
+        let Block::Marker { kind, .. } = &block else {
+            unreachable!()
+        };
+        let row = super::detail_rows::marker_row(&block, kind);
+        assert_eq!(row.meta, meta, "{reason:?}");
+    }
+}

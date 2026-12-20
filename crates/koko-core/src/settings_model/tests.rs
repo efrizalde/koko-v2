@@ -830,3 +830,37 @@ fn switch_state_resolves_to_its_boolean() {
     assert!(!SwitchState::Off.is_on());
     assert_ne!(SwitchState::On, SwitchState::Off);
 }
+
+#[test]
+fn corrupt_zoom_and_opacity_values_stay_in_range() {
+    assert_eq!(zoom_label(f64::NAN), "100%");
+    assert_eq!(zoom_label(f64::INFINITY), "200%");
+    assert_eq!(zoom_label(-1.0), "80%");
+    assert_eq!(zoom_label(0.0), "80%");
+    let prefs = LocalPrefs {
+        ui_zoom: f64::NAN,
+        ..LocalPrefs::default()
+    };
+    assert!(prefs.show_actual_size());
+    assert!(!LocalPrefs::default().show_actual_size());
+    // Corrupt dimensions fit nothing, so the fallback is the
+    // smallest step rather than the largest.
+    assert_eq!(max_fitting_zoom(1200.0, -800.0), ZOOM_STEPS[0]);
+    assert_eq!(max_fitting_zoom(-1200.0, 800.0), ZOOM_STEPS[0]);
+    assert!(!zoom_step_fits(1.0, f64::INFINITY, 800.0));
+    let material = VariantMaterial {
+        sidebar_opacity: 255,
+        content_opacity: 200,
+        surface_opacity: Some(250),
+        ..VariantMaterial::defaults(MaterialVariant::Dark, MaterialPlatform::MacOs)
+    };
+    assert_eq!(
+        material.effective_surface_opacity(MaterialVariant::Dark, MaterialPlatform::MacOs),
+        100
+    );
+    assert!(
+        material
+            .summary(MaterialVariant::Dark, MaterialPlatform::MacOs)
+            .starts_with("Sidebar 100% \u{b7} Content 100% \u{b7} Surface 100%")
+    );
+}
