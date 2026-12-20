@@ -1625,3 +1625,32 @@ fn disclosure_default_resolves_to_expanded_state() {
     assert!(!DisclosureDefault::Closed.is_open());
     assert_ne!(DisclosureDefault::Open, DisclosureDefault::Closed);
 }
+
+#[test]
+fn running_rows_survive_clock_extremes() {
+    // A corrupt host clock at either i64 extreme must not
+    // overflow against the turn's real start/activity times:
+    // the working header clamps instead of panicking.
+    let mut state = TranscriptState::new("t1");
+    state.blocks = vec![user_block("turn1", 1)];
+    for now_ms in [i64::MIN, i64::MAX] {
+        let ctx = RowContext {
+            now_ms,
+            utc_offset_min: 0,
+            provider_label: "Claude Code".to_string(),
+            machine: None,
+            pending: Vec::new(),
+            thread_is_subagent: false,
+            selected_thread_id: "t1".to_string(),
+        };
+        let rows = build_rows(&state, &ctx);
+        let work = rows.iter().find(|r| r.kind == "work").unwrap();
+        assert!(work.text.starts_with("Working for "), "{}", work.text);
+        if now_ms == i64::MIN {
+            // Clock before the turn started: zero elapsed,
+            // and no silence notice for a negative silence.
+            assert_eq!(work.text, "Working for 0s");
+            assert_eq!(work.detail, "");
+        }
+    }
+}

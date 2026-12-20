@@ -1452,6 +1452,13 @@ fn palette_params_and_find_count_label_edges() {
     assert_eq!(find.count_label(), "3+");
     find.total = Some(9);
     assert_eq!(find.count_label(), "3 of 9", "a known total wins");
+    // A total below the loaded count clamps instead of
+    // printing more hits than exist.
+    find.total = Some(2);
+    assert_eq!(find.count_label(), "2 of 2");
+    find.loaded = u32::MAX;
+    find.total = Some(0);
+    assert_eq!(find.count_label(), "0 of 0");
 }
 
 #[test]

@@ -498,9 +498,12 @@ impl ProjectsScene {
         if !self.import_running && !self.import_started {
             return None;
         }
+        // Clamp a malformed progress count: done never
+        // exceeds the total it is a part of.
         Some(format!(
             "Importing {} of {} projects\u{2026}",
-            self.import_done_projects, self.import_total_projects
+            self.import_done_projects.min(self.import_total_projects),
+            self.import_total_projects
         ))
     }
 
@@ -1015,6 +1018,13 @@ mod tests {
         scene.import_done_projects = 1;
         scene.import_total_projects = 1;
         assert_eq!(scene.primary_action(), ProjectsPrimaryAction::Advance);
+        assert_eq!(
+            scene.import_progress_line().as_deref(),
+            Some("Importing 1 of 1 projects\u{2026}")
+        );
+        // A done count past the total clamps instead of
+        // printing more projects than exist.
+        scene.import_done_projects = u32::MAX;
         assert_eq!(
             scene.import_progress_line().as_deref(),
             Some("Importing 1 of 1 projects\u{2026}")

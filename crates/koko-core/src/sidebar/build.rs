@@ -173,7 +173,9 @@ fn visible_child_threads<'a>(input: &SidebarInput<'a>) -> Vec<&'a ThreadSummary>
     let recent = |t: &ThreadSummary| {
         child_value_str(t, "completed_at")
             .and_then(parse_rfc3339_ms)
-            .is_some_and(|settled| input.signals.now_ms - settled < SUBAGENT_SIDEBAR_RECENT_MS)
+            .is_some_and(|settled| {
+                input.signals.now_ms.saturating_sub(settled) < SUBAGENT_SIDEBAR_RECENT_MS
+            })
     };
     let mut keep: HashSet<&str> = HashSet::new();
     for t in &candidates {

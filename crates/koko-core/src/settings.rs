@@ -484,6 +484,11 @@ fn rail_entry(entry: &ProviderLimits, refresh: RefreshState) -> RailUsageEntry {
     let mut windows: Vec<RailWindow> = entry
         .limits
         .iter()
+        // A NaN used percent is unmeasured, not a remaining
+        // percent: the window drops so the entry can read
+        // unknown (sorts last) instead of carrying NaN into
+        // the tightest-remaining sort and the JSON projection.
+        .filter(|limit| !limit.used_percent.is_nan())
         .map(|limit| {
             let remaining = (100.0 - limit.used_percent).clamp(0.0, 100.0);
             RailWindow {
@@ -971,6 +976,17 @@ mod tests {
         assert_eq!(entries[2].tightest_remaining, Some(100.0));
         assert!(!entries[2].windows[0].exhausted);
         assert_eq!(entries[3].tightest_remaining, None);
+        // A NaN used percent is unmeasured: its window drops
+        // and the entry reads unknown, never NaN remaining.
+        let result = UsageLimitsResult {
+            providers: vec![limits("pi", f64::NAN), limits("codex", 50.0)],
+            ..Default::default()
+        };
+        let entries = rail_usage(&result, &BTreeSet::new());
+        assert_eq!(entries[0].provider, "codex");
+        assert_eq!(entries[1].provider, "pi");
+        assert_eq!(entries[1].tightest_remaining, None);
+        assert_eq!(entries[1].windows.len(), 0);
         // Per-account entries win over per-provider ones, and
         // a blank plan adds no label suffix.
         let mut account = limits("codex", 50.0);

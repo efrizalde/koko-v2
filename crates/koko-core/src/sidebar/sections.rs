@@ -349,7 +349,9 @@ fn child_row(n: &NestedRow, input: &SidebarInput) -> SidebarRow {
         && !matches!(phase, ChildPhase::Working | ChildPhase::Waiting)
         && child_value_str(t, "completed_at")
             .and_then(parse_rfc3339_ms)
-            .is_some_and(|settled| input.signals.now_ms - settled >= SUBAGENT_SIDEBAR_HOLD_MS);
+            .is_some_and(|settled| {
+                input.signals.now_ms.saturating_sub(settled) >= SUBAGENT_SIDEBAR_HOLD_MS
+            });
     SidebarRow::Child {
         id: t.id.clone(),
         project_id: t.project_id.clone(),

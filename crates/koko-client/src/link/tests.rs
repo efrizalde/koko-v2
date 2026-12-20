@@ -532,6 +532,19 @@ fn unknown_and_duplicate_responses_are_ignored() {
     let out = link.on_frame(&json!({"id": 6, "result": {"archived": true}}).to_string());
     assert!(out.events.is_empty());
     assert!(link.is_live());
+    // A frame carrying both result and error is an error:
+    // the success payload must not fold as if it landed.
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(
+        &json!({"id": 7, "result": {"archived": true},
+                "error": {"code": -32000, "message": "refused"}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::Failed { message, fatal: false } if message == "refused"
+    ));
+    assert!(link.is_live());
 }
 
 #[test]
