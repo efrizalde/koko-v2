@@ -919,3 +919,48 @@ fn padded_child_status_and_activity_state_still_read_live() {
         GlyphState::Monitoring
     );
 }
+
+#[test]
+fn blank_parent_and_coordinator_ids_name_nothing() {
+    let mut failed = thread("t1", "p1", "  ", "2026-12-01T00:00:00Z");
+    failed.status = ThreadStatus::Failed;
+    failed.parent_thread_id = Some("  ".to_string());
+    failed.coordinator_project_id = Some(String::new());
+    // A blank parent is a root: the failure still asks.
+    assert_eq!(
+        attention_kind(&failed, None, ReadState::Read, None),
+        Some(AttentionKind::Failed)
+    );
+    let projects = vec![project("p1", "Alpha")];
+    let threads = vec![failed];
+    let activity = HashMap::new();
+    let collapsed = HashSet::new();
+    let show_all = HashSet::new();
+    let older_open = HashSet::new();
+    let filter = SidebarFilter::default();
+    let unread = HashSet::new();
+    let archived = HashMap::new();
+    let omitted = HashMap::new();
+    let rows = build_rows(&input(
+        &projects,
+        &threads,
+        &activity,
+        &collapsed,
+        &show_all,
+        &older_open,
+        &filter,
+        &unread,
+        &archived,
+        &omitted,
+    ));
+    let row = rows
+        .iter()
+        .find_map(|row| match row {
+            SidebarRow::Thread {
+                title, coordinator, ..
+            } => Some((title.clone(), *coordinator)),
+            _ => None,
+        })
+        .expect("thread row");
+    assert_eq!(row, ("Untitled".to_string(), false));
+}

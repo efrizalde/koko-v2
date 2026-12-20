@@ -161,7 +161,7 @@ pub struct UserMessage {
 }
 
 /// One part of a user message.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
     /// Plain text.
@@ -278,6 +278,129 @@ pub enum ContentPart {
     Unknown,
 }
 
+// An unknown part's payload was dropped at decode; sending
+// it back as {"type":"unknown"} would silently destroy it
+// on queue edit/resend, so serialization fails instead.
+impl Serialize for ContentPart {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one wire arm per part kind, splitting scatters it"
+    )]
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Wire<'a> {
+            Text {
+                text: &'a str,
+            },
+            Image {
+                media_type: &'a str,
+                data: &'a str,
+            },
+            Media {
+                media: &'a MediaRef,
+            },
+            Attachment {
+                asset_id: &'a str,
+                name: &'a str,
+                media_type: &'a str,
+                size: u64,
+            },
+            FileMention {
+                path: &'a str,
+            },
+            ThreadReference {
+                thread_id: &'a str,
+                title: &'a str,
+                project_id: &'a Option<String>,
+            },
+            Skill {
+                name: &'a str,
+                path: &'a str,
+            },
+            Mention {
+                name: &'a str,
+                path: &'a str,
+                display_name: &'a Option<String>,
+            },
+            ThreadMessage {
+                message_id: &'a str,
+                from_thread_id: &'a Option<String>,
+                from_title: &'a str,
+                purpose: &'a str,
+                reply_to: &'a Option<String>,
+                body: &'a str,
+            },
+            AgentResults {
+                items: &'a [Value],
+            },
+            SystemRow {
+                kind: &'a str,
+                text: &'a str,
+            },
+        }
+        let wire = match self {
+            Self::Text { text } => Wire::Text { text },
+            Self::Image { media_type, data } => Wire::Image { media_type, data },
+            Self::Media { media } => Wire::Media { media },
+            Self::Attachment {
+                asset_id,
+                name,
+                media_type,
+                size,
+            } => Wire::Attachment {
+                asset_id,
+                name,
+                media_type,
+                size: *size,
+            },
+            Self::FileMention { path } => Wire::FileMention { path },
+            Self::ThreadReference {
+                thread_id,
+                title,
+                project_id,
+            } => Wire::ThreadReference {
+                thread_id,
+                title,
+                project_id,
+            },
+            Self::Skill { name, path } => Wire::Skill { name, path },
+            Self::Mention {
+                name,
+                path,
+                display_name,
+            } => Wire::Mention {
+                name,
+                path,
+                display_name,
+            },
+            Self::ThreadMessage {
+                message_id,
+                from_thread_id,
+                from_title,
+                purpose,
+                reply_to,
+                body,
+            } => Wire::ThreadMessage {
+                message_id,
+                from_thread_id,
+                from_title,
+                purpose,
+                reply_to,
+                body,
+            },
+            Self::AgentResults { items } => Wire::AgentResults { items },
+            Self::SystemRow { kind, text } => Wire::SystemRow { kind, text },
+            Self::Unknown => {
+                return Err(serde::ser::Error::custom(
+                    "unknown content part cannot be sent back",
+                ));
+            }
+        };
+        wire.serialize(serializer)
+    }
+}
+
 /// Content-addressed media bytes stored outside the event log
 /// (fetched via `GET /assets/{hash}`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -384,7 +507,7 @@ pub struct ApprovalRequest {
 }
 
 /// How an approval was decided.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case")]
 pub enum ApprovalDecision {
     /// Submitted a structured response.
@@ -406,6 +529,39 @@ pub enum ApprovalDecision {
     /// Decision this client does not know.
     #[serde(other)]
     Unknown,
+}
+
+// Like unknown content parts: an unknown decision's payload
+// was dropped at decode, so it cannot be sent back as
+// {"decision":"unknown"}.
+impl Serialize for ApprovalDecision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(tag = "decision", rename_all = "snake_case")]
+        enum Wire<'a> {
+            Submit {
+                response: &'a Value,
+            },
+            AllowOnce,
+            AllowAlways,
+            Deny {
+                #[serde(skip_serializing_if = "Option::is_none")]
+                reason: &'a Option<String>,
+            },
+        }
+        let wire = match self {
+            Self::Submit { response } => Wire::Submit { response },
+            Self::AllowOnce => Wire::AllowOnce,
+            Self::AllowAlways => Wire::AllowAlways,
+            Self::Deny { reason } => Wire::Deny { reason },
+            Self::Unknown => {
+                return Err(serde::ser::Error::custom(
+                    "unknown approval decision cannot be sent back",
+                ));
+            }
+        };
+        wire.serialize(serializer)
+    }
 }
 
 /// Why a turn stopped.

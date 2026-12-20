@@ -153,9 +153,31 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
             _ => text.trim().to_string(),
         },
         Value::Object(map) => {
+            // Integral floats are the same count spelled the
+            // other way; fractional/negative values are not
+            // counts and fall through to the next key.
+            #[allow(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "guarded finite integral float in u64 range"
+            )]
             let num = |keys: &[&str]| -> u64 {
                 keys.iter()
-                    .find_map(|k| map.get(*k).and_then(Value::as_u64))
+                    .find_map(|k| {
+                        map.get(*k).and_then(|value| {
+                            value.as_u64().or_else(|| {
+                                value
+                                    .as_f64()
+                                    .filter(|n| {
+                                        n.is_finite()
+                                            && n.fract() == 0.0
+                                            && *n >= 0.0
+                                            && *n < 18_446_744_073_709_551_616.0
+                                    })
+                                    .map(|n| n as u64)
+                            })
+                        })
+                    })
                     .unwrap_or(0)
             };
             let passed = num(&["passed", "success", "successful", "succeeded"]);

@@ -68,7 +68,8 @@ pub const ALL_AGENTS_LABEL: &str = "All agents";
 /// Whether a provider kind has resumable sessions.
 #[must_use]
 pub fn is_session_provider(kind: &str) -> bool {
-    SESSION_PROVIDER_KINDS.contains(&kind)
+    // Kinds are wire words: padding/casing is not identity.
+    SESSION_PROVIDER_KINDS.contains(&kind.trim().to_lowercase().as_str())
 }
 
 /// Kinds to query for the All-agents scope: session providers
@@ -80,7 +81,7 @@ pub fn all_agents_kinds(statuses: &[ProviderStatus]) -> Vec<String> {
         .filter(|kind| {
             statuses
                 .iter()
-                .any(|status| status.kind == **kind && status.available)
+                .any(|status| status.kind.trim().eq_ignore_ascii_case(kind) && status.available)
         })
         .map(|kind| (*kind).to_string())
         .collect()
@@ -200,11 +201,16 @@ pub fn merge_sessions(lists: &[Vec<SavedSession>]) -> Vec<SavedSession> {
     // Borrowed pair key: no per-session key allocation, and a
     // provider/id pair can never collide the way a formatted
     // "provider:id" string could.
-    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    // Identity is the trimmed provider (a wire word) + id;
+    // a blank provider or id names no session, so such rows
+    // never collapse into one another.
+    let mut seen: HashSet<(String, &str)> = HashSet::new();
     let mut merged: Vec<SavedSession> = Vec::new();
     for list in lists {
         for session in list {
-            if seen.insert((session.provider.as_str(), session.id.as_str())) {
+            let provider = session.provider.trim().to_lowercase();
+            let id = session.id.trim();
+            if provider.is_empty() || id.is_empty() || seen.insert((provider, id)) {
                 merged.push(session.clone());
             }
         }
@@ -1026,5 +1032,23 @@ mod tests {
         assert_eq!(dialog.next_cursor, None);
         assert_eq!(dialog.next_page(), None);
         assert_eq!(dialog.footer_buttons(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn merge_blank_ids_list_and_padded_providers_dedupe() {
+        let merged = merge_sessions(&[vec![
+            session("codex", "", "2026-12-01T00:00:00Z"),
+            session("codex", " ", "2026-12-02T00:00:00Z"),
+            session("codex", "a", "2026-12-03T00:00:00Z"),
+            session(" Codex ", " a ", "2026-12-03T00:00:00Z"),
+        ]]);
+        assert_eq!(merged.len(), 3);
+        assert!(is_session_provider(" Codex "));
+        assert!(!is_session_provider("  "));
+        let statuses = vec![status(" codex ", true), status("pi", true)];
+        assert_eq!(
+            all_agents_kinds(&statuses),
+            vec!["codex".to_string(), "pi".to_string()]
+        );
     }
 }

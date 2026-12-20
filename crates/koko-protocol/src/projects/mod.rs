@@ -1023,4 +1023,60 @@ mod tests {
             assert_eq!(serde_json::to_value(&decoded).unwrap(), value);
         }
     }
+
+    #[test]
+    fn unknown_kinds_and_scopes_never_serialize_back() {
+        // Unknown timing/machine/scope have no safe word to
+        // send back: serialization fails instead of emitting
+        // "unknown" for the daemon to refuse (or worse, a
+        // guessed timing/machine/scope that moves the item).
+        assert!(serde_json::to_value(ScheduleTiming::Unknown).is_err());
+        assert!(serde_json::to_value(ScheduleMachine::Unknown).is_err());
+        assert!(serde_json::to_value(NoteScope::Unknown).is_err());
+        assert!(serde_json::to_value(TaskScope::Unknown).is_err());
+        let draft: ScheduleDraft = serde_json::from_value(json!({
+            "project_id": "p1",
+            "provider": {"kind": "codex"},
+            "machine": {"kind": "pool"},
+            "timing": {"kind": "lunar", "phase": "full"}
+        }))
+        .unwrap();
+        assert!(serde_json::to_value(&draft).is_err());
+        // Known values still round-trip exactly.
+        assert_eq!(
+            serde_json::to_value(ScheduleTiming::Daily {
+                time: "09:00".to_string()
+            })
+            .unwrap(),
+            json!({"kind": "daily", "time": "09:00"})
+        );
+        assert_eq!(
+            serde_json::to_value(NoteScope::Thread).unwrap(),
+            json!("thread")
+        );
+        // Daemon-set task statuses omit from create params
+        // like unknown ones; user-settable ones still go out.
+        let create = TaskItemsCreateParams {
+            scope: TaskScope::Global,
+            project_id: None,
+            title: "Ship".to_string(),
+            body: None,
+            status: Some(TaskStatus::Running),
+            priority: None,
+            note_ids: None,
+            source: None,
+        };
+        let wire = serde_json::to_value(&create).unwrap();
+        assert!(wire.get("status").is_none(), "{wire}");
+        let create = TaskItemsCreateParams {
+            status: Some(TaskStatus::NeedsReview),
+            ..create
+        };
+        assert!(
+            serde_json::to_value(&create)
+                .unwrap()
+                .get("status")
+                .is_none()
+        );
+    }
 }

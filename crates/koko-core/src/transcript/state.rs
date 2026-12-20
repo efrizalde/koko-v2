@@ -59,11 +59,24 @@ impl TranscriptState {
             .iter()
             .filter_map(entry_to_block)
             .collect();
+        // A blank identity names no block, so it cannot
+        // dedupe: blank-id blocks always list (like hashless
+        // commits in the git-log fold), never collapse into
+        // whichever copy merged last.
         let mut merged: HashMap<String, Block> = HashMap::new();
+        let mut anonymous: Vec<Block> = Vec::new();
         for block in page_blocks {
-            merged.insert(block.id(), block);
+            if block.has_identity() {
+                merged.insert(block.id(), block);
+            } else {
+                anonymous.push(block);
+            }
         }
         for block in std::mem::take(&mut self.blocks) {
+            if !block.has_identity() {
+                anonymous.push(block);
+                continue;
+            }
             match merged.get(&block.id()) {
                 Some(page_block) if page_block.seq() < block.seq() => {}
                 _ => {
@@ -71,7 +84,7 @@ impl TranscriptState {
                 }
             }
         }
-        let mut blocks: Vec<Block> = merged.into_values().collect();
+        let mut blocks: Vec<Block> = merged.into_values().chain(anonymous).collect();
         blocks.sort_by_key(Block::seq);
         self.blocks = blocks;
         self.next_before_seq = snapshot.next_before_seq;
@@ -619,7 +632,7 @@ impl TranscriptState {
                         _ => None,
                     })
                     .max()
-                    .map_or(0, |s| s + 1);
+                    .map_or(0, |s| s.saturating_add(1));
                 self.blocks.push(Block::Assistant {
                     id: message_id.to_string(),
                     segment,
@@ -707,7 +720,7 @@ impl TranscriptState {
             && last_segment.is_none()
             && thinking.is_some_and(|t| !t.is_empty());
         if !remaining.is_empty() || thinking_only {
-            let segment = last_segment.map_or(0, |s| s + 1);
+            let segment = last_segment.map_or(0, |s| s.saturating_add(1));
             // If segments were rewritten empty above, put the whole
             // remaining text on a fresh trailing segment.
             self.blocks.push(Block::Assistant {

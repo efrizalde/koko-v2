@@ -24,6 +24,19 @@ pub struct QuoteChip {
     pub comment: String,
 }
 
+/// Trims an owned string in place (padding is not identity).
+fn trim_owned(mut s: String) -> String {
+    let start = s.len() - s.trim_start().len();
+    let end = s.trim_end().len();
+    if end <= start {
+        s.clear();
+        return s;
+    }
+    s.drain(..start);
+    s.truncate(end - start);
+    s
+}
+
 impl QuoteChip {
     /// Builds a chip from a selection (None when empty).
     #[must_use]
@@ -44,11 +57,13 @@ impl QuoteChip {
             (trimmed.to_string(), false)
         };
         Some(Self {
-            id,
+            // Padding is not part of an id; a negative seq
+            // names no message to jump back to.
+            id: trim_owned(id),
             text,
             truncated,
-            source_thread_id,
-            source_seq,
+            source_thread_id: trim_owned(source_thread_id),
+            source_seq: source_seq.max(0),
             comment: String::new(),
         })
     }
@@ -138,21 +153,25 @@ pub enum AttachmentKind {
     File,
 }
 
+/// Whether a media type is `prefix` plus a non-empty subtype.
+/// Media types are case-insensitive and may carry parameters
+/// (`image/PNG`, `text/plain; charset=utf-8`); a bare
+/// `image/` names no format and does not count.
+fn media_type_has_prefix(media_type: &str, prefix: &str) -> bool {
+    let media = media_type.trim();
+    media.len() > prefix.len()
+        && media
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        && media[prefix.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
 impl DraftAttachment {
-    /// Whether the media type is `prefix` plus a non-empty
-    /// subtype. Media types are case-insensitive and may carry
-    /// parameters (`image/PNG`, `text/plain; charset=utf-8`);
-    /// a bare `image/` names no format and is not an image.
     fn media_type_is(&self, prefix: &str) -> bool {
-        let media = self.media_type.trim();
-        media.len() > prefix.len()
-            && media
-                .get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-            && media[prefix.len()..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphanumeric())
+        media_type_has_prefix(&self.media_type, prefix)
     }
 
     /// Whether this attachment renders as an image tile.
@@ -165,9 +184,11 @@ impl DraftAttachment {
     /// for the synthetic file name it is stored under.
     #[must_use]
     pub fn kind(&self) -> AttachmentKind {
-        if self.name == "pasted-text.txt" && self.media_type_is("text/") {
+        // The synthetic paste names compare trimmed and
+        // case-insensitively, like the media type beside them.
+        if self.name.trim().eq_ignore_ascii_case("pasted-text.txt") && self.media_type_is("text/") {
             AttachmentKind::PastedText
-        } else if self.name == "pasted-image.png" && self.is_image() {
+        } else if self.name.trim().eq_ignore_ascii_case("pasted-image.png") && self.is_image() {
             AttachmentKind::PastedImage
         } else if self.is_image() {
             AttachmentKind::Image
@@ -183,17 +204,27 @@ impl DraftAttachment {
         match self.kind() {
             AttachmentKind::PastedText => "Pasted text",
             AttachmentKind::PastedImage => "Pasted image",
-            AttachmentKind::Image | AttachmentKind::File => &self.name,
+            // A blank name titles nothing; padding is not title.
+            AttachmentKind::Image | AttachmentKind::File => {
+                let name = self.name.trim();
+                if name.is_empty() { "Attachment" } else { name }
+            }
         }
     }
 
     /// The wire part (only meaningful when Ready).
     #[must_use]
     pub fn part(&self) -> ContentPart {
+        // Padding is not part of the asset id, name, or
+        // media type sent on the wire.
         ContentPart::Attachment {
-            asset_id: self.asset_id.clone().unwrap_or_default(),
-            name: self.name.clone(),
-            media_type: self.media_type.clone(),
+            asset_id: self
+                .asset_id
+                .as_deref()
+                .map_or_default(str::trim)
+                .to_string(),
+            name: self.name.trim().to_string(),
+            media_type: self.media_type.trim().to_string(),
             size: self.size,
         }
     }
@@ -203,7 +234,9 @@ impl DraftAttachment {
 /// fixed while an attachment is in the draft.
 #[must_use]
 pub fn next_attachment_label(media_type: &str, taken: &BTreeSet<String>) -> String {
-    let prefix = if media_type.starts_with("image/") {
+    // Same media reading as the chip kind: a padded/cased
+    // `IMAGE/PNG` is an image, a bare `image/` is not.
+    let prefix = if media_type_has_prefix(media_type, "image/") {
         "image"
     } else {
         "file"
@@ -275,7 +308,14 @@ impl ComposerDraft {
     /// Labels currently taken by attachments.
     #[must_use]
     pub fn taken_labels(&self) -> BTreeSet<String> {
-        self.attachments.iter().map(|a| a.label.clone()).collect()
+        // A padded label still occupies its trimmed name;
+        // blank labels occupy nothing.
+        self.attachments
+            .iter()
+            .map(|a| a.label.trim())
+            .filter(|label| !label.is_empty())
+            .map(str::to_string)
+            .collect()
     }
 
     /// Total attachment bytes (budget accounting).

@@ -271,7 +271,13 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
     for option in options {
         let id = option.get("id").and_then(Value::as_str)?;
         let label = option.get("label").and_then(Value::as_str)?;
-        if id.is_empty() || label.is_empty() || !ids.insert(id) || !labels.insert(label) {
+        // Blank-after-trim ids/labels name no option, and
+        // padding does not make duplicates distinct.
+        if id.trim().is_empty()
+            || label.trim().is_empty()
+            || !ids.insert(id.trim())
+            || !labels.insert(label.trim())
+        {
             return None;
         }
         if id == approve_id {
@@ -288,6 +294,9 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
         return None;
     };
     let text = question.get("question").and_then(Value::as_str)?;
+    if text.trim().is_empty() || approve_id.trim().is_empty() {
+        return None;
+    }
     let shown: Vec<Option<&str>> = question
         .get("options")
         .and_then(Value::as_array)

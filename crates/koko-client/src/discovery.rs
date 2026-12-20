@@ -142,7 +142,9 @@ fn usable_authority(ws_url: &str) -> bool {
     let valid_port = |port: &str| port.parse::<u16>().is_ok_and(|port| port != 0);
     if let Some(bracketed) = host.strip_prefix('[') {
         return bracketed.split_once(']').is_some_and(|(inside, after)| {
-            !inside.is_empty()
+            // Bracketed authorities are IPv6 literals; junk
+            // inside brackets names no host a socket accepts.
+            inside.parse::<std::net::Ipv6Addr>().is_ok()
                 && match after.strip_prefix(':') {
                     Some(port) => valid_port(port),
                     None => after.is_empty(),
@@ -153,7 +155,7 @@ fn usable_authority(ws_url: &str) -> bool {
         return false;
     }
     match host.rsplit_once(':') {
-        Some((name, port)) => !name.is_empty() && valid_port(port),
+        Some((name, port)) => !name.is_empty() && !name.contains(':') && valid_port(port),
         None => !host.is_empty(),
     }
 }
@@ -173,7 +175,25 @@ pub fn normalize_ws_url(raw: &str) -> String {
             },
             rest,
         ),
-        None => ("ws", raw),
+        // A known scheme spelled with one slash (or none)
+        // still names the scheme, not a host called "ws".
+        None => match raw.split_once(':') {
+            Some((scheme, rest))
+                if matches!(
+                    scheme.to_ascii_lowercase().as_str(),
+                    "ws" | "wss" | "http" | "https"
+                ) =>
+            {
+                (
+                    match scheme.to_ascii_lowercase().as_str() {
+                        "https" | "wss" => "wss",
+                        _ => "ws",
+                    },
+                    rest.trim_start_matches('/'),
+                )
+            }
+            _ => ("ws", raw),
+        },
     };
     // Keep any query/fragment after the `/ws` path we append.
     let (authority_path, suffix) = match rest.find(['?', '#']) {
@@ -219,8 +239,13 @@ fn with_default_port(authority: &str) -> String {
         // instead of emitting an authority no socket accepts.
         1 if host.ends_with(':') => format!("{userinfo}{host}{DEFAULT_PORT}"),
         1 => authority.to_string(),
-        // Bare IPv6 literal: bracket it before adding the port.
-        _ => format!("{userinfo}[{host}]:{DEFAULT_PORT}"),
+        // Bare IPv6 literal: bracket it before adding the
+        // port. Multi-colon junk that is no IPv6 literal
+        // stays unbracketed for usable_authority to refuse.
+        _ if host.parse::<std::net::Ipv6Addr>().is_ok() => {
+            format!("{userinfo}[{host}]:{DEFAULT_PORT}")
+        }
+        _ => authority.to_string(),
     }
 }
 
@@ -557,5 +582,40 @@ mod tests {
         dir.write("daemon.listen", "[::1]:5000");
         let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
         assert_eq!(ep.ws_url, "ws://[::1]:5000/ws");
+    }
+
+    #[test]
+    fn resolve_scheme_and_bracket_junk_never_dials_garbage() {
+        let dir = ScratchDir::new("env-scheme-junk");
+        dir.write("daemon.token", "file-token");
+        dir.write("daemon.port", "4321");
+        // Multi-colon junk that is no IPv6 literal, and junk
+        // inside brackets, fall through to the files.
+        for url in [
+            "ws://daemon.test:4173:extra",
+            "daemon.test:4173:extra",
+            "ws://[daemon.test]:4173",
+            "ws://[::1:extra]:4173",
+        ] {
+            let ep =
+                resolve_with(Some(url.into()), Some("env-token".into()), Some(&dir.0)).unwrap();
+            assert_eq!(ep.ws_url, "ws://127.0.0.1:4321/ws", "{url}");
+            assert_eq!(ep.token, "file-token", "{url}");
+        }
+        // A known scheme with one slash names the scheme,
+        // not a host called "ws".
+        for (url, expected) in [
+            ("ws:/daemon.test", "ws://daemon.test:4173/ws"),
+            ("ws:daemon.test:5000", "ws://daemon.test:5000/ws"),
+            ("https:/daemon.test", "wss://daemon.test:4173/ws"),
+        ] {
+            let ep =
+                resolve_with(Some(url.into()), Some("env-token".into()), Some(&dir.0)).unwrap();
+            assert_eq!(ep.ws_url, expected, "{url}");
+            assert_eq!(ep.token, "env-token", "{url}");
+        }
+        // Bare IPv6 still brackets and dials.
+        let ep = resolve_with(Some("::1".into()), Some("env-token".into()), Some(&dir.0)).unwrap();
+        assert_eq!(ep.ws_url, "ws://[::1]:4173/ws");
     }
 }

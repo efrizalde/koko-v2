@@ -73,7 +73,21 @@ impl FindState {
     /// to the first hit).
     pub fn apply_result(&mut self, result: ThreadsFindResult, reading: Option<(i64, u32)>) {
         self.fetched = u32::try_from(result.hits.len()).unwrap_or(u32::MAX);
-        self.hits = result.hits;
+        // Dedupe within the page like appends do (the raw
+        // fetched count above still drives paging offsets):
+        // a repeated hit must not be stepped onto twice.
+        let mut hits: Vec<_> = Vec::new();
+        for hit in result.hits {
+            if !hits.iter().any(|h: &ThreadFindHit| {
+                h.seq == hit.seq
+                    && h.part == hit.part
+                    && h.item_id == hit.item_id
+                    && h.offset == hit.offset
+            }) {
+                hits.push(hit);
+            }
+        }
+        self.hits = hits;
         self.truncated = result.truncated;
         self.through_seq = result.through_seq;
         self.loading = false;
@@ -715,5 +729,16 @@ mod tests {
         assert_eq!(find.step(2).map(|h| h.seq), Some(5));
         find.index = None;
         assert_eq!(find.step(-2).map(|h| h.seq), Some(5));
+    }
+
+    #[test]
+    fn first_page_dedupes_like_appends() {
+        let mut find = FindState::new();
+        find.apply_result(result(vec![hit(1, 0), hit(1, 0), hit(5, 0)], true), None);
+        let seqs: Vec<i64> = find.hits.iter().map(|h| h.seq).collect();
+        assert_eq!(seqs, [1, 5]);
+        // Raw fetched still drives the next page offset.
+        assert_eq!(find.fetched, 3);
+        assert_eq!(find.count_label(), "1 of 2+");
     }
 }

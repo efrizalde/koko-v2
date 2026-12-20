@@ -1845,3 +1845,77 @@ fn pr_marker_reason_padded_or_cased_still_labels() {
         assert_eq!(row.meta, meta, "{reason:?}");
     }
 }
+
+#[test]
+fn prepend_page_keeps_blank_id_blocks_and_float_check_counts() {
+    let page = |entries: &[Value]| {
+        serde_json::from_value::<koko_protocol::transcript::ThreadsGetResult>(json!({
+            "thread": {"id": "t1", "last_seq": 10},
+            "transcript": entries,
+            "next_before_seq": null,
+            "as_of_seq": 10,
+        }))
+        .unwrap()
+    };
+    let user = |id: &str, seq: i64, text: &str| {
+        json!({"role": "user", "id": id, "turn_id": "turn1", "seq": seq,
+               "message": {"parts": [{"type": "text", "text": text}]},
+               "at": "2026-12-09T06:00:00Z"})
+    };
+    // Blank ids name no block: both copies list, neither
+    // collapses into the other.
+    let mut state = TranscriptState::new("t1");
+    state.seed(&page(&[user("", 5, "newer")]));
+    state.prepend_page(&page(&[user("", 2, "older"), user(" ", 3, "also older")]));
+    assert_eq!(state.blocks.len(), 3);
+    let texts: Vec<String> = state
+        .blocks
+        .iter()
+        .map(|block| match block {
+            Block::User { message, .. } => user_text(message),
+            other => panic!("expected user block, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["older", "also older", "newer"]);
+    // Integral-float check counts are counts, not zeroes
+    // hiding a failure; fractional ones are not counts.
+    let label = |checks: Value| {
+        pull_request_presentation(&pr_detail(json!({"state": "open", "checks": checks})))
+            .checks_label
+    };
+    assert_eq!(label(json!({"failed": 1.0, "total": 1.0})), "1 failing");
+    assert_eq!(
+        label(json!({"passed": 2.0, "total": 2.0})),
+        "2/2 checks passing"
+    );
+    assert_eq!(label(json!({"failed": 0.5, "total": 1})), "No checks");
+    assert_eq!(label(json!({"failed": -1.0, "total": 1})), "No checks");
+}
+
+#[test]
+fn assistant_segment_counter_saturates_at_u32_max() {
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snapshot(
+        &[
+            json!({"role": "assistant", "id": "a1", "turn_id": "turn1", "seq": 2,
+                 "segment": u32::MAX, "text": "done", "complete": true,
+                 "at": "2026-12-09T06:00:00Z"}),
+        ],
+        2,
+    ));
+    // A further delta mints the next segment: saturating,
+    // never wrapping to segment 0 (a duplicate block id).
+    let event = koko_protocol::transcript::decode_event(
+        &json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "more"}),
+    );
+    assert!(state.apply_event(3, Some("turn1"), "2026-12-09T06:00:00Z", &event));
+    let segments: Vec<u32> = state
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Assistant { segment, .. } => Some(*segment),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(segments, [u32::MAX, u32::MAX]);
+}

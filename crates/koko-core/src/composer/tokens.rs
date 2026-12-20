@@ -149,7 +149,7 @@ pub fn structured_tokens(
         }
         for (start, end) in find_token(
             text,
-            &format!("@{}", attachment.label),
+            &format!("@{}", attachment.label.trim()),
             CaseSensitivity::Sensitive,
         ) {
             tokens.push(StructuredToken {
@@ -169,13 +169,18 @@ pub fn structured_tokens(
         }
         add_reference(
             &mut references,
-            &r.token,
-            format!("thread:{}", r.thread_id),
+            r.token.trim(),
+            format!("thread:{}", r.thread_id.trim()),
             TokenKind::Thread,
             ContentPart::ThreadReference {
-                thread_id: r.thread_id.clone(),
-                title: r.title.clone(),
-                project_id: r.project_id.clone(),
+                thread_id: r.thread_id.trim().to_string(),
+                title: r.title.trim().to_string(),
+                project_id: r
+                    .project_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string),
             },
         );
     }
@@ -185,13 +190,18 @@ pub fn structured_tokens(
         }
         add_reference(
             &mut references,
-            &r.token,
-            format!("mention:{}", r.path),
+            r.token.trim(),
+            format!("mention:{}", r.path.trim()),
             TokenKind::Mention,
             ContentPart::Mention {
-                name: r.name.clone(),
-                path: r.path.clone(),
-                display_name: r.display_name.clone(),
+                name: r.name.trim().to_string(),
+                path: r.path.trim().to_string(),
+                display_name: r
+                    .display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string),
             },
         );
     }
@@ -235,7 +245,7 @@ pub fn structured_tokens(
             // Path is the plugin identity: blank paths would
             // collapse distinct plugins into one map entry.
             if !item.path.trim().is_empty() {
-                plugin_map.insert(item.path.clone(), item);
+                plugin_map.insert(item.path.trim().to_string(), item);
             }
         } else {
             skill_map.insert(item.name.trim().to_lowercase(), item);
@@ -255,9 +265,14 @@ pub fn structured_tokens(
                 end,
                 kind: TokenKind::Plugin,
                 part: ContentPart::Mention {
-                    name: item.name.clone(),
-                    path: item.path.clone(),
-                    display_name: item.display_name.clone(),
+                    name: item.name.trim().to_string(),
+                    path: item.path.trim().to_string(),
+                    display_name: item
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string),
                 },
             });
         }
@@ -276,7 +291,7 @@ pub fn structured_tokens(
                 kind: TokenKind::Skill,
                 part: ContentPart::Skill {
                     name: item.name.trim().to_string(),
-                    path: item.path.clone(),
+                    path: item.path.trim().to_string(),
                 },
             });
         }
@@ -367,12 +382,14 @@ pub fn convert_typed_slash_skills(
 ) -> Vec<ContentPart> {
     let mut map: BTreeMap<String, &SkillInfo> = BTreeMap::new();
     for item in skills {
+        // Padding is not part of the name (a padded name is
+        // still one word); inner whitespace still disqualifies.
         if item.enabled
             && item.scope != SkillScope::Plugin
             && !item.name.trim().is_empty()
-            && !item.name.contains(char::is_whitespace)
+            && !item.name.trim().contains(char::is_whitespace)
         {
-            map.insert(item.name.to_lowercase(), item);
+            map.insert(item.name.trim().to_lowercase(), item);
         }
     }
     if map.is_empty() {
@@ -414,8 +431,8 @@ pub fn convert_typed_slash_skills(
                 {
                     push_text(&mut out, &text[last..i]);
                     out.push(ContentPart::Skill {
-                        name: skill.name.clone(),
-                        path: skill.path.clone(),
+                        name: skill.name.trim().to_string(),
+                        path: skill.path.trim().to_string(),
                     });
                     last = end;
                     i = end;
@@ -493,10 +510,18 @@ pub fn assemble_parts(
         }
     }
     for attachment in &draft.attachments {
-        let Some(asset_id) = &attachment.asset_id else {
+        // Identity is the trimmed asset id the part carries:
+        // a padded spelling must not append a second copy,
+        // and a blank id is no upload to append.
+        let Some(asset_id) = attachment
+            .asset_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
             continue;
         };
-        if placed.insert(asset_id.clone()) {
+        if placed.insert(asset_id.to_string()) {
             parts.push(attachment.part());
         }
     }
@@ -507,6 +532,10 @@ pub fn assemble_parts(
 /// send, prompt recall). Attachments re-label in order; text
 /// tokens already in the text keep matching by label.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single part-folding builder, splitting scatters it"
+)]
 pub fn draft_from_parts(parts: &[ContentPart]) -> (ComposerDraft, DraftRefs) {
     let mut draft = ComposerDraft::default();
     let mut refs = DraftRefs::default();
@@ -516,6 +545,9 @@ pub fn draft_from_parts(parts: &[ContentPart]) -> (ComposerDraft, DraftRefs) {
         match part {
             ContentPart::Text { text: t } => text.push_str(t),
             ContentPart::FileMention { path } => {
+                if path.trim().is_empty() {
+                    continue;
+                }
                 refs.file_paths.insert(path.clone());
                 text.push('@');
                 text.push_str(path);
@@ -525,37 +557,61 @@ pub fn draft_from_parts(parts: &[ContentPart]) -> (ComposerDraft, DraftRefs) {
                 title,
                 project_id,
             } => {
+                if thread_id.trim().is_empty() {
+                    continue;
+                }
                 let token = thread_token(title, None, &taken_tokens);
                 taken_tokens.insert(token.clone());
                 refs.thread_refs.push(ThreadRef {
                     token: token.clone(),
-                    thread_id: thread_id.clone(),
-                    title: title.clone(),
-                    project_id: project_id.clone(),
+                    thread_id: thread_id.trim().to_string(),
+                    title: title.trim().to_string(),
+                    project_id: project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string),
                 });
                 text.push_str(&token);
             }
             ContentPart::Skill { name, .. } => {
+                if name.trim().is_empty() {
+                    continue;
+                }
                 text.push('$');
-                text.push_str(name);
+                text.push_str(name.trim());
             }
             ContentPart::Mention {
                 name,
                 path,
                 display_name,
             } => {
+                if path.trim().is_empty() {
+                    continue;
+                }
                 // Same quoted, disambiguated token the picker
                 // mints: two mentions sharing a display name
                 // (or colliding with a thread token) must not
                 // share a token, or ambiguity suppression drops
                 // both on resend.
-                let token = mention_token(display_name.as_deref().unwrap_or(name), &taken_tokens);
+                let token = mention_token(
+                    display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| name.trim()),
+                    &taken_tokens,
+                );
                 taken_tokens.insert(token.clone());
                 refs.mention_refs.push(MentionRef {
                     token: token.clone(),
-                    name: name.clone(),
-                    path: path.clone(),
-                    display_name: display_name.clone(),
+                    name: name.trim().to_string(),
+                    path: path.trim().to_string(),
+                    display_name: display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string),
                 });
                 text.push_str(&token);
             }
@@ -565,14 +621,31 @@ pub fn draft_from_parts(parts: &[ContentPart]) -> (ComposerDraft, DraftRefs) {
                 media_type,
                 size,
             } => {
+                // A duplicated asset restores once (assemble
+                // would drop the second copy anyway); a blank
+                // asset id is no upload, so the chip needs
+                // re-attach instead of reading Ready.
+                let asset_id = asset_id.trim();
+                if !asset_id.is_empty()
+                    && draft
+                        .attachments
+                        .iter()
+                        .any(|a| a.asset_id.as_deref().map(str::trim) == Some(asset_id))
+                {
+                    continue;
+                }
                 let label = next_attachment_label(media_type, &draft.taken_labels());
                 draft.attachments.push(DraftAttachment {
                     label,
-                    asset_id: Some(asset_id.clone()),
-                    name: name.clone(),
-                    media_type: media_type.clone(),
+                    asset_id: (!asset_id.is_empty()).then(|| asset_id.to_string()),
+                    name: name.trim().to_string(),
+                    media_type: media_type.trim().to_string(),
                     size: *size,
-                    state: AttachmentState::Ready,
+                    state: if asset_id.is_empty() {
+                        AttachmentState::Failed("Attachment needs re-attach.".to_string())
+                    } else {
+                        AttachmentState::Ready
+                    },
                     local_path: None,
                     content_hash: String::new(),
                 });
@@ -583,8 +656,21 @@ pub fn draft_from_parts(parts: &[ContentPart]) -> (ComposerDraft, DraftRefs) {
                     label,
                     asset_id: None,
                     name: "pasted-image.png".to_string(),
-                    media_type: media_type.clone(),
-                    size: (data.len() * 3 / 4) as u64,
+                    media_type: media_type.trim().to_string(),
+                    // Decoded size: base64 padding and line
+                    // breaks are not image bytes.
+                    size: {
+                        let cleaned: usize = data.chars().filter(|c| !c.is_whitespace()).count();
+                        let padding = data
+                            .trim_end()
+                            .chars()
+                            .rev()
+                            .take_while(|c| *c == '=')
+                            .count();
+                        u64::try_from(cleaned.saturating_mul(3) / 4)
+                            .unwrap_or(u64::MAX)
+                            .saturating_sub(u64::try_from(padding).unwrap_or(u64::MAX))
+                    },
                     state: AttachmentState::Failed("Inline image needs re-attach.".to_string()),
                     local_path: None,
                     content_hash: String::new(),

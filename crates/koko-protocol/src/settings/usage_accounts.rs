@@ -690,8 +690,10 @@ pub struct AcpUpdateParams {
     /// New arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
-    /// Environment (whole map).
-    #[serde(default)]
+    /// Environment (whole map). Empty means leave alone,
+    /// like the absent optional fields above: a rename-only
+    /// update must not round-trip into wiping the env.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Upgrade to the latest registry version.
     #[serde(default)]

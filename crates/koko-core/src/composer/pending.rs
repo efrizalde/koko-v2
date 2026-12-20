@@ -8,6 +8,27 @@ use super::ACCEPTED_TTL_MS;
 use super::commands::can_steer;
 use super::secret::SECRET_GATE_REASON;
 
+/// Id identity: trimmed and non-blank. Blank ids name no
+/// send/message, so distinct blank-id entries never collapse
+/// into one another and a blank lookup matches nothing.
+fn id_eq(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    !a.is_empty() && a == b.trim()
+}
+
+/// Trims an owned string in place (padding is not identity).
+fn trim_owned(mut s: String) -> String {
+    let start = s.len() - s.trim_start().len();
+    let end = s.trim_end().len();
+    if end <= start {
+        s.clear();
+        return s;
+    }
+    s.drain(..start);
+    s.truncate(end - start);
+    s
+}
+
 /// Delivery route for one submit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
@@ -95,7 +116,14 @@ impl PendingSend {
     #[must_use]
     pub fn failure_line(&self) -> Option<String> {
         match &self.state {
-            PendingState::Failed { message } => Some(format!("{message} Your message is saved.")),
+            PendingState::Failed { message } => {
+                let message = message.trim();
+                Some(if message.is_empty() {
+                    "Your message is saved.".to_string()
+                } else {
+                    format!("{message} Your message is saved.")
+                })
+            }
             _ => None,
         }
     }
@@ -124,27 +152,38 @@ pub struct PendingSends {
 impl PendingSends {
     /// Adds a send (replacing a same-id retry).
     pub fn add(&mut self, send: PendingSend) {
-        self.sends.retain(|s| s.message_id != send.message_id);
+        self.sends
+            .retain(|s| !id_eq(&s.message_id, &send.message_id));
         self.sends.push(send);
     }
 
     /// Marks a send accepted.
     pub fn accept(&mut self, message_id: &str, at_ms: i64) {
-        if let Some(send) = self.sends.iter_mut().find(|s| s.message_id == message_id) {
+        if let Some(send) = self
+            .sends
+            .iter_mut()
+            .find(|s| id_eq(&s.message_id, message_id))
+        {
             send.state = PendingState::Accepted { at_ms };
         }
     }
 
     /// Marks a send failed.
     pub fn fail(&mut self, message_id: &str, message: String) {
-        if let Some(send) = self.sends.iter_mut().find(|s| s.message_id == message_id) {
-            send.state = PendingState::Failed { message };
+        if let Some(send) = self
+            .sends
+            .iter_mut()
+            .find(|s| id_eq(&s.message_id, message_id))
+        {
+            send.state = PendingState::Failed {
+                message: trim_owned(message),
+            };
         }
     }
 
     /// Drops a send (its real event arrived, or Edit consumed it).
     pub fn remove(&mut self, message_id: &str) {
-        self.sends.retain(|s| s.message_id != message_id);
+        self.sends.retain(|s| !id_eq(&s.message_id, message_id));
     }
 
     /// Drops accepted sends whose event never arrived (60s TTL).
@@ -162,14 +201,14 @@ impl PendingSends {
     pub fn for_thread<'a>(&'a self, thread_id: &'a str) -> Vec<&'a PendingSend> {
         self.sends
             .iter()
-            .filter(|s| s.thread_id == thread_id)
+            .filter(|s| id_eq(&s.thread_id, thread_id))
             .collect()
     }
 
     /// The send with this id, when present.
     #[must_use]
     pub fn get(&self, message_id: &str) -> Option<&PendingSend> {
-        self.sends.iter().find(|s| s.message_id == message_id)
+        self.sends.iter().find(|s| id_eq(&s.message_id, message_id))
     }
 }
 
@@ -188,9 +227,20 @@ impl QueueState {
     /// longer carries it (delivered or removed elsewhere) must
     /// not leave the composer editing a ghost.
     pub fn replace(&mut self, messages: Vec<QueuedMessage>) {
-        self.items = messages;
+        // One row per id: a duplicated id keeps its first
+        // position with the latest content. Blank-id rows
+        // name no message and never collapse into each other.
+        let mut items: Vec<QueuedMessage> = Vec::new();
+        for message in messages {
+            if let Some(existing) = items.iter_mut().find(|m| id_eq(&m.id, &message.id)) {
+                *existing = message;
+            } else {
+                items.push(message);
+            }
+        }
+        self.items = items;
         if let Some(editing) = &self.editing
-            && !self.items.iter().any(|m| &m.id == editing)
+            && !self.items.iter().any(|m| id_eq(&m.id, editing))
         {
             self.editing = None;
         }
@@ -198,7 +248,7 @@ impl QueueState {
 
     /// Folds `message_queued` / `message_queue_updated`.
     pub fn upsert(&mut self, message: QueuedMessage) {
-        if let Some(existing) = self.items.iter_mut().find(|m| m.id == message.id) {
+        if let Some(existing) = self.items.iter_mut().find(|m| id_eq(&m.id, &message.id)) {
             *existing = message;
         } else {
             self.items.push(message);
@@ -207,8 +257,12 @@ impl QueueState {
 
     /// Folds `message_removed`.
     pub fn remove(&mut self, message_id: &str) {
-        self.items.retain(|m| m.id != message_id);
-        if self.editing.as_deref() == Some(message_id) {
+        self.items.retain(|m| !id_eq(&m.id, message_id));
+        if self
+            .editing
+            .as_deref()
+            .is_some_and(|editing| id_eq(editing, message_id))
+        {
             self.editing = None;
         }
     }
@@ -280,7 +334,7 @@ pub fn send_gate(inputs: SendGateInputs) -> SendGate {
         .external_reason
         .filter(|reason| !reason.trim().is_empty())
     {
-        Some(external.to_string())
+        Some(external.trim().to_string())
     } else if inputs.permission_unsupported {
         Some("Choose a permission mode supported by this agent.".to_string())
     } else if inputs.sending {

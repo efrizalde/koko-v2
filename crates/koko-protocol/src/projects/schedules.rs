@@ -9,7 +9,7 @@ pub const REPO_SCHEDULES_FILE: &str = ".koko/schedules.json";
 
 /// When a schedule runs. Wall-clock rules are read in the
 /// schedule's `time_zone`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduleTiming {
     /// One run at this RFC 3339 moment.
@@ -53,7 +53,7 @@ pub enum ScheduleTiming {
 }
 
 /// Which machine a run starts on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScheduleMachine {
     /// The schedule's home machine.
@@ -70,6 +70,65 @@ pub enum ScheduleMachine {
     /// A machine kind this client predates.
     #[serde(other)]
     Unknown,
+}
+
+// `Unknown` timing/machine values are display-only: there is
+// no safe word to send back (guessing a timing or machine
+// could move the run), so serialization fails instead of
+// emitting {"kind":"unknown"} for the daemon to refuse.
+impl Serialize for ScheduleTiming {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Wire<'a> {
+            Once { at: &'a str },
+            EveryHours { hours: u32, from: &'a str },
+            AfterFinish { minutes: u32 },
+            Daily { time: &'a str },
+            Weekly { days: &'a [u8], time: &'a str },
+            Cron { expr: &'a str },
+        }
+        let wire = match self {
+            Self::Once { at } => Wire::Once { at },
+            Self::EveryHours { hours, from } => Wire::EveryHours {
+                hours: *hours,
+                from,
+            },
+            Self::AfterFinish { minutes } => Wire::AfterFinish { minutes: *minutes },
+            Self::Daily { time } => Wire::Daily { time },
+            Self::Weekly { days, time } => Wire::Weekly { days, time },
+            Self::Cron { expr } => Wire::Cron { expr },
+            Self::Unknown => {
+                return Err(serde::ser::Error::custom(
+                    "unknown schedule timing cannot be sent back",
+                ));
+            }
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl Serialize for ScheduleMachine {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Wire<'a> {
+            Home,
+            Fixed { machine_id: &'a str, name: &'a str },
+            Any,
+        }
+        let wire = match self {
+            Self::Home => Wire::Home,
+            Self::Fixed { machine_id, name } => Wire::Fixed { machine_id, name },
+            Self::Any => Wire::Any,
+            Self::Unknown => {
+                return Err(serde::ser::Error::custom(
+                    "unknown schedule machine cannot be sent back",
+                ));
+            }
+        };
+        wire.serialize(serializer)
+    }
 }
 
 /// Whether runs share one kept thread.

@@ -245,6 +245,24 @@ pub enum MarkerKind {
 }
 
 impl Block {
+    /// Whether the block carries a non-blank identity a
+    /// merge may dedupe on. Seq-keyed blocks always do.
+    #[must_use]
+    pub fn has_identity(&self) -> bool {
+        let identity = match self {
+            Self::User { id, .. } | Self::Assistant { id, .. } | Self::Image { id, .. } => {
+                id.as_str()
+            }
+            Self::Tool { call, .. } => call.id.as_str(),
+            Self::Approval { approval, .. } => approval.id.as_str(),
+            Self::RuntimeTask { task, .. } => task.id.as_str(),
+            Self::TurnEnd { turn_id, .. } => turn_id.as_str(),
+            Self::Visual { visual, .. } => visual.id.as_str(),
+            Self::Notice { .. } | Self::Marker { .. } => return true,
+        };
+        !identity.trim().is_empty()
+    }
+
     /// Stable block id (survives virtualization; disclosure keys
     /// derive from it).
     #[must_use]

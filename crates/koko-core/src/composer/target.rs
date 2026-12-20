@@ -7,6 +7,27 @@ use koko_protocol::composer::{
 };
 use koko_protocol::model::ProviderInstance;
 
+/// A wire word with padding removed; blank names nothing.
+fn clean_word(word: Option<&str>) -> Option<String> {
+    word.map(str::trim)
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+}
+
+/// Effort lists with blank entries dropped, padding trimmed,
+/// and duplicates collapsed (first occurrence wins): a list
+/// of blanks offers nothing and must not block the fallback.
+fn clean_efforts(efforts: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for effort in efforts {
+        let effort = effort.trim();
+        if !effort.is_empty() && !out.iter().any(|seen| seen == effort) {
+            out.push(effort.to_string());
+        }
+    }
+    out
+}
+
 /// Merged provider-usage projection for the context ring.
 #[derive(Debug, Clone, Default)]
 pub struct UsageProjection {
@@ -62,28 +83,37 @@ impl UsageProjection {
     }
 
     fn upsert_limit(&mut self, limit: &UsageLimit) {
+        // Identity is a real window length or a non-blank
+        // name (trimmed): blank names and zero-minute windows
+        // name no window, so distinct limits carrying them
+        // must not collapse into one slot.
         let slot = self.limits.iter_mut().find(|existing| {
             match (existing.window_minutes, limit.window_minutes) {
-                (Some(a), Some(b)) => a == b,
-                _ => existing.name == limit.name,
+                (Some(a), Some(b)) if a > 0 && b > 0 => a == b,
+                _ => {
+                    let name = limit.name.trim();
+                    !name.is_empty() && existing.name.trim() == name
+                }
             }
         });
-        match slot {
-            Some(existing) => {
-                let mut next = limit.clone();
-                // An update that omits the window (matched
-                // by name) or the name (matched by window)
-                // keeps the identity it matched on, instead
-                // of erasing it for the next update.
-                if next.window_minutes.is_none() {
-                    next.window_minutes = existing.window_minutes;
-                }
-                if next.name.trim().is_empty() {
-                    next.name.clone_from(&existing.name);
-                }
-                *existing = next;
+        if let Some(existing) = slot {
+            let mut next = limit.clone();
+            next.name = next.name.trim().to_string();
+            // An update that omits the window (matched
+            // by name) or the name (matched by window)
+            // keeps the identity it matched on, instead
+            // of erasing it for the next update.
+            if next.window_minutes.is_none() {
+                next.window_minutes = existing.window_minutes;
             }
-            None => self.limits.push(limit.clone()),
+            if next.name.trim().is_empty() {
+                next.name.clone_from(&existing.name);
+            }
+            *existing = next;
+        } else {
+            let mut limit = limit.clone();
+            limit.name = limit.name.trim().to_string();
+            self.limits.push(limit);
         }
     }
 
@@ -179,15 +209,21 @@ impl ComposerTarget {
     #[must_use]
     pub fn from_state(state: &ThreadTargetState) -> Self {
         Self {
-            provider: state.target.provider.clone(),
-            model: state.target.model.clone(),
-            effort: state.target.effort.clone(),
+            // Blank model/effort/account words name nothing
+            // (absent, not an empty selector sent back);
+            // padding is not part of any of them.
+            provider: ProviderInstance {
+                kind: state.target.provider.kind.trim().to_string(),
+                instance: state.target.provider.instance.trim().to_string(),
+            },
+            model: clean_word(state.target.model.as_deref()),
+            effort: clean_word(state.target.effort.as_deref()),
             mode: state.effective_permission_mode,
             pending_mode: state.pending_permission_mode,
             account_override: state.account_override,
             quota_limited: state.quota_limited,
             account_unavailable: state.account_unavailable,
-            suggested_account: state.suggested_account.clone(),
+            suggested_account: clean_word(state.suggested_account.as_deref()),
         }
     }
 
@@ -195,9 +231,12 @@ impl ComposerTarget {
     #[must_use]
     pub fn session_target(&self) -> SessionTarget {
         SessionTarget {
-            provider: self.provider.clone(),
-            model: self.model.clone(),
-            effort: self.effort.clone(),
+            provider: ProviderInstance {
+                kind: self.provider.kind.trim().to_string(),
+                instance: self.provider.instance.trim().to_string(),
+            },
+            model: clean_word(self.model.as_deref()),
+            effort: clean_word(self.effort.as_deref()),
         }
     }
 }
@@ -208,27 +247,33 @@ pub fn find_model<'a>(
     status: &'a ProviderStatus,
     selector: Option<&str>,
 ) -> Option<&'a ProviderModel> {
-    let selector = selector?;
+    // A blank selector names no model (it must not match a
+    // blank-id catalog row); padding is not part of the id.
+    let selector = selector.map(str::trim).filter(|s| !s.is_empty())?;
     status
         .models
         .iter()
-        .find(|m| m.id == selector || m.resolved_id.as_deref() == Some(selector))
+        .find(|m| {
+            m.id.trim() == selector || m.resolved_id.as_deref().map(str::trim) == Some(selector)
+        })
         .or_else(|| {
             status
                 .models
                 .iter()
-                .find(|m| m.variants.iter().any(|v| v.id == selector))
+                .find(|m| m.variants.iter().any(|v| v.id.trim() == selector))
         })
 }
 
 /// The catalog default model, when the catalog marks one.
 #[must_use]
 pub fn default_model(status: &ProviderStatus) -> Option<&ProviderModel> {
+    // A blank-id row can never be picked or sent; it is not
+    // a usable default or first-model fallback.
     status
         .models
         .iter()
-        .find(|m| m.is_default)
-        .or_else(|| status.models.first())
+        .find(|m| m.is_default && !m.id.trim().is_empty())
+        .or_else(|| status.models.iter().find(|m| !m.id.trim().is_empty()))
 }
 
 /// The model the chip resolves to: the explicit pick, else the
@@ -239,7 +284,12 @@ pub fn resolved_model<'a>(
     status: &'a ProviderStatus,
     selector: Option<&str>,
 ) -> Option<&'a ProviderModel> {
-    find_model(status, selector).or_else(|| status.models.iter().find(|m| m.is_default))
+    find_model(status, selector).or_else(|| {
+        status
+            .models
+            .iter()
+            .find(|m| m.is_default && !m.id.trim().is_empty())
+    })
 }
 
 /// Efforts the target can pick: variant → model → status.
@@ -250,17 +300,23 @@ pub fn effort_options(
     selector: Option<&str>,
 ) -> Vec<String> {
     if let (Some(model), Some(selector)) = (model, selector)
-        && let Some(variant) = model.variants.iter().find(|v| v.id == selector)
-        && !variant.efforts.is_empty()
+        && let Some(variant) = model
+            .variants
+            .iter()
+            .find(|v| v.id.trim() == selector.trim())
     {
-        return variant.efforts.clone();
+        let efforts = clean_efforts(&variant.efforts);
+        if !efforts.is_empty() {
+            return efforts;
+        }
     }
-    if let Some(model) = model
-        && !model.efforts.is_empty()
-    {
-        return model.efforts.clone();
+    if let Some(model) = model {
+        let efforts = clean_efforts(&model.efforts);
+        if !efforts.is_empty() {
+            return efforts;
+        }
     }
-    status.supported_efforts.clone()
+    clean_efforts(&status.supported_efforts)
 }
 
 /// Default effort for a model pick: keep the current effort
@@ -272,14 +328,16 @@ pub fn preserved_effort(
     model: &ProviderModel,
 ) -> Option<String> {
     let options = effort_options(status, Some(model), Some(&model.id));
-    if let Some(current) = current
-        && options.iter().any(|o| o == current)
+    if let Some(current) = clean_word(current)
+        && options.iter().any(|o| o == &current)
     {
-        return Some(current.to_string());
+        return Some(current);
     }
-    model
-        .default_effort
-        .clone()
+    // A blank default names nothing, and a default the model
+    // does not offer would be refused on send; both fall to
+    // the first offered effort.
+    clean_word(model.default_effort.as_deref())
+        .filter(|default| options.is_empty() || options.iter().any(|o| o == default))
         .or_else(|| options.first().cloned())
 }
 
@@ -320,11 +378,16 @@ pub fn clamp_permission_mode(
         return mode;
     };
     if status.supported_permission_modes.is_empty()
-        || status.supported_permission_modes.contains(&mode)
+        || (mode != PermissionMode::Unknown && status.supported_permission_modes.contains(&mode))
     {
         mode
     } else {
-        status.supported_permission_modes[0]
+        // An unknown supported word reads as supervised on
+        // the wire; clamp to that, not to the unknown itself.
+        match status.supported_permission_modes[0] {
+            PermissionMode::Unknown => PermissionMode::Supervised,
+            first => first,
+        }
     }
 }
 
@@ -741,5 +804,136 @@ mod tests {
         // Same name, different windows are different limits.
         projection.merge(&usage(0, 0, vec![limit("renamed", 5.0, Some(10_080))]));
         assert_eq!(projection.limits.len(), 2);
+    }
+
+    #[test]
+    fn blank_model_rows_and_padded_selectors_name_nothing() {
+        let mut blank_default = model("  ");
+        blank_default.is_default = true;
+        let mut alias = model(" fast ");
+        alias.resolved_id = Some(" fast-2026 ".to_string());
+        alias.variants = vec![ModelVariant {
+            id: " fast+1m ".to_string(),
+            ..ModelVariant::default()
+        }];
+        let catalog = status(vec![blank_default, alias]);
+        // Padding is not part of a selector or a catalog id.
+        assert_eq!(find_model(&catalog, Some(" fast ")).unwrap().id, " fast ");
+        assert_eq!(
+            find_model(&catalog, Some("fast-2026")).unwrap().id,
+            " fast "
+        );
+        assert_eq!(find_model(&catalog, Some("fast+1m")).unwrap().id, " fast ");
+        // A blank selector matches no row, blank-id or not.
+        assert!(find_model(&catalog, Some("   ")).is_none());
+        // A blank-id default is unusable; resolution and the
+        // first-model fallback skip it.
+        assert!(resolved_model(&catalog, None).is_none());
+        assert_eq!(default_model(&catalog).unwrap().id, " fast ");
+        let only_blank = status(vec![model("")]);
+        assert!(default_model(&only_blank).is_none());
+    }
+
+    #[test]
+    fn blank_effort_lists_fall_through_and_duplicates_collapse() {
+        let mut picked = model("m");
+        picked.efforts = vec![" ".to_string(), " high ".to_string(), "high".to_string()];
+        picked.variants = vec![ModelVariant {
+            id: "m+fast".to_string(),
+            efforts: vec![String::new(), "  ".to_string()],
+            ..ModelVariant::default()
+        }];
+        let catalog = status(vec![picked.clone()]);
+        // An all-blank variant list offers nothing and must
+        // not block the model's list.
+        assert_eq!(
+            effort_options(&catalog, Some(&picked), Some(" m+fast ")),
+            ["high"]
+        );
+        // Padded current effort is kept under its real name.
+        assert_eq!(
+            preserved_effort(Some(" high "), &catalog, &picked).as_deref(),
+            Some("high")
+        );
+        // Blank and unoffered defaults fall to first offered.
+        picked.default_effort = Some("  ".to_string());
+        assert_eq!(
+            preserved_effort(None, &catalog, &picked).as_deref(),
+            Some("high")
+        );
+        picked.default_effort = Some("max".to_string());
+        assert_eq!(
+            preserved_effort(None, &catalog, &picked).as_deref(),
+            Some("high")
+        );
+        // An all-blank model list falls to the status list,
+        // itself cleaned.
+        picked.efforts = vec![" ".to_string()];
+        let mut catalog = status(vec![picked.clone()]);
+        catalog.supported_efforts = vec![" low ".to_string(), "low".to_string(), String::new()];
+        assert_eq!(effort_options(&catalog, Some(&picked), None), ["low"]);
+    }
+
+    #[test]
+    fn blank_target_words_are_absent_not_empty_selectors() {
+        let state = ThreadTargetState {
+            target: SessionTarget {
+                provider: ProviderInstance {
+                    kind: " codex ".to_string(),
+                    instance: " work ".to_string(),
+                },
+                model: Some("  ".to_string()),
+                effort: Some(" high ".to_string()),
+            },
+            suggested_account: Some("   ".to_string()),
+            ..ThreadTargetState::default()
+        };
+        let target = ComposerTarget::from_state(&state);
+        assert_eq!(target.provider.kind, "codex");
+        assert_eq!(target.provider.instance, "work");
+        assert_eq!(target.model, None);
+        assert_eq!(target.effort.as_deref(), Some("high"));
+        assert_eq!(target.suggested_account, None);
+        let wire = target.session_target();
+        assert_eq!(wire.model, None);
+        assert_eq!(wire.effort.as_deref(), Some("high"));
+        // Unknown supported words clamp to supervised, their
+        // wire meaning, never to the unknown itself.
+        let mut catalog = status(Vec::new());
+        catalog.supported_permission_modes = vec![PermissionMode::Unknown, PermissionMode::Auto];
+        assert_eq!(
+            clamp_permission_mode(PermissionMode::FullAccess, Some(&catalog)),
+            PermissionMode::Supervised
+        );
+        assert_eq!(
+            clamp_permission_mode(PermissionMode::Unknown, Some(&catalog)),
+            PermissionMode::Supervised
+        );
+    }
+
+    #[test]
+    fn blank_usage_windows_do_not_collapse_distinct_limits() {
+        let mut projection = UsageProjection::default();
+        // Blank names and zero-minute windows name no window:
+        // each such limit keeps its own slot and its tone.
+        projection.seed(&usage(
+            0,
+            200,
+            vec![
+                limit("", 99.0, None),
+                limit("  ", 10.0, None),
+                limit("a", 20.0, Some(0)),
+                limit("b", 30.0, Some(0)),
+            ],
+        ));
+        assert_eq!(projection.limits.len(), 4);
+        assert_eq!(projection.tone(), RingTone::Critical);
+        // Padded names are the same window as their trimmed
+        // spelling, stored trimmed.
+        projection.seed(&usage(0, 200, vec![limit(" 5h ", 10.0, None)]));
+        projection.merge(&usage(0, 0, vec![limit("5h", 85.0, None)]));
+        assert_eq!(projection.limits.len(), 1);
+        assert_eq!(projection.limits[0].name, "5h");
+        assert_eq!(projection.tone(), RingTone::Warning);
     }
 }

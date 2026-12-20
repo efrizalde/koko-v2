@@ -1021,4 +1021,22 @@ mod tests {
         assert!(serde_json::from_value::<SettingsUpdateParams>(json!({})).is_err());
         assert!(serde_json::from_value::<SettingsUpdateParams>(json!({"settings": null})).is_err());
     }
+
+    #[test]
+    fn acp_update_absent_env_stays_absent() {
+        // A rename-only update must not round-trip into an
+        // explicit empty env (whole-map replace = wipe).
+        let params: AcpUpdateParams =
+            serde_json::from_value(json!({"instance": "a1", "name": "renamed"})).unwrap();
+        let wire = serde_json::to_value(&params).unwrap();
+        assert!(wire.get("env").is_none(), "{wire}");
+        assert_eq!(wire["name"], "renamed");
+        // A spelled-out env still goes out whole.
+        let params: AcpUpdateParams =
+            serde_json::from_value(json!({"instance": "a1", "env": {"KEY": "value"}})).unwrap();
+        assert_eq!(
+            serde_json::to_value(&params).unwrap()["env"],
+            json!({"KEY": "value"})
+        );
+    }
 }
