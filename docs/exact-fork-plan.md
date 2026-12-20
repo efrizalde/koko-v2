@@ -258,3 +258,26 @@ fork diff minimal for rebase.
     scroll/seed offsets included; not a parity claim).
     koko-data/koko-logic pin fork rev 09018564b8.
     Device-untested.
+14. Indeterminate progress paint: SLICE LANDED on fork
+    (3576fac7e3, branch feat/parity-progress). The shared
+    display painter drew an indeterminate progress with the
+    plain field face (white ground, black frame), so the
+    sidebar working glyph was a solid 18x18 white square on
+    the dark ground and no authored ground, frame or colour
+    could talk it out of painting one. It now paints a ring
+    of dots in its ink over the scene ground; a valued
+    progress keeps the plain track and bar. Proven by
+    an_indeterminate_progress_paints_dots_not_a_white_box in
+    the linux pixels suite (15/15). Headless recapture
+    (parity dark round, scheme-switch harness: scratch plan
+    with root color-scheme=dark): sidebar selected
+    94.41% -> 94.62%, transcript rich-bottom 85.01% ->
+    85.23%, composer draft 93.11% -> 93.33% similarity vs
+    the v0.3.2 dark references (bitmap-font harness,
+    scroll/seed offsets included; transcript scroll varies
+    run to run, so its delta is indicative only; not a
+    parity claim). The same round measured the rail active
+    fill at alpha 0.11 (was fill.hover 0.039) and a missing
+    rail divider + add-space chip, fixed in koko-v2 tokens/
+    contract. koko-data/koko-logic pin fork rev 3576fac7e3.
+    Device-untested.

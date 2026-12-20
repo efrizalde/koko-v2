@@ -23,6 +23,8 @@ theme
   border.raised = light-dark(#ededed, #353535)
   fill.hover = light-dark(rgba(21, 21, 21, 0.04), rgba(241, 240, 234, 0.039))
   fill.selected = light-dark(rgba(21, 21, 21, 0.04), rgba(241, 240, 234, 0.039))
+  fill.railActive = light-dark(rgba(21, 21, 21, 0.11), rgba(241, 240, 234, 0.11))
+  fill.railAdd = light-dark(rgba(21, 21, 21, 0.06), rgba(241, 240, 234, 0.065))
   fill.optionCursor = light-dark(#dbeaf8, #2c455d)
   fill.agentSelected = light-dark(#d7e3e8, #2f4356)
   fill.sendButton = light-dark(#dbeaf8, #2c455d)
