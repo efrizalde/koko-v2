@@ -52,7 +52,18 @@ label clamp fork pin `09018564b8`; nothing re-captured,
 no parity claim follows), and again at `19a3ee8`
 (round 50: data/crates tests and gate-script zip
 CRC/deflate verification only, fork pin unchanged;
-nothing re-captured, no parity claim follows)
+nothing re-captured, no parity claim follows), and
+again at `1ddccb1` (round 51: headless dark recapture
+and first captures of the never-captured dock/settings/
+projects/request surfaces, fixing the rail active fill,
+missing rail divider + add-space chip, unsized symbol
+icons, settings switch/card deltas, and the sidebar
+working glyph via indeterminate progress paint on fork
+`3576fac7e3`, now the data/logic pin; those captures are
+scratch bitmap-harness measurements, not manifest
+captures, so nothing below is re-captured and no parity
+claim follows; captures owed must be taken on the
+`3576fac7e3` pin)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
