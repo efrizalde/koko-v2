@@ -269,8 +269,9 @@ records current state only. No APK, signed or otherwise.
 
 Actions > "MVP build (unsigned dev artifacts)" > a completed
 successful run > Artifacts (job summary lists each artifact's
-status, sizes, and SHA-256; run 50649782515 was cancelled,
-not a success, and no artifact is claimed from it).
+status, sizes, and SHA-256; MVP run 50657218469 was in
+progress at the round-37 audit, and no artifact is
+claimed from it yet).
 Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a
 `*-REFUSAL-NOT-A-BUILD-<sha>` artifact containing a build log
