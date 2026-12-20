@@ -30,7 +30,12 @@ pub fn child_menu(input: &ChildMenuInput) -> MenuModel {
         "open",
         MenuAction::OpenChild,
     )];
-    if input.parent_id.is_some() {
+    // A blank parent id names no thread to open.
+    if input
+        .parent_id
+        .as_deref()
+        .is_some_and(|parent| !parent.trim().is_empty())
+    {
         items.push(MenuItem::new(
             "parent",
             format!("child-menu-parent-{}", input.child_id),
@@ -177,10 +182,13 @@ pub fn machine_row(input: &MachineMenuInput) -> MachineRowModel {
             },
         };
     }
-    let warn = input
-        .machines
-        .iter()
-        .any(|m| m.status_detail.starts_with("Offline") || m.status_detail.contains("link"));
+    // Status copy is not case-normalized; "OFFLINE" and
+    // "Link down" warn too, while a word merely containing
+    // "link" ("unlinked profile") does not.
+    let warn = input.machines.iter().any(|m| {
+        let detail = m.status_detail.to_lowercase();
+        detail.contains("offline") || detail.contains("link down") || detail.contains("link-down")
+    });
     let label = input
         .selected
         .as_ref()
@@ -361,9 +369,17 @@ pub struct HandoffModel {
 /// harness, labelled for the dialog (`handoff-${kind}`).
 #[must_use]
 pub fn handoff_model(providers: &[HandoffProvider], current_kind: &str) -> HandoffModel {
+    // Duplicate provider rows would mint duplicate menu ids;
+    // the first row for a kind wins.
+    let mut seen: Vec<&str> = Vec::new();
     let items = providers
         .iter()
-        .filter(|p| p.available && p.kind != current_kind)
+        .filter(|p| {
+            p.available && p.kind != current_kind && !seen.contains(&p.kind.as_str()) && {
+                seen.push(p.kind.as_str());
+                true
+            }
+        })
         .map(|p| {
             let mut item = MenuItem::new(
                 &format!("handoff-{}", p.kind),
@@ -390,9 +406,17 @@ pub fn handoff_model(providers: &[HandoffProvider], current_kind: &str) -> Hando
 /// ${provider}` for every available provider but the current one.
 #[must_use]
 pub fn handoff_menu(providers: &[HandoffProvider], current_kind: &str) -> MenuModel {
+    // Duplicate provider rows would mint duplicate menu ids;
+    // the first row for a kind wins.
+    let mut seen: Vec<&str> = Vec::new();
     let items = providers
         .iter()
-        .filter(|p| p.available && p.kind != current_kind)
+        .filter(|p| {
+            p.available && p.kind != current_kind && !seen.contains(&p.kind.as_str()) && {
+                seen.push(p.kind.as_str());
+                true
+            }
+        })
         .map(|p| {
             let mut item = MenuItem::new(
                 &format!("handoff-{}", p.kind),

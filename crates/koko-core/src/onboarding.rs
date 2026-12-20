@@ -933,6 +933,15 @@ mod tests {
             agent_tile_state("pi", Some(&apple_only), &signed_in, enabled, idle),
             AgentTileState::NoModels
         );
+        // Provider spellings are not case-normalized: an
+        // "Apple"-provider model is still not countable, even
+        // under a non-Apple id.
+        let mut apple_provider = status("pi", true, 1);
+        apple_provider.models[0].provider = Some(" Apple ".to_string());
+        assert_eq!(
+            agent_tile_state("pi", Some(&apple_provider), &signed_in, enabled, idle),
+            AgentTileState::NoModels
+        );
         // The same harness with a real model is ready without
         // any account (local catalog).
         let with_model = status("pi", true, 1);

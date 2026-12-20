@@ -139,17 +139,33 @@ pub enum AttachmentKind {
 }
 
 impl DraftAttachment {
+    /// Whether the media type is `prefix` plus a non-empty
+    /// subtype. Media types are case-insensitive and may carry
+    /// parameters (`image/PNG`, `text/plain; charset=utf-8`);
+    /// a bare `image/` names no format and is not an image.
+    fn media_type_is(&self, prefix: &str) -> bool {
+        let media = self.media_type.trim();
+        media.len() > prefix.len()
+            && media
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            && media[prefix.len()..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+    }
+
     /// Whether this attachment renders as an image tile.
     #[must_use]
     pub fn is_image(&self) -> bool {
-        self.media_type.starts_with("image/")
+        self.media_type_is("image/")
     }
 
     /// Chip kind: pasted content is named for how it arrived, not
     /// for the synthetic file name it is stored under.
     #[must_use]
     pub fn kind(&self) -> AttachmentKind {
-        if self.name == "pasted-text.txt" && self.media_type.starts_with("text/") {
+        if self.name == "pasted-text.txt" && self.media_type_is("text/") {
             AttachmentKind::PastedText
         } else if self.name == "pasted-image.png" && self.is_image() {
             AttachmentKind::PastedImage

@@ -99,6 +99,10 @@ pub enum PendingRequestKind {
     Approval,
     /// Answer questions.
     Question,
+    /// A kind this client does not know. It must never read
+    /// (or re-save) as an approval.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Who answered a request when it was not the user: a delegating agent.

@@ -138,6 +138,16 @@ impl Transport {
     /// [`ClientError::Rpc`] for daemon errors, [`ClientError::ConnectionLost`]
     /// when the socket drops mid-call, [`ClientError::Timeout`] after 30s.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, ClientError> {
+        self.call_with_timeout(method, params, Duration::from_secs(30))
+            .await
+    }
+
+    async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, ClientError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -151,11 +161,22 @@ impl Transport {
                 return Err(ClientError::Protocol(e.into()));
             }
         };
-        if self.out.send(frame).await.is_err() {
-            self.pending.lock().await.remove(&id);
-            return Err(ClientError::ConnectionLost);
+        // The deadline covers queueing the frame too: a full
+        // writer channel (wedged socket, reader already gone)
+        // must not hang the call past its timeout before the
+        // response wait even starts.
+        match tokio::time::timeout(timeout, self.out.send(frame)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => {
+                self.pending.lock().await.remove(&id);
+                return Err(ClientError::ConnectionLost);
+            }
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                return Err(ClientError::Timeout(method.to_string()));
+            }
         }
-        match tokio::time::timeout(Duration::from_secs(30), rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ClientError::ConnectionLost),
             Err(_) => {
@@ -347,6 +368,31 @@ mod tests {
         };
         let result = transport.call("daemon.info", json!({})).await;
         assert!(matches!(result, Err(ClientError::ConnectionLost)));
+        assert_eq!(transport.pending.lock().await.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn call_times_out_queueing_behind_a_full_writer_channel() {
+        // Writer channel full and nobody draining it (wedged
+        // socket): the call must time out queueing the frame,
+        // not hang forever before the response wait starts,
+        // and must leave no pending entry behind.
+        let (out_tx, _out_rx) = tokio::sync::mpsc::channel::<String>(1);
+        out_tx.send("stuck".to_string()).await.unwrap();
+        let (notif_tx, _) = broadcast::channel::<Notification>(4);
+        let transport = Transport {
+            out: out_tx,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(AtomicI64::new(1)),
+            notifications: notif_tx,
+        };
+        let result = transport
+            .call_with_timeout("daemon.info", json!({}), Duration::from_millis(20))
+            .await;
+        assert!(matches!(
+            result,
+            Err(ClientError::Timeout(method)) if method == "daemon.info"
+        ));
         assert_eq!(transport.pending.lock().await.len(), 0);
     }
 

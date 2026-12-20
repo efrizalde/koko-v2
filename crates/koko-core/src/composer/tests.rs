@@ -1807,3 +1807,27 @@ fn fuzzy_score_gaps_and_case() {
     assert!(fuzzy_score("aaa", "aa").is_none());
     assert!(fuzzy_score("aaa", "banana").is_some());
 }
+
+#[test]
+fn attachment_media_type_case_and_parameters() {
+    // Media types are case-insensitive and may carry
+    // parameters; neither spelling demotes an image chip.
+    let mut image = attachment("photo", "asset-9");
+    image.media_type = "Image/PNG".to_string();
+    assert!(image.is_image());
+    assert_eq!(image.kind(), AttachmentKind::Image);
+    image.media_type = " image/png; charset=binary ".to_string();
+    assert!(image.is_image());
+    // A bare type with no subtype names no format.
+    image.media_type = "image/".to_string();
+    assert!(!image.is_image());
+    assert_eq!(image.kind(), AttachmentKind::File);
+    // Multibyte garbage must not panic on the prefix slice.
+    image.media_type = "a\u{e9}\u{e9}\u{e9}".to_string();
+    assert!(!image.is_image());
+    // Pasted text with a parameterized, upper-case type.
+    let mut pasted = attachment("file9", "asset-10");
+    pasted.name = "pasted-text.txt".to_string();
+    pasted.media_type = "TEXT/Plain; charset=utf-8".to_string();
+    assert_eq!(pasted.kind(), AttachmentKind::PastedText);
+}

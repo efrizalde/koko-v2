@@ -498,3 +498,22 @@ fn catastrophic_target_and_expired_question_exactness() {
         assert!(!expired_question(&raw, Some(&deny)), "{reason}");
     }
 }
+
+#[test]
+fn pending_request_kind_unknown_never_reads_as_approval() {
+    // A future daemon kind decodes tolerantly, and re-saves
+    // as "unknown" — never as an approval the user did not
+    // get asked for.
+    let future: PendingRequestKind = serde_json::from_value(serde_json::json!("consent")).unwrap();
+    assert_eq!(future, PendingRequestKind::Unknown);
+    assert_eq!(serde_json::to_value(future).unwrap(), "unknown");
+    for (wire, kind) in [
+        ("approval", PendingRequestKind::Approval),
+        ("question", PendingRequestKind::Question),
+    ] {
+        let parsed: PendingRequestKind = serde_json::from_value(serde_json::json!(wire)).unwrap();
+        assert_eq!(parsed, kind);
+        assert_eq!(serde_json::to_value(kind).unwrap(), wire);
+    }
+    assert_eq!(PendingRequestKind::default(), PendingRequestKind::Approval);
+}
