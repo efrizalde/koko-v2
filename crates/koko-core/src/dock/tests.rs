@@ -955,3 +955,167 @@ fn terminal_activity_padded_id_badges_and_blank_id_is_silent() {
         Vec::<DockEffect>::new()
     );
 }
+
+#[test]
+fn dock_padded_paths_fold_and_blank_targets_do_nothing() {
+    let mut s = DockState::default();
+    let mut st = status();
+    st.files.push(GitFileStatus {
+        path: " a.rs ".into(),
+        unstaged: true,
+        ..Default::default()
+    });
+    st.files.push(GitFileStatus {
+        path: "  ".into(),
+        unstaged: true,
+        ..Default::default()
+    });
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(st)));
+    // One change row per file, blank path dropped.
+    let rows: Vec<&str> = s.change_rows().iter().map(|f| f.path.trim()).collect();
+    assert_eq!(rows, ["a.rs", "b.rs"]);
+    // Either spelling toggles the one canonical check, and
+    // an explicit padded stage sends the canonical path.
+    reduce(&mut s, DockIntent::ToggleChecked(" a.rs ".into()));
+    assert_eq!(s.checked_paths(), ["a.rs".to_string()]);
+    reduce(&mut s, DockIntent::ToggleChecked("a.rs".into()));
+    assert_eq!(s.checked_paths().len(), 0);
+    assert_eq!(
+        reduce(&mut s, DockIntent::Stage(Some(" b.rs ".into()))),
+        vec![DockEffect::Stage(vec!["b.rs".into()])]
+    );
+    // Editor tabs: padded copy focuses, blank opens/closes
+    // nothing, padded save/close still land.
+    let tab = |path: &str| EditorTab {
+        path: path.into(),
+        ..Default::default()
+    };
+    reduce(&mut s, DockIntent::EditorOpened(tab(" a.rs ")));
+    reduce(&mut s, DockIntent::EditorOpened(tab("a.rs")));
+    reduce(&mut s, DockIntent::EditorOpened(tab("  ")));
+    assert_eq!(s.editor_tabs.len(), 1);
+    assert_eq!(s.editor_tabs[0].path, "a.rs");
+    assert_eq!(reduce(&mut s, DockIntent::OpenFile(" a.rs ".into())), []);
+    assert_eq!(reduce(&mut s, DockIntent::OpenFile("  ".into())), []);
+    assert_eq!(
+        reduce(&mut s, DockIntent::OpenFile(" c.rs ".into())),
+        vec![DockEffect::ReadFile("c.rs".into())]
+    );
+    reduce(
+        &mut s,
+        DockIntent::EditorSaved {
+            path: " a.rs ".into(),
+            version: "v2".into(),
+        },
+    );
+    assert_eq!(s.editor_tabs[0].version.as_deref(), Some("v2"));
+    reduce(&mut s, DockIntent::EditorClosed("  ".into()));
+    assert_eq!(s.editor_tabs.len(), 1);
+    reduce(&mut s, DockIntent::EditorClosed(" a.rs ".into()));
+    assert_eq!(s.editor_tabs.len(), 0);
+    // Blank preview target / error switch and render nothing.
+    reduce(&mut s, DockIntent::PreviewOpened("  ".into()));
+    assert!(s.preview_target.is_none() && !s.open);
+    reduce(&mut s, DockIntent::Failed("  ".into()));
+    assert!(s.error.is_none());
+    // Diff comments canonicalize; blank path queues nothing.
+    reduce(
+        &mut s,
+        DockIntent::QueueDiffComment(comment(" a.rs ", 3, " RIGHT ", " fix ")),
+    );
+    reduce(
+        &mut s,
+        DockIntent::QueueDiffComment(comment("  ", 3, "RIGHT", "fix")),
+    );
+    assert_eq!(s.diff_comments.len(), 1);
+    assert_eq!(s.diff_comments[0].composer_text(), "a.rs:3 (RIGHT)\nfix");
+    assert_eq!(
+        comment("a.rs", 3, "  ", "fix").composer_text(),
+        "a.rs:3\nfix"
+    );
+}
+
+#[test]
+fn dock_loaded_lists_dedupe_by_identity() {
+    let mut s = DockState::default();
+    let pr = |number: u64, updated: &str| PullRequest {
+        number,
+        updated_at: updated.into(),
+        ..Default::default()
+    };
+    let mut zero_queued = pr(4, "2026-12-19T00:00:00Z");
+    zero_queued.merge_queue = Some(PrMergeQueue {
+        position: 0,
+        state: "QUEUED".into(),
+        ..Default::default()
+    });
+    reduce(
+        &mut s,
+        DockIntent::PullsLoaded(vec![
+            pr(0, "2026-12-21T00:00:00Z"),
+            pr(2, " 2026-12-20T00:00:00Z"),
+            pr(2, "2026-12-21T00:00:00Z"),
+            pr(3, "2026-12-19T00:00:00Z"),
+            zero_queued,
+        ]),
+    );
+    assert_eq!(s.pulls.len(), 3);
+    assert_eq!(DockState::queue_label(&s.pulls[2]), None);
+    reduce(&mut s, DockIntent::SetPullSort(PullSort::Updated));
+    let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, [2, 3, 4], "padded stamp sorts by its instant");
+    // Entries, stashes, servers, and history each list once.
+    reduce(
+        &mut s,
+        DockIntent::EntriesLoaded {
+            folder: " src ".into(),
+            entries: vec![
+                koko_protocol::dock::FileEntry {
+                    name: " a.rs ".into(),
+                    path: " src/a.rs ".into(),
+                    ..Default::default()
+                },
+                koko_protocol::dock::FileEntry {
+                    name: "a.rs".into(),
+                    path: "src/a.rs".into(),
+                    ..Default::default()
+                },
+                koko_protocol::dock::FileEntry::default(),
+            ],
+        },
+    );
+    assert_eq!(s.folder, "src");
+    assert_eq!(s.entries.len(), 1);
+    assert_eq!(s.entries[0].path, "src/a.rs");
+    let stash = |index: u32| koko_protocol::dock::GitStash {
+        index,
+        ..Default::default()
+    };
+    reduce(
+        &mut s,
+        DockIntent::StashesLoaded(vec![stash(0), stash(0), stash(1)]),
+    );
+    assert_eq!(s.stashes.len(), 2);
+    let server = |url: &str| koko_protocol::dock::PreviewServer {
+        url: url.into(),
+        ..Default::default()
+    };
+    reduce(
+        &mut s,
+        DockIntent::PreviewServersLoaded(vec![
+            server(" http://localhost:3000 "),
+            server("http://localhost:3000"),
+            server("  "),
+        ]),
+    );
+    assert_eq!(s.preview_servers.len(), 1);
+    let entry = |id: i64| koko_protocol::dock::CommandHistoryEntry {
+        id,
+        ..Default::default()
+    };
+    reduce(
+        &mut s,
+        DockIntent::HistoryLoaded(vec![entry(1), entry(1), entry(0), entry(0)]),
+    );
+    assert_eq!(s.history.len(), 3, "id-less rows never collapse");
+}

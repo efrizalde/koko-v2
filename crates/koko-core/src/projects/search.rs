@@ -343,6 +343,13 @@ impl GitLogState {
     /// folds, so the graph does not blank while it loads.
     pub fn start(&mut self, params: GitLogParams) -> Option<Effect> {
         let mut params = params;
+        // A blank thread id fetches no graph: issuing it
+        // would mark paging loading for a thread that does
+        // not exist. Padding is not identity on the wire.
+        params.thread_id = params.thread_id.trim().to_string();
+        if params.thread_id.is_empty() {
+            return None;
+        }
         params.offset = None;
         // A zero limit fetches an empty page that cannot
         // advance; the page-size default applies instead.

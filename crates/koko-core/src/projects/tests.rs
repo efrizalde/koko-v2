@@ -1228,7 +1228,7 @@ fn org_effects_and_side_chat_folds() {
         .map(|t| t.id.as_str())
         .collect();
     assert_eq!(ids, ["c1", "c2"]);
-    assert!(side_chats_of("nobody", &threads, &org).is_empty());
+    assert_eq!(side_chats_of("nobody", &threads, &org).len(), 0);
 
     // Archived-with children come back sorted, exact
     // parent only.
@@ -1276,7 +1276,7 @@ fn state_folds_upsert_purge_and_attention() {
     let mut state = ProjectsState::default();
     // Org with no id never lands in the overlay.
     state.fold_thread_org(ThreadOrg::default());
-    assert!(state.org.is_empty());
+    assert_eq!(state.org.len(), 0);
     state.fold_thread_org(ThreadOrg {
         id: "t1".to_string(),
         tags: vec!["x".to_string()],
@@ -2357,7 +2357,7 @@ fn state_folds_refuse_blank_and_padded_duplicate_ids() {
         id: "  ".to_string(),
         ..Default::default()
     });
-    assert!(state.org.is_empty());
+    assert_eq!(state.org.len(), 0);
     state.fold_thread_org(ThreadOrg {
         id: " t1 ".to_string(),
         ..Default::default()
@@ -2480,7 +2480,7 @@ fn activity_rows_and_tag_counts_dedupe_identities() {
         tag_counts(&org),
         [("Bug".to_string(), 1), ("ui".to_string(), 1)]
     );
-    assert!(empty_project_ids(&projects, &threads).is_empty());
+    assert_eq!(empty_project_ids(&projects, &threads).len(), 0);
     // A padded wake stamp already seen fires no reminder.
     let woke = ThreadOrg {
         snooze_woke_at: Some(" 2026-12-20T09:00:00Z ".to_string()),
@@ -2743,4 +2743,97 @@ fn root_draft_padded_absolute_path_is_absolute() {
             root_draft_problems(&drafts)
         );
     }
+}
+
+#[test]
+fn replace_folds_dedupe_padded_ids_and_drop_blank() {
+    let mut state = ProjectsState::default();
+    state.fold_projects(vec![
+        project(" p1 ", "One"),
+        project("p1", "Duplicate"),
+        project("  ", "Blank"),
+        project("p2", "Two"),
+    ]);
+    let ids: Vec<&str> = state.projects.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["p1", "p2"]);
+    assert_eq!(state.projects[0].name, "One", "first copy wins");
+
+    state.fold_schedules(vec![
+        schedule(" s1 ", "One"),
+        schedule("s1", "Duplicate"),
+        schedule(" ", "Blank"),
+    ]);
+    assert_eq!(state.schedules.len(), 1);
+    assert_eq!(state.schedules[0].id, "s1");
+    // The changed upsert now updates the only copy.
+    state.fold_schedule_changed(SchedulesChangedNotification {
+        schedule: Some(schedule(" s1 ", "Renamed")),
+        deleted_id: None,
+        attention: None,
+    });
+    assert_eq!(state.schedules.len(), 1);
+    assert_eq!(state.schedules[0].name, "Renamed");
+
+    let note = |id: &str| -> NoteSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "scope": "global", "title": id, "preview": ""
+        }))
+        .unwrap()
+    };
+    state.fold_notes(vec![note(" n1 "), note("n1"), note("  ")]);
+    assert_eq!(state.notes.len(), 1);
+    assert_eq!(state.notes[0].id, "n1");
+
+    let task = |id: &str| -> TaskItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "key": "ADE-1", "scope": "global", "title": "Do", "status": "todo"
+        }))
+        .unwrap()
+    };
+    state.fold_tasks(vec![task(" k1 "), task("k1"), task("")]);
+    assert_eq!(state.tasks.len(), 1);
+    assert_eq!(state.tasks[0].id, "k1");
+}
+
+#[test]
+fn git_log_blank_thread_fetches_and_folds_nothing() {
+    let page = GitLogResult {
+        commits: vec![GitLogEntry {
+            hash: "a".to_string(),
+            ..GitLogEntry::default()
+        }],
+        branch: None,
+        has_more: true,
+    };
+    let mut state = ProjectsState::default();
+    // A blank thread issues no fetch and marks nothing loading.
+    assert!(
+        state
+            .begin_git_log(GitLogParams {
+                thread_id: "  ".to_string(),
+                limit: None,
+                offset: None,
+                all_branches: false,
+                query: None,
+            })
+            .is_none()
+    );
+    assert!(state.git_log_paging.thread_id().is_none());
+    // A padded thread fetches and folds under its canonical id.
+    let first = state
+        .begin_git_log(GitLogParams {
+            thread_id: " t1 ".to_string(),
+            limit: Some(1),
+            offset: None,
+            all_branches: false,
+            query: None,
+        })
+        .unwrap();
+    assert_eq!(first.params["thread_id"], "t1");
+    state.fold_git_log("  ".to_string(), page.clone());
+    assert!(state.git_log.is_none(), "blank fold keeps no graph");
+    state.fold_git_log(" t1 ".to_string(), page);
+    assert_eq!(state.git_log.as_ref().unwrap().0, "t1");
+    assert!(state.git_log_next_page().is_some(), "paging seeded");
+    assert!(!state.fold_git_log_page("  ".to_string(), 1, GitLogResult::default()));
 }
