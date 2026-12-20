@@ -290,7 +290,21 @@ progress on `feat/editor-svg-integration-proof`, no
 result claimed from it; fork pin unchanged at
 `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested, not
-release-ready; honest estimate ~89%, not 90%)
+release-ready; honest estimate ~89%, not 90%), and again at `3642192` (round
+73 merged — docs45 `c1d2660`, tests57 `b26580c` list
+and detail folds canonicalize nested ids (data 741
+tests), testscore47 `144dd13` fold session ids, clamp
+seqs, sign rounded cost; CI run 50689386097 10/10; fork
+slice 18 landed; seeded Geist numbers unchanged —
+sidebar 94.68% / 94.61%, transcript 85.51% / 85.43%,
+composer draft 93.47% / 93.60%, model-picker 90.45% /
+91.36% light/dark, no parity claim; quality40 scripts
+slice still dirty/in flight; MVP run 50689079130 in
+progress on integration `8069e20`, no result claimed
+from it; fork pin unchanged at `a6be2ba2be`; device test
+still zero, single-file `koko.exe` and unsigned installer
+device-untested, not release-ready; honest estimate
+~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
