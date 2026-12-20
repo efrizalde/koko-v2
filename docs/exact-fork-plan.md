@@ -335,21 +335,24 @@ fork diff minimal for rebase.
     "This computer" ink width 84px bitmap → 90px DirectWrite
     = reference 90px, "New chat" 54 → 59 = reference 59,
     ink counts roughly halving toward the reference. Top
-    remaining text deltas, in order: (1) the fork's
-    DirectWrite label path ignores authored `line-height`
-    and `letter-spacing` (`host/windows/src/labels.rs`
-    Style carries neither; the Pango host honours both), so
-    transcript prose authored 14px/23px measures and paints
-    at Geist's natural 18.2px pitch — reference prose pitch
-    measures 23px — and user text 14px/20px likewise; no
-    contract text sets letter-spacing today. Fix belongs in
-    the fork: carry `line_height`/`spacing` from
-    `ParagraphFacts` (paint) and the measurement runs
-    (measure) into the label Style, apply
-    `IDWriteTextLayout::SetLineSpacing(UNIFORM, height,
-    baseline)` with the baseline shifted by half the
-    leading over the natural line metrics, and
-    `IDWriteTextLayout1::SetCharacterSpacing` for spacing.
+    remaining text deltas, in order: (1) authored
+    `line-height`/`letter-spacing` in DirectWrite labels:
+    LANDED on fork (b97758dc9f). Style carries
+    `line_height`/`spacing` from `ParagraphFacts` (paint)
+    and the measurement runs (measure, max authored pitch
+    vs paragraph strut); `SetLineSpacing(UNIFORM, pitch,
+    natural baseline + half-leading)` and
+    `IDWriteTextLayout1::SetCharacterSpacing` apply in the
+    shared measure/paint layout path, so prose 14px/23px
+    measures and paints at 23px pitch (was Geist natural
+    18.2px). Unit tests (pitch/measure height, spacing
+    advance) pass in the MVP windows job fork-tests step,
+    run 50643468023; fork Actions is disabled, so that job
+    is the windows-latest verification route. Limits:
+    explicit line-height 0 reads as natural, multi-run
+    paragraphs collapse to the first run's face/spacing,
+    editor field text keeps its fixed pitch. Capture
+    re-score after this slice is still owed.
     (2) Baseline: single-line labels paint ~0–2px below the
     reference ink top depending on row geometry ("New chat"
     ink y 143–152 vs reference 141–150; "This computer"
