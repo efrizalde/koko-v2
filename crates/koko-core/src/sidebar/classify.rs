@@ -40,12 +40,15 @@ impl ChildPhase {
 }
 
 pub(super) fn child_value_str<'a>(thread: &'a ThreadSummary, key: &str) -> Option<&'a str> {
-    let info = thread.subagent.as_ref().or(thread.delegation.as_ref())?;
+    // Delegation first, matching `child_phase`/`child_stop_route`:
+    // a malformed payload carrying both overlays must read its
+    // status, timestamps, and stop route from the same one.
+    let info = thread.delegation.as_ref().or(thread.subagent.as_ref())?;
     info.get(key).and_then(serde_json::Value::as_str)
 }
 
 fn child_value_bool(thread: &ThreadSummary, key: &str) -> bool {
-    let Some(info) = thread.subagent.as_ref().or(thread.delegation.as_ref()) else {
+    let Some(info) = thread.delegation.as_ref().or(thread.subagent.as_ref()) else {
         return false;
     };
     info.get(key)
@@ -226,18 +229,23 @@ pub(super) fn order_project_refs<'a>(
     projects: &[&'a ProjectSummary],
     order: &[String],
 ) -> Vec<&'a ProjectSummary> {
-    let rank: HashMap<&str, usize> = order
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (id.as_str(), i))
-        .collect();
+    // First mention wins: a duplicated id in a persisted order
+    // must not demote the project to its last position.
+    let mut rank: HashMap<&str, usize> = HashMap::new();
+    for (i, id) in order.iter().enumerate() {
+        rank.entry(id.as_str()).or_insert(i);
+    }
     let mut sorted: Vec<&ProjectSummary> = projects.to_vec();
     sorted.sort_by(
         |a, b| match (rank.get(a.id.as_str()), rank.get(b.id.as_str())) {
-            (Some(ra), Some(rb)) => ra.cmp(rb),
+            (Some(ra), Some(rb)) => ra.cmp(rb).then_with(|| a.id.cmp(&b.id)),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            (None, None) => a
+                .name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id)),
         },
     );
     sorted
@@ -264,7 +272,7 @@ pub fn relative_label(updated_at: &str, now_ms: i64) -> String {
     let Some(then_ms) = parse_rfc3339_ms(updated_at) else {
         return String::new();
     };
-    let diff_s = ((now_ms - then_ms) / 1000).max(0);
+    let diff_s = (now_ms.saturating_sub(then_ms) / 1000).max(0);
     if diff_s < 60 {
         "Now".to_string()
     } else if diff_s < 3600 {
@@ -635,5 +643,54 @@ mod tests {
         let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
         // Pinned c first despite age; b/d tie on time+seq, id breaks it.
         assert_eq!(ids, ["c", "b", "d", "a"]);
+    }
+
+    #[test]
+    fn order_projects_duplicate_order_and_name_ties_are_stable() {
+        let mk = |id: &str, name: &str| ProjectSummary {
+            id: id.to_string(),
+            name: name.to_string(),
+            path: format!("/tmp/{id}"),
+            is_git: false,
+            space_id: None,
+        };
+        let projects = vec![mk("b", "beta"), mk("a", "Alpha"), mk("c", "alpha")];
+        // A duplicated id keeps its first rank, not its last.
+        let order = vec!["a".to_string(), "b".to_string(), "a".to_string()];
+        let ids: Vec<&str> = order_projects(&projects, &order)
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        // Unranked name ties (case-insensitive) break by id,
+        // whatever the input order.
+        let reversed: Vec<ProjectSummary> = projects.iter().rev().cloned().collect();
+        let ids: Vec<&str> = order_projects(&reversed, &[])
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn relative_label_extreme_clocks_do_not_overflow() {
+        // A pre-epoch timestamp against a far-future clock
+        // saturates into the short-date branch.
+        assert_eq!(relative_label("0001-01-01T00:00:00Z", i64::MAX), "Jan 1");
+        assert_eq!(relative_label("2026-12-09T12:00:00Z", i64::MIN), "Now");
+        assert_eq!(relative_label("not-a-date", i64::MAX), "");
+    }
+
+    #[test]
+    fn child_with_both_overlays_reads_delegation_consistently() {
+        // Malformed payload carrying both overlays: phase and
+        // stop route follow the delegation, so its status must
+        // come from there too, not the subagent mirror.
+        let mut t = thread("c1");
+        t.delegation = Some(serde_json::json!({"status": "completed"}));
+        t.subagent = Some(serde_json::json!({"status": "running"}));
+        assert_eq!(child_phase(&t, None), (ChildPhase::Done, "Done"));
+        assert_eq!(child_stop_route(&t), None);
+        assert!(!is_child_working(&t));
     }
 }

@@ -766,3 +766,76 @@ fn thread_attention_archived_and_pending_kind_edges() {
     assert_eq!(AttentionKind::Failed.as_str(), "failed");
     assert_eq!(AttentionKind::Done.as_str(), "done");
 }
+
+#[test]
+fn org_overlay_id_never_disagrees_with_summary() {
+    // ThreadOrg carries no id of its own on the wire object; the
+    // summary id is the join key. A payload whose org fields
+    // somehow decode an id must not redirect org updates.
+    let pair = ThreadWithOrg::decode(&serde_json::json!({
+        "id": "t1", "title": "Work", "tags": ["urgent"]
+    }))
+    .unwrap();
+    assert_eq!(pair.org.id, "t1");
+    // Duplicate rows: the map keeps the last overlay, matching
+    // a later list refresh superseding an earlier row.
+    let mut later = pair.clone();
+    later.org.tags = vec!["fresh".to_string()];
+    let map = org_map(&[pair, later]);
+    assert_eq!(map.len(), 1);
+    assert_eq!(map["t1"].tags, vec!["fresh"]);
+    // Malformed list shapes decode empty, never panic: a
+    // non-array `threads`, null rows, and scalar roots.
+    assert!(ThreadWithOrg::decode_list(&serde_json::json!({"threads": "nope"})).is_empty());
+    assert!(ThreadWithOrg::decode_list(&serde_json::json!([null, 7, "x"])).is_empty());
+    assert!(ThreadWithOrg::decode_list(&serde_json::json!(null)).is_empty());
+}
+
+#[test]
+fn snooze_deadline_equality_and_malformed_deadlines() {
+    let now = parse_rfc3339_ms("2026-12-09T12:00:00Z").unwrap();
+    let org = |until: Option<&str>, indefinite: bool| ThreadOrg {
+        id: "t1".to_string(),
+        snoozed_until: until.map(str::to_string),
+        snoozed_indefinitely: indefinite,
+        ..Default::default()
+    };
+    assert!(!is_snoozed(None, now));
+    // At the deadline the snooze has woken.
+    assert!(!is_snoozed(
+        Some(&org(Some("2026-12-09T12:00:00Z"), false)),
+        now
+    ));
+    assert!(is_snoozed(
+        Some(&org(Some("2026-12-09T12:00:01Z"), false)),
+        now
+    ));
+    // A malformed deadline is not a snooze; indefinite wins
+    // over any deadline text beside it.
+    assert!(!is_snoozed(Some(&org(Some("tomorrow-ish"), false)), now));
+    assert!(is_snoozed(Some(&org(Some("tomorrow-ish"), true)), now));
+    assert!(!is_snoozed(Some(&org(None, false)), now));
+}
+
+#[test]
+fn sidebar_filter_narrowing_distinguishes_attention() {
+    let plain = SidebarFilter::default();
+    assert!(!plain.is_filtering() && !plain.is_narrowing());
+    // Attention alone narrows without being a thread/agent filter.
+    let attention = SidebarFilter {
+        attention: true,
+        ..SidebarFilter::default()
+    };
+    assert!(!attention.is_filtering());
+    assert!(attention.is_narrowing());
+    let agent = SidebarFilter {
+        agent: Some("codex".to_string()),
+        ..SidebarFilter::default()
+    };
+    assert!(agent.is_filtering() && agent.is_narrowing());
+    let pinned = SidebarFilter {
+        threads: ThreadFilterKind::Pinned,
+        ..SidebarFilter::default()
+    };
+    assert!(pinned.is_filtering() && pinned.is_narrowing());
+}
