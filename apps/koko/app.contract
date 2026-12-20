@@ -2233,7 +2233,7 @@ component Koko
                         text "Stale notes:" color="text.secondary" font-size="11px"
                         for pr in projectRows key=pr.key
                           button press=tidyCheck(pr.id) testId=`notes-tidy-check-${pr.id}` height="26px" border-radius="999px" border="none" padding="0 10px" background-color=(m8.tidyProjectName == pr.name ? "fill.selected" : "fill.hover")
-                            text pr.name font-size="12px"
+                            text pr.name font-size="12px" line-clamp=1 max-width="160px"
                     if m8.tidySummary != ""
                       row display="flex" align-items="center" gap=8 padding="10px 12px" border-radius="10px" background-color="surface.content" border="1px solid" border-color="border.hairline" testId="notes-tidy-offer"
                         text m8.tidySummary color="text.secondary" font-size="12px" testId="notes-tidy-summary"
@@ -2265,7 +2265,7 @@ component Koko
                           row display="flex" align-items="center" gap=8 height="44px" padding="0 8px" border-radius="8px" testId=`note-${n.id}`
                             column flex=1 gap=2
                               row display="flex" align-items="center" gap=6
-                                text n.title line-clamp=1 font-weight=600
+                                text n.title line-clamp=1 font-weight=600 flex=1 min-width=0
                                 if n.scope != ""
                                   text n.scope color="text.tertiary" font-size="11px" line-clamp=1 testId=`note-scope-${n.id}`
                                 if n.checklist != ""
@@ -3043,7 +3043,7 @@ component Koko
                               column tabindex=0 keydown=requestCardKey box-sizing="border-box" background-color="surface.composer" border-radius="16px" border="1px solid" border-color="border.hairline" padding="14px 16px" gap=10 testId=requestCard.testId
                                 row display="flex" align-items="center" gap=8
                                   column width="24px" height="24px" border-radius="6px" background-color="fill.hover" display="flex" align-items="center" justify-content="center"
-                                    image (requestCard.kind == "secret" || requestCard.kind == "permission" ? "symbol:lock" : requestCard.kind == "login" ? "symbol:person" : requestCard.kind == "coordinator" ? "symbol:sparkles" : requestCard.kind == "visual" ? "symbol:photo" : requestCard.kind == "question" || requestCard.kind == "async" || requestCard.kind == "form" ? "symbol:messages" : "symbol:pencil") aria-hidden=true
+                                    image (requestCard.kind == "secret" || requestCard.kind == "permission" ? "symbol:lock" : requestCard.kind == "login" ? "symbol:person" : requestCard.kind == "coordinator" ? "symbol:sparkles" : requestCard.kind == "visual" ? "symbol:photo" : requestCard.kind == "question" || requestCard.kind == "async" || requestCard.kind == "form" ? "symbol:messages" : "symbol:pencil") aria-hidden=true width="15px" height="15px"
                                   text requestCard.title font-size="14px" font-weight=600
                                   if requestStack.badge != ""
                                     text requestStack.badge color="text.tertiary" font-size="12px" testId="request-badge"
@@ -3113,7 +3113,7 @@ component Koko
                                   textarea value=requestCard.briefText input=proposalBrief placeholder="Project brief" aria-label="Project brief" testId="coordinator-brief" color="text.primary" width="100%" box-sizing="border-box" background-color="surface.content" border="1px solid" border-color="border.hairline" border-radius="10px" padding="8px 10px" rows=4 font-size="13px"
                                 for change in requestCard.changes key=change.key
                                   button press=proposalToggle(change.key) testId=change.testId height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 8px" display="flex" align-items="center" gap=8
-                                    image (change.selected ? "symbol:select" : "symbol:circle") color=(change.selected ? "accent.controlFg" : "text.tertiary")
+                                    image (change.selected ? "symbol:select" : "symbol:circle") color=(change.selected ? "accent.controlFg" : "text.tertiary") width="15px" height="15px"
                                     text change.label font-size="13px"
                                     if change.detail != ""
                                       text change.detail color="text.tertiary" font-size="12px"
@@ -3752,7 +3752,7 @@ component Koko
                       if p.open
                         row display="flex" align-items="center" gap=2
                           button press=dockPanel(p.id) testId=`dock-tab-panel-${p.id}` height="26px" border-radius="7px" border="none" padding="0 6px" background-color="transparent" display="flex" align-items="center" gap=5
-                            image (p.id == "agents" ? "symbol:people" : p.id == "project" ? "symbol:document" : p.id == "map" ? "symbol:search" : p.id == "activity" ? "symbol:activity" : p.id == "artifacts" ? "symbol:photo" : p.id == "explorer" ? "symbol:list" : p.id == "notes" ? "symbol:book" : p.id == "tasks" ? "symbol:select" : "symbol:layers") color=(p.active ? "text.primary" : "text.secondary")
+                            image (p.id == "agents" ? "symbol:people" : p.id == "project" ? "symbol:document" : p.id == "map" ? "symbol:search" : p.id == "activity" ? "symbol:activity" : p.id == "artifacts" ? "symbol:photo" : p.id == "explorer" ? "symbol:list" : p.id == "notes" ? "symbol:book" : p.id == "tasks" ? "symbol:select" : "symbol:layers") color=(p.active ? "text.primary" : "text.secondary") width="15px" height="15px"
                             text p.label line-clamp=1 font-size="13px" color=(p.active ? "text.primary" : "text.secondary")
                           button press=dockPanelClose(p.id) testId=`dock-panel-close-${p.id}` aria-label="Close panel" width="20px" height="20px" background-color="transparent" border="none"
                             image "symbol:close" width="15px" height="15px"
@@ -3849,16 +3849,16 @@ component Koko
                             if shellChanges.prBusy
                               progress
                           row display="flex" align-items="center" gap=2 padding="2px" border-radius="9px" background-color="fill.hover" testId="changes-scopes"
-                            button press=changesScope("thread") testId="changes-scope-thread" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "thread" ? "fill.selected" : "transparent")
-                              text "Thread" font-size="12px" color=(shellChanges.scope == "thread" ? "text.primary" : "text.secondary")
-                            button press=changesScope("turn") testId="changes-scope-turn" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "turn" ? "fill.selected" : "transparent")
-                              text "Turn" font-size="12px" color=(shellChanges.scope == "turn" ? "text.primary" : "text.secondary")
-                            button press=changesScope("uncommitted") testId="changes-scope-uncommitted" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "uncommitted" ? "fill.selected" : "transparent")
-                              text "Uncommitted" font-size="12px" color=(shellChanges.scope == "uncommitted" ? "text.primary" : "text.secondary")
-                            button press=changesScope("branch") testId="changes-scope-branch" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "branch" ? "fill.selected" : "transparent")
-                              text "Branch" font-size="12px" color=(shellChanges.scope == "branch" ? "text.primary" : "text.secondary")
-                            button press=changesScope("commit") testId="changes-scope-commit" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "commit" ? "fill.selected" : "transparent")
-                              text "Commit" font-size="12px" color=(shellChanges.scope == "commit" ? "text.primary" : "text.secondary")
+                            button press=changesScope("thread") testId="changes-scope-thread" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "thread" ? "light-dark(#dbeafe, #2e4458)" : "transparent")
+                              text "Thread" font-size="12px" color=(shellChanges.scope == "thread" ? "accent.controlFg" : "text.secondary")
+                            button press=changesScope("turn") testId="changes-scope-turn" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "turn" ? "light-dark(#dbeafe, #2e4458)" : "transparent")
+                              text "Turn" font-size="12px" color=(shellChanges.scope == "turn" ? "accent.controlFg" : "text.secondary")
+                            button press=changesScope("uncommitted") testId="changes-scope-uncommitted" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "uncommitted" ? "light-dark(#dbeafe, #2e4458)" : "transparent")
+                              text "Uncommitted" font-size="12px" color=(shellChanges.scope == "uncommitted" ? "accent.controlFg" : "text.secondary")
+                            button press=changesScope("branch") testId="changes-scope-branch" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "branch" ? "light-dark(#dbeafe, #2e4458)" : "transparent")
+                              text "Branch" font-size="12px" color=(shellChanges.scope == "branch" ? "accent.controlFg" : "text.secondary")
+                            button press=changesScope("commit") testId="changes-scope-commit" flex=1 height="24px" border-radius="7px" border="none" background-color=(shellChanges.scope == "commit" ? "light-dark(#dbeafe, #2e4458)" : "transparent")
+                              text "Commit" font-size="12px" color=(shellChanges.scope == "commit" ? "accent.controlFg" : "text.secondary")
                           text shellChanges.caption color="text.secondary" font-size="12px" testId="changes-caption"
                           if shellChanges.loading
                             row display="flex" align-items="center" gap=8
@@ -3920,7 +3920,7 @@ component Koko
                               for f in m7Changes key=f.key
                                 row display="flex" align-items="center" gap=6 min-height="30px" padding="0 6px" testId=`m7-change-${f.path}`
                                   button press=m7ToggleChecked(f.path) testId=`m7-check-${f.path}` aria-label="Select file" width="22px" height="22px" background-color="transparent" border="none"
-                                    image (f.checked ? "symbol:select" : "symbol:circle") color=(f.checked ? "accent.controlFg" : "text.tertiary")
+                                    image (f.checked ? "symbol:select" : "symbol:circle") color=(f.checked ? "accent.controlFg" : "text.tertiary") width="15px" height="15px"
                                   image f.icon width="15px" height="15px"
                                   column flex=1 min-width=0
                                     text f.path line-clamp=1 font-size="13px"
@@ -4083,10 +4083,11 @@ component Koko
                                   text "Load more commits" color="text.secondary" font-size="12px"
                           if shellDock.emptyText != ""
                             column display="flex" flex-direction="column" align-items="center" gap=8 padding="24px 16px" testId="dock-empty"
+                              text shellDock.emptyText color="text.secondary" font-size="13px" testId="dock-empty-text"
                               for p in shellDockPanels key=p.id
                                 button press=dockPanel(p.id) testId=`dock-empty-${p.id}` height="30px" border-radius="999px" background-color="fill.hover" border="none" padding="0 14px"
                                   text `Open ${p.label} panel` font-size="13px"
-                          elif shellDockRows.length == 0 && shellDock.activePanel != "changes"
+                          elif shellDockRows.length == 0 && shellDock.activePanel != "changes" && shellDock.activePanel != "explorer"
                             text "Nothing here yet." color="text.tertiary" font-size="13px" padding="16px 8px" testId="dock-empty"
                           for d in shellDockRows key=d.id
                             button press=dockContentAction(d.id, d.action, d.value) testId=d.testId min-height="30px" border-radius="8px" background-color=((d.value != "" && d.kind == "turn" && d.value == shellChanges.turnId) || (d.value != "" && d.kind == "commit" && d.value == shellChanges.commit) ? "fill.selected" : "transparent") border="none" padding=`4px 8px 4px ${8 + d.depth * 16}px` display="flex" align-items="center" gap=8
@@ -4665,8 +4666,8 @@ component Koko
                             else
                               text section.accessory color="text.tertiary" font-size="12px"
                         column background-color="surface.panel" border-radius="12px" border="1px solid" border-color="border.hairline" padding="8px 16px"
-                          for row in section.rows key=row.id
-                            column display="flex" flex-direction="column" padding="15px 0" border-bottom="1px solid" border-color="border.hairline" testId=`settings-row-${row.id}`
+                          for row, ri in section.rows key=row.id
+                            column display="flex" flex-direction="column" padding="15px 0" border-bottom=(ri < section.rows.length - 1 ? "1px solid" : "none") border-color="border.hairline" testId=`settings-row-${row.id}`
                               if row.control == "note"
                                 row display="flex" align-items="center" gap=10
                                   column flex=1 min-width=0 display="flex" flex-direction="column" gap=2
@@ -4682,11 +4683,11 @@ component Koko
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
                                       text row.description color="text.secondary" font-size="13px" white-space="pre-wrap" max-width="448px"
-                                  button press=settingsRowSwitch(row) testId=row.testId disabled=row.disabled aria-label=row.title width="44px" height="26px" border-radius="999px" border="none" background-color=(row.flag ? "accent.control" : "fill.hover") display="flex" align-items="center" padding="0 3px" justify-content=(row.flag ? "flex-end" : "flex-start")
-                                    column width="20px" height="20px" border-radius="999px" background-color="text.primary"
+                                  button press=settingsRowSwitch(row) testId=row.testId disabled=row.disabled aria-label=row.title width="44px" height="26px" border-radius="999px" border="none" background-color=(row.flag ? "accent.control" : "border.raised") display="flex" align-items="center" padding="0 3px" justify-content=(row.flag ? "flex-end" : "flex-start")
+                                    column width="20px" height="20px" border-radius="999px" background-color="accent.controlText"
                               elif row.control == "check"
                                 button press=settingsRowSwitch(row) testId=row.testId disabled=row.disabled min-height="30px" border-radius="8px" border="none" padding="2px 4px" background-color="transparent" display="flex" align-items="center" gap=8
-                                  image (row.flag ? "symbol:select" : "symbol:circle") color=(row.flag ? "accent.controlFg" : "text.tertiary")
+                                  image (row.flag ? "symbol:select" : "symbol:circle") color=(row.flag ? "accent.controlFg" : "text.tertiary") width="15px" height="15px"
                                   column flex=1 display="flex" flex-direction="column" align-items="flex-start"
                                     text row.title font-size="14px" font-weight=600
                                     if row.description != ""
@@ -4743,7 +4744,7 @@ component Koko
                                               column height="18px" border-radius="5px" border="1px solid" border-color=(option.value == "light" ? "preview.lightCardBorder" : "preview.darkCardBorder")
                                               column height="5px" width="80%" border-radius="999px" background-color=(option.value == "light" ? "preview.lightBar" : "preview.darkBar")
                                           row display="flex" align-items="center" gap=5 padding="0 2px"
-                                            image (option.value == "dark" ? "symbol:moon" : option.value == "system" ? "symbol:open-app" : "symbol:sparkles") aria-hidden=true
+                                            image (option.value == "dark" ? "symbol:moon" : option.value == "system" ? "symbol:open-app" : "symbol:sparkles") aria-hidden=true width="15px" height="15px"
                                             text option.label font-size="13px" color=(option.value == row.value ? "accent.controlFg" : "text.primary")
                                       else
                                         button press=settingsRowPick(row, option) testId=`${row.testId}-${option.value}` disabled=option.disabled flex=1 min-height="56px" border-radius="10px" background-color=(option.value == row.value ? "fill.selected" : "surface.content") border="1px solid" border-color=(option.value == row.value ? "accent.control" : "border.hairline") padding="8px" display="flex" flex-direction="column" align-items="flex-start" gap=2
@@ -5011,8 +5012,8 @@ component Koko
                                   image "symbol:sparkles" color=(tile.kind == "claude-code" ? "provider.claude" : "text.secondary") width="15px" height="15px"
                                   text tile.label font-size="14px" font-weight=600
                                 text tile.stateLabel color=(tile.state == "ready" ? "status.green" : "text.secondary") font-size="12px" testId=`agent-state-${tile.kind}`
-                                button press=agentEnabled(tile.kind, tile.state != "disabled") testId=`agent-enabled-${tile.kind}` aria-label="Enabled" width="44px" height="26px" border-radius="999px" border="none" background-color=(tile.state == "disabled" ? "fill.hover" : "accent.control") display="flex" align-items="center" padding="0 3px" justify-content=(tile.state == "disabled" ? "flex-start" : "flex-end")
-                                  column width="20px" height="20px" border-radius="999px" background-color="text.primary"
+                                button press=agentEnabled(tile.kind, tile.state != "disabled") testId=`agent-enabled-${tile.kind}` aria-label="Enabled" width="44px" height="26px" border-radius="999px" border="none" background-color=(tile.state == "disabled" ? "border.raised" : "accent.control") display="flex" align-items="center" padding="0 3px" justify-content=(tile.state == "disabled" ? "flex-start" : "flex-end")
+                                  column width="20px" height="20px" border-radius="999px" background-color="accent.controlText"
                               if tile.popoverLead != "" || tile.popoverBody != ""
                                 column gap=2
                                   if tile.popoverLead != ""
