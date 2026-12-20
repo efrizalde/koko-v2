@@ -981,3 +981,88 @@ fn card_height_estimate_grows_with_each_region() {
     full.options.clear();
     assert_eq!(card_height_estimate(&full), height - 86.0);
 }
+
+fn git_proposal(input: serde_json::Value) -> ProposalCard {
+    let StackItem::Approval(request) = approval("koko_git", input) else {
+        panic!("approval");
+    };
+    build_proposal(&request).expect("git proposal")
+}
+
+#[test]
+fn git_proposal_push_defaults_remote_and_clamps_ahead() {
+    let card = git_proposal(serde_json::json!({
+        "action": "push", "branch": "feat/x", "ahead": 1
+    }));
+    assert_eq!(card.title, "Push feat/x?");
+    assert_eq!(card.detail, "1 commit to send to origin.");
+    assert_eq!(card.accept_label, "Push");
+    // A corrupt ahead count saturates instead of wrapping small.
+    let card = git_proposal(serde_json::json!({
+        "action": "push", "branch": "feat/x", "remote": "upstream",
+        "ahead": 9_999_999_999_u64
+    }));
+    assert_eq!(
+        card.detail,
+        format!("{} commits to send to upstream.", u32::MAX)
+    );
+    // Wrong-typed fields read as absent, not a panic.
+    let card = git_proposal(serde_json::json!({
+        "action": "push", "branch": 7, "ahead": "many"
+    }));
+    assert_eq!(card.detail, "0 commits to send to origin.");
+}
+
+#[test]
+fn git_proposal_merge_squash_defaults_on() {
+    let card = git_proposal(serde_json::json!({
+        "action": "merge", "number": 12, "title": "Fix parser"
+    }));
+    assert_eq!(card.title, "Squash-merge PR #12?");
+    assert_eq!(card.detail, "Fix parser");
+    assert_eq!(card.accept_label, "Merge PR");
+    let card = git_proposal(serde_json::json!({
+        "action": "merge", "number": 12, "title": "Fix parser",
+        "squash": false
+    }));
+    assert_eq!(card.title, "Merge PR #12?");
+    // Missing number reads 0 rather than inventing a PR.
+    let card = git_proposal(serde_json::json!({"action": "merge"}));
+    assert_eq!(card.title, "Squash-merge PR #0?");
+}
+
+#[test]
+fn git_proposal_unknown_action_opens_a_pull_request() {
+    // The daemon's open-PR spelling (and anything unrecognized)
+    // falls through to the open-PR card with its base named.
+    let card = git_proposal(serde_json::json!({
+        "action": "open_pr", "branch": "feat/x", "base": "main",
+        "ahead": 3, "title": "Fix parser"
+    }));
+    assert_eq!(card.title, "Push feat/x and open a pull request?");
+    assert_eq!(card.detail, "3 commits ahead of main on origin.");
+    assert_eq!(card.accept_label, "Push and open PR");
+    let card = git_proposal(serde_json::json!({"branch": "feat/x"}));
+    assert_eq!(card.detail, "0 commits to send to origin.");
+    // Non-git tools build no proposal at all.
+    let StackItem::Approval(request) = approval("Bash", serde_json::json!({})) else {
+        panic!("approval");
+    };
+    assert!(build_proposal(&request).is_none());
+}
+
+#[test]
+fn panel_test_id_and_hint_line_name_each_card_kind() {
+    assert_eq!(panel_test_id("question"), "question-panel");
+    assert_eq!(panel_test_id("form"), "question-panel");
+    assert_eq!(panel_test_id("async"), "question-panel");
+    assert_eq!(panel_test_id("login"), "login-panel");
+    assert_eq!(panel_test_id("permission"), "permission-panel");
+    assert_eq!(panel_test_id("secret"), "secret-panel");
+    assert_eq!(panel_test_id("coordinator"), "coordinator-panel");
+    assert_eq!(panel_test_id("visual"), "visual-answer-bar");
+    assert_eq!(panel_test_id("approval"), "approval-panel");
+    assert_eq!(panel_test_id("something-new"), "approval-panel");
+    assert_eq!(hint_line(SendState::Sending), "Sending your choice…");
+    assert!(hint_line(SendState::Idle).contains("to choose"));
+}

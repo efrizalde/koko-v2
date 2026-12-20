@@ -854,3 +854,70 @@ fn format_bytes_unit_boundaries() {
     // TB is the top unit; larger sizes stay in TB.
     assert_eq!(format_bytes(1024_u64.pow(5)), "1024.0 TB");
 }
+
+#[test]
+fn tab_icon_names_every_tab_and_falls_back() {
+    for (id, icon) in [
+        ("general", "symbol:settings"),
+        ("appearance", "symbol:moon"),
+        ("notifications", "symbol:notifications"),
+        ("agents", "symbol:sparkles"),
+        ("accounts", "symbol:people"),
+        ("integrations", "symbol:link"),
+        ("skills", "symbol:book"),
+        ("plugins", "symbol:adjust"),
+        ("projects", "symbol:document"),
+        ("computer", "symbol:open-app"),
+        ("machines", "symbol:globe"),
+        ("devices", "symbol:smartphone"),
+        ("background", "symbol:timer"),
+        ("storage", "symbol:package"),
+        ("about", "symbol:info"),
+    ] {
+        assert_eq!(tab_icon(id), icon, "{id}");
+    }
+    assert_eq!(tab_icon("future-tab"), "symbol:circle");
+    assert_eq!(tab_icon(""), "symbol:circle");
+}
+
+#[test]
+fn at_path_marks_shared_fields_and_clears_stale_marks() {
+    let row = SettingsRow::new("r", "r", "Model", "select").at_path("providers.codex.model");
+    assert_eq!(row.path, "providers.codex.model");
+    assert_eq!(row.shared_path, "providers.codex.model");
+    assert_eq!(row.action, "settingsEdit");
+    assert_eq!(row.action_arg, "providers.codex.model");
+
+    let row = SettingsRow::new("r", "r", "Background", "switch").at_path("background");
+    assert_eq!(row.shared_path, "", "local field carries no shared mark");
+
+    // Rebinding a row to a local path must drop the old shared
+    // mark, or the edit would fan out to other machines.
+    let row = SettingsRow::new("r", "r", "Model", "select")
+        .at_path("providers.codex.model")
+        .at_path("background");
+    assert_eq!(row.path, "background");
+    assert_eq!(row.shared_path, "");
+    assert_eq!(row.action_arg, "background");
+
+    // fires() retargets the mutation without touching the path.
+    let row = SettingsRow::new("r", "r", "Reset", "button").fires("settingsReset", "all");
+    assert_eq!(row.action, "settingsReset");
+    assert_eq!(row.action_arg, "all");
+    assert_eq!(row.path, "");
+}
+
+#[test]
+fn json_accessors_default_on_missing_or_wrong_types() {
+    let value = json!({"on": true, "off": false, "count": 7, "word": "yes"});
+    assert!(json_bool(&value, "on"));
+    assert!(!json_bool(&value, "off"));
+    assert!(!json_bool(&value, "missing"));
+    assert!(!json_bool(&value, "word"), "a string is not a switch");
+    assert_eq!(json_switch(&value, "on"), SwitchState::On);
+    assert_eq!(json_switch(&value, "missing"), SwitchState::Off);
+    assert_eq!(json_u64(&value, "count"), 7);
+    assert_eq!(json_u64(&value, "word"), 0);
+    assert_eq!(json_u64(&json!({"count": -1}), "count"), 0);
+    assert_eq!(json_u64(&json!(null), "count"), 0);
+}

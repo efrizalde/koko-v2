@@ -870,3 +870,25 @@ fn picker_scan_rows_badge_detached_and_existing() {
     assert_eq!(rows[1].badge, "already a project");
     assert_eq!(rows[2].badge, "added");
 }
+
+#[test]
+fn json_u32_saturates_corrupt_counts_instead_of_wrapping() {
+    assert_eq!(json_u32(&json!({"count": 7}), "count"), 7);
+    assert_eq!(
+        json_u32(&json!({"count": u64::from(u32::MAX)}), "count"),
+        u32::MAX
+    );
+    // Past u32::MAX clamps; wrapping would read a huge daemon
+    // count as a small one.
+    assert_eq!(
+        json_u32(&json!({"count": u64::from(u32::MAX) + 1}), "count"),
+        u32::MAX
+    );
+    assert_eq!(json_u32(&json!({"count": u64::MAX}), "count"), u32::MAX);
+    // Missing, negative, fractional, and wrong-typed read zero.
+    assert_eq!(json_u32(&json!({}), "count"), 0);
+    assert_eq!(json_u32(&json!({"count": -1}), "count"), 0);
+    assert_eq!(json_u32(&json!({"count": 1.5}), "count"), 0);
+    assert_eq!(json_u32(&json!({"count": "7"}), "count"), 0);
+    assert_eq!(json_u32(&json!(null), "count"), 0);
+}

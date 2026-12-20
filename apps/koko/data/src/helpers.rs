@@ -899,4 +899,79 @@ mod tests {
         assert_eq!(shape.depth, 0.0);
         assert!(!shape.selected && !shape.pinned && !shape.open && !shape.draft);
     }
+
+    #[test]
+    fn find_segments_escaped_backtick_does_not_open_code_span() {
+        // `\`` is literal text, so the hit after it still marks;
+        // a doubled backslash leaves the backtick a delimiter.
+        let got = pieces(find_segments(
+            "\\`todo` todo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            None,
+            0,
+        ));
+        assert!(
+            got.iter().any(|(text, mark)| text == "todo" && mark == "1"),
+            "{got:?}"
+        );
+        let joined: String = got.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(joined, "\\`todo` todo");
+
+        let got = pieces(find_segments(
+            "\\\\`todo` todo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            None,
+            0,
+        ));
+        let marks: Vec<&str> = got.iter().map(|(_, mark)| mark.as_str()).collect();
+        assert_eq!(marks.iter().filter(|mark| **mark == "1").count(), 1);
+        let joined: String = got.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(joined, "\\\\`todo` todo");
+    }
+
+    #[test]
+    fn find_segments_adjacent_hits_and_newline_breaks() {
+        // Back-to-back hits stay separate pieces; reassembly is
+        // verbatim either way.
+        let got = pieces(find_segments(
+            "todotodo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            Some(4),
+            0,
+        ));
+        assert_eq!(
+            got,
+            [("todo".into(), "1".into()), ("todo".into(), "2".into())]
+        );
+        // Pieces break after newlines like after spaces, so a
+        // wrapping row keeps the paragraph's line structure.
+        let got = pieces(find_segments(
+            "one\ntodo two",
+            "todo",
+            CaseSensitivity::Sensitive,
+            None,
+            0,
+        ));
+        assert_eq!(
+            got,
+            [
+                ("one\n".into(), "0".into()),
+                ("todo".into(), "1".into()),
+                (" ".into(), "0".into()),
+                ("two".into(), "0".into()),
+            ]
+        );
+        // A hit spanning the whole text is one marked piece.
+        let got = pieces(find_segments(
+            "todo",
+            "todo",
+            CaseSensitivity::Sensitive,
+            None,
+            0,
+        ));
+        assert_eq!(got, [("todo".into(), "1".into())]);
+    }
 }

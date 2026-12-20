@@ -126,9 +126,13 @@ impl SettingsRow {
     #[must_use]
     pub fn at_path(mut self, path: &str) -> Self {
         self.path = path.to_string();
-        if is_shared_field(path) {
-            self.shared_path = path.to_string();
-        }
+        // Clear any stale mark: rebinding to a local path must
+        // not keep fanning the edit out to other machines.
+        self.shared_path = if is_shared_field(path) {
+            path.to_string()
+        } else {
+            String::new()
+        };
         self.action = "settingsEdit".to_string();
         self.action_arg = path.to_string();
         self
