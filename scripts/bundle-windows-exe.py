@@ -236,6 +236,15 @@ def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
         seen.add(name.lower())
         data = read_input(child, f"font entry {child.name}")
         if child.suffix.lower() in FONT_SUFFIXES:
+            # Mixed-case suffix (Geist.TtF): verify-mvp-artifact
+            # only admits fonts/*.ttf and fonts/*.TTF spellings,
+            # so this bundled exit 0 into a koko.exe its own
+            # gate then rejected as unexpected-entry.
+            if child.suffix not in FONT_SUFFIXES and \
+                    child.suffix != child.suffix.upper():
+                raise BundleError(
+                    f"font entry {child.name} has a mixed-case "
+                    "suffix; rename it .ttf/.TTF-style")
             if not data.startswith(FONT_MAGICS):
                 raise BundleError(
                     f"font entry {child.name} has no TTF/OTF/TTC magic")

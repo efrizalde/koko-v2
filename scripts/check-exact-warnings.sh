@@ -106,6 +106,11 @@ mvs=$(printf '\341\240\216')
 cgj=$(printf '\314\217')
 vs16=$(printf '\357\270\217')
 fwcolon=$(printf '\357\274\232')
+# U+2028/U+2029 line/paragraph separators and U+0085 NEL are
+# line breaks in exported logs: 'warning<U+2028>: x' split the
+# word from its colon exactly like NBSP and counted zero.
+lsep=$(printf '\342\200\250'); psep=$(printf '\342\200\251')
+nel=$(printf '\302\205')
 # CR is a line separator too: a terminal log's progress line
 # overwritten by a warning ("building...\rwarning[a]: ...")
 # is one physical line, and '^warning' counted none of it.
@@ -134,6 +139,7 @@ clean=$(printf '%s\n' "$out" | tr '\r\013\014' '\n  ' \
         -e "s/$nnbsp/ /g" -e "s/$mmsp/ /g" -e "s/$idsp/ /g" \
         -e "s/$ogham/ /g" -e "s/$fwcolon/:/g" \
         -e "s/$shy//g" -e "s/$mvs//g" -e "s/$cgj//g" -e "s/$vs16//g" \
+        -e "s/$lsep/ /g" -e "s/$psep/ /g" -e "s/$nel/ /g" \
         -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
         -e "s/$esc[()][A-Za-z0-9]//g" \
         -e "s/$esc[@-Z\\\\-_]//g")
@@ -164,9 +170,12 @@ count_diag() { # <error|warning|fatal>
       # "error(s): boom") counted zero: only the summary forms
       # ("warnings: 5") were handled, so an error-only log in
       # that spelling passed any ceiling.
+      # Period/comma/double-dash/em-dash separators
+      # ("warning. x", "error, x", "warning -- x") are the
+      # same diagnostic under format drift and counted zero.
       pat = "(^|[^a-z])(\\[[ \t]*)?" word \
-            "[ \t]*(s|\\(s\\))?[ \t]*(\\]|\\[|:|;|!|-[ \t]|" \
-            "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?)"
+            "[ \t]*(s|\\(s\\))?[ \t]*(\\]|\\[|:|;|!|\\.|,|--|- |" \
+            "\342\200\224|\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?)"
       while (match(line, pat)) {
         n++
         matched = substr(line, RSTART, RLENGTH)
@@ -257,9 +266,23 @@ count_summary() { # <warning|error>
       # "warnings found: 5" is the same summary with the count
       # after a participle instead of directly after the word.
       rest = line
-      while (match(rest, "(^|[^a-z])" word "s?[ \t]+found[ \t]*[:=][ \t]*([0-9]+)")) {
+      while (match(rest, "(^|[^a-z])" word "(s|\\(s\\))?[ \t]+found[ \t]*[:=][ \t]*\\(?([0-9]+)")) {
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # "warnings (5)" carries the count parenthesized with
+      # no colon; the per-diagnostic scan counted it as one
+      # warning (the "(5)" read as a code), so five passed a
+      # ceiling of 1.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word "s?[ \t]*\\(([0-9]+)\\)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
           num = substr(seg, RSTART, RLENGTH)
           v = (length(num) > 9) ? 999999999 : num + 0
           if (v > best) best = v
@@ -277,7 +300,19 @@ errors=$(count_diag error)
 # under format drift and counted zero of either.
 fatals=$(count_diag fatal)
 errs=$(count_diag err)
-errors=$((errors + fatals + errs))
+# A crashed check saved to a log ("panic: ...", "thread ...
+# panicked at ...") has no error diagnostic either and passed
+# the ceiling exactly like a fatal-only log.
+panics=$(printf '%s\n' "$clean" | awk '
+  {
+    line = tolower($0)
+    while (match(line, "(^|[^a-z])panic[ \t]*[:!]|(^|[^a-z])panicked[ \t]+at([^a-z]|$)")) {
+      n++
+      line = substr(line, RSTART + RLENGTH)
+    }
+  }
+  END { print n + 0 }')
+errors=$((errors + fatals + errs + panics))
 error_summary=$(count_summary error)
 [ "$error_summary" -gt "$errors" ] && errors=$error_summary
 if [ "$errors" -gt 0 ]; then

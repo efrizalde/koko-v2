@@ -128,7 +128,11 @@ while IFS= read -r line || [ -n "$line" ]; do
       # 'perf gate : FAIL', 'perf-gate: FAIL', or a timestamped
       # '...Z perf gate: FAIL' spliced beside the canonical
       # PASS matched no prefix spelling and was ignored.
-      if [[ $lower =~ (^|[^a-z])perf[[:space:]-]gate[[:space:]]*: ]]; then
+      # Underscore spelling and colon-less verdicts
+      # ('perf_gate: FAIL', 'perf gate FAIL') are the same
+      # spliced verdict with no colon to match on.
+      if [[ $lower =~ (^|[^a-z])perf[[:space:]_-]gate([[:space:]]*:|[[:space:]]+(pass|fail)([^a-z]|$)) ]] ||
+         [[ $trimmed == fail || $trimmed == failed ]]; then
         echo "perf medians: unparseable verdict line: $line" >&2
         fail=1
         continue
