@@ -327,9 +327,14 @@ fn running_rows(
         .filter_map(|b| crate::sidebar::parse_rfc3339_ms(b.at()))
         .max()
         .unwrap_or(started);
-    let silent_ms = ctx.now_ms - last_activity;
+    // Saturating: a corrupt clock at either i64 extreme
+    // must not overflow against a real activity time.
+    let silent_ms = ctx.now_ms.saturating_sub(last_activity);
     let mut r = row("work", format!("work:{}", group.turn_id));
-    r.text = format!("Working for {}", clock_duration(ctx.now_ms - started));
+    r.text = format!(
+        "Working for {}",
+        clock_duration(ctx.now_ms.saturating_sub(started))
+    );
     r.live = true;
     if !has_live_work && silent_ms >= 60_000 {
         r.detail = if silent_ms < 120_000 {

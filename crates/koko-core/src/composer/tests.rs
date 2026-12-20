@@ -1286,6 +1286,35 @@ fn trigger_and_token_edits_handle_utf16_and_boundaries() {
 }
 
 #[test]
+fn insert_token_stale_trigger_never_duplicates_or_overflows() {
+    // Caret before the trigger start (text shrank since the
+    // trigger was detected): the backwards range collapses
+    // to an insertion at the start instead of duplicating
+    // the text between caret and start.
+    let trigger = detect_trigger("fix @che", 8).unwrap();
+    let (edited, caret) = insert_token("fix @che", &trigger, 2, "@src/x.rs");
+    assert_eq!(edited, "fix @src/x.rs @che");
+    assert_eq!(caret, 4 + 9 + 1);
+
+    // A corrupt trigger start past the text clamps to the
+    // end; the caret follows the clamped start and cannot
+    // overflow even at usize::MAX.
+    let mut stale = trigger.clone();
+    stale.start_utf16 = usize::MAX;
+    let (edited, caret) = insert_token("fix @che", &stale, usize::MAX, "@src/x.rs");
+    assert_eq!(edited, "fix @che@src/x.rs ");
+    assert_eq!(caret, 8 + 9 + 1);
+
+    // A start inside a surrogate pair clamps to the next
+    // char boundary, and the caret counts from there.
+    let mut mid_pair = trigger;
+    mid_pair.start_utf16 = 1;
+    let (edited, caret) = insert_token("\u{1f600} @che", &mid_pair, 7, "@src/x.rs");
+    assert_eq!(edited, "\u{1f600}@src/x.rs ");
+    assert_eq!(caret, 2 + 9 + 1);
+}
+
+#[test]
 fn secret_name_and_entropy_helpers() {
     assert_eq!(to_env_name("apiKey").as_deref(), Some("API_KEY"));
     assert_eq!(to_env_name("my api-key").as_deref(), Some("MY_API_KEY"));

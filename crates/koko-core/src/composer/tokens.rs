@@ -704,13 +704,20 @@ pub fn insert_token(
     token: &str,
 ) -> (String, usize) {
     let start = utf16_to_byte(text, trigger.start_utf16);
-    let end = utf16_to_byte(text, caret_utf16);
+    // A stale trigger can name a start past the caret (the
+    // text shrank since detection): replacing a backwards
+    // range would duplicate the text between caret and start,
+    // so the range collapses to an insertion at the start.
+    let end = utf16_to_byte(text, caret_utf16).max(start);
     let mut out = String::with_capacity(text.len() + token.len() + 1);
     out.push_str(&text[..start]);
     out.push_str(token);
     out.push(' ');
     out.push_str(&text[end..]);
-    let caret = trigger.start_utf16 + utf16_len(token) + 1;
+    // Caret from the clamped byte start, not the raw trigger
+    // offset: a corrupt start past the text must not overflow
+    // or land the caret beyond the edited text.
+    let caret = byte_to_utf16(text, start) + utf16_len(token) + 1;
     (out, caret)
 }
 

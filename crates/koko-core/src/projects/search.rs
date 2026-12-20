@@ -249,7 +249,9 @@ impl FindState {
     #[must_use]
     pub fn count_label(&self) -> String {
         match self.total {
-            Some(total) => format!("{} of {total}", self.loaded),
+            // Clamp a malformed daemon total: loaded never
+            // exceeds the total it is a part of.
+            Some(total) => format!("{} of {total}", self.loaded.min(total)),
             None if self.truncated => format!("{}+", self.loaded),
             None => format!("{}", self.loaded),
         }
