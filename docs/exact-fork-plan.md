@@ -108,8 +108,9 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields
 -> 6 inline Svg + host commands -> 7 declared fetches +
 paste/selection/pan/drop -> 8 end lists/insets/decorations
-(degrade removed) -> 9 drag-over dispatch.
-1, 4, 3, 2, 5, 6, 7, 8, and 9 have landed, including live
+(degrade removed) -> 9 drag-over dispatch -> 10 single-file
+double-click build.
+1, 4, 3, 2, 5, 6, 7, 8, 9, and 10 have landed, including live
 daemon-event refresh via the announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
 now build against): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask

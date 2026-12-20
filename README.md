@@ -36,6 +36,13 @@ fork `348a723a19` landed the last three constructs
 `--check-plan` admission with only `EXACT_WINDOWS_MODULE` set
 (MVP run 50550362680: windows-exact-preview 17.9MB real;
 `docs/packaging-status.md`, `docs/exact-fork-plan.md`).
+The artifact now also carries a single-file `koko.exe`
+double-click build (plan, `koko_logic.dll`, and Geist fonts
+bundled inside it; no terminal or environment variables,
+gated in CI on `koko.exe --check-bundle` with the
+environment cleared; latest MVP run 50566195978 at
+`436819b`, 28.8MB artifact), with the unbundled pieces
+kept beside it for debugging.
 It is still not a usable build yet: untested by Grope on a
 real Windows machine (drag-over dispatch landed on fork 82036c8df3, device-untested), and
 attachment `body_from` cannot cross the module seam. The MVP
