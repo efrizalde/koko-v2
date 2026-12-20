@@ -458,8 +458,8 @@ fork diff minimal for rebase.
     Device-untested; no parity claim follows.
 18. Editor authored fonts, inline Svg bound paint, baseline
     verdict: SLICES LANDED on fork (editor-fonts
-    c1ec15e716..db770b5e98, svg-bound-paint 51c85e30e5,
-    dwrite-baseline 0462d21671; merged head 7e8893f2a3).
+    c1ec15e716..29111f5612, svg-bound-paint 51c85e30e5,
+    dwrite-baseline 0462d21671; merged head cc081c42c0).
     Fields are offered to native painters in their authored
     face: the display host paints field text, caret, and
     selection via DirectWrite in the plan face instead of
@@ -496,9 +496,13 @@ fork diff minimal for rebase.
     still no parity claim. Proof routes: svg-bound-paint
     fork-tests green in MVP run 50670956376 and the
     baseline pin in MVP run 50671090184; the editor slice
-    was labels/form-desktop verified only, so its first
-    windows compile is the MVP fork-tests step on the
-    merged head (exact-linux pixels
+    was labels/form-desktop verified only, and its first
+    windows compile (MVP run 50679161379, merged head
+    7e8893f2a3) failed E0618 — field_layout's style
+    parameter shadowed the style() helper — fixed on the
+    editor branch (29111f5612, helper renamed label_style)
+    and re-merged at cc081c42c0 for the MVP fork-tests
+    step to prove (exact-linux pixels
     a_native_painter_is_offered, exact-windows-editor
     authored_pitch + caret_advance, exact-linux pictures
     inline_svg, exact-windows --lib inline_). No data/
