@@ -145,6 +145,8 @@ mod shell_rows_tests;
 #[cfg(test)]
 mod shell_text_bogus_tests;
 #[cfg(test)]
+mod stale_editor_tests;
+#[cfg(test)]
 mod surfaces_bogus_tests;
 #[cfg(test)]
 mod value_rows_tests;
@@ -183,6 +185,10 @@ struct M8Editor {
     /// Project the in-flight `roots.preview` was asked for; a
     /// late answer for another editor is dropped, not folded in.
     roots_preview_project: String,
+    /// The note detail fetch answered "gone": the editor holds
+    /// only the list title and an empty body, so saving would
+    /// write that emptiness over (or resurrect) the note.
+    target_missing: bool,
 }
 
 pub struct Koko {

@@ -309,7 +309,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if self.m8_schedule_detail_id == id {
                     self.m8_schedule_detail_id.clear();
-                } else if !id.is_empty() {
+                } else if !id.trim().is_empty() {
                     self.m8_schedule_detail_id = id.clone();
                     // A reopened panel re-asks; rows gate on the
                     // owner, so the old history never flashes.
@@ -339,7 +339,7 @@ impl Koko {
             }
             "tidyCheck" => {
                 let id = arg_str(args, 0);
-                if !id.is_empty() {
+                if !id.trim().is_empty() {
                     self.m8_tidy_project = id.clone();
                     self.m8_tidy_offer = None;
                     self.m8_tidy_note.clear();

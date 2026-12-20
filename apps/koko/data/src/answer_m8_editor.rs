@@ -254,7 +254,11 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "rootsRemove" => {
-                if let Ok(i) = arg_str(args, 0).parse::<usize>()
+                // Row keys are canonical indices; "+0"/"00"
+                // name no row and must not remove root 0.
+                let key = arg_str(args, 0);
+                if let Ok(i) = key.parse::<usize>()
+                    && key == i.to_string()
                     && i < self.m8_editor.roots.len()
                 {
                     self.m8_editor.roots.remove(i);
@@ -264,7 +268,9 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "rootsToggleAccess" => {
-                if let Ok(i) = arg_str(args, 0).parse::<usize>()
+                let key = arg_str(args, 0);
+                if let Ok(i) = key.parse::<usize>()
+                    && key == i.to_string()
                     && let Some(root) = self.m8_editor.roots.get_mut(i)
                 {
                     use koko_protocol::projects::RootAccess;
@@ -291,7 +297,7 @@ impl Koko {
             }
             "rootsBrowsePick" => {
                 let path = arg_str(args, 0);
-                if self.m8_editor.kind == "roots" && !path.is_empty() {
+                if self.m8_editor.kind == "roots" && !path.trim().is_empty() {
                     // Picking a directory both fills the path field
                     // (Check folder previews it) and lists inside it.
                     self.m8_editor.body = path.clone();
@@ -353,7 +359,7 @@ impl Koko {
                     self.m8_retry_confirm = false;
                     self.m8_detail_kind.clear();
                     self.m8_detail_project.clear();
-                } else if !id.is_empty() {
+                } else if !id.trim().is_empty() {
                     let req = self.begin_project_members(&id);
                     self.send_m8(store, req);
                 }
@@ -361,12 +367,17 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMap" => {
-                self.m8_retry_confirm = false;
                 let id = arg_str(args, 0);
+                // A bogus id names no panel: it must not
+                // dismiss a pending copy-large confirm either.
+                if id.trim().is_empty() {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                }
+                self.m8_retry_confirm = false;
                 if self.m8_detail_kind == "map" && self.m8_detail_project == id {
                     self.m8_detail_kind.clear();
                     self.m8_detail_project.clear();
-                } else if !id.is_empty() {
+                } else {
                     self.m8_detail_kind = "map".to_string();
                     self.m8_detail_project = id.clone();
                     let req = projects::projects_map(&id);

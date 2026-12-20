@@ -109,6 +109,13 @@ impl Koko {
         if self.m8_editor.kind != "schedule" {
             return None;
         }
+        // An existing schedule whose base never loaded (stale
+        // id at open) has no draft: defaulting one would let
+        // save/preview rewrite provider/machine/timing the
+        // editor never showed.
+        if !self.m8_editor.id.is_empty() && self.m8_editor.schedule_base.is_none() {
+            return None;
+        }
         let mut draft = self
             .m8_editor
             .schedule_base
@@ -199,6 +206,8 @@ impl Koko {
         match self.m8_editor.kind.as_str() {
             "schedule" => {
                 let Some(draft) = self.schedule_editor_draft() else {
+                    self.m8_editor.problems =
+                        "This schedule is no longer available. Close and reopen it.".to_string();
                     return;
                 };
                 let problems = koko_core::projects::schedule_draft_problems(&draft);
@@ -214,6 +223,13 @@ impl Koko {
                 self.send_m8(store, req);
             }
             "tags" => {
+                // An empty id names no thread; sending would
+                // write tags onto a thread that cannot exist.
+                if self.m8_editor.id.trim().is_empty() {
+                    self.m8_editor.problems =
+                        "This thread is no longer available. Close and reopen it.".to_string();
+                    return;
+                }
                 let tags: Vec<String> = self
                     .m8_editor
                     .title
@@ -231,6 +247,15 @@ impl Koko {
                 }
             }
             "roots" => {
+                // The draft only means something for a loaded
+                // project: a stale/empty id would apply an
+                // unloaded (possibly empty) root list at
+                // revision 0 over the real one.
+                if !self.m8.projects.iter().any(|p| p.id == self.m8_editor.id) {
+                    self.m8_editor.problems =
+                        "This project is no longer available. Close and reopen it.".to_string();
+                    return;
+                }
                 let problems = koko_core::projects::root_draft_problems(&self.m8_editor.roots);
                 if !problems.is_empty() {
                     self.m8_editor.roots_problems = vec![String::new(); self.m8_editor.roots.len()];
@@ -254,6 +279,19 @@ impl Koko {
                 self.send_m8(store, req);
             }
             "note" => {
+                // Saving before the detail lands (or after it
+                // answered "gone") would write the empty body
+                // over the real one; an empty id names no note.
+                if self.m8_editor.id.trim().is_empty() || self.m8_editor.target_missing {
+                    self.m8_editor.problems =
+                        "This note is no longer available. Close and reopen it.".to_string();
+                    return;
+                }
+                if self.m8_editor.loading {
+                    self.m8_editor.problems =
+                        "Still loading this note; save once it appears.".to_string();
+                    return;
+                }
                 if self.m8_editor.title.trim().is_empty() {
                     self.m8_editor.problems = "Give the note a title.".to_string();
                     return;
@@ -270,6 +308,13 @@ impl Koko {
                 self.send_m8(store, req);
             }
             "task" => {
+                // As roots: an unloaded/stale task id would
+                // update at revision 0 with a blank body.
+                if !self.m8.tasks.iter().any(|t| t.id == self.m8_editor.id) {
+                    self.m8_editor.problems =
+                        "This task is no longer available. Close and reopen it.".to_string();
+                    return;
+                }
                 if self.m8_editor.title.trim().is_empty() {
                     self.m8_editor.problems = "Give the task a title.".to_string();
                     return;

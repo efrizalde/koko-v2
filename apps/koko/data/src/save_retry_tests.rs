@@ -25,6 +25,7 @@ fn save_note_with_blank_title_names_the_problem_and_sends_nothing() {
     let mut store = Store::default();
     for title in ["", "   "] {
         let mut koko = editor("note");
+        koko.m8_editor.id = "n1".to_string();
         koko.m8_editor.title = title.to_string();
         koko.socket_open = true;
         koko.socket_resource = Some(1);
@@ -38,6 +39,14 @@ fn save_note_with_blank_title_names_the_problem_and_sends_nothing() {
 fn save_task_with_blank_title_names_the_problem() {
     let mut store = Store::default();
     let mut koko = editor("task");
+    koko.m8_editor.id = "t1".to_string();
+    koko.m8.tasks = vec![
+        serde_json::from_value(json!({
+            "id": "t1", "key": "ADE-1", "scope": "global",
+            "title": "Old", "status": "todo", "priority": 2
+        }))
+        .unwrap(),
+    ];
     koko.m8_editor.title = " \t".to_string();
     koko.save_m8_editor(&mut store);
     assert_eq!(koko.m8_editor.problems, "Give the task a title.");
@@ -105,6 +114,9 @@ fn save_weekly_schedule_without_days_is_refused() {
 fn save_roots_with_duplicate_alias_marks_only_the_later_row() {
     let mut store = Store::default();
     let mut koko = editor("roots");
+    koko.m8_editor.id = "p1".to_string();
+    koko.m8.projects =
+        vec![serde_json::from_value(json!({ "id": "p1", "name": "One", "path": "/one" })).unwrap()];
     let root = |path: &str, alias: &str| koko_protocol::projects::RootDraft {
         id: None,
         path: path.to_string(),
@@ -127,6 +139,9 @@ fn save_roots_with_duplicate_alias_marks_only_the_later_row() {
 fn save_valid_roots_clears_problems() {
     let mut store = Store::default();
     let mut koko = editor("roots");
+    koko.m8_editor.id = "p1".to_string();
+    koko.m8.projects =
+        vec![serde_json::from_value(json!({ "id": "p1", "name": "One", "path": "/one" })).unwrap()];
     koko.m8_editor.roots = vec![koko_protocol::projects::RootDraft {
         id: None,
         path: "/a/docs".to_string(),
