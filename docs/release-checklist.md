@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `aeaac4b`, Exact pin
+State at 2026-12-20, integration HEAD `d906182`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -109,7 +109,8 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    that device verification (drag-over dispatch landed on fork
    82036c8df3, device-untested; attachment upload `body_from`
    and styled field paint landed on fork `8b8171150e` and
-   line-clamp on fork `02147f8d00`, all device-untested,
+   line-clamp on fork `02147f8d00` and the form label clamp
+   field on fork `09018564b8`, all device-untested,
    `docs/exact-fork-plan.md`; the five Geist TTFs +
    `OFL.txt` are staged in the artifact's `fonts/`, and the
    artifact now also carries the single-file `koko.exe`

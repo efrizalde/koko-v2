@@ -139,8 +139,8 @@ workflow step requiring the dll beside a real plan)
 hard-requires them, so a green job means the bits exist. Whether
 the host opens Koko's UI is still the open question: the Windows
 preview is untested by Grope on a real Windows machine (the
-earlier degrade-mode zip is superseded; the latest
-measured artifact is the no-degrade single-file one from
+earlier degrade-mode zip is superseded; the measured
+artifact cited here is the no-degrade single-file one from
 MVP run 50566195978 at `436819b`, windows-exact-preview 28.8MB real, plan
 admitted with only `EXACT_WINDOWS_MODULE` set and
 `koko.exe --check-bundle` passing with the environment
@@ -163,7 +163,8 @@ So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity
 unproven, drag-over dispatch landed on fork 82036c8df3 but is device-untested, and attachment
 upload `body_from` plus styled field paint landed on fork
-8b8171150e and line-clamp on fork 02147f8d00 but are
+8b8171150e, line-clamp on fork 02147f8d00, and the form
+label clamp field on fork 09018564b8 but are
 device-untested (a real pick/drop/paste
 upload against a live kokod is still owed).
 A separate forms

@@ -36,7 +36,8 @@ below is unreleased development, summarized from git history
   at framework pin `23ac7cd`, later moved to the `efrizalde/exact`
   fork rev `59458e6a98` for live topic-announce refresh,
   then `8b8171150e` for styled field paint and attachment
-  upload `body_from`, then `02147f8d00` for line-clamp
+  upload `body_from`, then `02147f8d00` for line-clamp,
+  then `09018564b8` for the form label clamp field
   (`docs/framework-pin.md`,
   `docs/exact-fork-plan.md`).
 - Cross-machine login: request-card handoff
@@ -104,8 +105,9 @@ below is unreleased development, summarized from git history
   `348a723a19`), and drag-over dispatch (OLE drop target,
   fork `82036c8df3`, device-untested) and attachment upload
   `body_from` plus styled field paint (fork `8b8171150e`,
-  device-untested) and line-clamp (fork `02147f8d00`,
-  device-untested); http(s) image
+  device-untested), line-clamp (fork `02147f8d00`,
+  device-untested), and the form label clamp field (fork
+  `09018564b8`, device-untested); http(s) image
   sources and symbol tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is
