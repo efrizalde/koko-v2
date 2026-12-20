@@ -69,6 +69,16 @@ if ! valid_number "$budget"; then
   echo "error: budget '$budget' is not a number" >&2
   exit 2
 fi
+# Absurd magnitudes are caller bugs, not measurements: a
+# 30-digit budget overflows awk to infinity and passes any
+# CPU, and a 30-digit window sleeps past any release gate.
+# A day-long window and a 100000%-of-one-core budget bound
+# every honest use with orders of magnitude to spare.
+if ! LC_ALL=C awk -v s="$seconds" -v b="$budget" \
+     'BEGIN { exit !(s <= 86400 && b <= 100000) }'; then
+  echo "error: seconds/budget out of range: $seconds/$budget" >&2
+  exit 2
+fi
 
 # Prints "<utime+stime ticks> <starttime> <state>" for $pid.
 # Starttime (field 22, process start in ticks since boot)
@@ -89,6 +99,13 @@ sample() {
   case "${12}${13}${20}" in
     *[!0-9]*) return 1 ;;
   esac
+  # Tick/starttime fields past 15 digits overflow shell
+  # arithmetic into a wrapped (possibly negative) delta that
+  # passes any budget; no real process accumulates them.
+  if [ "${#12}" -gt 15 ] || [ "${#13}" -gt 15 ] ||
+     [ "${#20}" -gt 15 ]; then
+    return 1
+  fi
   echo "$(( ${12} + ${13} )) ${20} $1"
 }
 

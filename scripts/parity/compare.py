@@ -158,7 +158,7 @@ def _samples(row_bytes, count, bit_depth):
 # screenshots that display differently as 100% identical.
 RENDER_META = {b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"bKGD",
                b"pHYs", b"sBIT", b"eXIf", b"cICP", b"mDCv",
-               b"cLLi"}
+               b"cLLi", b"hIST", b"oFFs", b"sCAL"}
 KNOWN_CRITICAL = {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
 
 
@@ -238,6 +238,11 @@ def _decode_png(path):
                 raise PngError("%s: duplicate PLTE chunk" % path)
             if seen_idat:
                 raise PngError("%s: PLTE after IDAT" % path)
+            if trns is not None or b"bKGD" in meta:
+                # bKGD/tRNS follow PLTE when it is present;
+                # the reverse order is not a file readers
+                # render as written.
+                raise PngError("%s: PLTE after bKGD/tRNS" % path)
             if not chunk or len(chunk) % 3 or len(chunk) > 768:
                 raise PngError("%s: bad PLTE length %d"
                                % (path, len(chunk)))
@@ -273,12 +278,18 @@ def _decode_png(path):
             if seen_idat and ctype != b"eXIf":
                 raise PngError("%s: %s chunk after IDAT"
                                % (path, ctype.decode("latin-1")))
+            if palette is not None and ctype in (
+                    b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT"):
+                # Colour chunks precede PLTE; after it they
+                # are not the rendering the file claims.
+                raise PngError("%s: %s chunk after PLTE"
+                               % (path, ctype.decode("latin-1")))
             # Fixed-length rendering chunks with a wrong length
             # are malformed; two copies of the same malformed
             # gAMA compared as identical rendering metadata.
             fixed = {b"gAMA": 4, b"cHRM": 32, b"sRGB": 1,
                      b"pHYs": 9, b"cICP": 4, b"mDCv": 24,
-                     b"cLLi": 8}
+                     b"cLLi": 8, b"oFFs": 9}
             if ctype in fixed and length != fixed[ctype]:
                 raise PngError("%s: %s chunk is %d bytes, want %d"
                                % (path, ctype.decode("latin-1"),
@@ -295,6 +306,40 @@ def _decode_png(path):
             bit_depth, color_type = ihdr[2], ihdr[3]
             if ctype == b"gAMA" and struct.unpack(">I", chunk)[0] == 0:
                 raise PngError("%s: gAMA value is zero" % path)
+            if ctype == b"cHRM" and any(
+                    v == 0 or v > 100000
+                    for v in struct.unpack(">8I", chunk)):
+                # Chromaticities are coordinates x100000 in
+                # (0, 1]; zero/past-1 primaries render as
+                # nothing a reader would produce.
+                raise PngError("%s: bad cHRM chromaticity" % path)
+            if ctype == b"hIST" and (
+                    palette is None
+                    or length != len(palette) // 3 * 2):
+                raise PngError(
+                    "%s: hIST does not match PLTE" % path)
+            if ctype == b"oFFs" and chunk[8] > 1:
+                raise PngError("%s: bad oFFs unit %d"
+                               % (path, chunk[8]))
+            if ctype == b"sCAL":
+                # unit byte, then width NUL height as ASCII
+                # positive floats.
+                parts = chunk[1:].split(b"\x00")
+                ok = chunk[:1] in (b"\x01", b"\x02") \
+                    and len(parts) == 2
+                if ok:
+                    # PNG ASCII float spelling, finite and
+                    # positive: float() alone accepts inf/nan
+                    # spellings and underscores.
+                    import re as _re
+                    ok = all(
+                        _re.fullmatch(
+                            rb"[0-9]+(\.[0-9]*)?([eE][+-]?[0-9]+)?"
+                            rb"|\.[0-9]+([eE][+-]?[0-9]+)?", x)
+                        and 0 < float(x) < float("inf")
+                        for x in parts)
+                if not ok:
+                    raise PngError("%s: malformed sCAL" % path)
             if ctype == b"pHYs" and chunk[8] > 1:
                 raise PngError("%s: bad pHYs unit %d"
                                % (path, chunk[8]))
@@ -319,9 +364,26 @@ def _decode_png(path):
                         "%s: bKGD palette index out of range" % path)
             if ctype == b"cICP" and (chunk[2] != 0 or chunk[3] > 1):
                 raise PngError("%s: bad cICP matrix/range" % path)
-            if ctype == b"eXIf" and chunk[:4] not in (
-                    b"MM\x00*", b"II*\x00"):
-                raise PngError("%s: eXIf has no TIFF header" % path)
+            if ctype == b"eXIf":
+                if chunk[:4] not in (b"MM\x00*", b"II*\x00"):
+                    raise PngError(
+                        "%s: eXIf has no TIFF header" % path)
+                # The first IFD must lie inside the chunk with
+                # its entry table: a header pointing nowhere
+                # carries no orientation a reader can apply.
+                endian = ">" if chunk[:2] == b"MM" else "<"
+                if length < 8:
+                    raise PngError("%s: truncated eXIf" % path)
+                ifd = struct.unpack(
+                    endian + "I", chunk[4:8])[0]
+                if ifd < 8 or ifd + 2 > length:
+                    raise PngError("%s: eXIf IFD outside chunk"
+                                   % path)
+                entries = struct.unpack(
+                    endian + "H", chunk[ifd:ifd + 2])[0]
+                if ifd + 2 + entries * 12 + 4 > length:
+                    raise PngError("%s: eXIf IFD truncated"
+                                   % path)
             if ctype == b"iCCP":
                 nul = chunk.find(b"\x00")
                 if nul <= 0 or nul > 79 or nul + 1 >= length \
@@ -330,7 +392,8 @@ def _decode_png(path):
                         "%s: malformed iCCP profile header" % path)
                 try:
                     decomp = zlib.decompressobj()
-                    decomp.decompress(chunk[nul + 2:], 16_777_217)
+                    profile = decomp.decompress(
+                        chunk[nul + 2:], 16_777_217)
                     if not decomp.eof or decomp.unused_data \
                             or decomp.unconsumed_tail:
                         raise PngError(
@@ -339,7 +402,56 @@ def _decode_png(path):
                 except zlib.error:
                     raise PngError(
                         "%s: malformed iCCP profile stream" % path)
+                # A zlib stream of garbage is not a profile:
+                # the ICC header carries its own size and the
+                # 'acsp' signature at offset 36.
+                if len(profile) < 128 or profile[36:40] != b"acsp" \
+                        or struct.unpack(">I", profile[:4])[0] \
+                        != len(profile):
+                    raise PngError(
+                        "%s: iCCP is not an ICC profile" % path)
             meta[ctype] = chunk
+        elif ctype in (b"sPLT", b"pCAL"):
+            # Suggested palette / calibration: rendering-
+            # adjacent, name-keyed, and malformed copies
+            # compared clean while ignored entirely.
+            if seen_idat:
+                raise PngError("%s: %s chunk after IDAT"
+                               % (path, ctype.decode("latin-1")))
+            nul = chunk.find(b"\x00")
+            if nul <= 0 or nul > 79:
+                raise PngError("%s: malformed %s name"
+                               % (path, ctype.decode("latin-1")))
+            key = ctype + b":" + chunk[:nul]
+            if key in meta:
+                raise PngError("%s: duplicate %s chunk"
+                               % (path, ctype.decode("latin-1")))
+            if ctype == b"sPLT":
+                rest = chunk[nul + 1:]
+                if not rest or rest[0] not in (8, 16):
+                    raise PngError("%s: bad sPLT depth" % path)
+                entry = 6 if rest[0] == 8 else 10
+                if len(rest) < 1 + entry \
+                        or (len(rest) - 1) % entry:
+                    raise PngError(
+                        "%s: bad sPLT entry table" % path)
+            else:
+                # name, x0, x1, equation type, then parameters.
+                if length < nul + 1 + 10 \
+                        or chunk[nul + 9] > 3:
+                    raise PngError("%s: malformed pCAL" % path)
+            meta[key] = chunk
+        elif ctype == b"tIME":
+            if length != 7 or not (1 <= chunk[2] <= 12
+                    and 1 <= chunk[3] <= 31 and chunk[4] <= 23
+                    and chunk[5] <= 59 and chunk[6] <= 60):
+                raise PngError("%s: malformed tIME" % path)
+            if b"tIME" in meta:
+                raise PngError("%s: duplicate tIME chunk" % path)
+            # Recorded for duplicate detection only; a
+            # timestamp difference is not a rendering diff,
+            # so it is dropped from the compared metadata.
+            meta[b"tIME"] = b""
         elif ctype == b"acTL":
             # APNG: only the first frame would compare; an
             # animated capture is not a screenshot pair.

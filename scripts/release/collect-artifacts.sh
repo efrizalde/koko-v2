@@ -143,6 +143,9 @@ zip_cd_has_entry() {
   local path=$1 needle=$2 size tail_len meta cd_offset cd_size
   local count match local_offset name_len name_hex local_hex
   local comp_size uncomp_size nonempty local_extra
+  local entries entry method flags crc matched ranges range_start
+  local range_end prev_end local_method local_flags local_crc
+  local local_comp local_uncomp
   size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   [ "$size" -ge 22 ] || return 1
@@ -242,7 +245,7 @@ zip_cd_has_entry() {
   [ "$cd_size" -ge $((count * 46)) ] || return 1
   [ "$cd_size" -le 67108864 ] || return 1
   [ $((cd_offset + cd_size)) -le "$size" ] || return 1
-  match=$(tail -c +$((cd_offset + 1)) "$path" 2>/dev/null |
+  entries=$(tail -c +$((cd_offset + 1)) "$path" 2>/dev/null |
     head -c "$cd_size" | od -v -An -tx1 | tr -d ' \n' | awk \
     -v count="$count" -v cd_size="$cd_size" -v needle="$needle" '
     function hv(c) { return index("0123456789abcdef", c) - 1 }
@@ -254,73 +257,168 @@ zip_cd_has_entry() {
     function u32(p) { return u16(p) + u16(p + 2) * 65536 }
     { hex = hex $0 }
     END {
-      if (length(hex) != cd_size * 2) exit
-      pos = 0; found = ""
+      if (length(hex) != cd_size * 2) exit 1
+      pos = 0; matched = 0; nonempty = 0
       for (i = 0; i < count; i++) {
-        if (substr(hex, pos * 2 + 1, 8) != "504b0102") exit
+        if (substr(hex, pos * 2 + 1, 8) != "504b0102") exit 1
+        made_by = u16(pos + 4)
+        flags = u16(pos + 8)
+        method = u16(pos + 10)
+        crc = u32(pos + 16)
+        comp_size = u32(pos + 20)
+        uncomp_size = u32(pos + 24)
         name_len = u16(pos + 28)
         extra_len = u16(pos + 30)
         comment_len = u16(pos + 32)
         local_offset = u32(pos + 42)
-        comp_size = u32(pos + 20)
-        uncomp_size = u32(pos + 24)
-        if (uncomp_size > 0) nonempty = 1
+        ext_attrs = u32(pos + 38)
         if (pos + 46 + name_len + extra_len + comment_len \
-            > cd_size) exit
+            > cd_size) exit 1
+        if (name_len < 1) exit 1
+        # Encrypted/strong-encrypted entries extract to
+        # nothing without a password; methods beyond
+        # stored/deflate are not what any artifact tool here
+        # writes and several extractors refuse them. A
+        # directory listing either is not a payload.
+        if (flags % 2 == 1 || int(flags / 64) % 2 == 1) exit 1
+        if (method != 0 && method != 8) exit 1
+        # Zip64 extra field carries the real values for
+        # saturated fields, in uncomp/comp/offset order.
+        # Reading them (instead of waving the directory match
+        # through) keeps a forged saturated entry from
+        # claiming bytes no local header backs. Values past
+        # 4 GiB are not these artifacts.
+        if (uncomp_size == 4294967295 || comp_size == 4294967295 \
+            || local_offset == 4294967295) {
+          epos = pos + 46 + name_len; eend = epos + extra_len
+          z64 = -1
+          while (epos + 4 <= eend) {
+            if (u16(epos) == 1) { z64 = epos + 4; zlen = u16(epos + 2); break }
+            epos += 4 + u16(epos + 2)
+          }
+          if (z64 < 0 || z64 + zlen > eend) exit 1
+          if (uncomp_size == 4294967295) {
+            if (zlen < 8 || u32(z64 + 4) != 0) exit 1
+            uncomp_size = u32(z64); z64 += 8; zlen -= 8
+          }
+          if (comp_size == 4294967295) {
+            if (zlen < 8 || u32(z64 + 4) != 0) exit 1
+            comp_size = u32(z64); z64 += 8; zlen -= 8
+          }
+          if (local_offset == 4294967295) {
+            if (zlen < 8 || u32(z64 + 4) != 0) exit 1
+            local_offset = u32(z64); z64 += 8; zlen -= 8
+          }
+        }
+        if (method == 0 && comp_size != uncomp_size) exit 1
+        if (uncomp_size > 0) nonempty = 1
         name = ""
-        for (j = 0; j < name_len; j++)
-          name = name sprintf("%c", byte_at(pos + 46 + j))
-        if (needle == "" || name == needle \
+        for (j = 0; j < name_len; j++) {
+          b = byte_at(pos + 46 + j)
+          # Control bytes and backslash separators do not
+          # extract under the listed name.
+          if (b < 32 || b == 127 || b == 92) exit 1
+          name = name sprintf("%c", b)
+        }
+        # Absolute paths, drive letters and .. components
+        # extract outside the destination tree; a payload
+        # zip carrying one beside the real entry is hostile
+        # or forged, never a build artifact.
+        if (substr(name, 1, 1) == "/") exit 1
+        if (name ~ /^[A-Za-z]:/) exit 1
+        nparts = split(name, parts, "/")
+        for (j = 1; j <= nparts; j++)
+          if (parts[j] == "..") exit 1
+        is_dir = (substr(name, length(name), 1) == "/")
+        if (is_dir && (comp_size != 0 || uncomp_size != 0)) exit 1
+        # Duplicate names (case-insensitive, ./ and trailing
+        # slash normalized) overwrite each other on
+        # extraction; which bytes survive is unzip order.
+        norm = tolower(name)
+        while (substr(norm, 1, 2) == "./") norm = substr(norm, 3)
+        if (substr(norm, length(norm), 1) == "/")
+          norm = substr(norm, 1, length(norm) - 1)
+        if (norm == "" || (norm in seen)) exit 1
+        seen[norm] = 1
+        # Unix symlink/fifo/device entries extract as links
+        # or special files, not payload bytes.
+        if (int(made_by / 256) == 3) {
+          mode = int(ext_attrs / 65536)
+          ftype = int(mode / 4096) % 16
+          if (ftype != 0 && ftype != 8 && ftype != 4) exit 1
+        }
+        is_match = (needle != "" && (name == needle \
             || substr(name, length(name) - length(needle)) \
                == "/" needle \
             || (substr(needle, 1, 1) == "." \
                 && substr(name, \
                      length(name) - length(needle) + 1) \
-                   == needle)) {
-          if (found == "")
-            found = local_offset " " name_len " " \
-              substr(hex, (pos + 46) * 2 + 1, name_len * 2) \
-              " " comp_size " " uncomp_size
+                   == needle)))
+        if (is_match) {
+          if (uncomp_size == 0) exit 1
+          matched = 1
         }
+        printf "%.0f %d %s %.0f %.0f %d %d %.0f %d\n", local_offset, \
+          name_len, substr(hex, (pos + 46) * 2 + 1, name_len * 2), \
+          comp_size, uncomp_size, method, flags, crc, is_match
         pos += 46 + name_len + extra_len + comment_len
       }
-      if (pos != cd_size) exit
-      if (found != "") print found, nonempty + 0
+      if (pos != cd_size) exit 1
+      if (needle != "" && !matched) exit 1
+      if (needle == "" && !nonempty) exit 1
     }')
-  [ -n "$match" ] || return 1
-  set -- $match
-  local_offset=$1; name_len=$2; name_hex=$3
-  comp_size=$4; uncomp_size=$5; nonempty=$6
-  if [ -z "$needle" ]; then
-    # A directory of empty entries is a forged payload zip:
-    # every entry extracts to nothing.
-    [ "$nonempty" = 1 ]
-    return
-  fi
-  # The matched entry must carry bytes: an empty Info.plist /
-  # AndroidManifest.xml entry (or a directory entry wearing
-  # the name) is not the payload. Zip64-saturated sizes live
-  # in the extra field; the directory match is the evidence
-  # available there, as with the local offset below.
-  if [ "$uncomp_size" -eq 0 ]; then return 1; fi
-  # A zip64 local offset lives in the extra field; the
-  # directory match alone is the evidence available there.
-  [ "$local_offset" -ne 4294967295 ] || return 0
-  [ $((local_offset + 30 + name_len)) -le "$size" ] || return 1
-  local_hex=$(tail -c +$((local_offset + 1)) "$path" 2>/dev/null |
-    head -c $((30 + name_len)) | od -v -An -tx1 | tr -d ' \n')
-  [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
-  [ "${local_hex:0:8}" = 504b0304 ] || return 1
-  [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
-  [ "${local_hex:60}" = "$name_hex" ] || return 1
-  # The entry data must lie before the central directory: a
-  # directory claiming compressed bytes past the directory (or
-  # past EOF) names data no unzip could extract.
-  if [ "$comp_size" -ne 4294967295 ]; then
+  # awk exits mid-list on an invalid entry after printing the
+  # valid prefix; the status, not non-emptiness, is the verdict.
+  [ $? -eq 0 ] && [ -n "$entries" ] || return 1
+  # Every entry, not just the matched one, must have the
+  # local header its directory record claims, with the same
+  # name/method and (absent a data descriptor) crc/sizes,
+  # and its data must lie before the central directory. A
+  # directory forged over padding -- or one real entry
+  # beside forged siblings -- names bytes no unzip extracts.
+  ranges=""
+  while IFS=' ' read -r local_offset name_len name_hex comp_size \
+        uncomp_size method flags crc matched; do
+    [ $((local_offset + 30 + name_len)) -le "$cd_offset" ] || return 1
+    local_hex=$(tail -c +$((local_offset + 1)) "$path" 2>/dev/null |
+      head -c $((30 + name_len)) | od -v -An -tx1 | tr -d ' \n')
+    [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
+    [ "${local_hex:0:8}" = 504b0304 ] || return 1
+    [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
+    [ "${local_hex:60}" = "$name_hex" ] || return 1
+    local_flags=$(hex_u16le "$local_hex" 6)
+    local_method=$(hex_u16le "$local_hex" 8)
+    [ "$local_method" -eq "$method" ] || return 1
+    [ $((local_flags % 2)) -eq 0 ] || return 1
+    if [ $((flags / 8 % 2)) -eq 0 ]; then
+      local_crc=$(hex_u32le "$local_hex" 14)
+      local_comp=$(hex_u32le "$local_hex" 18)
+      local_uncomp=$(hex_u32le "$local_hex" 22)
+      [ "$local_crc" -eq "$crc" ] || return 1
+      if [ "$local_comp" -ne 4294967295 ]; then
+        [ "$local_comp" -eq "$comp_size" ] || return 1
+      fi
+      if [ "$local_uncomp" -ne 4294967295 ]; then
+        [ "$local_uncomp" -eq "$uncomp_size" ] || return 1
+      fi
+    fi
     local_extra=$(hex_u16le "$local_hex" 28)
-    [ $((local_offset + 30 + name_len + local_extra + comp_size)) \
-      -le "$cd_offset" ] || return 1
-  fi
+    range_start=$local_offset
+    range_end=$((local_offset + 30 + name_len + local_extra + comp_size))
+    [ "$range_end" -le "$cd_offset" ] || return 1
+    ranges="$ranges$range_start $range_end
+"
+  done <<EOF
+$entries
+EOF
+  # Entry ranges (header + data) must not overlap: two
+  # records claiming the same bytes extract one payload
+  # under two names.
+  printf '%s' "$ranges" | sort -n | awk '
+    NR > 1 && $1 < prev_end { bad = 1 }
+    { if ($2 > prev_end) prev_end = $2 }
+    END { exit bad }' || return 1
+  return 0
 }
 
 # Extension is not content: a text file renamed .exe/.apk
@@ -352,7 +450,8 @@ check_magic() { # <path>
     *.exe|*.dll)
       local off_hex off sig size coff machine sections opt_size
       local opt_magic table_start table_end i sec raw_size raw_ptr
-      local have_raw=0
+      local have_raw=0 entry_hex entry_rva entry_ok=0 vsize va
+      local sec_chars span
       off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
         od -An -tx1 | tr -d ' \n')
       size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
@@ -384,6 +483,10 @@ check_magic() { # <path>
       # refuses, checksummed here as the distributable.
       local characteristics
       characteristics=$(hex_u16le "$coff" 18)
+      if [ $((characteristics & 2)) -eq 0 ]; then
+        echo "error: PE file has no executable characteristic: $1" >&2
+        exit 1
+      fi
       case "$lower" in
         *.dll)
           if [ $((characteristics & 8192)) -eq 0 ]; then
@@ -398,12 +501,37 @@ check_magic() { # <path>
       esac
       opt_magic=$(dd if="$1" bs=1 skip=$((off + 24)) count=2 \
         2>/dev/null | od -An -tx1 | tr -d ' \n')
+      # PE32/PE32+ only (ROM is not a Win32 image), optional
+      # header long enough for the standard+Windows fields,
+      # magic matching the machine width: see the verifier.
       case "$opt_magic" in
-        0b01|0b02|0701) ;;
+        0b01)
+          case "$machine" in
+            332|448|452|496|20530|25138) ;;
+            *) echo "error: PE machine/optional-header mismatch: $1" >&2
+               exit 1 ;;
+          esac
+          [ "$opt_size" -ge 96 ] || {
+            echo "error: PE optional header is truncated: $1" >&2
+            exit 1; } ;;
+        0b02)
+          case "$machine" in
+            34404|43620|42561|42574|512|20580|20776|25188) ;;
+            *) echo "error: PE machine/optional-header mismatch: $1" >&2
+               exit 1 ;;
+          esac
+          [ "$opt_size" -ge 112 ] || {
+            echo "error: PE optional header is truncated: $1" >&2
+            exit 1; } ;;
         *)
           echo "error: PE file has a bad optional header: $1" >&2
           exit 1 ;;
       esac
+      entry_hex=$(dd if="$1" bs=1 skip=$((off + 40)) count=4 \
+        2>/dev/null | od -An -tx1 | tr -d ' \n')
+      [ "${#entry_hex}" -eq 8 ] || {
+        echo "error: PE optional header is truncated: $1" >&2; exit 1; }
+      entry_rva=$(hex_u32le "$entry_hex" 0)
       table_start=$((off + 24 + opt_size))
       table_end=$((table_start + sections * 40))
       if [ "$table_end" -gt "$size" ]; then
@@ -415,12 +543,23 @@ check_magic() { # <path>
         sec=$(dd if="$1" bs=1 skip=$((table_start + i * 40)) \
           count=40 2>/dev/null | od -An -tx1 | tr -d ' \n')
         if [ "${#sec}" -eq 80 ]; then
+          vsize=$(hex_u32le "$sec" 8)
+          va=$(hex_u32le "$sec" 12)
           raw_size=$(hex_u32le "$sec" 16)
           raw_ptr=$(hex_u32le "$sec" 20)
+          sec_chars=$(hex_u32le "$sec" 36)
           if [ "$raw_size" -gt 0 ] &&
              [ "$raw_ptr" -ge "$table_end" ] &&
              [ $((raw_ptr + raw_size)) -le "$size" ]; then
             have_raw=1
+            span=$vsize
+            [ "$raw_size" -gt "$span" ] && span=$raw_size
+            if [ "$entry_rva" -ge "$va" ] &&
+               [ "$entry_rva" -lt $((va + span)) ] &&
+               [ $((entry_rva - va)) -lt "$raw_size" ] &&
+               [ $((sec_chars & 536870912)) -ne 0 ]; then
+              entry_ok=1
+            fi
           fi
         fi
         i=$((i + 1))
@@ -428,6 +567,17 @@ check_magic() { # <path>
       if [ "$have_raw" -ne 1 ]; then
         echo "error: PE file has no section data in file: $1" >&2
         exit 1
+      fi
+      # Entry point in an executable section's raw bytes (a
+      # dll may have entry 0; an exe may not): see verifier.
+      if [ "$entry_ok" -ne 1 ]; then
+        case "$lower" in
+          *.dll) [ "$entry_rva" -eq 0 ] || {
+            echo "error: PE entry point outside executable section: $1" >&2
+            exit 1; } ;;
+          *) echo "error: PE entry point outside executable section: $1" >&2
+             exit 1 ;;
+        esac
       fi
       ;;
     *.msix|*.apk|*.aab)
