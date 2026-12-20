@@ -269,10 +269,13 @@ records current state only. No APK, signed or otherwise.
 
 Actions > "MVP build (unsigned dev artifacts)" > a completed
 successful run > Artifacts (job summary lists each artifact's
-status, sizes, and SHA-256; MVP run 50657218469
-succeeded; parity-seeded-geist MVP run 50663825220 was
-in progress at the round-38 audit, and no artifact is
-claimed from it yet).
+status, sizes, and SHA-256; parity-seeded-geist MVP
+run 50663825220 succeeded but its seeded Geist numbers
+are documented on that branch only, not yet on
+integration; dwrite-baseline-proof MVP run 50671090184
+and svg-bound-paint-proof MVP run 50670956376 were in
+progress at the round-39 audit, and no artifact is
+claimed from either yet).
 Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a
 `*-REFUSAL-NOT-A-BUILD-<sha>` artifact containing a build log

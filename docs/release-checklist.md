@@ -1,14 +1,18 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `f29d7bc`
-(last verified green CI run 50665783280, 10/10; round 65
-merged — docs37 `ba69834`, tests49 `f45c879` wire
-identities fold canonical with junk dropping (data 673
-tests), testscore39 `fc1941d` (core 564 tests);
-quality40 scripts slice still in flight, not merged;
-MVP run 50657218469 succeeded; parity-seeded-geist MVP
-run 50663825220 in progress, no artifact claimed
-from it yet;
+State at 2026-12-21, integration HEAD `d2c101a`
+(last verified green CI run 50671390506, 10/10; round 66
+merged — docs38 `f52c208`, tests50 `1bb43ea`
+stale/padded event folds drop or canonicalize,
+testscore40 `d76c4f1` padded paths/kinds/blank
+identities fold in crates; quality40 scripts slice
+still dirty/unmerged; parity-seeded-geist MVP run
+50663825220 succeeded but its seeded Geist numbers are
+on that branch only, not yet on integration;
+dwrite-baseline-proof MVP run 50671090184 and
+svg-bound-paint-proof MVP run 50670956376 in progress,
+no artifact claimed from either; honest estimate ~89%,
+not 90%;
 windows-installer `4d3db02` merged in `fc2cd5f`), Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut and nothing is

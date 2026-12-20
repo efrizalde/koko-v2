@@ -185,7 +185,22 @@ succeeded; parity-seeded-geist MVP run 50663825220 in
 progress, no artifact or seeded Geist numbers claimed
 from it yet; fork pin unchanged at `a6be2ba2be`; no new
 surfaces, nothing re-captured for the manifest,
-device-untested, not release-ready)
+device-untested, not release-ready), and again at
+`d2c101a` (round 66 merged — docs38 `f52c208`, tests50
+`1bb43ea` stale/padded event folds drop or
+canonicalize, testscore40 `d76c4f1` padded
+paths/kinds/blank identities fold in crates; CI run
+50671390506 10/10; quality40 scripts slice still
+dirty/unmerged; parity-seeded-geist MVP run
+50663825220 succeeded but its seeded Geist numbers are
+documented on that branch only, not yet on integration
+and not claimed here; dwrite-baseline-proof MVP run
+50671090184 and svg-bound-paint-proof MVP run
+50670956376 in progress, no artifact claimed from
+either; fork pin unchanged at `a6be2ba2be`; no new
+surfaces, nothing re-captured for the manifest,
+device-untested, not release-ready; honest estimate
+~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
