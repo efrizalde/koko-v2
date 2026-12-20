@@ -151,6 +151,8 @@ mod shell_rows_tests;
 #[cfg(test)]
 mod shell_text_bogus_tests;
 #[cfg(test)]
+mod stale_confirm_tests;
+#[cfg(test)]
 mod stale_editor_tests;
 #[cfg(test)]
 mod surfaces_bogus_tests;

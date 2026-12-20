@@ -99,7 +99,16 @@ impl Koko {
                 self.announce();
             }
             "accountStart" => {
+                // The start button only exists while the
+                // dialog is open and idle/failed: a stale or
+                // repeated start (double click, keyboard
+                // repeat) sent a second login.start and
+                // orphaned the first login session.
                 let add = self.settings_page.add_account.clone();
+                if !add.open || !matches!(add.phase.as_str(), "" | "idle" | "failed") {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
                 self.settings_page.add_account.phase = "starting".to_string();
                 self.settings_page.add_account.problem.clear();
                 self.settings_page.add_account.handoff_port = 0;
@@ -144,23 +153,34 @@ impl Koko {
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
                 self.settings_page.add_account.paste_code = code.clone();
+                // No login in flight names no session: the
+                // draft still records, but sending input for
+                // id "" (or a cancelled login) is bogus.
                 let id = self.settings_page.add_account.login_id.clone();
-                self.surface_call(
-                    store,
-                    "settings.login",
-                    "providers.accounts.login.input",
-                    json!({ "id": id, "code": code }),
-                );
+                if !id.is_empty() {
+                    self.surface_call(
+                        store,
+                        "settings.login",
+                        "providers.accounts.login.input",
+                        json!({ "id": id, "code": code }),
+                    );
+                }
                 self.announce();
             }
             "accountLoginCancel" => {
-                let id = self.settings_page.add_account.login_id.clone();
-                self.surface_call(
-                    store,
-                    "settings.login",
-                    "providers.accounts.login.cancel",
-                    json!({ "id": id }),
-                );
+                // Cancelling with no login in flight sent
+                // cancel for id ""; clearing the id also
+                // stops a stale finish/input naming the
+                // cancelled session afterwards.
+                let id = std::mem::take(&mut self.settings_page.add_account.login_id);
+                if !id.is_empty() {
+                    self.surface_call(
+                        store,
+                        "settings.login",
+                        "providers.accounts.login.cancel",
+                        json!({ "id": id }),
+                    );
+                }
                 self.settings_page.add_account.open = false;
                 self.announce();
             }
@@ -172,7 +192,12 @@ impl Koko {
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
                 let add = self.settings_page.add_account.clone();
-                if !add.login_id.is_empty() {
+                // Settle once: a repeated finish re-sent
+                // login.finish for the same session. The
+                // failure fold resets phase to "failed", so
+                // retry after a real failure still works.
+                if !add.login_id.is_empty() && add.phase != "finishing" {
+                    self.settings_page.add_account.phase = "finishing".to_string();
                     self.surface_call(
                         store,
                         "settings.login",
@@ -324,6 +349,17 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
+                // A login already in flight must not be
+                // orphaned by a repeated sign-in start.
+                if self.settings_page.add_account.open
+                    && !matches!(
+                        self.settings_page.add_account.phase.as_str(),
+                        "" | "idle" | "failed"
+                    )
+                {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
                 let locality = if self.daemon_remote {
                     crate::account_login::DaemonLocality::Remote
                 } else {
@@ -352,7 +388,11 @@ impl Koko {
                 self.announce();
             }
             "accountSignOutConfirm" => {
-                let id = self.settings_page.sign_out_account.clone();
+                // Take the target (as machineRemoveConfirm
+                // does): leaving it set re-sent sign-out on
+                // a repeated/stale confirm before the
+                // daemon's changed fold cleared it.
+                let id = std::mem::take(&mut self.settings_page.sign_out_account);
                 if let Some((kind, instance)) = id.split_once(':') {
                     let params = AccountsSignOutParams {
                         kind: kind.to_string(),
@@ -377,7 +417,9 @@ impl Koko {
                 self.announce();
             }
             "accountRemoveConfirm" => {
-                let id = self.settings_page.remove_account.clone();
+                // Take the target: a repeated confirm
+                // re-sent the destructive remove.
+                let id = std::mem::take(&mut self.settings_page.remove_account);
                 if let Some((kind, instance)) = id.split_once(':') {
                     self.surface_call(
                         store,
@@ -455,7 +497,9 @@ impl Koko {
                 self.announce();
             }
             "acpInstallConfirm" => {
-                let id = self.settings_page.acp_install_confirm.clone();
+                // Take the target: a repeated confirm
+                // re-sent the install.
+                let id = std::mem::take(&mut self.settings_page.acp_install_confirm);
                 if !id.is_empty() {
                     self.surface_call(
                         store,
@@ -597,6 +641,13 @@ impl Koko {
                     .get("key_value")
                     .cloned()
                     .unwrap_or_default();
+                // An empty key names no secret: a repeated
+                // set (the draft is dropped after the
+                // first) sent value "" to the daemon.
+                if value.is_empty() {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
                 self.surface_call(
                     store,
                     "settings.acp.changed",
@@ -617,7 +668,9 @@ impl Koko {
                 self.announce();
             }
             "acpRemove" => {
-                let instance = self.settings_page.acp_remove_confirm.clone();
+                // Take the target: a repeated confirm
+                // re-sent the destructive remove.
+                let instance = std::mem::take(&mut self.settings_page.acp_remove_confirm);
                 if !instance.is_empty() {
                     self.surface_call(
                         store,

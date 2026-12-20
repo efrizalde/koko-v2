@@ -345,6 +345,17 @@ impl Koko {
                 self.announce();
             }
             "machineJoin" => {
+                // The Add button is always enabled: with
+                // blank code/address it sent network.join
+                // naming nothing. Both are required (the
+                // row copy says enter the code and its
+                // address).
+                if self.settings_page.join_code.trim().is_empty()
+                    || self.settings_page.join_address.trim().is_empty()
+                {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
                 self.surface_call(
                     store,
                     "settings.network.changed",
