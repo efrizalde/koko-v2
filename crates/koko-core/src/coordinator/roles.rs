@@ -9,7 +9,9 @@ use koko_protocol::model::ProviderInstance;
 use koko_protocol::surfaces::ProjectsUpdateParams;
 use serde_json::{Map, Value, json};
 
-use crate::settings_model::{CoordinatorAutonomy, CoordinatorWorkspace};
+use crate::settings_model::{
+    CoordinatorAutonomy, CoordinatorWorkspace, validate_max_children, validate_rotation_budget,
+};
 
 /// Kinds of delegated work with a default model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -212,8 +214,14 @@ impl CoordinatorOverrides {
             lead_autonomy: self.lead_autonomy,
             lead_workspace: self.lead_workspace,
             lead_push_without_asking: self.lead_push_without_asking,
-            lead_max_children: self.lead_max_children,
-            rotation_budget_tokens: self.rotation_budget_tokens,
+            // Out-of-range counts are corrupt, not choices:
+            // re-sending them would put values the daemon
+            // refuses (0 children, a 1-token budget) on the
+            // wire; dropping them leaves the default in force.
+            lead_max_children: self.lead_max_children.filter(|n| validate_max_children(*n)),
+            rotation_budget_tokens: self
+                .rotation_budget_tokens
+                .filter(|n| validate_rotation_budget(*n)),
         };
         if cleaned.role_defaults.is_empty()
             && cleaned.lead_autonomy.is_none()
@@ -368,11 +376,21 @@ pub fn effective_settings(
             .unwrap_or(false),
         lead_max_children: project
             .and_then(|overrides| overrides.lead_max_children)
-            .or(defaults.lead_max_children)
+            .filter(|n| validate_max_children(*n))
+            .or_else(|| {
+                defaults
+                    .lead_max_children
+                    .filter(|n| validate_max_children(*n))
+            })
             .unwrap_or(BUILTIN_MAX_CHILDREN),
         rotation_budget_tokens: project
             .and_then(|overrides| overrides.rotation_budget_tokens)
-            .or(defaults.rotation_budget_tokens)
+            .filter(|n| validate_rotation_budget(*n))
+            .or_else(|| {
+                defaults
+                    .rotation_budget_tokens
+                    .filter(|n| validate_rotation_budget(*n))
+            })
             .unwrap_or(BUILTIN_ROTATION_BUDGET),
     }
 }

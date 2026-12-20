@@ -220,8 +220,17 @@ impl SettingsStore {
         kind: &str,
         access: ProviderAccess,
     ) -> Option<SettingsUpdateParams> {
+        // A blank kind names no provider; padding is not
+        // part of a kind. Neither may ride into the stored
+        // exclusion list (where it would never match).
+        let kind = kind.trim();
+        if kind.is_empty() {
+            return None;
+        }
         self.apply(|settings| {
-            settings.disabled_providers.retain(|entry| entry != kind);
+            settings
+                .disabled_providers
+                .retain(|entry| entry.trim() != kind);
             if access == ProviderAccess::Disabled {
                 settings.disabled_providers.push(kind.to_string());
             }
@@ -235,12 +244,16 @@ impl SettingsStore {
         server: &str,
         access: McpAccess,
     ) -> Option<SettingsUpdateParams> {
+        let (kind, server) = (kind.trim(), server.trim());
+        if kind.is_empty() || server.is_empty() {
+            return None;
+        }
         self.apply(|settings| {
             let entry = settings
                 .coordinator_mcp_servers
                 .entry(kind.to_string())
                 .or_default();
-            entry.retain(|name| name != server);
+            entry.retain(|name| name.trim() != server);
             if access == McpAccess::Allowed {
                 entry.push(server.to_string());
             }
@@ -252,7 +265,7 @@ fn set_json_path(document: &mut Value, path: &str, value: Value) -> Option<()> {
     let mut segments = path.split('.').peekable();
     let mut cursor = document;
     while let Some(segment) = segments.next() {
-        if segment.is_empty() {
+        if segment.trim().is_empty() {
             return None;
         }
         if segments.peek().is_none() {
@@ -285,6 +298,9 @@ pub fn settings_value_at(settings: &Settings, path: &str) -> Option<Value> {
     let document = serde_json::to_value(settings).ok()?;
     let mut cursor = &document;
     for segment in path.split('.') {
+        if segment.trim().is_empty() {
+            return None;
+        }
         cursor = cursor.get(segment)?;
     }
     Some(cursor.clone())

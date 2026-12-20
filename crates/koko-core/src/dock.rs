@@ -575,9 +575,16 @@ impl DockState {
     /// Merge-queue label for a pull, e.g. `Queued #2`.
     #[must_use]
     pub fn queue_label(pr: &PullRequest) -> Option<String> {
-        pr.merge_queue
-            .as_ref()
-            .map(|q| format!("Queued #{} ({})", q.position, q.state.to_lowercase()))
+        pr.merge_queue.as_ref().map(|q| {
+            // A blank state names nothing: no empty parens,
+            // and padding is not part of the state word.
+            let state = q.state.trim().to_lowercase();
+            if state.is_empty() {
+                format!("Queued #{}", q.position)
+            } else {
+                format!("Queued #{} ({state})", q.position)
+            }
+        })
     }
 }
 
@@ -588,7 +595,12 @@ fn readiness_rank(pr: &PullRequest) -> u8 {
     } else if pr.is_draft {
         4
     } else {
-        match pr.merge_state_status.as_deref() {
+        match pr
+            .merge_state_status
+            .as_deref()
+            .map(|status| status.trim().to_ascii_uppercase())
+            .as_deref()
+        {
             Some("CLEAN") => 1,
             Some("DIRTY") => 3,
             _ => 2,
@@ -637,11 +649,20 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
             // lines numbered 0 (which would attach to the file).
             let parse_range = |tok: Option<&str>, sign: char| -> Option<(u32, u32)> {
                 let range = tok.and_then(|t| t.strip_prefix(sign))?;
+                // Digits only: u32 parsing alone accepts a
+                // leading '+', so `-+1` / `++2` would parse
+                // as a real hunk range.
+                let number = |text: &str| -> Option<u32> {
+                    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    text.parse::<u32>().ok()
+                };
                 let (start, count) = match range.split_once(',') {
-                    Some((start, count)) => (start, count.parse::<u32>().ok()?),
+                    Some((start, count)) => (start, number(count)?),
                     None => (range, 1),
                 };
-                Some((start.parse::<u32>().ok()?, count))
+                Some((number(start)?, count))
             };
             // A zero start is only real with a zero count
             // (new/deleted file: `-0,0` / `+0,0`); `-0,2`
@@ -651,11 +672,14 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
             let valid = |range: Option<(u32, u32)>| {
                 range.filter(|(start, count)| *start > 0 || *count == 0)
             };
-            match (
-                valid(parse_range(parts.next(), '-')),
-                valid(parse_range(parts.next(), '+')),
-            ) {
-                (Some(old), Some(new)) => {
+            // The closing `@@` is part of the header: without
+            // it the line is not a hunk header at all, and
+            // following lines must not take its coordinates.
+            let old_range = valid(parse_range(parts.next(), '-'));
+            let new_range = valid(parse_range(parts.next(), '+'));
+            let closed = parts.next().is_some_and(|tok| tok.starts_with("@@"));
+            match (old_range, new_range) {
+                (Some(old), Some(new)) if closed => {
                     (old_line, old_left) = old;
                     (new_line, new_left) = new;
                 }
@@ -669,7 +693,16 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
                 kind: "hunk".into(),
                 text: raw.into(),
             });
-        } else if (old_left == 0 && new_left == 0) || raw.starts_with('\\') {
+        } else if (old_left == 0 && new_left == 0)
+            || raw.starts_with('\\')
+            // Per-side bounds: a `+`/`-`/context line past
+            // its side's declared count is the next file's
+            // header (or malformed), never commentable
+            // content numbered past the hunk.
+            || (raw.starts_with('+') && new_left == 0)
+            || (raw.starts_with('-') && old_left == 0)
+            || (!raw.starts_with(['+', '-']) && (old_left == 0 || new_left == 0))
+        {
             out.push(PatchLine {
                 line: 0,
                 side: String::new(),

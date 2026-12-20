@@ -99,8 +99,14 @@ pub fn sort_schedules(schedules: &mut [&Schedule]) {
 #[must_use]
 pub fn timing_label(timing: &ScheduleTiming) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    // Blank/padded wire text is no text: labels must not
+    // carry dangling separators or padding.
+    fn text(raw: &str) -> &str {
+        raw.trim()
+    }
     match timing {
-        ScheduleTiming::Once { at } => format!("Once {at}"),
+        ScheduleTiming::Once { at } if text(at).is_empty() => "Once".to_string(),
+        ScheduleTiming::Once { at } => format!("Once {}", text(at)),
         ScheduleTiming::EveryHours { hours, .. } => {
             if *hours == 1 {
                 "Every hour".to_string()
@@ -111,21 +117,36 @@ pub fn timing_label(timing: &ScheduleTiming) -> String {
         ScheduleTiming::AfterFinish { minutes } => {
             format!("{minutes} min after each run finishes")
         }
-        ScheduleTiming::Daily { time } => format!("Daily {time}"),
+        ScheduleTiming::Daily { time } if text(time).is_empty() => "Daily".to_string(),
+        ScheduleTiming::Daily { time } => format!("Daily {}", text(time)),
         ScheduleTiming::Weekly { days, time } => {
-            let names: Vec<&str> = days
+            // A day listed twice is still one weekday.
+            let mut names: Vec<&str> = Vec::new();
+            for name in days
                 .iter()
                 .filter_map(|d| DAYS.get(usize::from(*d)).copied())
-                .collect();
+            {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            let time = text(time);
             if names.is_empty() {
                 // Every day out of range: name the cadence
                 // rather than emit a leading-space label.
-                format!("Weekly {time}")
+                if time.is_empty() {
+                    "Weekly".to_string()
+                } else {
+                    format!("Weekly {time}")
+                }
+            } else if time.is_empty() {
+                names.join(" ")
             } else {
                 format!("{} {time}", names.join(" "))
             }
         }
-        ScheduleTiming::Cron { expr } => format!("Cron {expr}"),
+        ScheduleTiming::Cron { expr } if text(expr).is_empty() => "Cron".to_string(),
+        ScheduleTiming::Cron { expr } => format!("Cron {}", text(expr)),
         ScheduleTiming::Unknown => "Schedule".to_string(),
     }
 }
@@ -142,7 +163,7 @@ pub fn schedule_draft_problems(draft: &ScheduleDraft) -> Vec<String> {
     {
         problems.push("Write the prompt each run sends.".to_string());
     }
-    if draft.project_id.is_empty() {
+    if draft.project_id.trim().is_empty() {
         problems.push("Choose a project.".to_string());
     }
     if draft.machine == ScheduleMachine::Unknown {

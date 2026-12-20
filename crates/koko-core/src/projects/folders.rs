@@ -5,7 +5,7 @@
 
 use koko_protocol::projects::{
     MemberStatus, ProjectDetail, ProjectKind, ProjectsAddParams, ProjectsScanReposResult,
-    RootAccess, RootDraft, RootProblem, RootProblemKind,
+    RepoCandidate, RootAccess, RootDraft, RootProblem, RootProblemKind,
 };
 use std::collections::HashMap;
 
@@ -51,14 +51,14 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
     }];
     if project.kind == ProjectKind::Group {
         for m in &project.members {
-            if m.path == "." {
-                continue; // the group folder is the main row
-            }
             // Member paths are relative, but a malformed absolute
             // one (or an empty project path) must not be glued
             // into an invented nested path.
             let member = m.path.trim_start_matches("./");
-            let path = if member.starts_with('/') || project.path.is_empty() {
+            if member.trim().is_empty() || member == "." {
+                continue; // the group folder is the main row
+            }
+            let path = if member.starts_with('/') || project.path.trim().is_empty() {
                 member.to_string()
             } else {
                 format!("{}/{member}", project.path.trim_end_matches('/'))
@@ -84,6 +84,25 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
     out
 }
 
+/// Whether a scan candidate can be a group member: a blank
+/// path names no folder, and a blank `submodule_of` names no
+/// parent (so it does not make the candidate a submodule).
+fn selectable(candidate: &RepoCandidate) -> bool {
+    !candidate.path.trim().is_empty()
+        && candidate
+            .submodule_of
+            .as_deref()
+            .is_none_or(|parent| parent.trim().is_empty())
+}
+
+/// Whether the scan folder already is a project (a blank id
+/// names no project).
+fn scan_is_existing(scan: &ProjectsScanReposResult) -> bool {
+    scan.existing_project_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
 /// Scan candidates the user selected as group members, in scan
 /// order (primary first). Submodules are never selectable and
 /// stale selections the scan did not list drop out.
@@ -93,7 +112,7 @@ pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -
     // duplicates must not satisfy the two-member minimum.
     let mut members: Vec<String> = Vec::new();
     for candidate in &scan.candidates {
-        if candidate.submodule_of.is_none()
+        if selectable(candidate)
             && selected.contains(&candidate.path)
             && !members.contains(&candidate.path)
         {
@@ -112,11 +131,11 @@ pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -
 pub fn scan_can_create_group(scan: &ProjectsScanReposResult) -> bool {
     let mut paths: Vec<&str> = Vec::new();
     for candidate in &scan.candidates {
-        if candidate.submodule_of.is_none() && !paths.contains(&candidate.path.as_str()) {
+        if selectable(candidate) && !paths.contains(&candidate.path.as_str()) {
             paths.push(candidate.path.as_str());
         }
     }
-    scan.existing_project_id.is_none() && paths.len() >= 2
+    !scan_is_existing(scan) && paths.len() >= 2
 }
 
 /// `projects.add {kind: group, members}` params for creating a
@@ -127,7 +146,7 @@ pub fn group_add_params(
     scan: &ProjectsScanReposResult,
     selected: &[String],
 ) -> Option<ProjectsAddParams> {
-    if scan.existing_project_id.is_some() {
+    if scan_is_existing(scan) || scan.path.trim().is_empty() {
         return None;
     }
     let members = scan_group_members(scan, selected);
@@ -200,7 +219,7 @@ pub fn root_draft_problems(drafts: &[RootDraft]) -> Vec<(usize, RootProblem)> {
         // `\\server` alone names no folder.
         let unc_share = draft.path.strip_prefix("\\\\").is_some_and(|rest| {
             let mut parts = rest.split('\\');
-            matches!((parts.next(), parts.next()), (Some(server), Some(share)) if !server.is_empty() && !share.is_empty())
+            matches!((parts.next(), parts.next()), (Some(server), Some(share)) if !server.trim().is_empty() && !share.trim().is_empty())
         });
         if !draft.path.starts_with('/') && !drive_root && !unc_share {
             problems.push((

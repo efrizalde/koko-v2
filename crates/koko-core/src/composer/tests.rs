@@ -1996,3 +1996,84 @@ fn padded_or_cased_provider_kind_and_commands_still_gate() {
     assert_eq!(skills[0].name, "deploy");
     assert!(skills[0].description.is_none());
 }
+
+#[test]
+fn blank_skill_and_token_identities_name_nothing() {
+    // Blank display name/description/plugin/home: the row
+    // falls back to the invocation name, stays in the own
+    // group, and keeps its scope label. A blank invocation
+    // name never gets a row at all.
+    let mut blank = skill("review", "/skills/review");
+    blank.display_name = Some("   ".into());
+    blank.description = Some("  ".into());
+    blank.plugin = Some(" ".into());
+    blank.home = Some(serde_json::json!("  "));
+    let items = skill_items("", &[blank, skill("  ", "/skills/blank")], &[]);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].section, "Skills");
+    assert_eq!(items[0].title, "review");
+    assert_eq!(items[0].detail, "");
+    assert_eq!(items[0].trailing, "User");
+    // Null/false homes are also no other agent; a real home is.
+    for home in [serde_json::Value::Null, serde_json::json!(false)] {
+        let mut item = skill("review", "/skills/review");
+        item.home = Some(home);
+        assert_eq!(skill_items("", &[item], &[])[0].section, "Skills");
+    }
+    // Blank attachment asset/label, blank thread/mention
+    // identities, and blank file paths tokenize nothing —
+    // in particular not every bare `@` in the draft.
+    let mut draft = ComposerDraft::default();
+    draft.attachments.push(attachment("  ", "asset-1"));
+    draft.attachments.push(attachment("image1", "  "));
+    let mut refs = DraftRefs::default();
+    refs.file_paths.insert("  ".into());
+    refs.thread_refs.push(ThreadRef {
+        token: "@\"Plan\"".into(),
+        thread_id: " ".into(),
+        title: "Plan".into(),
+        project_id: None,
+    });
+    refs.mention_refs.push(MentionRef {
+        token: "@notes".into(),
+        name: "notes".into(),
+        path: " ".into(),
+        display_name: None,
+    });
+    assert!(structured_tokens("@ @image1 @\"Plan\" @notes", &draft, &refs, &[]).is_empty());
+    // Two plugins with blank paths must not collapse into
+    // one identity; neither tokenizes.
+    let mut plugin_a = skill("acme", "  ");
+    plugin_a.scope = SkillScope::Plugin;
+    let mut plugin_b = skill("globex", "");
+    plugin_b.scope = SkillScope::Plugin;
+    assert!(
+        structured_tokens(
+            "@acme @globex",
+            &ComposerDraft::default(),
+            &DraftRefs::default(),
+            &[plugin_a, plugin_b]
+        )
+        .is_empty()
+    );
+    // A padded skill name still tokenizes under its real name.
+    let tokens = structured_tokens(
+        "run $review now",
+        &ComposerDraft::default(),
+        &DraftRefs::default(),
+        &[skill(" review ", "/skills/review")],
+    );
+    assert_eq!(tokens.len(), 1);
+    assert!(matches!(
+        &tokens[0].part,
+        ContentPart::Skill { name, .. } if name == "review"
+    ));
+    // A blank external send-gate reason disables nothing.
+    let gate = send_gate(SendGateInputs {
+        connected: true,
+        external_reason: Some("   "),
+        ..Default::default()
+    });
+    assert!(gate.enabled);
+    assert_eq!(gate.reason, None);
+}

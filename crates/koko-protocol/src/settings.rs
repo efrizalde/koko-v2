@@ -74,7 +74,7 @@ pub struct SettingsDocument {
 
 /// Whether a dotted path names a field: every segment non-empty.
 fn valid_path(path: &str) -> bool {
-    !path.is_empty() && path.split('.').all(|part| !part.is_empty())
+    !path.is_empty() && path.split('.').all(|part| !part.trim().is_empty())
 }
 
 impl SettingsDocument {
@@ -642,7 +642,16 @@ mod tests {
             "": {"nested": 1},
             "usage": {"untracked_providers": ["pi"]}
         }));
-        for path in ["", ".usage", "usage.", "usage..untracked_providers", "."] {
+        for path in [
+            "",
+            ".usage",
+            "usage.",
+            "usage..untracked_providers",
+            ".",
+            // Blank segments name no field either.
+            " ",
+            "usage. .untracked_providers",
+        ] {
             assert_eq!(doc.get_path(path), None, "{path}");
             assert_eq!(doc.set_path(path, json!(true)), None, "{path}");
             assert_eq!(doc.remove_path(path), None, "{path}");

@@ -883,3 +883,38 @@ fn corrupt_zoom_and_opacity_values_stay_in_range() {
             .starts_with("Sidebar 100% \u{b7} Content 100% \u{b7} Surface 100%")
     );
 }
+
+#[test]
+fn store_blank_kinds_servers_and_path_segments_name_nothing() {
+    let mut store = SettingsStore::new(Settings::default());
+    // Blank provider/MCP names write nothing and queue no
+    // save; padded names store trimmed and match trimmed.
+    assert!(
+        store
+            .set_provider_disabled("  ", ProviderAccess::Disabled)
+            .is_none()
+    );
+    assert_eq!(store.current().disabled_providers.len(), 0);
+    assert!(
+        store
+            .set_coordinator_mcp("codex", " ", McpAccess::Allowed)
+            .is_none()
+    );
+    assert!(
+        store
+            .set_coordinator_mcp(" ", "github", McpAccess::Allowed)
+            .is_none()
+    );
+    assert_eq!(store.current().coordinator_mcp_servers.len(), 0);
+    assert!(
+        store
+            .set_provider_disabled(" codex ", ProviderAccess::Disabled)
+            .is_some()
+    );
+    assert_eq!(store.current().disabled_providers, vec!["codex"]);
+    // Blank path segments name no field, read or write.
+    assert!(store.apply_patch("future. .flag", json!(true)).is_err());
+    assert_eq!(settings_value_at(store.current(), "future. .flag"), None);
+    assert!(!is_shared_field("providers. .model"));
+    assert!(is_shared_field("providers.codex.model"));
+}

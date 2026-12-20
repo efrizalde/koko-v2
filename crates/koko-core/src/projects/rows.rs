@@ -166,7 +166,18 @@ pub fn schedule_rows(state: &ProjectsState) -> Vec<ScheduleRow> {
                 time_zone: s.time_zone.clone(),
                 enabled: s.enabled,
                 next_run_at: s.next_run_at.clone(),
-                reason: s.paused_reason.clone().or_else(|| s.waiting_reason.clone()),
+                // A blank reason names nothing: fall through
+                // to the waiting reason instead of showing
+                // an empty line (status still reads paused).
+                reason: s
+                    .paused_reason
+                    .clone()
+                    .filter(|reason| !reason.trim().is_empty())
+                    .or_else(|| {
+                        s.waiting_reason
+                            .clone()
+                            .filter(|reason| !reason.trim().is_empty())
+                    }),
                 unseen_failed_runs: s.unseen_failed_runs,
                 actionable: matches!(
                     status,
@@ -230,7 +241,7 @@ pub fn search_rows<S: std::hash::BuildHasher>(
             let t = &hit.thread;
             SearchRow {
                 id: t.id.clone(),
-                title: if t.title.is_empty() {
+                title: if t.title.trim().is_empty() {
                     "Untitled".to_string()
                 } else {
                     t.title.clone()

@@ -72,6 +72,7 @@ pub fn is_snoozed(org: Option<&ThreadOrg>, now_ms: i64) -> bool {
 #[must_use]
 pub fn snooze_woke_unseen(org: Option<&ThreadOrg>, seen_woke_at: Option<&str>) -> bool {
     org.and_then(|o| o.snooze_woke_at.as_deref())
+        .filter(|woke| !woke.trim().is_empty())
         .is_some_and(|woke| Some(woke) != seen_woke_at)
 }
 
@@ -238,7 +239,7 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
                         .unwrap_or_default()
                         .to_string()
                 },
-                title: if t.title.is_empty() {
+                title: if t.title.trim().is_empty() {
                     "Untitled".to_string()
                 } else {
                     t.title.clone()

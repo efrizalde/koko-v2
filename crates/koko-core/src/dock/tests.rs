@@ -522,6 +522,12 @@ fn patch_lines_malformed_hunk_never_numbers_lines_zero() {
         "@@ +1,2 -1,2 @@",
         "@@ -1,-2 +1,2 @@",
         "@@ -99999999999999999999,1 +1,1 @@",
+        // Signed numbers and a missing closing `@@` are not
+        // hunk ranges either.
+        "@@ -+1,2 ++2,2 @@",
+        "@@ -1,+2 +1,2 @@",
+        "@@ -1,2 +1,2",
+        "@@ -1,2 +1,2 garbage",
     ] {
         let patch = format!("{header}\n-old\n+new\n ctx");
         let lines = parse_patch_lines(&patch);
@@ -648,6 +654,27 @@ fn pull_rows_sort_modes_and_readiness_order() {
         DockState::queue_label(&queued).as_deref(),
         Some("Queued #12 (awaitingchecks)")
     );
+    // A blank/padded queue state leaves no empty parens,
+    // and a padded/cased merge state still ranks by it.
+    queued.merge_queue = Some(PrMergeQueue {
+        position: 2,
+        state: "  ".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        DockState::queue_label(&queued).as_deref(),
+        Some("Queued #2")
+    );
+    let mut ranked = DockState {
+        pulls: vec![
+            pr(2, false, Some(" dirty "), "2026-12-03"),
+            pr(1, false, Some("clean"), "2026-12-02"),
+        ],
+        ..DockState::default()
+    };
+    ranked.pull_sort = PullSort::Readiness;
+    let order: Vec<u64> = ranked.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, vec![1, 2]);
 }
 
 #[test]
@@ -809,4 +836,20 @@ fn merge_method_is_canonicalized_before_the_wire() {
             merge_method: Some("squash".into())
         }]
     );
+}
+
+#[test]
+fn patch_lines_per_side_counts_bound_content() {
+    // Once one side's declared count is spent, further lines
+    // for that side are the next file's headers, never
+    // commentable content numbered past the hunk.
+    let lines = parse_patch_lines("@@ -1,1 +1,1 @@\n-old\n--- a/next.rs\n+new\n+++ b/next.rs");
+    let kinds: Vec<&str> = lines.iter().map(|l| l.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["hunk", "removed", "header", "added", "header"]);
+    assert_eq!(lines[3].line, 1);
+    // Context past either side's count is a header too.
+    let lines = parse_patch_lines("@@ -1,1 +1,2 @@\n ctx\n tail\n+new");
+    let kinds: Vec<&str> = lines.iter().map(|l| l.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["hunk", "context", "header", "added"]);
+    assert_eq!(lines[3].line, 2);
 }

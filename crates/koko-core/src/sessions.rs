@@ -288,7 +288,11 @@ impl SessionsPage {
     /// Whether more sessions can load.
     #[must_use]
     pub fn has_more(&self) -> bool {
-        self.next_cursor.is_some()
+        // A blank cursor names no page; offering Next would
+        // re-query the first page forever.
+        self.next_cursor
+            .as_deref()
+            .is_some_and(|cursor| !cursor.trim().is_empty())
     }
 
     /// Footer buttons to show, in order.
@@ -357,7 +361,7 @@ impl SessionsDialog {
     /// Replaces the rows after a load, keeping the selection in range.
     pub fn set_rows(&mut self, rows: Vec<SavedSession>, next_cursor: Option<String>) {
         self.rows = rows;
-        self.next_cursor = next_cursor;
+        self.next_cursor = next_cursor.filter(|cursor| !cursor.trim().is_empty());
         self.load = SessionsLoadState::Ready;
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
@@ -479,7 +483,10 @@ impl SessionsDialog {
     /// Advances to the next page, pushing the cursor stack.
     /// Returns the cursor to query with.
     pub fn next_page(&mut self) -> Option<String> {
-        let cursor = self.next_cursor.clone()?;
+        let cursor = self
+            .next_cursor
+            .clone()
+            .filter(|cursor| !cursor.trim().is_empty())?;
         self.cursor_stack.push(self.next_cursor.clone());
         Some(cursor)
     }
@@ -503,7 +510,11 @@ impl SessionsDialog {
         if !self.cursor_stack.is_empty() {
             buttons.push(PREVIOUS_LABEL);
         }
-        if self.next_cursor.is_some() {
+        if self
+            .next_cursor
+            .as_deref()
+            .is_some_and(|cursor| !cursor.trim().is_empty())
+        {
             buttons.push(NEXT_LABEL);
             buttons.push(LOAD_MORE_LABEL);
         }
@@ -998,5 +1009,22 @@ mod tests {
         }
         row.thread_id = Some("t1".to_string());
         assert!(session_imported(&row));
+    }
+    #[test]
+    fn blank_cursor_offers_no_next_page() {
+        // A blank cursor names no page: no Next button, and
+        // next_page must not re-query the first page.
+        let page = SessionsPage {
+            rows: Vec::new(),
+            next_cursor: Some("  ".to_string()),
+            has_previous: false,
+        };
+        assert!(!page.has_more());
+        assert_eq!(page.footer_buttons(), Vec::<&str>::new());
+        let mut dialog = SessionsDialog::default();
+        dialog.set_rows(Vec::new(), Some("  ".to_string()));
+        assert_eq!(dialog.next_cursor, None);
+        assert_eq!(dialog.next_page(), None);
+        assert_eq!(dialog.footer_buttons(), Vec::<&str>::new());
     }
 }

@@ -1395,3 +1395,35 @@ fn git_card_padded_names_and_blank_base() {
     });
     assert_eq!(merge.detail, "Title");
 }
+
+#[test]
+fn effective_settings_invalid_counts_fall_through() {
+    // Out-of-range stored counts are corrupt, not choices:
+    // a project 0 / 1-token budget falls to the global, and
+    // a corrupt global falls to the built-in.
+    let defaults = CoordinatorDefaults {
+        lead_max_children: Some(4),
+        rotation_budget_tokens: Some(50_000),
+        ..CoordinatorDefaults::default()
+    };
+    let project = CoordinatorOverrides {
+        lead_max_children: Some(0),
+        rotation_budget_tokens: Some(1),
+        ..CoordinatorOverrides::default()
+    };
+    let effective = effective_settings(&defaults, Some(&project));
+    assert_eq!(effective.lead_max_children, 4);
+    assert_eq!(effective.rotation_budget_tokens, 50_000);
+    let corrupt = CoordinatorDefaults {
+        lead_max_children: Some(999),
+        rotation_budget_tokens: Some(49_999),
+        ..CoordinatorDefaults::default()
+    };
+    let effective = effective_settings(&corrupt, None);
+    assert_eq!(effective.lead_max_children, BUILTIN_MAX_CHILDREN);
+    assert_eq!(effective.rotation_budget_tokens, BUILTIN_ROTATION_BUDGET);
+    // Cleaned overrides drop the corrupt counts entirely, so
+    // they never go back on the wire.
+    assert_eq!(project.cleaned(), None);
+    assert_eq!(project.to_json(), Value::Null);
+}

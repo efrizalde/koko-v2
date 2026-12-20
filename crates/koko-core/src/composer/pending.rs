@@ -276,7 +276,10 @@ pub fn send_gate(inputs: SendGateInputs) -> SendGate {
         Some("Reconnect to send a message.".to_string())
     } else if inputs.read_only {
         Some("This conversation is read-only.".to_string())
-    } else if let Some(external) = inputs.external_reason {
+    } else if let Some(external) = inputs
+        .external_reason
+        .filter(|reason| !reason.trim().is_empty())
+    {
         Some(external.to_string())
     } else if inputs.permission_unsupported {
         Some("Choose a permission mode supported by this agent.".to_string())
