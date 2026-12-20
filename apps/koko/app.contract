@@ -2968,9 +2968,9 @@ component Koko
                                 text "Favorites" color="text.secondary" font-size="12px"
                               for m in models key=m.key
                                 if m.kind == "agent"
-                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "accent.control" : "transparent") display="flex" align-items="center" gap=8
-                                    image "symbol:sparkles" color=(m.selected ? "accent.controlText" : "text.secondary") width="15px" height="15px"
-                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlText" : "text.primary")
+                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "fill.agentSelected" : "transparent") display="flex" align-items="center" gap=8
+                                    image "symbol:sparkles" color=(m.selected ? "text.primary" : "text.secondary") width="15px" height="15px"
+                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlFg" : "text.primary")
                             column flex=1 display="flex" flex-direction="column" gap=4
                               row display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
                                 image "symbol:search" color="text.secondary" width="15px" height="15px"
@@ -3342,16 +3342,16 @@ component Koko
                                     svg width="12px" height="12px" viewBox="0 0 24 24"
                                       path d="M6 9l6 6 6-6" fill="none" stroke="text.tertiary" stroke-width=2.5 stroke-linecap="round" stroke-linejoin="round"
                                 if composer.sendEnabled
-                                  button press=sendDraft testId="thread-composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
-                                    image "symbol:send" color="accent.controlText" width="15px" height="15px"
-                                button press=stopTurn testId="thread-composer-stop" aria-label="Stop" width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
-                                  column width="10px" height="10px" border-radius="2px" background-color="accent.controlText"
+                                  button press=sendDraft testId="thread-composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="fill.sendButton" border="none" display="flex" align-items="center" justify-content="center"
+                                    image "symbol:send" color="accent.sendGlyph" width="15px" height="15px"
+                                button press=stopTurn testId="thread-composer-stop" aria-label="Stop" width="28px" height="28px" border-radius="999px" background-color="fill.sendButton" border="none" display="flex" align-items="center" justify-content="center"
+                                  column width="10px" height="10px" border-radius="2px" background-color="accent.sendGlyph"
                               else
-                                button press=sendDraft testId="thread-composer-send" aria-label="Send" disabled=!composer.sendEnabled width="28px" height="28px" border-radius="999px" background-color=(composer.sendEnabled ? "accent.control" : "fill.hover") border="none" display="flex" align-items="center" justify-content="center"
+                                button press=sendDraft testId="thread-composer-send" aria-label="Send" disabled=!composer.sendEnabled width="28px" height="28px" border-radius="999px" background-color=(composer.sendEnabled ? "fill.sendButton" : "fill.hover") border="none" display="flex" align-items="center" justify-content="center"
                                   if composer.sending
                                     progress
                                   else
-                                    image "symbol:send" color=(composer.sendEnabled ? "accent.controlText" : "text.tertiary") width="15px" height="15px"
+                                    image "symbol:send" color=(composer.sendEnabled ? "accent.sendGlyph" : "text.tertiary") width="15px" height="15px"
                 else
                   column flex=1 display="flex" flex-direction="column" align-items="center" justify-content="flex-start" padding="187px 0 0 0" gap=10 testId="phase-draft"
                     text (shellCoordinator.purpose == "coordinator" ? shellCoordinator.eyebrow : "Let's work in") color="text.secondary" font-size="12px" testId="draft-eyebrow"
@@ -3531,9 +3531,9 @@ component Koko
                                 text "Favorites" color="text.secondary" font-size="12px"
                               for m in models key=m.key
                                 if m.kind == "agent"
-                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "accent.control" : "transparent") display="flex" align-items="center" gap=8
-                                    image "symbol:sparkles" color=(m.selected ? "accent.controlText" : "text.secondary") width="15px" height="15px"
-                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlText" : "text.primary")
+                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "fill.agentSelected" : "transparent") display="flex" align-items="center" gap=8
+                                    image "symbol:sparkles" color=(m.selected ? "text.primary" : "text.secondary") width="15px" height="15px"
+                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlFg" : "text.primary")
                             column flex=1 display="flex" flex-direction="column" gap=4
                               row display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
                                 image "symbol:search" color="text.secondary" width="15px" height="15px"
@@ -3719,16 +3719,16 @@ component Koko
                                     svg width="12px" height="12px" viewBox="0 0 24 24"
                                       path d="M6 9l6 6 6-6" fill="none" stroke="text.tertiary" stroke-width=2.5 stroke-linecap="round" stroke-linejoin="round"
                                 if composer.sendEnabled
-                                  button press=sendDraft testId="composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
-                                    image "symbol:send" color="accent.controlText" width="15px" height="15px"
-                                button press=stopTurn testId="composer-stop" aria-label="Stop" width="28px" height="28px" border-radius="999px" background-color="accent.control" border="none" display="flex" align-items="center" justify-content="center"
-                                  column width="10px" height="10px" border-radius="2px" background-color="accent.controlText"
+                                  button press=sendDraft testId="composer-send" aria-label=(steerMode ? "Steer" : "Queue message") width="28px" height="28px" border-radius="999px" background-color="fill.sendButton" border="none" display="flex" align-items="center" justify-content="center"
+                                    image "symbol:send" color="accent.sendGlyph" width="15px" height="15px"
+                                button press=stopTurn testId="composer-stop" aria-label="Stop" width="28px" height="28px" border-radius="999px" background-color="fill.sendButton" border="none" display="flex" align-items="center" justify-content="center"
+                                  column width="10px" height="10px" border-radius="2px" background-color="accent.sendGlyph"
                               else
-                                button press=sendDraft testId="composer-send" aria-label="Send" disabled=!composer.sendEnabled width="28px" height="28px" border-radius="999px" background-color=(composer.sendEnabled ? "accent.control" : "fill.hover") border="none" display="flex" align-items="center" justify-content="center"
+                                button press=sendDraft testId="composer-send" aria-label="Send" disabled=!composer.sendEnabled width="28px" height="28px" border-radius="999px" background-color=(composer.sendEnabled ? "fill.sendButton" : "fill.hover") border="none" display="flex" align-items="center" justify-content="center"
                                   if composer.sending
                                     progress
                                   else
-                                    image "symbol:send" color=(composer.sendEnabled ? "accent.controlText" : "text.tertiary") width="15px" height="15px"
+                                    image "symbol:send" color=(composer.sendEnabled ? "accent.sendGlyph" : "text.tertiary") width="15px" height="15px"
                     if cont.length > 0
                       column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="11px 0 0 0" testId="continue"
                         text "Continue" color="text.secondary" font-size="12px" testId="continue-label"
