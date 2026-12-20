@@ -102,14 +102,17 @@ def read_input(path: Path, label: str) -> bytes:
     return data
 
 
-def check_pe(data: bytes, label: str, path: Path) -> None:
+def check_pe(data: bytes, label: str, path: Path) -> int:
     """Structural PE check, mirroring verify-mvp-artifact.sh.
 
     MZ alone is a DOS stub wearing an .exe/.dll name: it bundled
     exit 0 and only failed on the tester's machine. A real PE
     carries a PE signature at e_lfanew, a COFF header (known
     machine, sections), a PE32/PE32+ optional header, and
-    section raw data inside the file."""
+    section raw data inside the file. Returns the COFF machine
+    type so the caller can refuse a dll built for another arch
+    than the host (an ARM64 dll beside an x64 host bundled exit
+    0 and only failed to load on the tester's machine)."""
     def fail(why: str) -> None:
         raise BundleError(f"{label} is not a PE image ({why}): {path}")
     if len(data) < 64 or not data.startswith(b"MZ"):
@@ -132,24 +135,37 @@ def check_pe(data: bytes, label: str, path: Path) -> None:
             "<II", data, table + i * 40 + 16)
         if raw_size and table + sections * 40 <= raw_ptr \
                 and raw_ptr + raw_size <= len(data):
-            return
+            return machine
     fail("no section data in file")
 
 
 def check_entry_name(name: str) -> None:
-    encoded = name.encode("utf-8", "surrogateescape")
+    # A filename that is not valid UTF-8 arrives with surrogate
+    # escapes; bundle() encodes names strictly, so it used to
+    # crash with a traceback (exit 1) instead of the documented
+    # exit 2 with no output.
+    try:
+        encoded = name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise BundleError(
+            f"entry name is not valid UTF-8: {name!r}") from None
     if len(encoded) > 0xFFFF:
         raise BundleError(f"entry name too long: {name!r}")
     # The host extracts entries under LocalAppData on Windows:
-    # control chars, backslashes, trailing dots/spaces and
-    # reserved device stems do not survive that round-trip
-    # under the bundled name.
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name) or "\\" in name:
+    # control chars, backslashes, the Windows-invalid set
+    # <>:"|?* (a colon is an alternate-data-stream separator,
+    # so fonts/a:b.ttf extracts as a stream of fonts/a, not a
+    # face), trailing dots/spaces and reserved device stems do
+    # not survive that round-trip under the bundled name.
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name) \
+            or any(c in '\\<>:"|?*' for c in name):
         raise BundleError(f"entry name has unsafe characters: {name!r}")
     leaf = name.rsplit("/", 1)[-1]
     if leaf in ("", ".", "..") or leaf.endswith((".", " ")):
         raise BundleError(f"entry name is not a plain file name: {name!r}")
-    if leaf.split(".", 1)[0].lower() in RESERVED_STEMS:
+    # "con .ttf": Windows strips the trailing space in the stem
+    # and still resolves the reserved device name.
+    if leaf.split(".", 1)[0].strip(" .").lower() in RESERVED_STEMS:
         raise BundleError(f"entry name is a reserved Windows name: {name!r}")
 
 
@@ -180,7 +196,13 @@ def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
                     f"font entry {child.name} has no TTF/OTF/TTC magic")
             font_count += 1
         elif child.suffix.lower() not in COMPANION_SUFFIXES \
-                and child.stem.lower() not in COMPANION_STEMS:
+                and not (child.suffix == ""
+                         and child.stem.lower() in COMPANION_STEMS):
+            # The stem alone must not qualify a file: license.exe
+            # / readme.dll matched the companion stems and bundled
+            # an executable into fonts/, extracted beside the real
+            # module. A companion is a .txt/.md, or a bare
+            # licence/readme name with no suffix at all.
             raise BundleError(
                 f"fonts dir entry is not a font face or licence/"
                 f"readme companion: {child}")
@@ -217,7 +239,7 @@ def main(argv: list[str]) -> int:
                 f"output directory does not exist: {out_path.parent}")
 
         exe = read_input(exe_path, "host exe")
-        check_pe(exe, "host exe", exe_path)
+        exe_machine = check_pe(exe, "host exe", exe_path)
         if len(exe) >= FOOTER_LEN and \
                 exe[-FOOTER_LEN:-FOOTER_LEN + len(MAGIC)] == MAGIC:
             raise BundleError(
@@ -225,7 +247,12 @@ def main(argv: list[str]) -> int:
                 "(bundling it again buries a stale payload)")
         plan = read_input(plan_path, "app.plan")
         dll = read_input(dll_path, "koko_logic.dll")
-        check_pe(dll, "koko_logic.dll", dll_path)
+        dll_machine = check_pe(dll, "koko_logic.dll", dll_path)
+        if dll_machine != exe_machine:
+            raise BundleError(
+                f"koko_logic.dll machine 0x{dll_machine:04x} does not "
+                f"match host exe machine 0x{exe_machine:04x}: {dll_path} "
+                "(the module would not load in the host process)")
 
         entries = [("app.plan", plan), ("koko_logic.dll", dll)]
         entries += collect_fonts(fonts_dir)

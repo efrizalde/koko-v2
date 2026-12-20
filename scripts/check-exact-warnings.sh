@@ -80,10 +80,19 @@ bom=$(printf '\357\273\277')
 # is one physical line, and '^warning' counted none of it.
 # OSC/DCS/APC string sequences (hyperlinks and friends) prefix
 # a warning the same way CSI colour does.
+# CSI is ESC[ + parameter bytes (0x30-0x3F: digits ; : < = > ?)
+# + intermediate bytes (0x20-0x2F) + a final byte (0x40-0x7E).
+# The old [0-9;?]* class missed the colon form truecolor SGR
+# (ESC[38:2::255:0:0m) and private-parameter sequences
+# (ESC[>4;2m): the surviving final 'm' sat directly before
+# 'warning' and the count pattern needs a non-letter there, so
+# every such warning counted as zero. Single-character Fe
+# escapes (ESC M, ESC 7, ...) prefix a warning the same way.
 clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
   | sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
-  | sed -e "s/^$bom//" -e "s/$esc\[[0-9;?]*[A-Za-z]//g" \
-        -e "s/$esc[()][A-Za-z0-9]//g")
+  | sed -e "s/^$bom//" -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
+        -e "s/$esc[()][A-Za-z0-9]//g" \
+        -e "s/$esc[@-Z\\\\-_]//g")
 # Error diagnostics fail the gate even in logfile mode, where
 # there is no exit status to propagate: a saved log of a failed
 # check (errors, no warnings) would otherwise pass the ceiling

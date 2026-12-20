@@ -27,15 +27,19 @@ toml_version() {
   # Whitespace around '=' and single-quoted (literal) strings are
   # valid TOML; a reformatted Cargo.toml must not read as a
   # missing version. The value is the first quoted string.
+  # Quoted keys ("version" = ..., 'version' = ...) are the same
+  # TOML key; reading only the bare spelling let a second,
+  # quoted version key hide beside the one that was checked.
   awk -v table="[$2]" '
     /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
              gsub(/[ \t]/, "", line); f = (line == table) }
-    f && /^[ \t]*version[ \t]*=/ {
+    f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ {
       # The quoted value must be the whole value: junk before it
       # (version = foo "0.1.0") or after it (version = "0.1.0"
       # garbage) is invalid TOML whose first quoted string used
       # to stand in for a version no parser would read.
-      rest = $0; sub(/^[ \t]*version[ \t]*=[ \t]*/, "", rest)
+      rest = $0
+      sub(/^[ \t]*("version"|'\''version'\''|version)[ \t]*=[ \t]*/, "", rest)
       if (match(rest, /^"[^"]*"/) || match(rest, /^'\''[^'\'']*'\''/)) {
         tail = substr(rest, RLENGTH + 1)
         if (tail ~ /^[ \t]*(#.*)?$/) {
@@ -61,14 +65,20 @@ if ! printf '%s' "$ws" | grep -qE \
 fi
 # A second version key in [workspace.package] is invalid TOML
 # and first-wins parsing would hide whichever value drifted.
+# A second [workspace.package] table (even without a version
+# key) or a second [workspace] table is the same invalid TOML
+# with the same first-wins hiding, so table counts gate too.
 ws_count=$(awk '
   /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
-          gsub(/[ \t]/, "", line); f = (line == "[workspace.package]") }
-  f && /^[ \t]*version[ \t]*=/ { n++ }
-  END { print n + 0 }
+          gsub(/[ \t]/, "", line); f = (line == "[workspace.package]")
+          if (f) tables++
+          if (line == "[workspace]") ws_tables++ }
+  f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ { n++ }
+  END { print (n + 0) " " (tables + 0) " " (ws_tables + 0) }
 ' Cargo.toml)
-if [ "$ws_count" -ne 1 ]; then
-  echo "error: $ws_count version keys in [workspace.package], want 1" >&2
+if [ "$ws_count" != "1 1 1" ]; then
+  echo "error: version/[workspace.package]/[workspace] counts" >&2
+  echo "'$ws_count' in Cargo.toml, want '1 1 1'" >&2
   exit 1
 fi
 echo "workspace version: $ws"
@@ -97,7 +107,19 @@ members=$(awk '
   }
   /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[workspace]") }
-  f && /^[ \t]*members[ \t]*=/ { in_members = 1 }
+  f && /^[ \t]*("members"|'\''members'\''|members)[ \t]*=/ {
+    # A second members key is invalid TOML; merging both arrays
+    # would check members cargo never reads (or miss the set
+    # it does). The value must be an array on this line:
+    # members = "crates/x" is not a member list, however
+    # plausible the one path it names looks.
+    keys++
+    if (keys > 1) bad = 1
+    rest = strip_comment($0)
+    sub(/^[ \t]*("members"|'\''members'\''|members)[ \t]*=[ \t]*/, "", rest)
+    if (rest !~ /^\[/) bad = 1
+    in_members = 1
+  }
   in_members {
     rest = strip_comment($0)
     line = rest
@@ -107,13 +129,32 @@ members=$(awk '
     }
     # A ] inside a quoted member path is not the array close.
     gsub(/"[^"]*"|'\''[^'\'']*'\''/, "", line)
+    # Outside the strings, an array of paths holds only
+    # brackets, commas and whitespace. A non-string element
+    # (members = ["crates/x", 123]) is invalid TOML that used
+    # to pass with the string members checked and the rest
+    # silently dropped.
+    check = line
+    sub(/^[ \t]*("members"|'\''members'\''|members)[ \t]*=/, "", check)
+    gsub(/(\[|\]|,|[ \t])/, "", check)
+    if (check != "") bad = 1
     if (line ~ /\]/) in_members = 0
   }
+  END { if (bad || in_members) print "__BAD__" }
 ' Cargo.toml)
 if [ -z "$members" ]; then
   echo "error: no [workspace] members in Cargo.toml" >&2
   exit 1
 fi
+case "
+$members
+" in
+  *"
+__BAD__
+"*)
+    echo "error: [workspace] members is not a single array of paths" >&2
+    exit 1 ;;
+esac
 for member in $members; do
   case "$member" in
     /*|*..*)
@@ -132,9 +173,9 @@ for member in $members; do
     /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
             gsub(/[ \t]/, "", line); f = (line == "[package]")
             if (f) tables++ }
-    f && /^[ \t]*version\.workspace[ \t]*=/ {
+    f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*\.[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*=/ {
       keys++
-      if ($0 ~ /^[ \t]*version\.workspace[ \t]*=[ \t]*true[ \t]*(#.*)?$/)
+      if ($0 ~ /^[ \t]*("version"|'\''version'\''|version)[ \t]*\.[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*=[ \t]*true[ \t]*(#.*)?$/)
         trues++
     }
     END { print (trues + 0) " " (keys + 0) " " (tables + 0) }
@@ -149,7 +190,7 @@ for member in $members; do
   if awk '
     /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
             gsub(/[ \t]/, "", line); f = (line == "[package]") }
-    f && /^[ \t]*version[ \t]*=/ { found = 1 }
+    f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ { found = 1 }
     END { exit !found }
   ' "$f" 2>/dev/null; then
     echo "error: $f sets an explicit [package] version beside inheritance" >&2
@@ -171,7 +212,7 @@ tauri_count=$(awk '
   /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[package]")
           if (f) tables++ }
-  f && /^[ \t]*version[ \t]*=/ { n++ }
+  f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ { n++ }
   END { print (n + 0) " " (tables + 0) }
 ' "$tauri_cargo" 2>/dev/null)
 if [ "$tauri_count" != "1 1" ]; then
