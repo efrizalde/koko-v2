@@ -46,7 +46,10 @@ similarity numbers are recorded in
 `docs/exact-fork-plan.md` slice 13, are scratch/bitmap-
 harness measurements, not manifest captures, so nothing
 below is re-captured and no parity claim follows; captures
-owed must be taken on the `09018564b8` pin)
+owed must be taken on the `09018564b8` pin), and again at
+`d906182` (round 49: tests/scripts/docs plus the form
+label clamp fork pin `09018564b8`; nothing re-captured,
+no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

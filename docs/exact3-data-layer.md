@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `aeaac4b`, framework
+State as of 2026-12-20 at integration HEAD `d906182`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -13,7 +13,8 @@ contract/platform plans, with the data/logic crates on the
   `09018564b84540f7ed71da3015927b0fb8ba5015` (based on the
   upstream pin; the fork adds the topic-announce transport,
   styled field paint, the attachment-upload `body_from`
-  wrapper, and line-clamp in measure and paint):
+  wrapper, line-clamp in measure and paint, and the form
+  label clamp field):
   `exact-data-seam` for data, `exact-logic-abi` for logic. Both
   must stay on the same rev so there is one seam instance.
   Reference apps in the framework repo use path deps because
@@ -93,7 +94,8 @@ contract/platform plans, with the data/logic crates on the
   `EXACT_WINDOWS_DEGRADE`), drag-over dispatch landed on fork
   `82036c8df3` (OLE drop target, device-untested), attachment
   upload `body_from` and styled field paint landed on fork
-  `8b8171150e` and line-clamp on fork `02147f8d00` (all
+  `8b8171150e`, line-clamp on fork `02147f8d00`, and the
+  form label clamp field on fork `09018564b8` (all
   device-untested), the MVP
   artifact stages the five Geist TTFs + `OFL.txt` in `fonts/`
   for the host to load automatically and now also carries

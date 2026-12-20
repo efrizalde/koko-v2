@@ -51,7 +51,8 @@ the artifact now also carries the single-file `koko.exe`
 double-click build; measured in MVP run 50566195978),
 drag-over dispatch landed on fork `82036c8df3` (OLE drop target, device-untested) and attachment upload
 `body_from` plus styled field paint landed on fork
-`8b8171150e` and line-clamp on fork `02147f8d00` (all
+`8b8171150e`, line-clamp on fork `02147f8d00`, and the
+form label clamp field on fork `09018564b8` (all
 device-untested), so it is not a usable build yet.
 Still owed: hostless driver tests (blocked
 on format-7 constructs — paste/drop/decorations/file picker)
