@@ -250,7 +250,20 @@ claimed; seeded Geist numbers unchanged, no parity
 claim; quality40 scripts slice still dirty/in flight;
 fork pin unchanged at `a6be2ba2be`; device test still
 zero, unsigned exe/installer, not release-ready;
-honest estimate ~89%, not 90%)
+honest estimate ~89%, not 90%), and again at `cc8272c` (round
+70 merged — docs42 `2611397`, tests54 `37456c7` surface
+folds canonical, junk identities drop, testscore44
+`46ba029` padded menu, note, and part identities fold;
+CI run 50680981043 10/10; fork slice 18 landed — editor
+authored fonts, inline Svg bound paint, baseline verdict
+(see `e651e2a` entry above); seeded Geist numbers
+unchanged — sidebar 94.68% / 94.61%, transcript 85.51% /
+85.43%, composer draft 93.47% / 93.60%, model-picker
+90.45% / 91.36% light/dark, no parity claim; quality40
+scripts slice still dirty/in flight; fork pin unchanged
+at `a6be2ba2be`; device test still zero, single-file
+`koko.exe` and unsigned installer device-untested, not
+release-ready; honest estimate ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

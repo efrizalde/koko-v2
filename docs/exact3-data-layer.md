@@ -1,17 +1,19 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `e651e2a` (round 69
-merged — docs41 `6867dd2`, tests53 `f36a21e` (data 709
-tests), testscore43 `57f0526` (core 579 tests); parity
+State as of 2026-12-21 at integration HEAD `cc8272c` (round 70
+merged — docs42 `2611397`, tests54 `37456c7` surface
+folds canonical, junk identities drop, testscore44
+`46ba029` padded menu, note, and part identities fold;
+parity
 merge `0fb2172` landed the seeded Geist capture and
-numbers from MVP run 50663825220; CI on HEAD `e651e2a`
-run 50679182885 success 10/10; quality40 scripts
+numbers from MVP run 50663825220; CI on HEAD `cc8272c`
+run 50680981043 success 10/10; quality40 scripts
 slice still dirty/in flight; fork slice 18 landed
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; MVP run 50679161379 in
-progress at audit spawn, no result claimed)), framework
+fork-tests wired `5dfaffa`; no new MVP result claimed
+in this audit)), framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
