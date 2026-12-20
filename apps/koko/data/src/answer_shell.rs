@@ -469,11 +469,21 @@ impl Koko {
                 // huge value casts to i64::MAX and the label
                 // math multiplies it by 60_000 (overflow).
                 let offset = (arg_f64(args, 0) as i64).clamp(-840, 840);
-                self.transcript_scroll_top = arg_f64(args, 1);
-                self.transcript_client_height = arg_f64(args, 2);
-                self.transcript_scroll_height = arg_f64(args, 3);
+                // Scroll metrics are finite and non-negative; a
+                // bogus NaN/negative reading would poison the
+                // find landing math until the next tick.
+                for (slot, index) in [
+                    (&mut self.transcript_scroll_top, 1),
+                    (&mut self.transcript_client_height, 2),
+                    (&mut self.transcript_scroll_height, 3),
+                    (&mut self.transcript_first_offset, 5),
+                ] {
+                    let value = arg_f64(args, index);
+                    if value.is_finite() && value >= 0.0 {
+                        *slot = value;
+                    }
+                }
                 self.transcript_first_key = arg_str(args, 4);
-                self.transcript_first_offset = arg_f64(args, 5);
                 if offset != self.utc_offset_min {
                     self.utc_offset_min = offset;
                     self.transcript_dirty = true;

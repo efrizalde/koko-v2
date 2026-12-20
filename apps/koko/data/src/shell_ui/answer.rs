@@ -260,7 +260,7 @@ impl Koko {
                 let rows = self.shell_palette_rows();
                 if !rows.is_empty() {
                     let delta = f64_i64(arg_f64(args, 0));
-                    let at = usize_i64(self.shell.palette.selected) + delta;
+                    let at = usize_i64(self.shell.palette.selected).saturating_add(delta);
                     self.shell.palette.selected =
                         usize::try_from(at.clamp(0, usize_i64(rows.len()) - 1)).unwrap_or(0);
                 }
@@ -420,8 +420,13 @@ impl Koko {
                 }
             }
             "dockResize" => {
-                self.shell.dock.width = arg_f64(args, 0).clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH);
-                self.shell.persist_dirty = true;
+                // NaN clamps to NaN: a NaN width renders and
+                // persists as null instead of keeping the width.
+                let width = arg_f64(args, 0);
+                if width.is_finite() {
+                    self.shell.dock.width = width.clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH);
+                    self.shell.persist_dirty = true;
+                }
             }
             "dockContentAction" => {
                 frames.extend(self.shell_dock_content_action(
@@ -505,18 +510,13 @@ impl Koko {
                 self.shell.persist_dirty = true;
             }
             "spacePickIndex" => {
-                let index = arg_f64(args, 0);
-                if index >= 0.0 {
-                    #[allow(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "bounded by protocol ranges"
-                    )]
-                    let index = index as usize;
-                    if let Some(space) = self.shell.spaces.get(index) {
-                        self.shell.active_space = Some(space.id.clone());
-                        self.shell.persist_dirty = true;
-                    }
+                // A bogus index picks nothing; a fractional
+                // cast would truncate onto a real space.
+                if let Some(index) = arg_index(args, 0)
+                    && let Some(space) = self.shell.spaces.get(index)
+                {
+                    self.shell.active_space = Some(space.id.clone());
+                    self.shell.persist_dirty = true;
                 }
             }
             "newSpaceEdit" => {

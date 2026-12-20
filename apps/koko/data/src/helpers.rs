@@ -492,6 +492,20 @@ pub(crate) fn arg_index(args: &[Value], index: usize) -> Option<usize> {
     }
 }
 
+/// A count/size arg, or `None` when it names no count:
+/// missing, non-number, negative, fractional, or non-finite.
+/// A plain `as u64` cast saturates -1/NaN to 0 and infinity
+/// to `u64::MAX`, which would persist or send a size/expiry
+/// nobody chose.
+pub(crate) fn arg_u64(args: &[Value], index: usize) -> Option<u64> {
+    match args.get(index) {
+        Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => {
+            (*n < 18_446_744_073_709_551_616.0).then_some(*n as u64)
+        }
+        _ => None,
+    }
+}
+
 /// The daemon's HTTP base from its WebSocket URL: scheme
 /// swapped and exactly one trailing `/ws` segment dropped
 /// (a daemon mounted under a `/ws` path prefix keeps it;

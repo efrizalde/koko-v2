@@ -46,7 +46,12 @@ impl Koko {
             }
             "composerEdit" => {
                 let text = arg_str(args, 0);
-                let caret = arg_f64(args, 1) as usize;
+                // A bogus caret cast to usize saturates
+                // infinity to usize::MAX, which later caret
+                // arithmetic (restore after a failed upload)
+                // overflows; bogus means end of the new text.
+                let caret = arg_index(args, 1)
+                    .map_or_else(|| utf16_len(&text), |caret| caret.min(utf16_len(&text)));
                 let key = self.composer_key();
                 let previous = self
                     .composer
@@ -64,7 +69,9 @@ impl Koko {
                 ok()
             }
             "composerCaret" => {
-                self.composer.caret = arg_f64(args, 0) as usize;
+                if let Some(caret) = arg_index(args, 0) {
+                    self.composer.caret = caret;
+                }
                 let frames = self.refresh_completion();
                 self.send_frames(store, &frames);
                 ok()
@@ -139,7 +146,7 @@ impl Koko {
                     let size = parts
                         .next()
                         .and_then(|s| s.parse::<u64>().ok())
-                        .unwrap_or_else(|| arg_f64(args, 2) as u64);
+                        .unwrap_or_else(|| arg_u64(args, 2).unwrap_or(0));
                     let media = parts.next().unwrap_or_default().to_string();
                     frames.extend(self.add_attachment(store, &path, &name, size, &media));
                 }
@@ -154,7 +161,7 @@ impl Koko {
                     &arg_str(args, 0),
                     &arg_str(args, 1),
                     &arg_str(args, 2),
-                    arg_f64(args, 3) as u64,
+                    arg_u64(args, 3).unwrap_or(0),
                     &arg_str(args, 4),
                 );
                 match self.next_upload_request() {

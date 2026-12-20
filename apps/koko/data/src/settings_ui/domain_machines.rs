@@ -3,8 +3,8 @@
 //! re-exported by the parent module.
 
 use super::{
-    Answer, ContractValue, DataError, Json, Koko, StoragePhase, Store, Value, arg_bool, arg_f64,
-    arg_str, json, json_bool, json_str, methods, shapes,
+    Answer, ContractValue, DataError, Json, Koko, StoragePhase, Store, Value, arg_bool, arg_str,
+    arg_u64, json, json_bool, json_str, methods, shapes,
 };
 
 impl Koko {
@@ -25,7 +25,18 @@ impl Koko {
                 self.announce();
             }
             "pairingRole" => {
-                self.settings_page.pairing.role = arg_str(args, 0);
+                // Only the segmented row's roles exist; a bogus
+                // role would ride to the daemon verbatim on
+                // create. Changing role also drops the elevated
+                // approval: it was given for the previous role's
+                // scope, not whichever role is picked next.
+                let role = arg_str(args, 0);
+                if matches!(role.as_str(), "viewer" | "agent" | "operator" | "admin")
+                    && role != self.settings_page.pairing.role
+                {
+                    self.settings_page.pairing.role = role;
+                    self.settings_page.pairing.allow_elevated = false;
+                }
                 self.announce();
             }
             "pairingElevated" => {
@@ -33,7 +44,14 @@ impl Koko {
                 self.announce();
             }
             "pairingExpiry" => {
-                self.settings_page.pairing.expiry_secs = arg_f64(args, 0) as u64;
+                // Only the select row's expiries exist; a bogus
+                // number cast to u64 saturates infinity to
+                // u64::MAX seconds sent as expires_in_secs.
+                if let Some(expiry) = arg_u64(args, 0)
+                    && matches!(expiry, 0 | 3_600 | 86_400 | 604_800 | 2_592_000)
+                {
+                    self.settings_page.pairing.expiry_secs = expiry;
+                }
                 self.announce();
             }
             "pairingAddress" => {

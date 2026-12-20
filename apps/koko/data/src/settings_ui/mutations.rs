@@ -149,9 +149,15 @@ impl Koko {
                 self.settings_edit_typed(store, &path, Json::Bool(arg_bool(args, 1)));
             }
             "settingsNumber" => {
+                // Number rows are u32 fields; a bogus number
+                // cast to u64 persists 0 (negative/NaN) or
+                // u64::MAX (infinity) instead of acting on
+                // nothing.
                 let path = arg_str(args, 0);
-                let number = arg_f64(args, 1);
-                self.settings_edit_typed(store, &path, json!(number.round() as u64));
+                let number = arg_f64(args, 1).round();
+                if number.is_finite() && (0.0..=f64::from(u32::MAX)).contains(&number) {
+                    self.settings_edit_typed(store, &path, json!(number as u64));
+                }
             }
             "settingsLocal" => {
                 let key = arg_str(args, 0);
@@ -495,15 +501,22 @@ impl Koko {
                 }
             }
             "sidebarOnly" => material.set_sidebar_only(scope),
-            "sidebarOpacity" => material.sidebar_opacity = number.round().clamp(0.0, 100.0) as u8,
-            "contentOpacity" => {
+            // A non-finite slider value clamps to NaN and casts
+            // to 0: fully transparent / unblurred instead of
+            // keeping the current material.
+            "sidebarOpacity" if number.is_finite() => {
+                material.sidebar_opacity = number.round().clamp(0.0, 100.0) as u8;
+            }
+            "contentOpacity" if number.is_finite() => {
                 material.content_opacity = number.round().clamp(0.0, 100.0) as u8;
                 material.last_content_opacity = material.content_opacity;
             }
-            "surfaceOpacity" => {
+            "surfaceOpacity" if number.is_finite() => {
                 material.surface_opacity = Some(number.round().clamp(0.0, 100.0) as u8);
             }
-            "blur" => material.blur = Some(number.round().clamp(1.0, 64.0) as u8),
+            "blur" if number.is_finite() => {
+                material.blur = Some(number.round().clamp(1.0, 64.0) as u8);
+            }
             "blurAuto" => material.blur = None,
             "backdrop" => {
                 if variant == "dark" {

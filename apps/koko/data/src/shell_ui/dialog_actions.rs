@@ -62,7 +62,7 @@ impl Koko {
         let Some(at) = order.iter().position(|id| id == project_id) else {
             return;
         };
-        let next = usize_i64(at) + delta;
+        let next = usize_i64(at).saturating_add(delta);
         if next < 0 || usize::try_from(next).unwrap_or(usize::MAX) >= order.len() {
             return;
         }
@@ -401,8 +401,11 @@ impl Koko {
     /// Steps the interface zoom through the core steps.
     pub fn shell_zoom_step(&mut self, delta: i64) {
         let at = usize_i64(nearest_zoom_index(self.shell.zoom));
-        let next =
-            usize::try_from((at + delta).clamp(0, usize_i64(ZOOM_STEPS.len()) - 1)).unwrap_or(0);
+        let next = usize::try_from(
+            at.saturating_add(delta)
+                .clamp(0, usize_i64(ZOOM_STEPS.len()) - 1),
+        )
+        .unwrap_or(0);
         self.shell_set_zoom(ZOOM_STEPS[next]);
     }
 

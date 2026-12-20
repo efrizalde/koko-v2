@@ -381,7 +381,9 @@ impl Koko {
         if count == 0 {
             return;
         }
-        let next = (self.cursor_of(&item) as i64 + delta).rem_euclid(count as i64);
+        let next = (self.cursor_of(&item) as i64)
+            .saturating_add(delta)
+            .rem_euclid(count as i64);
         self.set_cursor(&item, next as usize);
         self.announce();
     }
