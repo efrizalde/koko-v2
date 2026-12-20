@@ -1831,3 +1831,23 @@ fn attachment_media_type_case_and_parameters() {
     pasted.media_type = "TEXT/Plain; charset=utf-8".to_string();
     assert_eq!(pasted.kind(), AttachmentKind::PastedText);
 }
+
+#[test]
+fn uuid_variant_bits_and_timestamp_truncation() {
+    // All-ones randomness must still leave the version and
+    // variant nibbles exact, in both shapes.
+    let v7 = uuid_v7(u64::MAX, [0xff; 10]);
+    assert_eq!(v7, "ffffffff-ffff-7fff-bfff-ffffffffffff");
+    let v4 = uuid_v4([0xff; 16]);
+    assert_eq!(v4, "ffffffff-ffff-4fff-bfff-ffffffffffff");
+    // The v7 timestamp field is 48 bits: bits above it drop
+    // instead of bleeding into the version nibble, and the
+    // nil check is exact (no whitespace/case forgiveness).
+    assert_eq!(
+        uuid_v7(0x1_0000_0000_0000, [0; 10]),
+        "00000000-0000-7000-8000-000000000000"
+    );
+    assert!(is_nil_uuid(""));
+    assert!(!is_nil_uuid(" 00000000-0000-0000-0000-000000000000"));
+    assert!(!is_nil_uuid("00000000-0000-0000-0000-000000000001"));
+}

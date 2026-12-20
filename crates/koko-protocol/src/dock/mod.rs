@@ -221,4 +221,66 @@ mod tests {
             .is_err()
         );
     }
+
+    #[test]
+    fn pr_action_wire_names_are_exact_and_closed() {
+        // Every action spelling is the daemon's; a rename
+        // slip here would send a verb the daemon refuses (or
+        // worse, a different verb it accepts).
+        let cases = [
+            (PrActionKind::Comment, "comment"),
+            (PrActionKind::Approve, "approve"),
+            (PrActionKind::RequestChanges, "request_changes"),
+            (PrActionKind::Checkout, "checkout"),
+            (PrActionKind::Merge, "merge"),
+            (PrActionKind::Close, "close"),
+            (PrActionKind::EnableAutoMerge, "enable_auto_merge"),
+            (PrActionKind::DisableAutoMerge, "disable_auto_merge"),
+            (PrActionKind::Enqueue, "enqueue"),
+            (PrActionKind::Dequeue, "dequeue"),
+            (PrActionKind::UpdateBranch, "update_branch"),
+            (PrActionKind::MarkReady, "mark_ready"),
+            (PrActionKind::Rename, "rename"),
+        ];
+        for (action, wire) in cases {
+            assert_eq!(serde_json::to_value(action).unwrap(), json!(wire));
+            let back: PrActionKind = serde_json::from_value(json!(wire)).unwrap();
+            assert_eq!(back, action);
+        }
+        assert_eq!(PrActionKind::default(), PrActionKind::Comment);
+        // Outbound-only: a future action must refuse rather
+        // than decode as some action we would then perform.
+        assert!(serde_json::from_value::<PrActionKind>(json!("squash_and_merge")).is_err());
+        assert!(serde_json::from_value::<PrActionKind>(json!("Merge")).is_err());
+    }
+
+    #[test]
+    fn future_dock_kinds_decode_as_other_and_resave_as_other() {
+        // Result-side kinds this client predates decode as
+        // Other, and Other resaves as the literal "other"
+        // (never a guessed real kind).
+        let entry: FileEntryKind = serde_json::from_value(json!("symlink")).unwrap();
+        assert_eq!(entry, FileEntryKind::Other);
+        assert_eq!(serde_json::to_value(entry).unwrap(), json!("other"));
+        assert_eq!(FileEntryKind::default(), FileEntryKind::File);
+        let activity: TerminalActivityKind = serde_json::from_value(json!("bell_rang")).unwrap();
+        assert_eq!(activity, TerminalActivityKind::Other);
+        assert_eq!(serde_json::to_value(activity).unwrap(), json!("other"));
+        assert_eq!(
+            TerminalActivityKind::default(),
+            TerminalActivityKind::Output
+        );
+        let probe: PreviewProbeError = serde_json::from_value(json!("quantum")).unwrap();
+        assert_eq!(probe, PreviewProbeError::Other);
+        assert_eq!(serde_json::to_value(probe).unwrap(), json!("other"));
+        // Known spellings stay exact, case included.
+        assert_eq!(
+            serde_json::from_value::<FileEntryKind>(json!("directory")).unwrap(),
+            FileEntryKind::Directory
+        );
+        assert_eq!(
+            serde_json::from_value::<FileEntryKind>(json!("Directory")).unwrap(),
+            FileEntryKind::Other
+        );
+    }
 }
