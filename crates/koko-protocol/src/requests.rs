@@ -165,7 +165,8 @@ pub fn validate_answers(
         return Some(MISMATCH);
     }
     for (question, answer) in questions.iter().zip(answers) {
-        if answer.id != question.id {
+        // Padding is not part of a question id either side.
+        if answer.id.trim() != question.id.trim() {
             return Some(MISMATCH);
         }
         if answer.attachments.len() > MAX_ANSWER_ATTACHMENTS {
@@ -192,13 +193,13 @@ pub fn validate_answers(
             && texts.len() == 2
             && question.allow_custom
             && !question.secret
-            && question.options.iter().any(|o| o.label == texts[0]);
+            && question.options.iter().any(|o| o.label.trim() == texts[0]);
         if !question.multi_select && texts.len() > 1 && !option_note {
             return Some(MISMATCH);
         }
         if !question.options.is_empty() && !question.allow_custom {
             for text in &texts {
-                if !question.options.iter().any(|o| o.label == *text) {
+                if !question.options.iter().any(|o| o.label.trim() == *text) {
                     return Some(MISMATCH);
                 }
             }
@@ -219,7 +220,9 @@ pub const COMPUTER_ANSWER_FLOOR_MS: i64 = 750;
 /// Whether a request is the daemon's computer-use consent card.
 #[must_use]
 pub fn is_computer_consent(request: &ApprovalRequest) -> bool {
-    request.tool_name == COMPUTER_CONSENT_TOOL
+    // Padding must not shed the consent card or its answer
+    // floor: a padded spelling is the same card.
+    request.tool_name.trim() == COMPUTER_CONSENT_TOOL
 }
 
 /// How long a card ignores answers after it appears (ms): the
@@ -258,7 +261,7 @@ pub struct PlanExitForm {
 /// and return `None` here (their approval is the allow decision).
 #[must_use]
 pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
-    if request.tool_name != "AskUserQuestion" {
+    if request.tool_name.trim() != "AskUserQuestion" {
         return None;
     }
     let exit = request.input.get("koko_plan_exit")?;
@@ -280,10 +283,10 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
         {
             return None;
         }
-        if id == approve_id {
-            approve_label = Some(label.to_string());
+        if id.trim() == approve_id.trim() {
+            approve_label = Some(label.trim().to_string());
         }
-        option_labels.push(label.to_string());
+        option_labels.push(label.trim().to_string());
     }
     let approve_label = approve_label?;
     if options.len() < 2 {
@@ -303,7 +306,7 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
         .map_or_default(|options| {
             options
                 .iter()
-                .map(|option| option.get("label").and_then(Value::as_str))
+                .map(|option| option.get("label").and_then(Value::as_str).map(str::trim))
                 .collect()
         });
     let presented: Vec<Option<&str>> = option_labels
@@ -313,10 +316,13 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
     if shown != presented {
         return None;
     }
+    // The form carries canonical spellings: padding in the
+    // presented id/labels/question is not part of any of
+    // them, and answers are built from these values.
     Some(PlanExitForm {
-        approve_option_id: approve_id.to_string(),
+        approve_option_id: approve_id.trim().to_string(),
         approve_label,
-        question: text.to_string(),
+        question: text.trim().to_string(),
         option_labels,
     })
 }
@@ -332,7 +338,7 @@ pub fn plan_exit_form(request: &ApprovalRequest) -> Option<PlanExitForm> {
 /// Plan in place.
 #[must_use]
 pub fn is_plan_approval(request: &ApprovalRequest, decision: &ApprovalDecision) -> bool {
-    match request.tool_name.as_str() {
+    match request.tool_name.trim() {
         "ExitPlanMode" => matches!(
             decision,
             ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways
@@ -344,8 +350,10 @@ pub fn is_plan_approval(request: &ApprovalRequest, decision: &ApprovalDecision) 
             let Some(form) = plan_exit_form(request) else {
                 return false;
             };
-            let alone =
-                |answer: &str| answer == form.approve_label || answer == form.approve_option_id;
+            let alone = |answer: &str| {
+                let answer = answer.trim();
+                answer == form.approve_label || answer == form.approve_option_id
+            };
             // Exactly one answer spelling, holding this
             // question alone: an extra answer beside the
             // approval, both spellings at once, or a malformed
@@ -362,9 +370,17 @@ pub fn is_plan_approval(request: &ApprovalRequest, decision: &ApprovalDecision) 
                 if map.len() != 1 {
                     return false;
                 }
-                return match map.get(&form.question) {
-                    Some(Value::String(answer)) => alone(answer),
-                    Some(Value::Array(answers)) => {
+                // The single key may carry padding; it still
+                // names this question and no other.
+                let Some((key, value)) = map.iter().next() else {
+                    return false;
+                };
+                if key.trim() != form.question {
+                    return false;
+                }
+                return match value {
+                    Value::String(answer) => alone(answer),
+                    Value::Array(answers) => {
                         answers.len() == 1 && answers[0].as_str().is_some_and(alone)
                     }
                     _ => false,
@@ -378,7 +394,9 @@ pub fn is_plan_approval(request: &ApprovalRequest, decision: &ApprovalDecision) 
             let [answer] = answers.as_slice() else {
                 return false;
             };
-            if answer.get("id").and_then(Value::as_str) != Some(form.question.as_str()) {
+            if answer.get("id").and_then(Value::as_str).map(str::trim)
+                != Some(form.question.as_str())
+            {
                 return false;
             }
             match answer.get("answers").and_then(Value::as_array) {
@@ -413,7 +431,7 @@ pub fn catastrophic_delete_target(request: &ApprovalRequest) -> Option<&str> {
     let target = rest.strip_suffix(
         ". Koko asks before deleting a root, system, home or workspace folder, even in Full access.",
     )?;
-    if target.is_empty() || target.contains('\n') {
+    if target.trim().is_empty() || target.contains('\n') {
         None
     } else {
         Some(target)

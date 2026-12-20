@@ -606,3 +606,66 @@ fn plan_exit_form_rejects_blank_ids_labels_and_question() {
     ))
     .is_none());
 }
+
+#[test]
+fn padded_request_identities_fold_by_trimmed_identity() {
+    // A padded consent tool name keeps its card and floor.
+    let consent = approval(
+        " koko_computer_use ",
+        serde_json::json!({"app": "Safari"}),
+        "",
+    );
+    assert!(is_computer_consent(&consent));
+    assert_eq!(answer_floor_ms(&consent), COMPUTER_ANSWER_FLOOR_MS);
+
+    // Padded question ids and option labels validate.
+    let mut padded_q = question(" Layout? ", false, true);
+    padded_q.options[0].label = " Grid ".into();
+    let noted = vec![UserInputAnswer {
+        id: "Layout?".into(),
+        answers: vec!["Grid".into(), "denser".into()],
+        attachments: Vec::new(),
+    }];
+    assert_eq!(validate_answers(&[padded_q], &noted), None);
+
+    // A padded plan-exit presentation canonicalizes, and a
+    // padded approval answer/key still approves alone.
+    let request = approval(
+        " AskUserQuestion ",
+        serde_json::json!({
+            "questions": [{ "question": " Proceed? ", "options": [{ "label": " Proceed " }, { "label": "Refine" }] }],
+            "koko_plan_exit": {
+                "approve_option_id": " proceed ",
+                "options": [{ "id": "proceed", "label": " Proceed " }, { "id": "refine", "label": "Refine" }]
+            }
+        }),
+        "Proceed?",
+    );
+    let form = plan_exit_form(&request).expect("padded form");
+    assert_eq!(form.approve_option_id, "proceed");
+    assert_eq!(form.approve_label, "Proceed");
+    assert_eq!(form.question, "Proceed?");
+    assert_eq!(form.option_labels, ["Proceed", "Refine"]);
+    let native = ApprovalDecision::Submit {
+        response: serde_json::json!({ "answers": { " Proceed? ": " Proceed " } }),
+    };
+    assert!(is_plan_approval(&request, &native));
+    let normalized = ApprovalDecision::Submit {
+        response: normalized_submit(&[UserInputAnswer {
+            id: " Proceed? ".into(),
+            answers: vec![" proceed ".into()],
+            attachments: Vec::new(),
+        }]),
+    };
+    assert!(is_plan_approval(&request, &normalized));
+    let plan_card = approval(" ExitPlanMode ", serde_json::json!({}), "");
+    assert!(is_plan_approval(&plan_card, &ApprovalDecision::AllowOnce));
+
+    // A blank catastrophic target names nothing.
+    let blank = approval(
+        "Bash",
+        serde_json::json!({}),
+        &catastrophic_confirmation_reason(" "),
+    );
+    assert_eq!(catastrophic_delete_target(&blank), None);
+}

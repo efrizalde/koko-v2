@@ -644,15 +644,25 @@ pub fn account_rows(accounts: &[AccountSummary], mask: PrivacyMask) -> Vec<Accou
         .iter()
         .map(|account| {
             let identity = account.identity.as_ref();
+            // Padding is not identity: a padded email that
+            // is the account name still repeats it, and a
+            // blank email/plan must not shadow the plan
+            // beside it. Rows carry canonical spellings.
             let detail = identity
                 .and_then(|i| i.email.as_deref())
-                .filter(|email| *email != account.name)
-                .or_else(|| identity.and_then(|i| i.plan.as_deref()))
+                .map(str::trim)
+                .filter(|email| !email.is_empty() && *email != account.name.trim())
+                .or_else(|| {
+                    identity
+                        .and_then(|i| i.plan.as_deref())
+                        .map(str::trim)
+                        .filter(|plan| !plan.is_empty())
+                })
                 .unwrap_or_default();
             AccountRow {
-                kind: account.provider.kind.clone(),
-                instance: account.provider.instance.clone(),
-                name: mask.display(&account.name),
+                kind: account.provider.kind.trim().to_string(),
+                instance: account.provider.instance.trim().to_string(),
+                name: mask.display(account.name.trim()),
                 detail: mask.display(detail),
                 status: account.status,
                 is_default: account.is_default,
@@ -923,6 +933,29 @@ mod tests {
         assert_eq!(mask.display_secret("123 456"), MASK);
         assert_eq!(mask.display_secret(""), "");
         assert_eq!(PrivacyMask::default().display_secret("123 456"), "123 456");
+    }
+
+    #[test]
+    fn account_rows_fold_padded_and_blank_identity() {
+        let accounts: Vec<AccountSummary> = serde_json::from_value(json!([
+            {"provider": {"kind": " codex ", "instance": " work "}, "name": " a@example.com ",
+             "status": "signed_in", "is_default": true,
+             "identity": {"email": "a@example.com", "plan": " Pro "}},
+            {"provider": {"kind": "pi", "instance": "home"}, "name": " Home ",
+             "status": "signed_in", "is_default": false,
+             "identity": {"email": "  ", "plan": " Plus "}}
+        ]))
+        .expect("accounts");
+        let rows = account_rows(&accounts, PrivacyMask::default());
+        // Padded email repeating the name falls to the plan;
+        // a blank email does not shadow it either. Rows
+        // carry canonical spellings.
+        assert_eq!(rows[0].kind, "codex");
+        assert_eq!(rows[0].instance, "work");
+        assert_eq!(rows[0].name, "a@example.com");
+        assert_eq!(rows[0].detail, "Pro");
+        assert_eq!(rows[1].name, "Home");
+        assert_eq!(rows[1].detail, "Plus");
     }
 
     #[test]

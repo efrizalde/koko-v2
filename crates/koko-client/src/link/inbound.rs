@@ -164,12 +164,18 @@ impl Link {
                 // or unsubscribed; it is as unusable as an
                 // undecodable reply, not a live session.
                 Ok(sub) if !sub.subscription_id.trim().is_empty() => {
-                    self.subscription_id = Some(sub.subscription_id.clone());
+                    // Padding is not part of the id: store and
+                    // report the canonical spelling, or the
+                    // events.ready match and any unsubscribe
+                    // would carry a different id than the
+                    // daemon issued.
+                    let subscription_id = sub.subscription_id.trim().to_string();
+                    self.subscription_id = Some(subscription_id.clone());
                     self.head_seq = sub.head_seq.max(0);
                     if !sub.replay_ready && self.stage != Stage::Live {
                         self.stage = Stage::Live;
                         out.events.push(LinkEvent::Live {
-                            subscription_id: sub.subscription_id,
+                            subscription_id,
                             head_seq: self.head_seq,
                         });
                     }
