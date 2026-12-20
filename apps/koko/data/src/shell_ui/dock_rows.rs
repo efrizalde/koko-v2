@@ -713,11 +713,14 @@ impl Koko {
         value: &str,
     ) -> Vec<String> {
         let mut frames = Vec::new();
+        // An empty row/value names nothing to open, stop, or
+        // remove; an artifact kind other than image/visual
+        // names no tab kind (it used to open a Visual tab).
         match (self.shell.dock.active_panel, action) {
-            (ShellPanel::Agents, "open") => {
+            (ShellPanel::Agents, "open") if !row_id.is_empty() => {
                 frames.extend(self.shell_select_thread(row_id));
             }
-            (ShellPanel::Agents, "stop") => {
+            (ShellPanel::Agents, "stop") if !value.is_empty() => {
                 let route = self
                     .shell_thread(value)
                     .map(|child| {
@@ -730,7 +733,7 @@ impl Koko {
                     .unwrap_or(StopRoute::ThreadsInterrupt);
                 frames.extend(self.shell_stop_child(value, route));
             }
-            (ShellPanel::Agents, "remove-worktree") => {
+            (ShellPanel::Agents, "remove-worktree") if !value.is_empty() => {
                 let title = self
                     .shell_thread(value)
                     .map(thread_title)
@@ -740,7 +743,7 @@ impl Koko {
                     title,
                 });
             }
-            (ShellPanel::Changes, "review") => {
+            (ShellPanel::Changes, "review") if !row_id.is_empty() => {
                 frames.extend(self.shell_dock_open_tab(
                     TabKind::Diff,
                     row_id.to_string(),
@@ -756,14 +759,16 @@ impl Koko {
             (ShellPanel::Changes, "file") => {
                 frames.extend(self.shell_changes_file(value));
             }
-            (ShellPanel::Explorer, "open") => {
+            (ShellPanel::Explorer, "open") if !row_id.is_empty() => {
                 frames.extend(self.shell_dock_open_tab(
                     TabKind::File,
                     row_id.to_string(),
                     row_id.to_string(),
                 ));
             }
-            (ShellPanel::Artifacts, "open") => {
+            (ShellPanel::Artifacts, "open")
+                if !row_id.is_empty() && matches!(value, "image" | "visual") =>
+            {
                 let kind = if value == "image" {
                     TabKind::Image
                 } else {
@@ -775,7 +780,7 @@ impl Koko {
                     row_id.to_string(),
                 ));
             }
-            (ShellPanel::Map, "open") => {
+            (ShellPanel::Map, "open") if !row_id.is_empty() => {
                 if self.projects.iter().any(|project| project.id == row_id) {
                     frames.extend(
                         self.shell_open_draft(Some(row_id.to_string()), DraftPurpose::Thread),
@@ -784,14 +789,14 @@ impl Koko {
                     frames.extend(self.shell_select_thread(row_id));
                 }
             }
-            (ShellPanel::Activity | ShellPanel::Tasks, "open") => {
+            (ShellPanel::Activity | ShellPanel::Tasks, "open") if !row_id.is_empty() => {
                 frames.extend(self.shell_dock_open_tab(
                     TabKind::Task,
                     row_id.to_string(),
                     row_id.to_string(),
                 ));
             }
-            (ShellPanel::Notes, "open") => {
+            (ShellPanel::Notes, "open") if !row_id.is_empty() => {
                 self.shell_open_note_editor(store, row_id);
             }
             (ShellPanel::Project, "open") if !value.is_empty() => {

@@ -40,7 +40,7 @@ pub(crate) use crate::settings_ui::{
     window_from_wire, window_wire,
 };
 pub(crate) use crate::shapes::{self, ContractValue};
-pub(crate) use crate::{Koko, RowEntry, arg_f64, arg_str, arg_str_opt};
+pub(crate) use crate::{Koko, RowEntry, arg_str, arg_str_opt};
 
 mod events;
 mod flow;

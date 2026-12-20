@@ -237,12 +237,17 @@ impl Koko {
             "archiveUndo" => frames.extend(self.shell_unarchive_thread(&arg_str(args, 0))),
             "unarchiveThread" => frames.extend(self.shell_unarchive_thread(&arg_str(args, 0))),
             "archivedOpen" => {
-                let project = arg_str(args, 0);
-                frames.extend(self.shell_archived_open(if project.is_empty() {
-                    None
-                } else {
-                    Some(project)
-                }));
+                // A missing/non-string project is not the
+                // explicit "" all-projects form: reading it
+                // as "" would open the dialog and refetch
+                // unscoped, wiping query and cursor.
+                if let Some(project) = arg_str_opt(args, 0) {
+                    frames.extend(self.shell_archived_open(if project.is_empty() {
+                        None
+                    } else {
+                        Some(project)
+                    }));
+                }
             }
             "archivedClose" => self.shell.archived.open = false,
             "archivedSearch" => {
@@ -317,25 +322,35 @@ impl Koko {
             }
             "coordinatorRefresh" => frames.extend(self.shell_coordinator_refresh()),
             "coordinatorSwitch" => {
-                let mode = match arg_str(args, 3).as_str() {
-                    "supervised" => Some(PermissionMode::Supervised),
-                    "accept-edits" => Some(PermissionMode::AcceptEdits),
-                    "auto" => Some(PermissionMode::Auto),
-                    "full-access" => Some(PermissionMode::FullAccess),
+                // The whole tuple must be text and the mode
+                // a picker mode or the explicit "" default:
+                // a bogus part read as ""/None would switch
+                // harness with defaults nobody picked.
+                let mode = match arg_str_opt(args, 3).as_deref() {
+                    Some("supervised") => Some(Some(PermissionMode::Supervised)),
+                    Some("accept-edits") => Some(Some(PermissionMode::AcceptEdits)),
+                    Some("auto") => Some(Some(PermissionMode::Auto)),
+                    Some("full-access") => Some(Some(PermissionMode::FullAccess)),
+                    Some("") => Some(None),
                     _ => None,
                 };
-                let model = arg_str(args, 1);
-                let effort = arg_str(args, 2);
-                frames.extend(self.shell_coordinator_switch(
-                    &arg_str(args, 0),
-                    if model.is_empty() { None } else { Some(model) },
-                    if effort.is_empty() {
-                        None
-                    } else {
-                        Some(effort)
-                    },
+                if let (Some(kind), Some(model), Some(effort), Some(mode)) = (
+                    arg_str_opt(args, 0),
+                    arg_str_opt(args, 1),
+                    arg_str_opt(args, 2),
                     mode,
-                ));
+                ) {
+                    frames.extend(self.shell_coordinator_switch(
+                        &kind,
+                        if model.is_empty() { None } else { Some(model) },
+                        if effort.is_empty() {
+                            None
+                        } else {
+                            Some(effort)
+                        },
+                        mode,
+                    ));
+                }
             }
             "coordinatorRedo" => {
                 if let Some(project_id) = self
@@ -357,12 +372,15 @@ impl Koko {
                 frames.extend(self.shell_sessions_open(self.composer_project()));
             }
             "sessionsOpen" => {
-                let project = arg_str(args, 0);
-                frames.extend(self.shell_sessions_open(if project.is_empty() {
-                    None
-                } else {
-                    Some(project)
-                }));
+                // As archivedOpen: a bogus project arg opens
+                // no all-projects dialog and clears no filter.
+                if let Some(project) = arg_str_opt(args, 0) {
+                    frames.extend(self.shell_sessions_open(if project.is_empty() {
+                        None
+                    } else {
+                        Some(project)
+                    }));
+                }
             }
             "sessionsClose" => self.shell.sessions.open = false,
             "sessionsSearch" => {
@@ -501,12 +519,14 @@ impl Koko {
             }
             "changesFile" => frames.extend(self.shell_changes_file(&arg_str(args, 0))),
             "dockOpenTab" => {
-                if let Some(kind) = TabKind::from_id(&arg_str(args, 0)) {
-                    frames.extend(self.shell_dock_open_tab(
-                        kind,
-                        arg_str(args, 1),
-                        arg_str(args, 2),
-                    ));
+                // A missing/non-string title or ref (or an
+                // empty ref) names no tab to open.
+                if let (Some(kind), Some(title), Some(ref_id)) = (
+                    TabKind::from_id(&arg_str(args, 0)),
+                    arg_str_opt(args, 1),
+                    arg_str_opt(args, 2).filter(|r| !r.is_empty()),
+                ) {
+                    frames.extend(self.shell_dock_open_tab(kind, title, ref_id));
                 }
             }
             "explorerSearch" => {

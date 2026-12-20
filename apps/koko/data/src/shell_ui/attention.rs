@@ -60,6 +60,11 @@ impl Koko {
     /// toasts, swaps dock memory, opens the transcript.
     pub fn shell_select_thread(&mut self, thread_id: &str) -> Vec<String> {
         let mut frames = Vec::new();
+        // An empty id names no thread; selecting it would
+        // wipe the open transcript and draft selection.
+        if thread_id.is_empty() {
+            return frames;
+        }
         if let Some(previous) = self.selected_id.as_deref()
             && previous != thread_id
         {

@@ -163,7 +163,12 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "newDraft" => {
-                let project = arg_str(args, 0);
+                // A missing/non-string project is not the
+                // explicit "" free-chat form: reading it as
+                // "" would drop the open thread selection.
+                let Some(project) = arg_str_opt(args, 0) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
                 let frames = self.shell_open_draft(
                     if project.is_empty() {
                         None
@@ -339,12 +344,16 @@ impl Koko {
                         }
                     }
                     "review" => {
-                        let turn_id = key.strip_prefix("files:").unwrap_or_default().to_string();
-                        frames.extend(self.shell_dock_open_tab(
-                            shell_ui::TabKind::Diff,
-                            "Changes".to_string(),
-                            turn_id,
-                        ));
+                        // As undo: a key naming no turn opens
+                        // no empty Diff tab.
+                        if let Some(turn_id) = key.strip_prefix("files:").filter(|t| !t.is_empty())
+                        {
+                            frames.extend(self.shell_dock_open_tab(
+                                shell_ui::TabKind::Diff,
+                                "Changes".to_string(),
+                                turn_id.to_string(),
+                            ));
+                        }
                     }
                     "pr-detail" => {
                         // A bogus number names no PR; opening a

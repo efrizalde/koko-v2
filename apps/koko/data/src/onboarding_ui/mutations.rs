@@ -90,7 +90,14 @@ impl Koko {
                 self.announce();
             }
             "agentSignInTerminal" => {
+                // As agentSignInBrowser: an empty kind names
+                // no agent; the fallback would send a sign-in
+                // call for kind "".
                 let kind = arg_str(args, 0);
+                if kind.is_empty() {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 match sign_in_command(&kind) {
                     Some(command) => {
                         self.onboarding.terminal = Some(TerminalSheet {
@@ -207,7 +214,12 @@ impl Koko {
                 self.announce();
             }
             "onboardingLoginCancel" => {
+                // No live login names nothing to cancel.
                 let id = self.onboarding.login_id.clone();
+                if id.is_empty() {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 self.surface_call(
                     store,
                     "onboarding.login",
@@ -315,8 +327,26 @@ impl Koko {
                 self.announce();
             }
             "prefsSlider" => {
+                // Only the material sliders exist, and a
+                // missing/non-number value is no reading:
+                // arg_f64 would persist opacity/blur 0, and
+                // a name like zoomReset would act through
+                // settings_local as a different control.
                 let name = arg_str(args, 0);
-                let value = arg_f64(args, 1);
+                let Some(Value::Number(value)) = args.get(1) else {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                };
+                let value = *value;
+                if !value.is_finite()
+                    || !matches!(
+                        name.as_str(),
+                        "sidebarOpacity" | "contentOpacity" | "surfaceOpacity" | "blur"
+                    )
+                {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 let dark =
                     self.settings_page
                         .prefs

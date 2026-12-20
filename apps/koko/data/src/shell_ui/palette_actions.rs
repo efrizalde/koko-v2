@@ -141,6 +141,33 @@ impl Koko {
     /// Picks a palette row.
     pub fn shell_palette_pick(&mut self, store: &mut Store, row_id: &str) -> Vec<String> {
         let mut frames = Vec::new();
+        // A row naming nothing (unknown command, empty
+        // thread/project/space id) keeps the palette open
+        // instead of closing it over a pick nobody made.
+        let command = row_id.strip_prefix("cmd:").unwrap_or(row_id);
+        let known = ["thread:", "project:", "space:"]
+            .iter()
+            .any(|prefix| row_id.strip_prefix(prefix).is_some_and(|id| !id.is_empty()))
+            || matches!(
+                command,
+                "resume-session"
+                    | "new-thread"
+                    | "toggle-dock"
+                    | "split-right"
+                    | "close-pane"
+                    | "go-back"
+                    | "new-space"
+                    | "rename-space"
+                    | "rename-project"
+                    | "add-secret"
+                    | "mark-unread"
+                    | "next-attention"
+                    | "add-project"
+                    | "settings"
+            );
+        if !known {
+            return frames;
+        }
         self.shell.palette.open = false;
         if let Some(thread_id) = row_id.strip_prefix("thread:").filter(|id| !id.is_empty()) {
             let thread_id = thread_id.to_string();
@@ -166,7 +193,7 @@ impl Koko {
             self.shell.persist_dirty = true;
             return frames;
         }
-        match row_id.strip_prefix("cmd:").unwrap_or(row_id) {
+        match command {
             "resume-session" => frames.extend(self.shell_sessions_open(self.composer_project())),
             "new-thread" => {
                 frames.extend(self.shell_open_draft(self.composer_project(), DraftPurpose::Thread));

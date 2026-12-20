@@ -182,6 +182,29 @@ impl Koko {
     /// Opens a menu (kind + anchor ids from the Contract).
     pub fn shell_menu_open(&mut self, kind: &str, id: &str) -> Vec<String> {
         let mut frames = Vec::new();
+        // An unknown kind, or an empty anchor id for a menu
+        // that acts on one, names no menu: replacing the open
+        // menu would close it, and a "" anchor would let its
+        // rows pin/archive/dismiss against nothing.
+        let anchored = matches!(
+            kind,
+            "thread" | "titlebar" | "project" | "child" | "handoff"
+        );
+        if (anchored && id.is_empty())
+            || !matches!(
+                kind,
+                "thread"
+                    | "titlebar"
+                    | "project"
+                    | "child"
+                    | "bell"
+                    | "machine"
+                    | "app"
+                    | "handoff"
+            )
+        {
+            return frames;
+        }
         self.shell.menu = match kind {
             "thread" => Some(OpenMenu::Thread {
                 thread_id: id.to_string(),

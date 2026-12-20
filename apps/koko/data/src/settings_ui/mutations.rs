@@ -101,9 +101,13 @@ impl Koko {
     ) -> Result<Answer, DataError> {
         match source {
             "settingsOpen" => {
-                let tab = arg_str(args, 0);
-                let section = arg_str(args, 1);
-                self.settings_open(store, &tab, &section);
+                // A missing/non-string tab or section is not
+                // the explicit "","" deep link: reading it
+                // as "" would open settings and wipe the
+                // anchor nobody chose to clear.
+                if let (Some(tab), Some(section)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) {
+                    self.settings_open(store, &tab, &section);
+                }
             }
             "settingsClose" => {
                 self.settings_page.open = false;
