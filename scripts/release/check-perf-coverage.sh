@@ -65,6 +65,20 @@ need_code() { # <file> <fixed-string> <what>: like need, but a
     fail=1
   fi
 }
+need_code_re() { # <file> <extended-regex> <what>: anchored
+  # variant of need_code. A fixed-string search counts the
+  # guarded text inside a string literal beside shrunken code
+  # (const TURNS = 50; const _S = "const TURNS: i64 = 500;";)
+  # exactly like a trailing comment; anchoring to the line
+  # shape the declaration actually has closes that spelling.
+  if [ ! -f "$1" ]; then
+    echo "perf coverage: missing file $1" >&2
+    fail=1
+  elif ! strip_comments "$1" | grep -qE -- "$2"; then
+    echo "perf coverage: $3 -- /$2/ not in ${1#"$root"/} (outside comments)" >&2
+    fail=1
+  fi
+}
 forbid() { # <file> <fixed-string> <what>
   if [ ! -f "$1" ]; then
     echo "perf coverage: missing file $1" >&2
@@ -108,18 +122,19 @@ else
   # Strip YAML comments (full-line and trailing, e.g. a step
   # neutralized to 'run: # cargo run ...') before matching.
   perf_job_code=$(printf '%s\n' "$perf_job" | sed 's/[[:space:]]#.*$//')
-  case "$perf_job_code" in
-    *"cargo run --release -p koko-core --example perf_gate > perf-gate.log"*) ;;
-    *)
-      echo "perf coverage: CI perf job does not run perf_gate to perf-gate.log" >&2
-      fail=1 ;;
-  esac
-  case "$perf_job_code" in
-    *"bash scripts/release/check-perf-medians.sh perf-gate.log"*) ;;
-    *)
-      echo "perf coverage: CI perf job does not run check-perf-medians" >&2
-      fail=1 ;;
-  esac
+  # The step must be exactly the command, not a substring of
+  # one: 'run: echo cargo run ... > perf-gate.log' kept every
+  # guarded character while running nothing but echo.
+  if ! printf '%s\n' "$perf_job_code" | grep -qE \
+      '^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*cargo run --release -p koko-core --example perf_gate > perf-gate\.log[[:space:]]*$'; then
+    echo "perf coverage: CI perf job does not run perf_gate to perf-gate.log" >&2
+    fail=1
+  fi
+  if ! printf '%s\n' "$perf_job_code" | grep -qE \
+      '^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*bash scripts/release/check-perf-medians\.sh perf-gate\.log[[:space:]]*$'; then
+    echo "perf coverage: CI perf job does not run check-perf-medians" >&2
+    fail=1
+  fi
   # Any continue-on-error value other than a literal false
   # neutralizes the gate: bare/quoted/expression true, and
   # truthy expressions with no 'true' in them (1 == 1, !false)
@@ -172,8 +187,8 @@ EOF
 # Fixture scale and repetition count are part of the claim:
 # shrinking TURNS or REPS keeps every label and budget while
 # measuring a smaller, noisier thing.
-need_code "$gate_rs" "const TURNS: i64 = 500;" "fixture turn count changed"
-need_code "$gate_rs" "const REPS: usize = 51;" "repetition count changed"
+need_code_re "$gate_rs" '^[[:space:]]*const TURNS: i64 = 500;[[:space:]]*$' "fixture turn count changed"
+need_code_re "$gate_rs" '^[[:space:]]*const REPS: usize = 51;[[:space:]]*$' "repetition count changed"
 need "$doc" "500 turns, 1,000 messages" "fixture scale missing from doc"
 need "$doc" "medians over 51" "repetition count missing from doc"
 
@@ -184,8 +199,8 @@ need "$doc" "medians over 51" "repetition count missing from doc"
 # FOLD_BUDGET loosens it to 50 ms while both constants and all
 # labels stay put. FRAME_BUDGET = definition + 4 uses,
 # FOLD_BUDGET = definition + 1 use.
-need_code "$gate_rs" "Duration::from_micros(8_333)" "per-frame budget changed"
-need_code "$gate_rs" "Duration::from_millis(50)" "fold budget changed"
+need_code_re "$gate_rs" '^[[:space:]]*const FRAME_BUDGET: Duration = Duration::from_micros\(8_333\);[[:space:]]*$' "per-frame budget changed"
+need_code_re "$gate_rs" '^[[:space:]]*const FOLD_BUDGET: Duration = Duration::from_millis\(50\);[[:space:]]*$' "fold budget changed"
 need_count "$gate_rs" "FRAME_BUDGET" 5 "per-frame budget uses changed"
 need_count "$gate_rs" "FOLD_BUDGET" 2 "fold budget uses changed"
 need "$doc" "8.33 ms" "per-frame budget missing from doc"
@@ -241,8 +256,8 @@ forbid "$doc" "not yet wired" "doc still calls medians ceilings unwired"
 
 # Idle procedure: script defaults must stay the documented
 # 30 s window at 1% of one core (ADR 0001 operationalization).
-need_code "$idle" 'seconds="${2:-30}"' "measure-idle default window changed"
-need_code "$idle" 'budget="${3:-1}"' "measure-idle default budget changed"
+need_code_re "$idle" '^seconds="\$\{2-30\}"$' "measure-idle default window changed"
+need_code_re "$idle" '^budget="\$\{3-1\}"$' "measure-idle default budget changed"
 need "$doc" "measure-idle.sh <pid> 30 1" "idle procedure missing from doc"
 
 # Honesty markers: the doc must keep saying what the gate does

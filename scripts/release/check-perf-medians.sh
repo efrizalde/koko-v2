@@ -40,7 +40,9 @@ if [ $# -gt 1 ]; then
   echo "usage: check-perf-medians.sh [perf-gate-log]" >&2
   exit 2
 fi
-input="${1:-/dev/stdin}"
+# No :- default: an explicit empty path is a caller bug, not
+# a request to read stdin.
+input="${1-/dev/stdin}"
 if [ $# -eq 1 ] && { [ ! -r "$input" ] || [ -d "$input" ]; }; then
   # A directory is "readable" but read fails on it mid-loop,
   # which used to surface as an unbound-variable crash.

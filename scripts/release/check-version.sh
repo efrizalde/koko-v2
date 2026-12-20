@@ -189,8 +189,14 @@ json_top_version() {
   { buf = buf $0 "\n" }
   END {
     n = length(buf); depth = 0; i = 1; count = 0; value = ""; bad = 0
+    # Structural validity, not just the version field: a
+    # truncated {"version": "0.1.0" (or trailing garbage after
+    # the closing brace) is not a carrier any tool can read,
+    # and matching its version proved nothing.
+    seen_top = 0; closed_top = 0
     while (i <= n) {
       c = substr(buf, i, 1)
+      if (closed_top && c !~ /[ \t\r\n]/) bad = 1
       if (c == "\"") {
         # Parse one string token.
         j = i + 1; token = ""
@@ -202,6 +208,7 @@ json_top_version() {
           if (d == "\"") break
           token = token d; j++
         }
+        if (j > n) bad = 1  # unterminated string
         if (depth == 1 && token == "version") {
           # Expect : "value" after the key.
           k = j + 1
@@ -218,6 +225,7 @@ json_top_version() {
                   m += substr(r, length(r))
                 } else { v = v substr(buf, m, 1); m++ }
               }
+              if (m > n) bad = 1  # unterminated value string
               count++; value = v; i = m + 1; continue
             }
             # Present but not a string: not a version at all.
@@ -226,10 +234,17 @@ json_top_version() {
         }
         i = j + 1; continue
       }
-      if (c == "{" || c == "[") depth++
-      else if (c == "}" || c == "]") depth--
+      if (c == "{" || c == "[") {
+        depth++
+        if (depth == 1) seen_top = 1
+      } else if (c == "}" || c == "]") {
+        depth--
+        if (depth < 0) bad = 1
+        if (depth == 0 && seen_top) closed_top = 1
+      }
       i++
     }
+    if (!seen_top || depth != 0) bad = 1
     if (bad || count > 1) print "__BAD__"
     else if (count == 1) print value
     else print "__ABSENT__"
@@ -248,7 +263,16 @@ fi
 # top-level version it becomes a version carrier and must not
 # drift unchecked while every other carrier is gated.
 for json_file in apps/koko/app.json apps/koko/package.json; do
-  [ -f "$json_file" ] || continue
+  # Absence is fine; a directory/FIFO wearing the carrier name
+  # is not absence -- skipping it let the carrier vanish
+  # unchecked while every other carrier stayed gated.
+  if [ ! -f "$json_file" ]; then
+    if [ -e "$json_file" ] || [ -L "$json_file" ]; then
+      echo "error: $json_file exists but is not a regular file" >&2
+      bad=1
+    fi
+    continue
+  fi
   json_version=$(json_top_version "$json_file")
   case "$json_version" in
     __ABSENT__|"$ws") ;;

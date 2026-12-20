@@ -111,6 +111,10 @@ expect_status "windows-exact real" 0
 expect_contains "windows-exact real status" "status=real"
 expect_contains "windows-exact detail states degrade gone" \
   "no degrade flag needed or exists (fork 348a723a19)"
+expect_contains "windows-exact detail states drag-over landed" \
+  "drag-over dispatch landed (fork 82036c8df3, device-untested)"
+expect_contains "windows-exact detail states body_from blocked" \
+  "attachment body_from cannot cross the module seam"
 expect_contains "windows-exact detail states images/fields landed" \
   "data:/symbol: images render, routed text fields type"
 case "$OUT" in
@@ -505,6 +509,69 @@ PATH="$TMP/fakehash:$PATH" \
 expect_status "short hash from sha256sum rejected" 2
 expect_contains "short hash named" "cannot hash readable file"
 
+# Case-only duplicate paths overwrite each other on a
+# Windows/macOS extraction: a stub APP.PLAN beside the real
+# app.plan must not ride along under a real label, with
+# extraction order deciding which plan survives.
+d=$TMP/win-case-duplicate
+make_file "$d/app.plan" 200000
+make_text "$d/APP.PLAN" "stub"
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+verify windows-exact "$d"
+expect_status "case-duplicate plan invalid" 1
+expect_contains "case-duplicate named" "case-duplicate:"
+# Payload deeper than the expected depth is invisible to the
+# maxdepth search: it read as a refusal and the real bits
+# shipped inside a NOT-A-BUILD artifact.
+d=$TMP/mac-deep-zip
+make_text "$d/macos-build.log" "built"
+make_file "$d/a/b/Koko-macos-unsigned-x.zip" 1100000 PK
+verify macos "$d"
+expect_status "deep macos zip invalid, not refusal" 1
+expect_contains "deep macos zip named" "misplaced:macos-zip"
+# A directory wearing the payload name is broken staging,
+# not a refusal with the payload inside it.
+d=$TMP/mac-zip-dir
+make_text "$d/macos-build.log" "built"
+make_file "$d/Koko-macos-unsigned-x.zip/inner.bin" 1100000 PK
+verify macos "$d"
+expect_status "macos zip directory invalid" 1
+expect_contains "macos zip directory named" "not-a-file:macos-zip"
+d=$TMP/tauri-exe-dir
+make_text "$d/README.txt" "preview"
+make_file "$d/Koko-MVP-windows-unsigned-x.exe/inner.bin" 1100000 MZ
+verify windows-tauri "$d"
+expect_status "tauri exe directory invalid" 1
+expect_contains "tauri exe directory named" "not-a-file:tauri-exe"
+# site/output as regular files are broken staging, not
+# refusals carrying the file in a log-only artifact.
+d=$TMP/web-site-file
+make_text "$d/web-build.log" "built"
+make_file "$d/site" 20000 "<html>"
+verify web "$d"
+expect_status "web site file invalid" 1
+expect_contains "web site file named" "not-a-directory:site"
+d=$TMP/attempt-output-file
+make_text "$d/linux-build.log" "built"
+make_file "$d/output" 1100000
+verify attempt "$d"
+expect_status "attempt output file invalid" 1
+expect_contains "attempt output file named" "not-a-directory:output"
+# A nested stub library beside a real top-level one was
+# checksummed but never size/magic checked.
+d=$TMP/lib-nested-stub
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF')"
+make_text "$d/sub/evil.dll" "stub"
+verify release-lib "$d"
+expect_status "release-lib nested stub invalid" 1
+expect_contains "release-lib nested stub named" \
+  "misplaced:payload-library"
+
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
 run bash "$ROOT/scripts/release/check-version.sh"
@@ -632,6 +699,26 @@ expect_status "check-version explicit version beside inheritance" 1
 printf '[package]\nversion.workspace = true\n' > "$VFIX/crates/x/Cargo.toml"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version fixture restored after round" 0
+# A truncated JSON carrier whose version field matches is not
+# a carrier any tool can read; matching it proved nothing.
+printf '{"version": "0.1.0"' > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version truncated tauri json" 1
+printf '{"version": "0.1.0"} trailing\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version trailing garbage after json" 1
+printf '{"version": "0.1.0"}\n' > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+# A directory wearing the carrier name is not absence:
+# skipping it let the carrier vanish unchecked.
+mkdir -p "$VFIX/apps/koko/app.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version app.json directory" 1
+expect_contains "check-version app.json directory named" \
+  "not a regular file"
+rmdir "$VFIX/apps/koko/app.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored after json round" 0
 
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
@@ -715,6 +802,21 @@ expect_status "space-colon warnings counted" 1
 printf '[error] broken\n' > "$TMP/log-bracket-error"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-bracket-error"
 expect_status "bracketed error rejected" 1
+# A terminal progress line overwritten by a warning is one
+# physical line ("building...\rwarning[a]: ..."); the CR
+# segment must count, not hide behind the progress text.
+printf 'building...\rwarning[a]: one\nwarning[b]: two\n' > "$TMP/log-cr"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-cr"
+expect_status "CR-overwritten warning counted" 1
+# An OSC hyperlink sequence prefixing a warning hides it from
+# '^warning' exactly like CSI colour did.
+printf '\033]8;;http://example.invalid\033\\warning[a]: one\nwarning[b]: two\n' \
+  > "$TMP/log-osc"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-osc"
+expect_status "OSC-prefixed warning counted" 1
+# An explicitly empty ceiling is a caller bug, not the default.
+EXACT_WARNING_CEILING= run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log2"
+expect_status "empty ceiling rejected" 2
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -866,7 +968,7 @@ expect_contains "collect certutil hash recorded" "$real_hash" \
 # checksummed as complete ships without its runtime files.
 mkdir -p "$TMP/collect13/build/assets"
 make_file "$TMP/collect13/build/koko.exe" 5000 MZ
-make_file "$TMP/collect13/build/runtime.dll" 100
+make_file "$TMP/collect13/build/runtime.dll" 100 MZ
 make_text "$TMP/collect13/build/assets/app.txt" "asset"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows build' _ "$TMP/collect13" "$ROOT"
 expect_status "collect search with sidecars" 0
@@ -879,8 +981,8 @@ expect_file "collect search sidecar assets" \
 mkdir -p "$TMP/collect14/a" "$TMP/collect14/b"
 make_file "$TMP/collect14/a/one.exe" 5000 MZ
 make_file "$TMP/collect14/b/two.exe" 5000 MZ
-make_file "$TMP/collect14/a/runtime.dll" 100
-make_file "$TMP/collect14/b/runtime.dll" 200
+make_file "$TMP/collect14/a/runtime.dll" 100 MZ
+make_file "$TMP/collect14/b/runtime.dll" 200 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect14" "$ROOT"
 expect_status "collect duplicate sidecar name" 1
 expect_contains "collect duplicate sidecar named" "duplicate sidecar"
@@ -922,11 +1024,92 @@ expect_file "collect uppercase assets sidecar" \
 # Case-only duplicate sidecars overwrite each other on Windows.
 mkdir -p "$TMP/collect17/build"
 make_file "$TMP/collect17/build/koko.exe" 5000 MZ
-make_file "$TMP/collect17/build/runtime.dll" 100
-make_file "$TMP/collect17/build/RUNTIME.DLL" 200
+make_file "$TMP/collect17/build/runtime.dll" 100 MZ
+make_file "$TMP/collect17/build/RUNTIME.DLL" 200 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect17" "$ROOT"
 expect_status "collect case-only duplicate sidecar" 1
 expect_contains "collect case duplicate sidecar named" "duplicate sidecar"
+
+# Extension is not content: a text file renamed .exe/.apk, or
+# a garbage .dll sidecar, was checksummed as the distributable.
+mkdir -p "$TMP/collect18/build"
+make_text "$TMP/collect18/build/koko.exe" "not an exe, just text padding"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect18" "$ROOT"
+expect_status "collect garbage exe rejected" 1
+expect_contains "collect garbage exe named" "wrong magic"
+make_text "$TMP/collect18/build/koko.apk" "not an apk, just text padding"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect18" "$ROOT"
+expect_status "collect garbage apk rejected" 1
+make_file "$TMP/collect18/build/koko.exe" 5000 MZ
+make_text "$TMP/collect18/build/runtime.dll" "not a dll, just text padding"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect18" "$ROOT"
+expect_status "collect garbage dll sidecar rejected" 1
+expect_contains "collect garbage dll named" "wrong magic"
+# A nested assets/SHA256SUMS.txt is payload: excluding it by
+# basename shipped it unchecksummed.
+mkdir -p "$TMP/collect19/build/assets"
+make_file "$TMP/collect19/build/koko.exe" 5000 MZ
+make_text "$TMP/collect19/build/assets/SHA256SUMS.txt" "inner payload"
+make_text "$TMP/collect19/build/assets/app.txt" "asset"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect19" "$ROOT"
+expect_status "collect nested sums sidecar" 0
+expect_contains "nested sums payload checksummed" \
+  "assets/SHA256SUMS.txt" "$(cat "$TMP/collect19/dist/windows/SHA256SUMS.txt")"
+sums_verify "collect nested sums" "$TMP/collect19/dist/windows"
+# Dotfile sidecars beside two search hits: the duplicate
+# check's plain glob missed them and one silently overwrote
+# the other in staging.
+mkdir -p "$TMP/collect20/a" "$TMP/collect20/b"
+make_file "$TMP/collect20/a/one.exe" 5000 MZ
+make_file "$TMP/collect20/b/two.exe" 5000 MZ
+make_file "$TMP/collect20/a/.runtime.dll" 100 MZ
+make_file "$TMP/collect20/b/.runtime.dll" 200 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect20" "$ROOT"
+expect_status "collect duplicate dotfile sidecar" 1
+expect_contains "collect duplicate dotfile named" "duplicate sidecar"
+# Case-only duplicates inside a sidecar tree overwrite each
+# other on a Windows extraction.
+mkdir -p "$TMP/collect21/build/assets"
+make_file "$TMP/collect21/build/koko.exe" 5000 MZ
+make_text "$TMP/collect21/build/assets/App.txt" "one"
+make_text "$TMP/collect21/build/assets/app.txt" "two"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect21" "$ROOT"
+expect_status "collect case-duplicate inside sidecar" 1
+expect_contains "collect case-duplicate inside named" "case-duplicate"
+# Sidecars live beside the real file, not beside a symlink
+# to it: collecting through a link shipped the exe alone.
+mkdir -p "$TMP/collect22/build" "$TMP/collect22/linkdir"
+make_file "$TMP/collect22/build/koko.exe" 5000 MZ
+make_file "$TMP/collect22/build/runtime.dll" 5000 MZ
+ln -s ../build/koko.exe "$TMP/collect22/linkdir/koko.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused linkdir/koko.exe' _ "$TMP/collect22" "$ROOT"
+expect_status "collect through artifact symlink" 0
+expect_file "collect symlink target sidecar" \
+  "$TMP/collect22/dist/windows/runtime.dll"
+# A symlinked artifact in the search tree was invisible to
+# find -type f and silently skipped beside a real one.
+mkdir -p "$TMP/collect23/src"
+make_file "$TMP/collect23/src/real.exe" 5000 MZ
+make_file "$TMP/collect23/elsewhere.exe" 5000 MZ
+ln -s ../elsewhere.exe "$TMP/collect23/src/linked.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect23" "$ROOT"
+expect_status "collect search-found symlink artifact" 1
+expect_contains "collect search symlink named" "is a symlink"
+# The framework checkout as (or under) the search root, any
+# spelling: its own binaries are not the app.
+mkdir -p "$TMP/collect24/.exact/checkout"
+make_file "$TMP/collect24/.exact/checkout/framework.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .exact/checkout' _ "$TMP/collect24" "$ROOT"
+expect_status "collect checkout as search root" 2
+expect_contains "collect checkout root named" "framework checkout"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .exact' _ "$TMP/collect24" "$ROOT"
+expect_status "collect checkout under .exact root" 1
+expect_no_file "framework exe not collected" \
+  "$TMP/collect24/dist/windows/framework.exe"
+# An explicit empty search root is a caller bug, not the
+# default tree.
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows ""' _ "$TMP/collect24" "$ROOT"
+expect_status "collect empty search root rejected" 2
 
 echo "== measure-idle =="
 sleep 5 &
@@ -956,6 +1139,12 @@ run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1 1.2.3
 expect_status "budget with two dots rejected" 2
 run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1 .
 expect_status "bare-dot budget rejected" 2
+# Explicit empty window/budget is a caller bug, not a request
+# for the 30 s / 1% defaults.
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ "" 1
+expect_status "empty seconds rejected" 2
+run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1 ""
+expect_status "empty budget rejected" 2
 run bash "$ROOT/scripts/release/measure-idle.sh" 0 1 1
 expect_status "pid 0 rejected" 2
 run bash "$ROOT/scripts/release/measure-idle.sh" $$ 1 1 extra
@@ -1176,6 +1365,9 @@ sed 's/budget 8.333/budget 999.000/g' "$perf_log" > "$TMP/perf-budget.log"
 run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-budget.log"
 expect_status "loosened budget column caught" 1
 expect_contains "loosened budget column named" "!= canonical"
+# An explicit empty path is a caller bug, not a stdin request.
+run bash "$ROOT/scripts/release/check-perf-medians.sh" ""
+expect_status "empty perf log path rejected" 2
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -1342,6 +1534,23 @@ sed -i '/^    name: Perf gate/a\    continue-on-error: false' \
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "continue-on-error false is inert" 0
 cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# Echoing the command keeps every guarded character while
+# running nothing: the step must be exactly the command.
+sed -i 's|run: cargo run --release -p koko-core --example perf_gate > perf-gate.log|run: echo cargo run --release -p koko-core --example perf_gate > perf-gate.log|' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "echo-neutralized CI perf step caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# The guarded constant inside a string literal beside shrunken
+# code is a trailing comment by another spelling.
+sed -i 's/const TURNS: i64 = 500;/const TURNS: i64 = 50; const _S: \&str = "const TURNS: i64 = 500;";/' \
+  "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "string-literal fixture constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after echo round" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -1349,6 +1558,10 @@ expect_status "dry-run repo checks" 0
 expect_contains "dry-run states not release-ready" "NOT RELEASE-READY"
 expect_contains "dry-run Windows blocker states degrade gone" \
   "no degrade flag needed or exists (fork 348a723a19)"
+expect_contains "dry-run Windows blocker states drag-over landed" \
+  "drag-over dispatch landed (fork 82036c8df3, device-untested)"
+expect_contains "dry-run Windows blocker states body_from blocked" \
+  "attachment body_from cannot cross the module seam"
 expect_contains "dry-run Windows blocker states fields limits" \
   "routed text fields type (caret-at-end/single-line/no-IME)"
 case "$OUT" in
@@ -1508,6 +1721,50 @@ run bash "$ROOT/scripts/release/dry-run.sh" \
   "$TMP/win-real" "$TMP/win-real-copy"
 expect_status "dry-run duplicate kind artifact" 1
 expect_contains "dry-run duplicate kind named" "second windows-exact"
+# A FIFO is invisible to both file lists; it rode along
+# unchecksummed in an artifact counted real.
+cp -R "$TMP/mac-refusal" "$TMP/dry-fifo"
+mkfifo "$TMP/dry-fifo/pipe"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-fifo"
+expect_status "dry-run fifo in artifact" 1
+expect_contains "dry-run fifo named" "special file"
+# Case-only duplicate paths overwrite each other on extraction.
+cp -R "$TMP/win-real" "$TMP/dry-case-duplicate"
+make_text "$TMP/dry-case-duplicate/APP.PLAN" "stub"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-case-duplicate"
+expect_status "dry-run case-duplicate artifact" 1
+expect_contains "dry-run case-duplicate named" "case-duplicate"
+# Payload without the verifier's companion log/README counted
+# as real here while the verifier calls the tree invalid.
+cp -R "$TMP/win-real" "$TMP/dry-no-companion"
+rm "$TMP/dry-no-companion/README.txt" \
+  "$TMP/dry-no-companion/windows-plan.log"
+(cd "$TMP/dry-no-companion" && sha256sum app.plan \
+  exact-windows.exe exact-windows-form.exe hello.plan \
+  > SHA256SUMS.txt)
+sed -i '/README.txt/d; /windows-plan.log/d' \
+  "$TMP/dry-no-companion/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-no-companion"
+expect_status "dry-run real without companion files" 1
+expect_contains "dry-run companion named" "companion log/README"
+# Payload deeper than the verifier looks, under a refusal
+# manifest with correct sums: bits riding in a NOT-A-BUILD.
+cp -R "$TMP/mac-refusal" "$TMP/dry-deep-zip"
+make_file "$TMP/dry-deep-zip/a/b/Koko-macos-unsigned-x.zip" 1100000 PK
+(cd "$TMP/dry-deep-zip" && sha256sum NOT-A-BUILD.txt \
+  macos-build.log a/b/Koko-macos-unsigned-x.zip > SHA256SUMS.txt)
+printf '  a/b/Koko-macos-unsigned-x.zip  1100000 bytes  sha256:%s\n' \
+  "$(sha256sum "$TMP/dry-deep-zip/a/b/Koko-macos-unsigned-x.zip" | awk '{print $1}')" \
+  >> "$TMP/dry-deep-zip/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-deep-zip"
+expect_status "dry-run refusal with deep payload" 1
+expect_contains "dry-run deep payload named" "misplaced macos payload"
+# A whitespace-only manifest detail is an empty detail.
+cp -R "$TMP/win-real" "$TMP/dry-blank-detail"
+sed -i 's/^detail: .*/detail:    /' "$TMP/dry-blank-detail/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-blank-detail"
+expect_status "dry-run whitespace manifest detail" 1
+expect_contains "dry-run blank detail named" "detail is empty"
 
 # Changelog/tag states, on a fixture repo: dry-run + check-version
 # copied in (they cd relative to themselves), minimal files for
@@ -1722,6 +1979,14 @@ open(root + "/gamma-b.png", "wb").write(
     png(chunk(b"gAMA", struct.pack(">I", 45455))))
 open(root + "/gamma-c.png", "wb").write(
     png(chunk(b"gAMA", struct.pack(">I", 100000))))
+open(root + "/exif-a.png", "wb").write(
+    png(chunk(b"eXIf", b"MM\x00*\x00\x00\x00\x08\x00\x00")))
+open(root + "/exif-b.png", "wb").write(
+    png(chunk(b"eXIf", b"II*\x00\x08\x00\x00\x00\x00\x00")))
+open(root + "/cicp-a.png", "wb").write(
+    png(chunk(b"cICP", bytes([9, 13, 0, 1]))))
+open(root + "/cicp-b.png", "wb").write(
+    png(chunk(b"cICP", bytes([1, 13, 0, 1]))))
 PYEOF2
 run python3 "$TMP/make_png_fixtures.py" "$TMP"
 expect_status "parity png fixtures written" 0
@@ -1736,6 +2001,17 @@ expect_contains "parity gamma difference named" "rendering metadata differs"
 run python3 "$ROOT/scripts/parity/compare.py" pair \
   "$TMP/gamma-a.png" "$TMP/gamma-c.png"
 expect_status "parity same gamma passes" 0
+# EXIF orientation and CICP colour space change how the same
+# pixels display; ignoring them compared differing renderings
+# as 100% identical.
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/exif-a.png" "$TMP/exif-b.png"
+expect_status "parity exif difference rejected" 2
+expect_contains "parity exif difference named" "rendering metadata differs"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/cicp-a.png" "$TMP/cicp-b.png"
+expect_status "parity cicp difference rejected" 2
+expect_contains "parity cicp difference named" "rendering metadata differs"
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot

@@ -225,6 +225,24 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
     bad "$dir contains a symlink (unchecksummed payload)"
     continue
   fi
+  # A FIFO/socket/device is invisible to both file lists below
+  # (find -type f), so it rode along unchecksummed in an
+  # artifact the verifier would have rejected as special-file.
+  if [ -n "$(find "$dir" ! -type f ! -type d ! -type l \
+       -print -quit 2>/dev/null)" ]; then
+    bad "$dir contains a special file (unchecksummed payload)"
+    continue
+  fi
+  # Paths differing only by case overwrite each other on a
+  # Windows/macOS extraction; the verifier rejects them, and
+  # a forged artifact must not pass here either. The manifest
+  # pair itself counts (manifest.txt beside MANIFEST.txt).
+  case_dup=$(cd "$dir" && find . -mindepth 1 | sed 's|^\./||' |
+    tr 'A-Z' 'a-z' | LC_ALL=C sort | uniq -d | head -1)
+  if [ -n "$case_dup" ]; then
+    bad "$dir contains case-duplicate path $case_dup"
+    continue
+  fi
   listed=$(awk '{ print substr($0, 67) }' "$dir/SHA256SUMS.txt" |
     LC_ALL=C sort)
   # Only the top-level pair is excluded: a nested MANIFEST.txt
@@ -342,7 +360,7 @@ EOF
       ;;
   esac
   detail=$(sed -n 's/^detail: //p' "$dir/MANIFEST.txt" | head -1 | tr -d '\r')
-  if [ -z "$detail" ]; then
+  if [ -z "$(printf '%s' "$detail" | tr -d ' \t')" ]; then
     bad "$dir manifest detail is empty"
     continue
   fi
@@ -352,9 +370,19 @@ EOF
   # floors and magic, and status=refusal must not carry them
   # (the verifier would not have labelled that tree a refusal).
   # Presence alone counted forged stub payloads as real.
+  # The verifier's companion files (build log, README) are
+  # mirrored too: a forged windows-exact tree with payload
+  # but no windows-plan.log/README counted as real here while
+  # the verifier would have called the same tree invalid.
   payload=0
+  misplaced=0
+  companion_real=1
+  companion_refusal=1
   case "$kind" in
     windows-exact)
+      size_at_least "$dir/windows-plan.log" 1 &&
+        size_at_least "$dir/README.txt" 1 || companion_real=0
+      size_at_least "$dir/windows-plan.log" 1 || companion_refusal=0
       if size_at_least "$dir/app.plan" 102400 &&
          size_at_least "$dir/exact-windows.exe" 1048576 &&
          magic_is "$dir/exact-windows.exe" MZ &&
@@ -374,6 +402,8 @@ EOF
       [ -e "$dir/app.plan" ] && payload_partial=1 || payload_partial=0
       ;;
     macos)
+      size_at_least "$dir/macos-build.log" 1 ||
+        { companion_real=0; companion_refusal=0; }
       zip_count=0; zip_ok=0
       while IFS= read -r -d '' zip; do
         zip_count=$((zip_count + 1))
@@ -384,8 +414,20 @@ EOF
         -iname 'Koko-macos-unsigned-*.zip' -type f -print0 2>/dev/null)
       [ "$zip_count" -eq 1 ] && [ "$zip_ok" -eq 1 ] && payload=1
       [ "$zip_count" -gt 0 ] && payload_partial=1 || payload_partial=0
+      # Payload deeper than the verifier looks, or wearing a
+      # directory, reads as refusal here while bits ride along.
+      if [ -n "$(find "$dir" -mindepth 3 \
+             -iname 'Koko-macos-unsigned-*.zip' -type f \
+             -print -quit 2>/dev/null)" ] ||
+         [ -n "$(find "$dir" -mindepth 1 -maxdepth 2 \
+             -iname 'Koko-macos-unsigned-*.zip' ! -type f \
+             -print -quit 2>/dev/null)" ]; then
+        misplaced=1
+      fi
       ;;
     web)
+      size_at_least "$dir/web-build.log" 1 ||
+        { companion_real=0; companion_refusal=0; }
       if [ -d "$dir/site" ]; then
         site_total=0; html_ok=0
         while IFS= read -r -d '' site_file; do
@@ -399,8 +441,12 @@ EOF
         [ "$site_total" -ge 10240 ] && [ "$html_ok" -eq 1 ] && payload=1
       fi
       [ -d "$dir/site" ] && payload_partial=1 || payload_partial=0
+      if [ -e "$dir/site" ] && [ ! -d "$dir/site" ]; then
+        misplaced=1
+      fi
       ;;
     windows-tauri)
+      size_at_least "$dir/README.txt" 1 || companion_refusal=0
       exe_count=0; exe_ok=0
       while IFS= read -r -d '' exe; do
         exe_count=$((exe_count + 1))
@@ -411,15 +457,34 @@ EOF
         -iname 'Koko-MVP-windows-unsigned-*.exe' -type f -print0 2>/dev/null)
       [ "$exe_count" -eq 1 ] && [ "$exe_ok" -eq 1 ] && payload=1
       [ "$exe_count" -gt 0 ] && payload_partial=1 || payload_partial=0
+      if [ -n "$(find "$dir" -mindepth 3 \
+             -iname 'Koko-MVP-windows-unsigned-*.exe' -type f \
+             -print -quit 2>/dev/null)" ] ||
+         [ -n "$(find "$dir" -mindepth 1 -maxdepth 2 \
+             -iname 'Koko-MVP-windows-unsigned-*.exe' ! -type f \
+             -print -quit 2>/dev/null)" ]; then
+        misplaced=1
+      fi
       ;;
     attempt)
+      attempt_log_ok=0
+      while IFS= read -r -d '' attempt_log; do
+        size_at_least "$attempt_log" 1 && attempt_log_ok=1
+      done < <(find "$dir" -maxdepth 1 -name '*-build.log' \
+        -type f -print0 2>/dev/null)
+      [ "$attempt_log_ok" -eq 1 ] ||
+        { companion_real=0; companion_refusal=0; }
       if [ -d "$dir/output" ] &&
          [ -n "$(find "$dir/output" -type f -size +1048575c -print -quit 2>/dev/null)" ]; then
         payload=1
       fi
       payload_partial=$payload
+      if [ -e "$dir/output" ] && [ ! -d "$dir/output" ]; then
+        misplaced=1
+      fi
       ;;
     release-lib)
+      size_at_least "$dir/README.txt" 1 || companion_real=0
       lib_count=0; lib_ok=0
       while IFS= read -r -d '' lib; do
         lib_count=$((lib_count + 1))
@@ -444,8 +509,17 @@ EOF
            -o -iname '*.exe' \) -print0 2>/dev/null)
       [ "$lib_count" -gt 0 ] && [ "$lib_ok" -eq "$lib_count" ] && payload=1
       [ "$lib_count" -gt 0 ] && payload_partial=1 || payload_partial=0
+      if [ -n "$(find "$dir" -mindepth 2 -type f \
+             \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.so' \
+                -o -iname '*.exe' \) -print -quit 2>/dev/null)" ]; then
+        misplaced=1
+      fi
       ;;
   esac
+  if [ "$misplaced" -eq 1 ]; then
+    bad "$dir carries misplaced $kind payload (deeper than the verifier looks, or not a file)"
+    continue
+  fi
   case "$status" in
     real)
       if [ -f "$dir/NOT-A-BUILD.txt" ]; then
@@ -454,6 +528,10 @@ EOF
       fi
       if [ "$payload" -ne 1 ]; then
         bad "$dir claims status=real ($kind) but the kind payload is absent"
+        continue
+      fi
+      if [ "$companion_real" -ne 1 ]; then
+        bad "$dir claims status=real ($kind) but a companion log/README is absent"
         continue
       fi
       real=$((real + 1))
@@ -466,6 +544,10 @@ EOF
       fi
       if [ "$payload_partial" -eq 1 ]; then
         bad "$dir claims status=refusal ($kind) but carries kind payload"
+        continue
+      fi
+      if [ "$companion_refusal" -ne 1 ]; then
+        bad "$dir claims status=refusal ($kind) but a companion log/README is absent"
         continue
       fi
       refusals=$((refusals + 1))
@@ -487,7 +569,7 @@ fi
 #    docs/release-checklist.md; delete a line only when its
 #    blocker genuinely clears.
 blockers=(
-  "Windows: no exact packager; preview host untested on a real device; data:/symbol: images render, routed text fields type (caret-at-end/single-line/no-IME), live refresh works; no degrade flag needed or exists (fork 348a723a19); declared fetches/handlers, decorations, row insets, window-policy work"
+  "Windows: no exact packager; preview host untested on a real device; data:/symbol: images render, routed text fields type (caret-at-end/single-line/no-IME), live refresh works; no degrade flag needed or exists (fork 348a723a19), only EXACT_WINDOWS_MODULE; declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam"
   "macOS: no .app, exact build refuses on host.macos.store binding"
   "Linux: no build, clipboard copyText forces Rust query worker beside module calls"
   "Web/Tauri: static emitter cannot carry the live daemon link, no site, no Tauri .exe"
