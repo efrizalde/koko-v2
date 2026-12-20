@@ -12,20 +12,23 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `3421066` (2026-12-20): M1–M4 done;
+Status at integration HEAD `452e884` (2026-12-20): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
-completion percentage is claimed. M10 mobile surfaces are
+completion percentage is claimed. The parity slice `3fff56f`
+(sidebar indent, popover anchors, 1px hairlines, icons) is
+measured against reference PNGs and headless captures only;
+it does not close the recapture owed. M10 mobile surfaces are
 deferred per `docs/desktop-first.md` (protocol pieces only);
 M11 is in progress and not release-ready — no verified Windows
 exe, no signed APK, and human decisions still open on the
 version line, installer shape, and signing
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50569062516 at `3421066`, all passing). The Windows
-preview artifact is real and no-degrade (latest MVP run
-50566195978 at `436819b`, 28.8MB, plan admitted with only
+50571810216 at `452e884`, all passing). The Windows
+preview artifact is real and no-degrade (latest completed
+MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set, and now also carrying the
 single-file `koko.exe` double-click build with plan, dll,
 and fonts bundled) but still device-untested,

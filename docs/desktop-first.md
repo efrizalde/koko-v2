@@ -48,7 +48,7 @@ removed and `--check-plan` admission with only
 `EXACT_WINDOWS_MODULE` set is now required; MVP run
 50550362680 produced the real 17.9MB no-degrade artifact;
 the artifact now also carries the single-file `koko.exe`
-double-click build, latest MVP run 50566195978),
+double-click build, latest completed MVP run 50566195978),
 drag-over dispatch landed on fork `82036c8df3` (OLE drop target, device-untested), but attachment `body_from` cannot
 cross the module seam, so it is not a usable build yet.
 Still owed: hostless driver tests (blocked
