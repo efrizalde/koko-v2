@@ -21,6 +21,7 @@ on:
     paths:
       - ".github/workflows/mvp-build.yml"
       - "scripts/verify-mvp-artifact.sh"
+      - "packaging/windows/**"
       - "docs/packaging-status.md"
       - "apps/koko/**"
       - "crates/**"
@@ -411,7 +412,7 @@ jobs:
             cat "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
           fi
           if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
-            printf 'Koko for Windows (dev MVP, unsigned, not a release).\r\n\r\nDOUBLE-CLICK koko.exe. That is the whole install: plan, logic dll, and fonts are bundled inside it, no terminal, no environment variables, no other files needed. First launch extracts the dll/fonts to %%LOCALAPPDATA%%\\exact-windows; later launches reuse them.\r\n\r\nOne requirement: kokod must be running on this machine (the app finds it via its daemon token/port), or KOKO_URL+KOKO_TOKEN set for a remote daemon. Without a daemon the window opens but has no data.\r\n\r\nThe full artifact also carries the unbundled pieces (exact-windows.exe, app.plan, koko_logic.dll, fonts\\) for debugging; exact-windows.exe with no arguments also opens app.plan beside it. Storage lives under %%LOCALAPPDATA%%\\exact-windows. Daemon events refresh the UI live; images/inline svg render; text fields type; copyText, file picker, declared fetches, paste/pan/drop work, drag-over state lights up (device-untested); attachment uploads post the staged file body host-side under their 120s deadline (device-untested). Not yet a usable app (docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+            printf 'Koko for Windows (dev MVP, unsigned, not a release).\r\n\r\nDOUBLE-CLICK koko-setup.exe to install (per-user, no admin prompt): Koko lands in %%LOCALAPPDATA%%\\Programs\\Koko with a Start Menu shortcut and an uninstaller; the desktop shortcut is opt-in. Or DOUBLE-CLICK koko.exe to run it portable with no install. Either way plan, logic dll, and fonts are bundled inside koko.exe, no terminal, no environment variables, no other files needed. First launch extracts the dll/fonts to %%LOCALAPPDATA%%\\exact-windows; later launches reuse them.\r\n\r\nUnsigned: there is no code-signing certificate yet, so Windows SmartScreen will warn about an unknown publisher (More info > Run anyway). That warning is expected; verify the download against MANIFEST.txt / SHA256SUMS.txt instead.\r\n\r\nOne requirement: kokod must be running on this machine (the app finds it via its daemon token/port), or KOKO_URL+KOKO_TOKEN set for a remote daemon. Without a daemon the window opens but has no data.\r\n\r\nThe full artifact also carries the unbundled pieces (exact-windows.exe, app.plan, koko_logic.dll, fonts\\) for debugging; exact-windows.exe with no arguments also opens app.plan beside it. Storage lives under %%LOCALAPPDATA%%\\exact-windows. Daemon events refresh the UI live; images/inline svg render; text fields type; copyText, file picker, declared fetches, paste/pan/drop work, drag-over state lights up (device-untested); attachment uploads post the staged file body host-side under their 120s deadline (device-untested). Not yet a usable app (docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           else
             printf 'No app.plan in this artifact: contract build refused (see windows-plan.log).\r\nThe host exes alone are not Koko; do not try to run this as the app.\r\nUnsigned dev MVP workflow; not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           fi
@@ -489,6 +490,92 @@ jobs:
           path: dist-captures/
           if-no-files-found: error
           retention-days: 90
+      # Unsigned per-user installer around the single-file
+      # koko.exe (packaging/windows/koko.iss): double-click,
+      # no admin, %LOCALAPPDATA%\Programs\Koko + Start Menu
+      # shortcut + uninstaller. Inno Setup 6 is preinstalled
+      # on windows-latest; choco is only a fallback if the
+      # image ever drops it. No signing: no certificate yet
+      # (Grope decision), so SmartScreen warns -- documented
+      # in the artifact README, never faked with self-signing.
+      - name: Build koko-setup.exe (Inno Setup, unsigned, per-user)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist-win-exact/app.plan)) {
+            Write-Host "no app.plan: refusal artifact, no installer"
+            exit 0
+          }
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not preinstalled; falling back to choco"
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed: $LASTEXITCODE" }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          Write-Host "ISCC: $iscc"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
+          if (-not $version) { throw "no workspace version in Cargo.toml" }
+          $kokoExe = (Resolve-Path dist-win-exact/koko.exe).Path
+          $outDir = (Resolve-Path dist-win-exact).Path
+          & $iscc "/DKokoExe=$kokoExe" "/DOutputDir=$outDir" "/DKokoVersion=$version" "/DKokoVersionInfo=$version.0" packaging/windows/koko.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          $setup = Get-Item dist-win-exact/koko-setup.exe
+          Write-Host "koko-setup.exe built: $($setup.Length) bytes (unsigned, per-user)"
+      # Prove the installer actually installs: silent install
+      # to the default per-user dir (no /DIR override, so the
+      # default itself is under test), installed koko.exe
+      # passes --check-bundle with the environment cleared,
+      # then silent uninstall removes it. Evidence lines go
+      # to installer-test.log inside the artifact.
+      - name: Silent install/uninstall test (koko-setup.exe)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist-win-exact/app.plan)) {
+            Write-Host "no app.plan: refusal artifact, no installer test"
+            exit 0
+          }
+          $ErrorActionPreference = 'Stop'
+          $log = 'dist-win-exact/installer-test.log'
+          function Note($msg) { Write-Host $msg; Add-Content -Path $log -Value $msg }
+          $setup = (Resolve-Path dist-win-exact/koko-setup.exe).Path
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Koko'
+          $installedExe = Join-Path $installDir 'koko.exe'
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Koko.lnk'
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+          Note "silent install exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "silent install failed: $($p.ExitCode)" }
+          if (-not (Test-Path $installedExe)) { throw "installed koko.exe missing: $installedExe" }
+          Note "installed koko.exe present: $installedExe ($((Get-Item $installedExe).Length) bytes)"
+          if (-not (Test-Path $shortcut)) { throw "Start Menu shortcut missing: $shortcut" }
+          Note "Start Menu shortcut present: $shortcut"
+          if (-not (Test-Path $uninstaller)) { throw "uninstaller missing: $uninstaller" }
+          Note "uninstaller present: $uninstaller"
+          Remove-Item Env:EXACT_WINDOWS_MODULE -ErrorAction SilentlyContinue
+          Remove-Item Env:EXACT_WINDOWS_FONTS -ErrorAction SilentlyContinue
+          $checkLog = Join-Path $env:RUNNER_TEMP 'installed-check-bundle.log'
+          $p = Start-Process $installedExe -ArgumentList '--check-bundle' -Wait -PassThru -RedirectStandardOutput $checkLog -RedirectStandardError "$checkLog.err"
+          Note "installed koko.exe --check-bundle exit: $($p.ExitCode)"
+          if (Test-Path $checkLog) { Get-Content $checkLog | ForEach-Object { Note "check-bundle: $_" } }
+          if ($p.ExitCode -ne 0) { throw "installed --check-bundle failed: $($p.ExitCode)" }
+          $p = Start-Process $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Note "silent uninstall exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "silent uninstall failed: $($p.ExitCode)" }
+          # The uninstaller relaunches itself from %TEMP%, so
+          # removal can finish after the first process exits.
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Test-Path $installedExe) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+          }
+          if (Test-Path $installedExe) { throw "installed koko.exe still present after uninstall" }
+          Note "installed koko.exe removed after silent uninstall"
+          if (Test-Path $shortcut) { throw "Start Menu shortcut still present after uninstall" }
+          Note "Start Menu shortcut removed after silent uninstall"
       - name: Verify artifact (real preview or labelled refusal)
         id: verify
         shell: bash

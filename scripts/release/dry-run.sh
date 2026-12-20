@@ -1630,6 +1630,9 @@ EOF
          magic_is "$dir/koko.exe" MZ &&
          pe_ok "$dir/koko.exe" &&
          bundle_ok "$dir/koko.exe" &&
+         size_at_least "$dir/koko-setup.exe" 1048576 &&
+         magic_is "$dir/koko-setup.exe" MZ &&
+         pe_ok "$dir/koko-setup.exe" &&
          size_at_least "$dir/hello.plan" 128; then
         payload=1
         # Geist faces in fonts/ beside the exes, same floor as
@@ -1651,14 +1654,17 @@ EOF
           \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) \
           -print0 2>/dev/null)
       fi
-      # Refusal partial mirrors verify: app.plan, koko.exe, or
-      # any exe carrying a valid appended bundle (the bare host
-      # exes alone are a legitimate refusal companion).
+      # Refusal partial mirrors verify: app.plan, koko.exe,
+      # koko-setup.exe, or any exe carrying a valid appended
+      # bundle (the bare host exes alone are a legitimate
+      # refusal companion).
       payload_partial=0
       [ -e "$dir/app.plan" ] && payload_partial=1
       if [ "$payload_partial" -eq 0 ]; then
         while IFS= read -r -d '' bundled_exe; do
-          if [ "$(basename "$bundled_exe" | tr 'A-Z' 'a-z')" = koko.exe ] ||
+          bundled_name=$(basename "$bundled_exe" | tr 'A-Z' 'a-z')
+          if [ "$bundled_name" = koko.exe ] ||
+             [ "$bundled_name" = koko-setup.exe ] ||
              bundle_ok "$bundled_exe"; then
             payload_partial=1
           fi
@@ -1820,6 +1826,7 @@ EOF
           windows-exact:exact-windows-form.exe) continue ;;
           windows-exact:koko_logic.dll) continue ;;
           windows-exact:koko.exe) continue ;;
+          windows-exact:koko-setup.exe) continue ;;
         esac
         if [ "$kind" = release-lib ]; then
           case "$extra_rel" in
@@ -1902,7 +1909,7 @@ blockers=(
   "Web/Tauri: static emitter cannot carry the live daemon link, no site, no Tauri .exe"
   "Android: plan refused, no signed APK (mobile deferred)"
   "Version line undecided: workspace $ws vs koko main 0.3.2 (human decision)"
-  "Installer/signing/notarization undecided, nothing signed (human decision)"
+  "Windows installer is unsigned (Inno Setup per-user, SmartScreen warns); code-signing cert + notarization undecided, nothing signed (human decision)"
   "Parity recapture and painted scroll/idle perf proof still owed"
 )
 note "NOT RELEASE-READY. Open blockers (docs/release-checklist.md):"

@@ -1497,16 +1497,18 @@ refusal_payload() {
 
 # refusal_bundled_exe: the windows-exact refusal legitimately
 # carries the bare host exes + dll (README: host alone is not
-# Koko), but koko.exe -- or any exe carrying a valid appended
-# bundle under another name -- is the single-file build itself.
-# The workflow only bundles when app.plan staged, so one here
+# Koko), but koko.exe, koko-setup.exe (the installer wrapping
+# it), or any exe carrying a valid appended bundle under
+# another name is the single-file build itself. The workflow
+# only bundles/installs when app.plan staged, so one here
 # without app.plan is stale staging hiding a usable build
 # behind a NOT-A-BUILD label.
 refusal_bundled_exe() {
   local exe rel lower
   while IFS= read -r -d '' exe; do
     lower=$(basename "$exe" | tr 'A-Z' 'a-z')
-    if [ "$lower" != koko.exe ] && ! bundle_check "$exe"; then
+    if [ "$lower" != koko.exe ] && [ "$lower" != koko-setup.exe ] &&
+       ! bundle_check "$exe"; then
       continue
     fi
     rel=${exe#"$dir"/}
@@ -1675,6 +1677,15 @@ case "$kind" in
       require_magic "$dir/koko.exe" MZ koko.exe
       require_pe "$dir/koko.exe" koko.exe
       require_bundle "$dir/koko.exe" koko.exe
+      # Unsigned per-user installer wrapping koko.exe
+      # (packaging/windows/koko.iss, Inno Setup): the file a
+      # tester double-clicks to install. It compresses the
+      # whole single-file build, so the exe floor applies;
+      # the workflow silent-installs it and runs the
+      # installed --check-bundle before this gate.
+      require_file "$dir/koko-setup.exe" "$MIN_EXE" koko-setup.exe
+      require_magic "$dir/koko-setup.exe" MZ koko-setup.exe
+      require_pe "$dir/koko-setup.exe" koko-setup.exe
       # The preview is inert without the logic module: the
       # README runs exact-windows.exe with EXACT_WINDOWS_MODULE
       # pointing at koko_logic.dll, and the workflow refuses to
@@ -1692,7 +1703,7 @@ case "$kind" in
         problems="$problems dll-machine-mismatch:koko_logic.dll"
       fi
       status=real
-      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 09018564b8, device-untested); untested on a real device, not a usable app claim yet)"
+      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars) and koko-setup.exe is its unsigned per-user Inno Setup installer (silent install/uninstall tested in CI, SmartScreen warns until a code-signing cert exists); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 09018564b8, device-untested); untested on a real device, not a usable app claim yet)"
     else
       require_nonblank "$dir/windows-plan.log" windows-plan.log
       refusal_bundled_exe

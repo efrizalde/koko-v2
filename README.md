@@ -17,9 +17,10 @@ JSON-RPC 2.0 protocol as every other Koko client.
 
 ## Status
 
-Not released. There is no installer and no signed artifact for any
-platform yet; do not treat CI artifacts as a release. Most MVP
-workflow artifacts are currently `*-REFUSAL-NOT-A-BUILD-*` logs
+Not released. There is no signed artifact for any platform yet
+(the Windows installer below is unsigned); do not treat CI
+artifacts as a release. Most MVP workflow artifacts are
+currently `*-REFUSAL-NOT-A-BUILD-*` logs
 proving the framework refused that platform, not apps; the one
 real payload, the Windows Exact preview (native module, daemon
 HTTP/WebSocket carrier, and live refresh from the `efrizalde/exact`
@@ -43,7 +44,19 @@ bundled inside it; no terminal or environment variables,
 gated in CI on `koko.exe --check-bundle` with the
 environment cleared; measured in MVP run 50566195978 at
 `436819b`, 28.8MB artifact), with the unbundled pieces
-kept beside it for debugging.
+kept beside it for debugging, plus `koko-setup.exe`: an
+unsigned per-user Inno Setup installer
+(`packaging/windows/koko.iss`) wrapping `koko.exe` --
+double-click, no admin prompt, installs to
+`%LOCALAPPDATA%\Programs\Koko` with a Start Menu shortcut
+and uninstaller (desktop shortcut opt-in). CI
+silent-installs it, runs the installed
+`koko.exe --check-bundle`, and silent-uninstalls it on
+every real build. It is unsigned because there is no
+code-signing certificate yet (Grope decision), so Windows
+SmartScreen warns about an unknown publisher
+(More info > Run anyway); that is expected, not faked
+away with self-signing.
 It is still not a usable build yet: untested by Grope on a
 real Windows machine (drag-over dispatch landed on fork 82036c8df3 and
 attachment upload `body_from` plus styled field paint on
@@ -68,7 +81,9 @@ packaging) is landing on the integration branch, re-aligned against
 koko main v0.3.2 — see `docs/alignment-2026-12-19.md` and
 `docs/milestones.md`. No overall completion percentage is claimed:
 the landed slices are not parity-proven. Human decisions still
-open: version line, installer shape, and signing.
+open: version line and signing (the installer shape is
+settled for dev builds: unsigned per-user Inno Setup;
+signing it needs a code-signing certificate).
 Desktop first, mobile later
 (`docs/desktop-first.md`). Per-platform packaging reality — what
 builds, what the framework refuses, and why — is in

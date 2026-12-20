@@ -2,8 +2,10 @@
 
 State at 2026-12-20, integration HEAD `460e498`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
-**Not release-ready.** No tag has been cut, no installer exists, and
-nothing is signed. This file replaces the earlier checklist written
+**Not release-ready.** No tag has been cut and nothing is
+signed; the only installer is the unsigned per-user Windows
+dev installer (`koko-setup.exe`, Inno Setup) in the MVP
+artifact. This file replaces the earlier checklist written
 against pin `b80c346` and the old `exact.mjs` native verbs; those
 verbs, the PR #10 / workflow-permission blocker, and the
 `app.json`-platforms blocker no longer apply (workflow files now
@@ -120,8 +122,10 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    double-click build — plan, dll, and fonts bundled, gated
    on `koko.exe --check-bundle`, measured in MVP run
    50566195978
-   at `436819b` — which is still unsigned, not an installer,
-   and device-untested)
+   at `436819b` — still unsigned and device-untested, now
+   also wrapped by the unsigned per-user `koko-setup.exe`
+   Inno Setup installer, silent install/uninstall tested
+   in CI but not yet by Grope on a real machine)
    or an upstream packager. The preview host is built from the fork's
    floating `koko-windows-host` branch: CI records its HEAD in
    the artifact (`FORK.txt`) and keys the host cache on it, but
@@ -148,14 +152,26 @@ Release engineering (human decisions, in order):
    (0.3.2 at the 2026-12-19 audit) — never reuse a main version
    number for different bits — then bump `[workspace.package]`
    version, date the changelog section, tag `vX.Y.Z`.
-7. **Windows packaging + signing**: Exact ships no installer.
-   Choose portable zip vs NSIS/MSIX wrapper; choose unsigned +
-   checksums + Unknown Publisher/SmartScreen note (koko main's
-   current posture) vs OV/EV Authenticode vs Azure Trusted
-   Signing. Never self-sign and call it publisher identity.
-   Signing, once a certificate exists, is a `release.yml` step
-   after the build and before checksums; it needs repo secrets,
-   so it cannot land before the decision.
+7. **Windows signing** (packaging shape settled for dev
+   builds): Exact ships no installer, so the MVP artifact
+   carries `koko-setup.exe`, an unsigned per-user Inno Setup
+   installer (`packaging/windows/koko.iss`) wrapping the
+   single-file `koko.exe` -- no admin prompt, installs to
+   `%LOCALAPPDATA%\Programs\Koko`, Start Menu shortcut +
+   uninstaller, desktop shortcut opt-in; CI silent-installs
+   it, runs the installed `--check-bundle`, and
+   silent-uninstalls it. What remains is Grope's decision:
+   stay unsigned + checksums + Unknown Publisher/SmartScreen
+   note (koko main's current posture, and the current state:
+   SmartScreen warns, More info > Run anyway) vs buying an
+   OV/EV Authenticode certificate vs Azure Trusted Signing.
+   Signing needs that code-signing certificate; without one
+   it cannot be done honestly. Never self-sign and call it
+   publisher identity. Signing, once a certificate exists,
+   is a workflow step after the build (sign `koko.exe`
+   before packaging, then sign `koko-setup.exe`) and before
+   checksums; it needs repo secrets, so it cannot land
+   before the decision.
 8. **macOS signing/notarization**: once a `.app` exists, Developer
    ID signing + notarization need an Apple account and secrets;
    until then artifacts stay unsigned (right-click > Open) and
