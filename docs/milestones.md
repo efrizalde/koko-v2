@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `80cd83c` (2026-12-21): M1–M4 done;
+Status at integration HEAD `58a0d5e` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,20 +29,20 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50693290590 on HEAD `80cd83c`, all 10 passing;
-round 74 merged — docs46 `0da2af4`, tests58 `286d8a4`
-raw nested payloads and detail folds canonical (data 751
-tests), testscore48 `7bfdcd4` blank target kind, head
-rewind, call deadline; parity merge `0fb2172` landed the seeded Geist
+50695832081 on HEAD `58a0d5e`, all 10 passing;
+round 75 merged — docs47 `285c19d`, tests59 `015b455`
+dock, PR, diff, and org folds canonical, testscore49
+`e24b230` server frames, home fallback, blocked pulls;
+parity merge `0fb2172` landed the seeded Geist
 capture and numbers from MVP run 50663825220 on
 integration; fork slice 18 landed (editor authored
 fonts `db770b5e98`, inline Svg bound paint
 `51c85e30e5`, baseline verdict `0462d21671`, merged
 fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; MVP run 50689079130 on
-integration `8069e20` settled failed (Windows Exact
+fork-tests wired `5dfaffa`; MVP run 50692839168 on
+integration `3642192` settled failed (Windows Exact
 preview job), no artifact claimed from it; MVP run
-50692839168 in progress on integration `3642192`, no
+50696426391 in progress on integration `58a0d5e`, no
 result claimed from it in this audit);
 quality40 scripts slice still dirty/in flight; honest
 estimate ~89%, not 90%, device test still zero,

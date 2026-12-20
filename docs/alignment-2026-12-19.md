@@ -1,12 +1,12 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `80cd83c`; CI is 10 jobs including `cargo-deny`
-> (last verified green on HEAD `80cd83c`: run
-> 50693290590, all 10 passing; round 74 merged — docs46
-> `0da2af4`, tests58 `286d8a4` raw nested payloads and
-> detail folds canonical (data 751 tests), testscore48
-> `7bfdcd4` blank target kind, head rewind, call deadline;
+> HEAD `58a0d5e`; CI is 10 jobs including `cargo-deny`
+> (last verified green on HEAD `58a0d5e`: run
+> 50695832081, all 10 passing; round 75 merged — docs47
+> `285c19d`, tests59 `015b455` dock, PR, diff, and org
+> folds canonical, testscore49 `e24b230` server frames,
+> home fallback, blocked pulls;
 > parity merge `0fb2172` landed the seeded Geist
 > capture (`f3136d6`) and numbers (`c5f6b64`) from MVP
 > run 50663825220 on integration; quality40 scripts
@@ -14,10 +14,10 @@
 > (editor authored fonts `db770b5e98`, inline Svg bound paint `51c85e30e5`,
 > baseline verdict `0462d21671`, merged fork head
 > `7e8893f2a3`; recorded `7dbdf76`, MVP fork-tests wired
-> `5dfaffa`; MVP run 50689079130 on integration
-> `8069e20` settled failed (Windows Exact preview job),
-> no artifact claimed from it; MVP run 50692839168 in
-> progress on integration `3642192`, no result claimed
+> `5dfaffa`; MVP run 50692839168 on integration
+> `3642192` settled failed (Windows Exact preview job),
+> no artifact claimed from it; MVP run 50696426391 in
+> progress on integration `58a0d5e`, no result claimed
 > from it in this audit); honest estimate
 > ~89%, not 90%, device test still zero, unsigned
 > exe/installer, not release-ready), and

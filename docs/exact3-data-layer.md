@@ -1,21 +1,20 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `80cd83c` (round 74
-merged — docs46 `0da2af4`, tests58 `286d8a4` raw nested
-payloads and detail folds canonical (data 751 tests),
-testscore48 `7bfdcd4` blank target kind, head rewind, call
-deadline; parity
+State as of 2026-12-21 at integration HEAD `58a0d5e` (round 75
+merged — docs47 `285c19d`, tests59 `015b455` dock, PR,
+diff, and org folds canonical, testscore49 `e24b230`
+server frames, home fallback, blocked pulls; parity
 merge `0fb2172` landed the seeded Geist capture and
-numbers from MVP run 50663825220; CI on HEAD `80cd83c`
-run 50693290590 success 10/10; quality40 scripts
+numbers from MVP run 50663825220; CI on HEAD `58a0d5e`
+run 50695832081 success 10/10; quality40 scripts
 slice still dirty/in flight; fork slice 18 landed
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; MVP run 50689079130 on
-integration `8069e20` settled failed (Windows Exact
+fork-tests wired `5dfaffa`; MVP run 50692839168 on
+integration `3642192` settled failed (Windows Exact
 preview job), no artifact claimed from it; MVP run
-50692839168 in progress on integration `3642192`, no
+50696426391 in progress on integration `58a0d5e`, no
 result claimed from it in this audit)), framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
