@@ -1,19 +1,20 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `f39f275` (round 71
-merged — docs43 `a63ce61`, tests55 `5a84807` raw rows
-and nested fold fields canonical (data 730 tests),
-testscore45 `835a3b7` padded outbound link identities fold;
-parity
+State as of 2026-12-21 at integration HEAD `8069e20` (round 72
+merged — docs44 `10afc73`, tests56 `2f36946` persisted
+nested state canonical on restore (data 735 tests),
+testscore46 `e041e79` padded notifications route and fold
+their ids; parity
 merge `0fb2172` landed the seeded Geist capture and
-numbers from MVP run 50663825220; CI on HEAD `f39f275`
-run 50683382111 success 10/10; quality40 scripts
+numbers from MVP run 50663825220; CI on HEAD `8069e20`
+run 50686475245 success 10/10; quality40 scripts
 slice still dirty/in flight; fork slice 18 landed
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; MVP run 50681904107 queued,
-no result claimed from it in this audit)), framework
+fork-tests wired `5dfaffa`; MVP run 50685023175 in
+progress on `feat/editor-svg-integration-proof`, no
+result claimed from it in this audit)), framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
