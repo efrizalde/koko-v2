@@ -61,7 +61,12 @@ below is unreleased development, summarized from git history
   end lists, percentage row insets, and decorations — degrade
   mode removed, fork `348a723a19`, and the MVP workflow
   requires `--check-plan` admission with only
-  `EXACT_WINDOWS_MODULE` set);
+  `EXACT_WINDOWS_MODULE` set, and the artifact now also
+  carries the single-file `koko.exe` double-click build —
+  plan, dll, and Geist fonts bundled, no terminal or
+  environment variables, gated on `koko.exe --check-bundle`
+  with the environment cleared, unbundled pieces kept for
+  debugging);
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
   Every MVP artifact passes `scripts/verify-mvp-artifact.sh`
@@ -84,7 +89,9 @@ below is unreleased development, summarized from git history
 
 ### Known gaps (not shipped, not faked)
 
-- No Windows packager in the Exact toolchain; the fork preview
+- No Windows packager in the Exact toolchain (the single-file
+  `koko.exe` above is a fork-host bundle, not an upstream
+  packager or installer); the fork preview
   host has the native module, HTTP/WebSocket carrier, live
   refresh, `data:`/`symbol:` image rendering, and routed text
   fields (caret at text end, single-line paint, no IME),

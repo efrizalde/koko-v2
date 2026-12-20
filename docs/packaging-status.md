@@ -89,16 +89,25 @@ branch: native-module + HTTP/source carrier +
 live-refresh + images + routed-text-fields + inline-Svg +
 host-commands + declared-fetches + paste/selection/pan/drop
 + end-list/insets/decorations (degrade removed) +
-drag-over dispatch slices,
+drag-over dispatch + single-file bundle slices,
 `docs/exact-fork-plan.md`) on windows-latest and uploads
-`exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
+`koko.exe` (single-file double-click build: plan, dll, and
+fonts bundled, gated on `koko.exe --check-bundle` with the
+environment cleared) + `exact-windows-form.exe` +
+`exact-windows.exe` + `app.plan` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
 as `koko-mvp-windows-exact-preview-<sha>`. The artifact also ships
 `fonts/` (Geist + Geist Mono TTFs and `OFL.txt` from
 `apps/koko/assets/fonts/`); the host loads them automatically from
-beside the exe (`EXACT_WINDOWS_FONTS` overrides), so keep the
-folder with the exes. Run from PowerShell in
-the artifact folder (full steps in its `README.txt`):
+beside the unbundled exe (`EXACT_WINDOWS_FONTS` overrides),
+so keep the folder with the unbundled exes (`koko.exe`
+carries its own copy). To run it, double-click `koko.exe` —
+that is the whole install (first launch extracts the
+dll/fonts to `%LOCALAPPDATA%\exact-windows`; a running
+`kokod`, or `KOKO_URL` + `KOKO_TOKEN`, is still required
+for data). The unbundled pieces remain for debugging; from
+PowerShell in the artifact folder (full steps in its
+`README.txt`):
 
 ```powershell
 .\exact-windows.exe --check-module .\koko_logic.dll .\app.plan
@@ -128,10 +137,12 @@ workflow step requiring the dll beside a real plan)
 hard-requires them, so a green job means the bits exist. Whether
 the host opens Koko's UI is still the open question: the Windows
 preview is untested by Grope on a real Windows machine (the
-earlier degrade-mode zip is superseded; the current artifact
-is the no-degrade one from MVP run 50550362680,
-windows-exact-preview 17.9MB real, plan admitted with only
-`EXACT_WINDOWS_MODULE` set), and the carrier slice has only
+earlier degrade-mode zip is superseded; the latest artifact
+is the no-degrade single-file one from MVP run 50566195978
+at `436819b`, windows-exact-preview 28.8MB real, plan
+admitted with only `EXACT_WINDOWS_MODULE` set and
+`koko.exe --check-bundle` passing with the environment
+cleared), and the carrier slice has only
 CI/headless evidence behind it.
 
 Honest limits: preview runs views/text/scroll/lists/buttons/routes;
