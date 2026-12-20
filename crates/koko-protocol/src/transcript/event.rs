@@ -792,4 +792,38 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    #[test]
+    fn unknown_parts_and_decisions_never_serialize_back() {
+        use crate::transcript::{ApprovalDecision, UserMessage};
+        // The payload was dropped at decode; sending the part
+        // back as {"type":"unknown"} would destroy it, so
+        // serialization fails instead.
+        let message: UserMessage = serde_json::from_value(json!({
+            "parts": [{"type": "hologram", "asset": "a1"},
+                      {"type": "text", "text": "hi"}]
+        }))
+        .unwrap();
+        assert!(serde_json::to_value(&message).is_err());
+        let decision: ApprovalDecision =
+            serde_json::from_value(json!({"decision": "defer", "until": "tomorrow"})).unwrap();
+        assert!(serde_json::to_value(&decision).is_err());
+        // Known values still round-trip exactly.
+        let known: UserMessage = serde_json::from_value(json!({
+            "parts": [{"type": "text", "text": "hi"},
+                      {"type": "attachment", "asset_id": "a1", "name": "x.png",
+                       "media_type": "image/png", "size": 3}]
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&known).unwrap(),
+            json!({"parts": [{"type": "text", "text": "hi"},
+                             {"type": "attachment", "asset_id": "a1", "name": "x.png",
+                              "media_type": "image/png", "size": 3}]})
+        );
+        assert_eq!(
+            serde_json::to_value(ApprovalDecision::Deny { reason: None }).unwrap(),
+            json!({"decision": "deny"})
+        );
+    }
 }

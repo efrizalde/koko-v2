@@ -14,6 +14,13 @@ pub const AGENT_TILE_ORDER: [&str; 7] = [
     "antigravity",
 ];
 
+/// Provider kinds are wire words: padding/casing must not
+/// change tile matching (a disabled provider presenting as
+/// ready is the sharp end).
+fn kind_word(kind: &str) -> String {
+    kind.trim().to_lowercase()
+}
+
 /// Kinds that need a model catalog to be ready.
 const MODEL_REQUIRED_KINDS: [&str; 3] = ["omp", "opencode", "pi"];
 
@@ -154,12 +161,12 @@ pub fn agent_tile_state(
     }
     let mine: Vec<&AccountSummary> = accounts
         .iter()
-        .filter(|account| account.provider.kind == kind)
+        .filter(|account| kind_word(&account.provider.kind) == kind_word(kind))
         .collect();
     let signed_in = mine
         .iter()
         .any(|account| account.status == AccountStatus::SignedIn);
-    let needs_models = MODEL_REQUIRED_KINDS.contains(&kind);
+    let needs_models = MODEL_REQUIRED_KINDS.contains(&kind_word(kind).as_str());
     if signed_in {
         return if needs_models && countable_models(status) == 0 {
             AgentTileState::NoModels
@@ -194,8 +201,13 @@ pub fn build_agent_tiles(
     AGENT_TILE_ORDER
         .iter()
         .map(|kind| {
-            let status = statuses.iter().find(|status| status.kind == *kind);
-            let transient = transients.get(*kind).copied().unwrap_or_default();
+            let status = statuses
+                .iter()
+                .find(|status| kind_word(&status.kind) == *kind);
+            let transient = transients
+                .iter()
+                .find(|(key, _)| kind_word(key) == *kind)
+                .map_or_else(AgentTransient::default, |(_, transient)| *transient);
             AgentTile {
                 kind: (*kind).to_string(),
                 label: crate::composer::provider_label(kind),
@@ -203,7 +215,10 @@ pub fn build_agent_tiles(
                     kind,
                     status,
                     accounts,
-                    if disabled_providers.iter().any(|entry| entry == kind) {
+                    if disabled_providers
+                        .iter()
+                        .any(|entry| kind_word(entry) == *kind)
+                    {
                         ProviderAvailability::Disabled
                     } else {
                         ProviderAvailability::Enabled
@@ -250,7 +265,12 @@ pub fn agents_status_line(tiles: &[AgentTile], host: &str, default_kind: Option<
         return "Install or sign in to an agent to continue. Click one to start.".to_string();
     }
     let default_tile = default_kind
-        .and_then(|kind| ready.iter().find(|tile| tile.kind == kind).copied())
+        .and_then(|kind| {
+            ready
+                .iter()
+                .find(|tile| kind_word(&tile.kind) == kind_word(kind))
+                .copied()
+        })
         .unwrap_or(ready[0]);
     if ready.len() == 1 {
         let only = ready[0];
@@ -316,11 +336,11 @@ pub fn agents_continue_label(tiles: &[AgentTile]) -> String {
 #[must_use]
 pub fn default_agent_kind(tiles: &[AgentTile], picked: Option<&str>) -> Option<String> {
     if let Some(picked) = picked
-        && tiles
-            .iter()
-            .any(|tile| tile.kind == picked && tile.state == AgentTileState::Ready)
+        && let Some(tile) = tiles.iter().find(|tile| {
+            kind_word(&tile.kind) == kind_word(picked) && tile.state == AgentTileState::Ready
+        })
     {
-        return Some(picked.to_string());
+        return Some(tile.kind.clone());
     }
     tiles
         .iter()
@@ -503,5 +523,47 @@ mod tests {
         order.sort_unstable();
         order.dedup();
         assert_eq!(order.len(), AGENT_TILE_ORDER.len());
+    }
+
+    #[test]
+    fn padded_or_cased_kinds_still_match_tiles() {
+        use koko_protocol::model::ProviderInstance;
+        let status = ProviderStatus {
+            kind: " codex ".to_string(),
+            available: true,
+            ..ProviderStatus::default()
+        };
+        let account = AccountSummary {
+            provider: ProviderInstance {
+                kind: "Codex".to_string(),
+                instance: "default".to_string(),
+            },
+            status: AccountStatus::SignedIn,
+            ..AccountSummary::default()
+        };
+        let tiles = build_agent_tiles(
+            std::slice::from_ref(&status),
+            &[account],
+            &[],
+            &std::collections::BTreeMap::new(),
+        );
+        let codex = tiles.iter().find(|tile| tile.kind == "codex").unwrap();
+        assert_eq!(codex.state, AgentTileState::Ready);
+        // A padded disabled entry disables; it must not
+        // present as ready.
+        let tiles = build_agent_tiles(
+            &[status],
+            &[],
+            &[" codex ".to_string()],
+            &std::collections::BTreeMap::new(),
+        );
+        let codex = tiles.iter().find(|tile| tile.kind == "codex").unwrap();
+        assert_eq!(codex.state, AgentTileState::Disabled);
+        // Picked kinds match padded/cased, saved canonical.
+        let ready = [tile("codex", AgentTileState::Ready)];
+        assert_eq!(
+            default_agent_kind(&ready, Some(" Codex ")).as_deref(),
+            Some("codex")
+        );
     }
 }

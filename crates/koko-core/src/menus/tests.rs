@@ -596,3 +596,34 @@ fn machine_warn_and_handoff_duplicate_edges() {
     });
     assert!(menu.items.iter().all(|i| i.id != "parent"));
 }
+
+#[test]
+fn handoff_never_offers_current_blank_or_duplicate_kinds() {
+    let provider = |kind: &str| HandoffProvider {
+        kind: kind.to_string(),
+        available: true,
+        default_model: Some("  ".to_string()),
+    };
+    let providers = vec![
+        provider(" codex "),
+        provider(""),
+        provider("pi"),
+        provider(" Pi "),
+        provider("cursor"),
+    ];
+    let model = handoff_model(&providers, "Codex");
+    let targets: Vec<Option<String>> = model
+        .items
+        .iter()
+        .map(|item| match &item.action {
+            MenuAction::OpenHandoff { target } => target.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        vec![Some("pi".to_string()), Some("cursor".to_string())]
+    );
+    assert!(model.items.iter().all(|item| item.detail.is_empty()));
+    assert_eq!(handoff_menu(&providers, " codex ").items.len(), 2);
+}

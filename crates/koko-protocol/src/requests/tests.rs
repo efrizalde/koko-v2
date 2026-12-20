@@ -566,3 +566,43 @@ fn plan_approval_rejects_extra_or_mixed_answer_forms() {
     };
     assert!(!is_plan_approval(&request, &malformed));
 }
+
+#[test]
+fn plan_exit_form_rejects_blank_ids_labels_and_question() {
+    let form = |question: &str, shown: Value, options: Value, approve: &str| {
+        approval(
+            "AskUserQuestion",
+            serde_json::json!({
+                "questions": [{ "question": question, "options": shown }],
+                "koko_plan_exit": { "approve_option_id": approve, "options": options }
+            }),
+            question,
+        )
+    };
+    // Whitespace-only ids/labels are blank, and padding does
+    // not make duplicate options distinct.
+    assert!(
+        plan_exit_form(&form(
+            "Proceed?",
+            serde_json::json!([{ "label": " " }, { "label": "  " }]),
+            serde_json::json!([{ "id": " ", "label": " " }, { "id": "  ", "label": "  " }]),
+            " ",
+        ))
+        .is_none()
+    );
+    assert!(plan_exit_form(&form(
+        "Proceed?",
+        serde_json::json!([{ "label": "Proceed" }, { "label": " Proceed " }]),
+        serde_json::json!([{ "id": "a", "label": "Proceed" }, { "id": "b", "label": " Proceed " }]),
+        "a",
+    ))
+    .is_none());
+    // A blank question names nothing to answer under.
+    assert!(plan_exit_form(&form(
+        "  ",
+        serde_json::json!([{ "label": "Proceed" }, { "label": "Refine" }]),
+        serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "refine", "label": "Refine" }]),
+        "proceed",
+    ))
+    .is_none());
+}

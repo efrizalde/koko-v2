@@ -222,8 +222,8 @@ fn skill_item(item: &SkillInfo, section: &str) -> CompletionItem {
         },
         icon: "skill",
         action: CompletionAction::Skill {
-            name: item.name.clone(),
-            path: item.path.clone(),
+            name: item.name.trim().to_string(),
+            path: item.path.trim().to_string(),
         },
         attached: false,
     }
@@ -411,11 +411,16 @@ pub fn command_items(
                         CompletionItem {
                             section: "Commands".to_string(),
                             title: spec.label.clone(),
-                            detail: format!(
-                                "{} · {}",
+                            // No dangling separator when the
+                            // provider or description is blank.
+                            detail: [
                                 provider_label(provider_kind),
-                                spec.description
-                            ),
+                                spec.description.trim().to_string(),
+                            ]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · "),
                             trailing: format!("/{}", spec.name),
                             icon: "command",
                             action: CompletionAction::NativeCommand {
@@ -555,14 +560,19 @@ pub fn mention_items(
     let mut out: Vec<CompletionItem> = Vec::new();
     // Attached group: items already in the draft lead.
     for attachment in &draft.attachments {
-        let token = format!("@{}", attachment.label);
+        // A blank label tokenizes every bare `@`; it is not
+        // an attached row. Padding is not part of the label.
+        if attachment.label.trim().is_empty() {
+            continue;
+        }
+        let token = format!("@{}", attachment.label.trim());
         let in_text = !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty();
         if in_text {
             out.push(CompletionItem {
                 section: "Attached".to_string(),
-                title: attachment.name.clone(),
+                title: attachment.chip_title().to_string(),
                 detail: token.clone(),
-                trailing: attachment.label.clone(),
+                trailing: attachment.label.trim().to_string(),
                 icon: if attachment.is_image() {
                     "image"
                 } else {
@@ -574,10 +584,17 @@ pub fn mention_items(
         }
     }
     for r in &refs.thread_refs {
+        if r.token.trim().is_empty() || r.thread_id.trim().is_empty() {
+            continue;
+        }
         if !find_token(&draft.text, &r.token, CaseSensitivity::Sensitive).is_empty() {
             out.push(CompletionItem {
                 section: "Attached".to_string(),
-                title: r.title.clone(),
+                title: if r.title.trim().is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    r.title.trim().to_string()
+                },
                 detail: String::new(),
                 trailing: String::new(),
                 icon: "thread",
@@ -589,6 +606,9 @@ pub fn mention_items(
         }
     }
     for path in &refs.file_paths {
+        if path.trim().is_empty() {
+            continue;
+        }
         let token = format!("@{path}");
         if !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty() {
             out.push(CompletionItem {
@@ -610,25 +630,44 @@ pub fn mention_items(
         }
     };
     if matches!(filter, AtFilter::All | AtFilter::Threads) {
-        for candidate in threads.iter().take(cap(threads.len())) {
+        // A blank thread id can never be picked; it must not
+        // occupy one of the capped rows.
+        for candidate in threads
+            .iter()
+            .filter(|c| !c.thread_id.trim().is_empty())
+            .take(cap(threads.len()))
+        {
             out.push(CompletionItem {
                 section: "Threads".to_string(),
-                title: candidate.title.clone(),
-                detail: candidate.snippet.clone(),
-                trailing: candidate.project_name.clone(),
+                title: if candidate.title.trim().is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    candidate.title.trim().to_string()
+                },
+                detail: candidate.snippet.trim().to_string(),
+                trailing: candidate.project_name.trim().to_string(),
                 icon: "thread",
                 action: CompletionAction::Thread {
-                    thread_id: candidate.thread_id.clone(),
-                    title: candidate.title.clone(),
-                    project_id: candidate.project_id.clone(),
-                    project_name: candidate.project_name.clone(),
+                    thread_id: candidate.thread_id.trim().to_string(),
+                    title: candidate.title.trim().to_string(),
+                    project_id: candidate
+                        .project_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string),
+                    project_name: candidate.project_name.trim().to_string(),
                 },
                 attached: false,
             });
         }
     }
     if matches!(filter, AtFilter::All | AtFilter::Files) {
-        for path in files.iter().take(cap(files.len())) {
+        for path in files
+            .iter()
+            .filter(|path| !path.trim().is_empty())
+            .take(cap(files.len()))
+        {
             out.push(CompletionItem {
                 section: "Files".to_string(),
                 title: path.clone(),
@@ -641,22 +680,25 @@ pub fn mention_items(
         }
         // Draft attachments are @-addressable too.
         for attachment in &draft.attachments {
-            let token = format!("@{}", attachment.label);
+            if attachment.label.trim().is_empty() {
+                continue;
+            }
+            let token = format!("@{}", attachment.label.trim());
             if find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty()
-                && fuzzy_score(query, &attachment.label).is_some()
+                && fuzzy_score(query, attachment.label.trim()).is_some()
             {
                 out.push(CompletionItem {
                     section: "Files".to_string(),
-                    title: attachment.name.clone(),
+                    title: attachment.chip_title().to_string(),
                     detail: token,
-                    trailing: attachment.label.clone(),
+                    trailing: attachment.label.trim().to_string(),
                     icon: if attachment.is_image() {
                         "image"
                     } else {
                         "file"
                     },
                     action: CompletionAction::Attachment {
-                        label: attachment.label.clone(),
+                        label: attachment.label.trim().to_string(),
                     },
                     attached: false,
                 });
@@ -666,24 +708,38 @@ pub fn mention_items(
     if matches!(filter, AtFilter::All | AtFilter::Plugins) {
         let mut plugins: Vec<(i64, &SkillInfo)> = skills
             .iter()
-            .filter(|s| s.enabled && s.scope == SkillScope::Plugin)
+            .filter(|s| s.enabled && s.scope == SkillScope::Plugin && !s.name.trim().is_empty())
             .filter_map(|s| skill_rank(query, s).map(|score| (score, s)))
             .collect();
         plugins.sort_by_key(|r| std::cmp::Reverse(r.0));
         for (_, item) in plugins.iter().take(cap(plugins.len())) {
             out.push(CompletionItem {
                 section: "Plugins".to_string(),
+                // Like skill rows: a blank display name falls
+                // back to the invocation name.
                 title: item
                     .display_name
-                    .clone()
-                    .unwrap_or_else(|| item.name.clone()),
-                detail: item.description.clone().unwrap_or_default(),
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| item.name.trim())
+                    .to_string(),
+                detail: item
+                    .description
+                    .as_deref()
+                    .map_or("", str::trim)
+                    .to_string(),
                 trailing: "Plugin".to_string(),
                 icon: "plugin",
                 action: CompletionAction::Plugin {
-                    name: item.name.clone(),
-                    path: item.path.clone(),
-                    display_name: item.display_name.clone(),
+                    name: item.name.trim().to_string(),
+                    path: item.path.trim().to_string(),
+                    display_name: item
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string),
                 },
                 attached: false,
             });

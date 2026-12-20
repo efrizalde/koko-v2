@@ -5,7 +5,7 @@ use crate::composer::PermissionMode;
 use crate::model::ProviderInstance;
 
 /// Where a task lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskScope {
     /// Everywhere.
@@ -15,6 +15,24 @@ pub enum TaskScope {
     /// A scope this client predates.
     #[serde(other)]
     Unknown,
+}
+
+// A future scope has no safe word to send back (widening it
+// would move the item), so serialization fails instead of
+// emitting "unknown" for the daemon to refuse.
+impl Serialize for TaskScope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let word = match self {
+            Self::Global => "global",
+            Self::Project => "project",
+            Self::Unknown => {
+                return Err(serde::ser::Error::custom(
+                    "unknown scope cannot be sent back",
+                ));
+            }
+        };
+        serializer.serialize_str(word)
+    }
 }
 
 /// Task board status. `running`/`needs_review` are daemon-set.
@@ -96,7 +114,10 @@ impl TaskRunState {
     reason = "serde skip_serializing_if signature"
 )]
 fn status_absent_or_unknown(status: &Option<TaskStatus>) -> bool {
-    matches!(status, None | Some(TaskStatus::Unknown))
+    // Daemon-set statuses (running/needs_review) are not
+    // user-settable either: copying one into create/update
+    // params omits it instead of asking the daemon to set it.
+    status.is_none_or(|status| !status.is_user_settable())
 }
 
 /// Serde skip for an optional scope: a future scope copied

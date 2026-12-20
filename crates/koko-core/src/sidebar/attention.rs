@@ -135,7 +135,12 @@ pub fn attention_kind(
     read: ReadState,
     dismissal: Option<i64>,
 ) -> Option<AttentionKind> {
-    if thread.parent_thread_id.is_some()
+    // A blank parent names no parent (nesting reads it as a
+    // root); only a real parent suppresses attention.
+    if thread
+        .parent_thread_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
         || thread.subagent.is_some()
         || thread.status == ThreadStatus::Archived
     {

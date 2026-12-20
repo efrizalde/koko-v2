@@ -365,32 +365,42 @@ pub struct HandoffModel {
     pub items: Vec<MenuItem>,
 }
 
+/// Available hand-off targets: kinds compare trimmed +
+/// lowercased (padding/casing is not identity, matching
+/// `handoff_targets`), blank kinds name no agent, the
+/// current provider is never offered, duplicates collapse.
+fn handoff_providers<'a>(
+    providers: &'a [HandoffProvider],
+    current_kind: &str,
+) -> Vec<(&'a HandoffProvider, String)> {
+    let current = current_kind.trim().to_lowercase();
+    let mut seen: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for provider in providers {
+        let kind = provider.kind.trim().to_lowercase();
+        if provider.available && !kind.is_empty() && kind != current && !seen.contains(&kind) {
+            seen.push(kind.clone());
+            out.push((provider, kind));
+        }
+    }
+    out
+}
+
 /// Hand-off targets: every available provider except the current
 /// harness, labelled for the dialog (`handoff-${kind}`).
 #[must_use]
 pub fn handoff_model(providers: &[HandoffProvider], current_kind: &str) -> HandoffModel {
-    // Duplicate provider rows would mint duplicate menu ids;
-    // the first row for a kind wins.
-    let mut seen: Vec<&str> = Vec::new();
-    let items = providers
-        .iter()
-        .filter(|p| {
-            p.available && p.kind != current_kind && !seen.contains(&p.kind.as_str()) && {
-                seen.push(p.kind.as_str());
-                true
-            }
-        })
-        .map(|p| {
+    let items = handoff_providers(providers, current_kind)
+        .into_iter()
+        .map(|(p, kind)| {
             let mut item = MenuItem::new(
-                &format!("handoff-{}", p.kind),
-                format!("handoff-{}", p.kind),
-                provider_label(&p.kind).to_string(),
+                &format!("handoff-{kind}"),
+                format!("handoff-{kind}"),
+                provider_label(&kind).to_string(),
                 "handoff",
-                MenuAction::OpenHandoff {
-                    target: Some(p.kind.clone()),
-                },
+                MenuAction::OpenHandoff { target: Some(kind) },
             );
-            item.detail = p.default_model.clone().unwrap_or_default();
+            item.detail = p.default_model.as_deref().map_or("", str::trim).to_string();
             item
         })
         .collect();
@@ -406,28 +416,17 @@ pub fn handoff_model(providers: &[HandoffProvider], current_kind: &str) -> Hando
 /// ${provider}` for every available provider but the current one.
 #[must_use]
 pub fn handoff_menu(providers: &[HandoffProvider], current_kind: &str) -> MenuModel {
-    // Duplicate provider rows would mint duplicate menu ids;
-    // the first row for a kind wins.
-    let mut seen: Vec<&str> = Vec::new();
-    let items = providers
-        .iter()
-        .filter(|p| {
-            p.available && p.kind != current_kind && !seen.contains(&p.kind.as_str()) && {
-                seen.push(p.kind.as_str());
-                true
-            }
-        })
-        .map(|p| {
+    let items = handoff_providers(providers, current_kind)
+        .into_iter()
+        .map(|(p, kind)| {
             let mut item = MenuItem::new(
-                &format!("handoff-{}", p.kind),
-                format!("handoff-{}", p.kind),
-                format!("Hand off to {}", provider_label(&p.kind)),
+                &format!("handoff-{kind}"),
+                format!("handoff-{kind}"),
+                format!("Hand off to {}", provider_label(&kind)),
                 "handoff",
-                MenuAction::OpenHandoff {
-                    target: Some(p.kind.clone()),
-                },
+                MenuAction::OpenHandoff { target: Some(kind) },
             );
-            item.detail = p.default_model.clone().unwrap_or_default();
+            item.detail = p.default_model.as_deref().map_or("", str::trim).to_string();
             item
         })
         .collect();

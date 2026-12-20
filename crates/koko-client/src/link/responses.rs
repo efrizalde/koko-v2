@@ -187,10 +187,12 @@ impl Link {
                 if let Ok(sent) = serde_json::from_value::<c::ThreadsSendResult>(result) {
                     out.events.push(LinkEvent::SendAccepted {
                         thread_id,
-                        message_id: if sent.message_id.is_empty() {
+                        // A blank ack id names no message;
+                        // keep the stable client id.
+                        message_id: if sent.message_id.trim().is_empty() {
                             message_id
                         } else {
-                            sent.message_id
+                            sent.message_id.trim().to_string()
                         },
                         turn_id: sent.turn_id,
                         queued: sent.queued,
@@ -303,7 +305,7 @@ impl Link {
                 if let Ok(sent) = serde_json::from_value::<c::ThreadsSendResult>(result) {
                     out.events.push(LinkEvent::SendAccepted {
                         thread_id,
-                        message_id: sent.message_id,
+                        message_id: sent.message_id.trim().to_string(),
                         turn_id: sent.turn_id,
                         queued: sent.queued,
                     });
@@ -473,6 +475,7 @@ impl Link {
                 if let Ok(n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalExitedNotification,
                 >(params)
+                    && !n.terminal_id.trim().is_empty()
                 {
                     out.events.push(LinkEvent::TerminalExited(Box::new(n)));
                 }
@@ -481,6 +484,7 @@ impl Link {
                 if let Ok(n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalActivityNotification,
                 >(params)
+                    && !n.terminal_id.trim().is_empty()
                 {
                     out.events.push(LinkEvent::TerminalActivity(Box::new(n)));
                 }

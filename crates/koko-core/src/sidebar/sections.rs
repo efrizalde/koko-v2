@@ -282,14 +282,20 @@ fn thread_row(
     SidebarRow::Thread {
         id: t.id.clone(),
         project_id: t.project_id.clone(),
-        title: if t.coordinator_project_id.is_some() {
+        // A blank coordinator id is an ordinary thread
+        // (matching settle refusal), not a coordinator row.
+        title: if t
+            .coordinator_project_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty())
+        {
             "Open coordinator".to_string()
-        } else if t.title.is_empty() {
+        } else if t.title.trim().is_empty() {
             "Untitled".to_string()
         } else {
-            t.title.clone()
+            t.title.trim().to_string()
         },
-        provider_kind: t.provider.kind.clone(),
+        provider_kind: t.provider.kind.trim().to_string(),
         glyph: glyph_state(
             t,
             activity,
@@ -300,14 +306,19 @@ fn thread_row(
             },
         ),
         badge: attention.badge,
-        selected: input.selected_id == Some(t.id.as_str()),
+        selected: input
+            .selected_id
+            .is_some_and(|id| !id.trim().is_empty() && id.trim() == t.id.trim()),
         pinned: t.pinned,
         tags: org.map_or_default(|o| o.tags.clone()),
         side_chat: org.is_some_and(ThreadOrg::is_side_chat),
         snoozed: is_snoozed(org, input.now_ms),
         unread: attention.unread,
         attention: attention.kind,
-        coordinator: t.coordinator_project_id.is_some(),
+        coordinator: t
+            .coordinator_project_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty()),
         older: in_older(
             t,
             activity,

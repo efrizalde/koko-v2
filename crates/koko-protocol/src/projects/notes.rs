@@ -39,6 +39,25 @@ pub enum FederationSkipReason {
     Unknown,
 }
 
+// A future scope has no safe word to send back (widening it
+// would move the item), so serialization fails instead of
+// emitting "unknown" for the daemon to refuse.
+impl Serialize for NoteScope {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let word = match self {
+            Self::Global => "global",
+            Self::Project => "project",
+            Self::Thread => "thread",
+            Self::Unknown => {
+                return Err(serde::ser::Error::custom(
+                    "unknown scope cannot be sent back",
+                ));
+            }
+        };
+        serializer.serialize_str(word)
+    }
+}
+
 /// One skipped machine in a federated read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FederationSkipped {
@@ -66,7 +85,7 @@ pub struct Federation {
 }
 
 /// Where a note lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoteScope {
     /// Everywhere.

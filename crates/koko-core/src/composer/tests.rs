@@ -2077,3 +2077,285 @@ fn blank_skill_and_token_identities_name_nothing() {
     assert!(gate.enabled);
     assert_eq!(gate.reason, None);
 }
+
+#[test]
+fn blank_and_padded_attachment_identities_name_nothing() {
+    // Media reading is one rule: padded/cased image types get
+    // image labels, a bare `image/` does not.
+    let none = std::collections::BTreeSet::new();
+    assert_eq!(next_attachment_label(" IMAGE/PNG ", &none), "image1");
+    assert_eq!(next_attachment_label("image/", &none), "file1");
+    assert_eq!(next_attachment_label("image/;x", &none), "file1");
+    // A padded label still occupies its trimmed name, so the
+    // next image cannot reuse it; blank labels occupy nothing.
+    let mut draft = ComposerDraft::default();
+    draft.attachments.push(attachment(" image1 ", "a1"));
+    draft.attachments.push(attachment("  ", "a2"));
+    assert_eq!(
+        next_attachment_label("image/png", &draft.taken_labels()),
+        "image2"
+    );
+    // Padded/cased synthetic paste names still read as pastes.
+    let mut pasted = attachment("file1", "a3");
+    pasted.name = " Pasted-Text.TXT ".to_string();
+    pasted.media_type = " Text/Plain ".to_string();
+    assert_eq!(pasted.kind(), AttachmentKind::PastedText);
+    assert_eq!(pasted.chip_title(), "Pasted text");
+    // Blank names title as a generic attachment; padding is
+    // not title, and none of it rides the wire part.
+    let mut blank = attachment("file2", " a4 ");
+    blank.name = "   ".to_string();
+    blank.media_type = " application/pdf ".to_string();
+    assert_eq!(blank.chip_title(), "Attachment");
+    assert!(matches!(
+        blank.part(),
+        ContentPart::Attachment { ref asset_id, ref name, ref media_type, .. }
+            if asset_id == "a4" && name.is_empty() && media_type == "application/pdf"
+    ));
+    let mut padded = attachment("file3", "a5");
+    padded.name = " report.pdf ".to_string();
+    assert_eq!(padded.chip_title(), "report.pdf");
+    // Quote ids trim; a negative seq names no jump target.
+    let chip = QuoteChip::new(" q1 ".into(), "hi", " t1 ".into(), -5).unwrap();
+    assert_eq!(chip.id, "q1");
+    assert_eq!(chip.source_thread_id, "t1");
+    assert_eq!(chip.source_seq, 0);
+}
+
+#[test]
+fn blank_pending_queue_and_stash_ids_never_collapse() {
+    use koko_protocol::composer::QueuedMessage;
+    use koko_protocol::transcript::UserMessage;
+    let send = |id: &str, thread: &str| PendingSend {
+        message_id: id.to_string(),
+        thread_id: thread.to_string(),
+        parts: Vec::new(),
+        state: PendingState::Sending,
+        delivery: Delivery::Send,
+        created_ms: 0,
+    };
+    let mut pending = PendingSends::default();
+    pending.add(send("", "t1"));
+    pending.add(send("  ", "t1"));
+    pending.add(send(" m1 ", " t1 "));
+    // Blank-id sends keep separate slots; blank lookups and
+    // removals match nothing, padded ones match trimmed.
+    assert_eq!(pending.sends.len(), 3);
+    assert!(pending.get("").is_none());
+    pending.remove(" ");
+    assert_eq!(pending.sends.len(), 3);
+    assert!(pending.get("m1").is_some());
+    assert_eq!(pending.for_thread("t1").len(), 3);
+    assert!(pending.for_thread(" ").is_empty());
+    pending.fail("m1", "  ".to_string());
+    assert_eq!(
+        pending.get("m1").unwrap().failure_line().as_deref(),
+        Some("Your message is saved.")
+    );
+    // Queue: duplicate ids dedupe last-wins, blank ids keep
+    // separate rows and cannot be upserted/removed by name.
+    let queued = |id: &str, text: &str| QueuedMessage {
+        id: id.to_string(),
+        thread_id: "t1".to_string(),
+        message: UserMessage {
+            parts: vec![ContentPart::Text {
+                text: text.to_string(),
+            }],
+        },
+    };
+    let mut queue = QueueState::default();
+    queue.replace(vec![
+        queued("q1", "one"),
+        queued("", "blank a"),
+        queued(" q1 ", "one v2"),
+        queued(" ", "blank b"),
+    ]);
+    assert_eq!(queue.items.len(), 3);
+    assert_eq!(QueueState::item_text(&queue.items[0]), "one v2");
+    queue.upsert(queued("", "blank c"));
+    assert_eq!(queue.items.len(), 4);
+    queue.remove("");
+    assert_eq!(queue.items.len(), 4);
+    queue.editing = Some("  ".to_string());
+    queue.replace(queue.items.clone());
+    assert_eq!(queue.editing, None);
+    // Stash: blank lookups take nothing; padded ids match.
+    let mut stash = PromptStash::default();
+    let draft = ComposerDraft {
+        text: "hi".to_string(),
+        ..ComposerDraft::default()
+    };
+    stash
+        .stash_draft(
+            " s1 ".to_string(),
+            " now ".to_string(),
+            &draft,
+            &DraftRefs::default(),
+            Some("  ".to_string()),
+            " desk ".to_string(),
+        )
+        .unwrap();
+    assert_eq!(stash.entries()[0].id, "s1");
+    assert_eq!(stash.entries()[0].thread_id, None);
+    assert_eq!(stash.entries()[0].machine, "desk");
+    assert!(stash.get("").is_none());
+    assert!(!stash.remove(" "));
+    assert!(stash.get(" s1 ").is_some());
+    assert_eq!(stash_empty_feedback("  "), "No stashed prompts yet");
+    // External gate reasons trim instead of leaking padding.
+    let gate = send_gate(SendGateInputs {
+        connected: true,
+        external_reason: Some("  Waiting for the machine.  "),
+        ..Default::default()
+    });
+    assert_eq!(gate.reason.as_deref(), Some("Waiting for the machine."));
+}
+
+#[test]
+fn blank_mention_identities_occupy_no_rows() {
+    let threads = vec![
+        ThreadCandidate {
+            thread_id: "  ".to_string(),
+            title: "Ghost".to_string(),
+            snippet: String::new(),
+            project_id: None,
+            project_name: String::new(),
+        },
+        ThreadCandidate {
+            thread_id: " t1 ".to_string(),
+            title: "  ".to_string(),
+            snippet: " snip ".to_string(),
+            project_id: Some(" ".to_string()),
+            project_name: " Koko ".to_string(),
+        },
+    ];
+    let mut plugin = skill("  ", "/plugins/ghost");
+    plugin.scope = SkillScope::Plugin;
+    let mut named = skill(" alpha ", " /plugins/alpha ");
+    named.scope = SkillScope::Plugin;
+    named.display_name = Some("  ".to_string());
+    named.description = Some(" does things ".to_string());
+    let mut draft = ComposerDraft {
+        text: "see @image1".to_string(),
+        attachments: vec![attachment(" image1 ", "a1"), attachment(" ", "a2")],
+        quotes: Vec::new(),
+    };
+    draft.attachments[0].name = "  ".to_string();
+    let items = mention_items(
+        "",
+        AtFilter::All,
+        &[" ".to_string(), "src/main.rs".to_string()],
+        &threads,
+        &[plugin, named],
+        &draft,
+        &DraftRefs::default(),
+    );
+    let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    assert!(!titles.contains(&"Ghost"));
+    assert!(titles.contains(&"Untitled"));
+    assert!(titles.contains(&"alpha"));
+    assert!(titles.contains(&"Attachment"));
+    assert!(items.iter().all(|i| !i.title.trim().is_empty()));
+    let thread = items.iter().find(|i| i.section == "Threads").unwrap();
+    assert!(matches!(
+        &thread.action,
+        CompletionAction::Thread { thread_id, project_id, .. }
+            if thread_id == "t1" && project_id.is_none()
+    ));
+    let plugin = items.iter().find(|i| i.section == "Plugins").unwrap();
+    assert_eq!(plugin.detail, "does things");
+    assert!(matches!(
+        &plugin.action,
+        CompletionAction::Plugin { name, path, display_name }
+            if name == "alpha" && path == "/plugins/alpha" && display_name.is_none()
+    ));
+}
+
+#[test]
+fn padded_asset_and_blank_part_identities_do_not_duplicate() {
+    // A padded asset id mentioned by label appends once, not
+    // once as the token part and again as unmentioned.
+    let mut draft = ComposerDraft {
+        text: "see @image1".to_string(),
+        attachments: vec![attachment(" image1 ", " a1 ")],
+        quotes: Vec::new(),
+    };
+    draft.attachments.push(attachment("file1", "  "));
+    let parts = assemble_parts(&draft, &DraftRefs::default(), &[]);
+    let assets: Vec<&str> = parts
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Attachment { asset_id, .. } => Some(asset_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assets, ["a1"]);
+    // Restoring parts: blank identities mint no tokens/refs,
+    // duplicate assets restore once, blank assets need
+    // re-attach, inline image size ignores base64 padding.
+    let parts = vec![
+        ContentPart::FileMention {
+            path: " ".to_string(),
+        },
+        ContentPart::ThreadReference {
+            thread_id: " ".to_string(),
+            title: "Ghost".to_string(),
+            project_id: None,
+        },
+        ContentPart::Skill {
+            name: " ".to_string(),
+            path: "/skills/ghost".to_string(),
+        },
+        ContentPart::Mention {
+            name: "alpha".to_string(),
+            path: " ".to_string(),
+            display_name: None,
+        },
+        ContentPart::Attachment {
+            asset_id: "a1".to_string(),
+            name: "x.png".to_string(),
+            media_type: "image/png".to_string(),
+            size: 10,
+        },
+        ContentPart::Attachment {
+            asset_id: " a1 ".to_string(),
+            name: "x.png".to_string(),
+            media_type: "image/png".to_string(),
+            size: 10,
+        },
+        ContentPart::Attachment {
+            asset_id: " ".to_string(),
+            name: "y.png".to_string(),
+            media_type: "image/png".to_string(),
+            size: 10,
+        },
+        ContentPart::Image {
+            media_type: "image/png".to_string(),
+            data: "aGVs\nbG8=".to_string(),
+        },
+    ];
+    let (draft, refs) = draft_from_parts(&parts);
+    assert_eq!(draft.text, "");
+    assert!(refs.file_paths.is_empty());
+    assert_eq!(refs.thread_refs.len(), 0);
+    assert_eq!(refs.mention_refs.len(), 0);
+    assert_eq!(draft.attachments.len(), 3);
+    assert!(matches!(draft.attachments[0].state, AttachmentState::Ready));
+    assert!(matches!(
+        draft.attachments[1].state,
+        AttachmentState::Failed(_)
+    ));
+    assert_eq!(draft.attachments[1].asset_id, None);
+    assert_eq!(draft.attachments[2].size, 5);
+    // A padded skill name still converts typed /name.
+    let parts = convert_typed_slash_skills(
+        vec![ContentPart::Text {
+            text: "/review now".to_string(),
+        }],
+        &[skill(" review ", " /skills/review ")],
+    );
+    assert!(matches!(
+        &parts[0],
+        ContentPart::Skill { name, path } if name == "review" && path == "/skills/review"
+    ));
+}

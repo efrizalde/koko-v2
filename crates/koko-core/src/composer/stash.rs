@@ -2,6 +2,13 @@
 
 use super::draft::{ComposerDraft, DraftAttachment, DraftRefs, QuoteChip};
 
+/// Id identity: trimmed and non-blank; a blank lookup names
+/// no entry and must not take every blank-id entry with it.
+fn id_eq(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    !a.is_empty() && a == b.trim()
+}
+
 /// Stash capacity.
 pub const STASH_LIMIT: usize = 100;
 /// Full-stash error line.
@@ -11,6 +18,19 @@ pub const STASH_FULL_ERROR: &str =
 pub const STASHED_FEEDBACK: &str = "Prompt stashed";
 /// Feedback after restoring.
 pub const STASH_RESTORED_FEEDBACK: &str = "Stashed prompt restored";
+
+/// Trims an owned string in place (padding is not identity).
+fn trim_owned(mut s: String) -> String {
+    let start = s.len() - s.trim_start().len();
+    let end = s.trim_end().len();
+    if end <= start {
+        s.clear();
+        return s;
+    }
+    s.drain(..start);
+    s.truncate(end - start);
+    s
+}
 
 /// One stashed prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +120,12 @@ pub fn stash_list_label(count: usize) -> String {
 /// Feedback when the stash toggle is pressed with an empty stash.
 #[must_use]
 pub fn stash_empty_feedback(shortcut: &str) -> String {
-    format!("No stashed prompts yet \u{2014} {shortcut} stashes the current draft")
+    let shortcut = shortcut.trim();
+    if shortcut.is_empty() {
+        "No stashed prompts yet".to_string()
+    } else {
+        format!("No stashed prompts yet \u{2014} {shortcut} stashes the current draft")
+    }
 }
 
 /// The prompt stash: drafts set aside on purpose, bounded at
@@ -133,7 +158,7 @@ impl PromptStash {
     /// One entry by id.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&StashEntry> {
-        self.entries.iter().find(|entry| entry.id == id)
+        self.entries.iter().find(|entry| id_eq(&entry.id, id))
     }
 
     /// Entry count.
@@ -160,7 +185,7 @@ impl PromptStash {
     /// Removes an entry. True when one was removed.
     pub fn remove(&mut self, id: &str) -> bool {
         let before = self.entries.len();
-        self.entries.retain(|entry| entry.id != id);
+        self.entries.retain(|entry| !id_eq(&entry.id, id));
         self.entries.len() != before
     }
 
@@ -180,14 +205,16 @@ impl PromptStash {
         machine: String,
     ) -> Result<(ComposerDraft, DraftRefs), &'static str> {
         let entry = StashEntry {
-            id,
-            at,
+            id: trim_owned(id),
+            at: trim_owned(at),
             text: draft.text.clone(),
             attachments: draft.attachments.clone(),
             quotes: draft.quotes.clone(),
             refs: refs.clone(),
-            thread_id,
-            machine,
+            // A blank thread names no thread; padding is not
+            // part of the machine name.
+            thread_id: thread_id.map(trim_owned).filter(|id| !id.is_empty()),
+            machine: trim_owned(machine),
         };
         if self.add(entry) {
             Ok((ComposerDraft::default(), DraftRefs::default()))
@@ -214,7 +241,11 @@ impl PromptStash {
         // discard the current one: refuse, untouched, so the
         // user can delete an entry first.
         if !current.is_empty() {
-            let leaving = self.entries.iter().filter(|entry| entry.id == id).count();
+            let leaving = self
+                .entries
+                .iter()
+                .filter(|entry| id_eq(&entry.id, id))
+                .count();
             if leaving == 0 || self.entries.len() - leaving >= STASH_LIMIT {
                 return None;
             }
@@ -222,7 +253,7 @@ impl PromptStash {
         // Take the entry out instead of cloning it (and then
         // cloning its fields again into the draft); any
         // duplicate-id entries still leave with it, as before.
-        let position = self.entries.iter().position(|entry| entry.id == id)?;
+        let position = self.entries.iter().position(|entry| id_eq(&entry.id, id))?;
         let entry = self.entries.remove(position);
         self.remove(id);
         let auto_stashed = if current.is_empty() {

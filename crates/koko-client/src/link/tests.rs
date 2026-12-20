@@ -1427,3 +1427,39 @@ fn blank_terminal_and_subscription_ids_name_nothing() {
     ));
     assert!(!link.is_live());
 }
+
+#[test]
+fn blank_send_ack_and_terminal_notifications_name_nothing() {
+    let message = koko_protocol::transcript::UserMessage { parts: vec![] };
+    let mut link = live_link();
+    link.send_message("t1", &message, "m1");
+    // A blank ack id keeps the stable client id, like an
+    // omitted one; a padded echo trims.
+    let out = link.on_frame(
+        &json!({"id": 5, "result": {"message_id": "  ", "turn_id": "turn-1"}}).to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SendAccepted { message_id, .. } if message_id == "m1"
+    ));
+    link.send_message("t1", &message, "m2");
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"message_id": " m9 ", "turn_id": "turn-2"}}).to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SendAccepted { message_id, .. } if message_id == "m9"
+    ));
+    // Blank terminal ids drop for exited/activity too, not
+    // just output: no phantom buffer events.
+    for frame in [
+        json!({"method": "terminal.exited", "params": {}}),
+        json!({"method": "terminal.exited", "params": {"terminal_id": "  "}}),
+        json!({"method": "terminal.activity", "params": {}}),
+        json!({"method": "terminal.activity", "params": {"terminal_id": ""}}),
+    ] {
+        let out = link.on_frame(&frame.to_string());
+        assert_eq!(out.events.len(), 0, "{frame}");
+    }
+    assert!(link.is_live());
+}
