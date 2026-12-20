@@ -18,6 +18,70 @@ if [ $# -gt 1 ]; then
 fi
 cd "$(dirname "$0")/../.."
 
+# TOML basic-string escapes in a quoted key are still that key:
+# "vers\u0069on" = "9.9.9" beside the checked version (or an
+# escaped ["work\u0073pace".package] table, "memb\u0065rs"
+# list, or dotted "work\u0073pace"."pack\u0061ge" path) is a
+# second definition cargo reads and every spelling-based scan
+# below missed, exactly like the quoted-key hiding the scans
+# already guard. Every TOML awk below therefore starts by
+# decoding \uXXXX / \UXXXXXXXX / \xXX escapes that yield a
+# key/path character, inside double-quoted strings only:
+# literal strings have no escapes, so 'vers\u0069on' stays the
+# distinct key it is, and escapes yielding punctuation that
+# would change token boundaries (\u002e inside a quoted key is
+# part of that key, not a dotted separator) stay encoded.
+toml_decode_awk=$(cat <<'AWKEOF'
+function toml_hexval(s,   v, i, q) {
+  v = 0
+  for (i = 1; i <= length(s); i++) {
+    q = index("0123456789abcdef", tolower(substr(s, i, 1)))
+    if (q == 0) return -1
+    v = v * 16 + q - 1
+  }
+  return v
+}
+function toml_decode(s,   out, i, c, n, w, code) {
+  out = ""; i = 1
+  while (i <= length(s)) {
+    c = substr(s, i, 1)
+    if (c == "'") {
+      out = out c; i++
+      while (i <= length(s)) {
+        c = substr(s, i, 1); out = out c; i++
+        if (c == "'") break
+      }
+      continue
+    }
+    if (c != "\"") { out = out c; i++; continue }
+    out = out c; i++
+    while (i <= length(s)) {
+      c = substr(s, i, 1)
+      if (c == "\\") {
+        n = substr(s, i + 1, 1)
+        w = (n == "u") ? 4 : (n == "U") ? 8 : (n == "x") ? 2 : 0
+        if (w > 0) {
+          code = toml_hexval(substr(s, i + 2, w))
+          if (code >= 48 && code <= 57 || \
+              code >= 65 && code <= 90 || \
+              code >= 97 && code <= 122 || \
+              code == 45 || code == 95 || code == 43 || \
+              code == 47) {
+            out = out sprintf("%c", code); i += 2 + w; continue
+          }
+        }
+        out = out substr(s, i, 2); i += 2; continue
+      }
+      out = out c; i++
+      if (c == "\"") break
+    }
+  }
+  return out
+}
+{ $0 = toml_decode($0) }
+AWKEOF
+)
+
 # toml_version <file> <table>: version value inside exactly that
 # table. Stops at the next table header, so a version key in a
 # later table (a dependency, say) can never stand in for a missing
@@ -30,7 +94,7 @@ toml_version() {
   # Quoted keys ("version" = ..., 'version' = ...) are the same
   # TOML key; reading only the bare spelling let a second,
   # quoted version key hide beside the one that was checked.
-  awk -v table="[$2]" '
+  awk -v table="[$2]" "$toml_decode_awk"'
     /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
              gsub(/[ \t]/, "", line); f = (line == table) }
     f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ {
@@ -64,7 +128,7 @@ toml_version() {
 # canonical-spelling counts above saw none of them: a drifted
 # 9.9.9 beside the checked 0.1.0 passed. Prints 1 if any.
 toml_alt_defs() {
-  awk -v mode="$2" '
+  awk -v mode="$2" "$toml_decode_awk"'
     /^[ \t]*\[/ {
       line = $0; sub(/[ \t]#.*$/, "", line); gsub(/[ \t]/, "", line)
       bare = line; gsub(/["'\'']/, "", bare)
@@ -115,7 +179,7 @@ fi
 # with the same first-wins hiding, so table counts gate too.
 # Headers may be indented ('  [workspace]' is the same table);
 # column-0-only matching missed the duplicate entirely.
-ws_count=$(awk '
+ws_count=$(awk "$toml_decode_awk"'
   /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[workspace.package]")
           if (f) tables++
@@ -140,7 +204,7 @@ bad=0
 # glob list: a member added outside crates/*/ (or a glob matching
 # nothing) would otherwise escape the inheritance check entirely
 # while carrying its own drifting version.
-members=$(awk '
+members=$(awk "$toml_decode_awk"'
   # Strip a TOML comment (# outside any string) first: a comment
   # inside the members array containing ] used to end the array
   # early, silently skipping every member listed after it, and
@@ -250,7 +314,7 @@ $member_norm"
   # Exactly one such key in exactly one [package] table: a second
   # version.workspace (true beside false) or a duplicate table is
   # invalid TOML whose first value used to stand in for the rest.
-  inherit=$(awk '
+  inherit=$(awk "$toml_decode_awk"'
     /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
             gsub(/[ \t]/, "", line); f = (line == "[package]")
             if (f) tables++ }
@@ -268,7 +332,7 @@ $member_norm"
   # An explicit [package] version beside the inheritance line is
   # a second, drifting carrier (and invalid to cargo); the
   # inheritance grep alone would pass it.
-  if awk '
+  if awk "$toml_decode_awk"'
     /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
             gsub(/[ \t]/, "", line); f = (line == "[package]") }
     f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ { found = 1 }
@@ -294,7 +358,7 @@ fi
 # Duplicate [package] version keys (or a duplicate [package]
 # table) in the Tauri manifest: first-wins parsing hid whichever
 # value drifted, exactly as in [workspace.package] above.
-tauri_count=$(awk '
+tauri_count=$(awk "$toml_decode_awk"'
   /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[package]")
           if (f) tables++ }

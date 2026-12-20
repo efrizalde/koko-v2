@@ -1594,6 +1594,44 @@ printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]
   > "$VFIX/Cargo.toml"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version fixture restored after quoted-key round" 0
+# Escaped TOML keys are still those keys: a "vers\u0069on"
+# duplicate, an escaped duplicate table/members list, an
+# escaped dotted path, and escaped member/tauri spellings each
+# hid a second definition from every spelling-based scan.
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n"vers\\u0069on" = "9.9.9"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped duplicate version key" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n["work\\u0073pace".package]\nedition = "2024"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped duplicate table" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n"memb\\u0065rs" = ["elsewhere/y"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped duplicate members" 1
+printf '"work\\u0073pace"."pack\\u0061ge"."vers\\u0069on" = "9.9.9"\n[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped dotted version path" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+printf '[package]\nversion.workspace = true\n"vers\\u0069on" = "9.9.9"\n' > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped member explicit version" 1
+printf '[package]\nversion.workspace = true\n"vers\\u0069on"."work\\u0073pace" = false\n' > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped member inheritance false" 1
+printf '[package]\nversion.workspace = true\n' > "$VFIX/crates/x/Cargo.toml"
+printf '[package]\nversion = "0.1.0"\n"vers\\u0069on" = "9.9.9"\n' > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version escaped duplicate tauri version" 1
+printf '[package]\nversion = "0.1.0"\n' > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+# A sole escaped spelling is the same key and reads as such;
+# a literal-string 'vers\u0069on' has no escapes and stays a
+# distinct key beside the real version.
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\n"vers\\u0069on" = "0.1.0"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version sole escaped version key" 0
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n'\''vers\\u0069on'\'' = "9.9.9"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version literal escaped key is distinct" 0
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
 
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
@@ -1786,6 +1824,37 @@ printf 'error-prone code checked ok: 0 warnings, 0 errors\n' \
   > "$TMP/log-prose"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-prose"
 expect_status "hyphenated prose not a diagnostic" 0
+# Critical/crit levels, a panicked: crash line, parenthesized
+# levels, en-dash/pipe separators and a dash-separated summary
+# are the same diagnostics under format drift; each counted
+# zero (or one, for the summary) before.
+printf 'critical: contract is invalid\n' > "$TMP/log-critical"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-critical"
+expect_status "critical exact log rejected" 1
+printf 'crit: contract is invalid\n' > "$TMP/log-crit"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-crit"
+expect_status "crit exact log rejected" 1
+printf 'thread main panicked: boom\n' > "$TMP/log-panicked"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-panicked"
+expect_status "panicked-colon exact log rejected" 1
+printf '(warning) one\n{warning} two\n' > "$TMP/log-paren-level"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-paren-level"
+expect_status "parenthesized warnings counted" 1
+printf 'warning \342\200\223 one\nwarning|two\n' > "$TMP/log-endash-pipe"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-endash-pipe"
+expect_status "en-dash/pipe warnings counted" 1
+printf 'warnings - 5\n' > "$TMP/log-summary-dash"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-summary-dash"
+expect_status "dash-summary warnings counted" 1
+expect_contains "dash-summary warning count" "warnings: 5"
+# Bidi controls, a variation selector and a combining mark
+# split the diagnostic word itself like ZWSP did; six
+# differently decorated warnings must count as six.
+printf 'warn\342\200\252ing: one\nwarn\357\270\200ing: two\nwarnin\314\201g: three\nwarn\342\200\216ing: four\nwarn\342\201\246ing: five\nwarn\330\234ing: six\n' \
+  > "$TMP/log-bidi"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-bidi"
+expect_status "bidi/VS/combining warnings counted" 1
+expect_contains "bidi/VS/combining warning count" "warnings: 6"
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -2524,6 +2593,15 @@ sed 's/^perf gate: PASS/\tperf gate: PASS/' \
 run bash "$ROOT/scripts/release/check-perf-medians.sh" \
   "$TMP/perf-indented-pass.log"
 expect_status "perf medians indented PASS caught" 1
+# Standalone/labelled verdict spellings beyond bare FAIL/FAILED
+# spliced beside the canonical PASS were ignored outright.
+for perf_extra in 'FAILURE' 'FAIL: 2 measurements' '[FAIL]' \
+  'perf gate FAILED' 'result: FAIL'; do
+  { cat "$perf_log"; echo "$perf_extra"; } > "$TMP/perf-extra-verdict.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/perf-extra-verdict.log"
+  expect_status "perf medians extra verdict caught: $perf_extra" 1
+done
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the

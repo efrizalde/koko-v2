@@ -131,8 +131,13 @@ while IFS= read -r line || [ -n "$line" ]; do
       # Underscore spelling and colon-less verdicts
       # ('perf_gate: FAIL', 'perf gate FAIL') are the same
       # spliced verdict with no colon to match on.
-      if [[ $lower =~ (^|[^a-z])perf[[:space:]_-]gate([[:space:]]*:|[[:space:]]+(pass|fail)([^a-z]|$)) ]] ||
-         [[ $trimmed == fail || $trimmed == failed ]]; then
+      # Standalone verdict spellings beyond bare FAIL/FAILED
+      # ('FAILURE', 'FAIL: 2 measurements', '[FAIL]') and a
+      # labelled verdict ('result: FAIL') spliced beside the
+      # canonical PASS were ignored the same way.
+      if [[ $lower =~ (^|[^a-z])perf[[:space:]_-]gate([[:space:]]*:|[[:space:]]+(pass|passed|fail|failed|failure)([^a-z]|$)) ]] ||
+         [[ $trimmed =~ ^(\[|\()?(fail|failed|failure)(\]|\))?([:!]|[[:space:]]*[:.-][[:space:]].*)?$ ]] ||
+         [[ $trimmed =~ ^(result|verdict|status|outcome)[[:space:]]*[:=][[:space:]]*(fail|failed|failure)([^a-z]|$) ]]; then
         echo "perf medians: unparseable verdict line: $line" >&2
         fail=1
         continue
