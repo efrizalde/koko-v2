@@ -105,7 +105,13 @@ fn seed_line(block: &Block) -> Option<String> {
             // Padding is not part of the tool name, and a
             // whitespace-only input is no input (bare line,
             // like null/empty) rather than trailing blanks.
+            // A blank name names no tool: the line would
+            // seed as `Tool :` noise, so it contributes
+            // nothing, like an empty text block.
             let name = call.name.trim();
+            if name.is_empty() {
+                return None;
+            }
             if input.trim().is_empty() {
                 Some(format!("Tool {name}:"))
             } else {
@@ -494,5 +500,21 @@ mod tests {
         }
         let seed = build_handoff_seed(&[block]);
         assert!(seed.ends_with("\nTool Bash:"), "{seed}");
+    }
+
+    #[test]
+    fn blank_tool_name_seeds_no_line() {
+        // A blank tool name names no tool: the seed must
+        // not carry a `Tool :` noise line, with or without
+        // input; real tool lines still seed.
+        for name in ["", "   "] {
+            let mut block = tool_block(json!({"command": "bun test"}));
+            if let Block::Tool { call, .. } = &mut block {
+                call.name = name.to_string();
+            }
+            let seed = build_handoff_seed(&[block, tool_block(json!(null))]);
+            assert!(!seed.contains("Tool :"), "{seed}");
+            assert!(seed.ends_with("\nTool Bash:"), "{seed}");
+        }
     }
 }

@@ -1857,3 +1857,174 @@ fn padded_methods_tags_and_open_thread_fold() {
     assert_eq!(out.send.len(), 1);
     assert!(out.send[0].contains("\"sub-t1\""), "{}", out.send[0]);
 }
+
+#[test]
+fn padded_notification_methods_still_route() {
+    // Padding is not part of a method name: a padded
+    // events.ready is the ready that takes the link live,
+    // and padded terminal/preview/changed notifications
+    // fold like their canonical spellings.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 5}}).to_string());
+    link.on_frame(
+        &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 5, "replay_ready": true}})
+            .to_string(),
+    );
+    let out = link.on_frame(
+        &json!({"method": " events.ready ", "params": {"subscription_id": "s1", "head_seq": 5}})
+            .to_string(),
+    );
+    assert!(matches!(out.events[0], LinkEvent::Live { .. }));
+    assert!(link.is_live());
+
+    let out = link.on_frame(
+        &json!({"method": " terminal.output ",
+                "params": {"terminal_id": " term-1 ", "data": "aGkK"}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TerminalOutput { terminal_id, text }
+            if terminal_id == "term-1" && text == "hi\n"
+    ));
+    // Legacy spelling canonicalizes the id the same way.
+    let out = link.on_frame(
+        &json!({"method": "terminals.output",
+                "params": {"terminal_id": " term-1", "text": "yo"}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TerminalOutput { terminal_id, .. } if terminal_id == "term-1"
+    ));
+    let out = link.on_frame(
+        &json!({"method": "terminal.exited",
+                "params": {"terminal_id": "term-1 ", "exit_code": 0}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TerminalExited(n) if n.terminal_id == "term-1"
+    ));
+    let out = link.on_frame(
+        &json!({"method": "terminal.activity",
+                "params": {"terminal_id": " term-1", "thread_id": " t1 ",
+                           "kind": "command_finished"}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TerminalActivity(n)
+            if n.terminal_id == "term-1" && n.thread_id.as_deref() == Some("t1")
+    ));
+    // A blank activity thread reads as absent, not an id
+    // spelled with spaces.
+    let out = link.on_frame(
+        &json!({"method": "terminal.activity",
+                "params": {"terminal_id": "term-1", "thread_id": "  ",
+                           "kind": "output"}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TerminalActivity(n) if n.thread_id.is_none()
+    ));
+}
+
+#[test]
+fn blank_preview_and_progress_notifications_name_nothing() {
+    let mut link = live_link();
+    // A blank preview target opens a preview of nothing;
+    // padded target/thread/title fold canonical, and a
+    // blank title reads as absent.
+    let out = link.on_frame(
+        &json!({"method": "previews.open_requested",
+                "params": {"thread_id": "t1", "target": "  "}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    let out = link.on_frame(
+        &json!({"method": "previews.open_requested",
+                "params": {"thread_id": " t1 ", "target": " http://localhost:3000 ",
+                           "title": "  "}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::PreviewOpenRequested(n)
+            if n.thread_id == "t1"
+                && n.target == "http://localhost:3000"
+                && n.title.is_none()
+    ));
+    // Progress for a blank approval/thread names no card
+    // or thread; padded ids fold canonical.
+    let out = link.on_frame(
+        &json!({"method": "requests.progress",
+                "params": {"approval_id": " ", "thread_id": "t1"}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    let out = link.on_frame(
+        &json!({"method": "requests.progress",
+                "params": {"approval_id": " a1 ", "thread_id": " t1 ",
+                           "method": " browser "}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::RequestProgress { progress }
+            if progress.approval_id == "a1"
+                && progress.thread_id == "t1"
+                && progress.method.as_deref() == Some("browser")
+    ));
+    let out = link.on_frame(
+        &json!({"method": "threads.workspace_progress",
+                "params": {"thread_id": "", "done": 1, "total": 2}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    let out = link.on_frame(
+        &json!({"method": "threads.workspace_progress",
+                "params": {"thread_id": " t1 ", "done": 1, "total": 2,
+                           "current": " api ", "step": " "}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::WorkspaceProgress { progress }
+            if progress.thread_id == "t1"
+                && progress.current.as_deref() == Some("api")
+                && progress.step.is_none()
+    ));
+    assert!(link.is_live());
+}
+
+#[test]
+fn changed_notification_deleted_ids_fold_canonical() {
+    // A padded deleted/purged id removes nothing under its
+    // canonical key; a blank one deletes nothing at all.
+    let mut link = live_link();
+    let out = link.on_frame(
+        &json!({"method": "schedules.changed", "params": {"deleted_id": " s1 "}}).to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SchedulesChanged(note) if note.deleted_id.as_deref() == Some("s1")
+    ));
+    let out = link
+        .on_frame(&json!({"method": "notes.changed", "params": {"purged_id": "  "}}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::NotesChanged(note) if note.purged_id.is_none()
+    ));
+    let out = link.on_frame(
+        &json!({"method": "tasks.items.changed", "params": {"deleted_id": " k1"}}).to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::TasksChanged(note) if note.deleted_id.as_deref() == Some("k1")
+    ));
+}
