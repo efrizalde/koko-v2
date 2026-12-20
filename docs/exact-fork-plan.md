@@ -113,8 +113,9 @@ paste/selection/pan/drop -> 8 end lists/insets/decorations
 (degrade removed) -> 9 drag-over dispatch -> 10 single-file
 double-click build -> 11 styled field paint -> 12 attachment
 upload body_from -> 13 line-clamp -> 14 indeterminate
-progress paint -> 15 IME/mid-text editing.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, and 15 have
+progress paint -> 15 IME/mid-text editing -> 16 Geist/
+DirectWrite capture parity.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, and 16 have
 landed, including live daemon-event refresh via the
 announce transport (koko-data/koko-logic now build
 against fork rev `a6be2ba2be`, slice 15): staged daemon
@@ -126,8 +127,11 @@ fields landed after that (0c4f4db4cc): composer typing reaches
 the module. Inline svg + host commands landed after that
 (4515e5c130): logo/ring render, copy/picker/selection work. Still not usable-complete: the Windows preview is
 untested by Grope on a real Windows machine, and parity,
-installer/signing, and the gaps named per slice remain. The
-Svg/host-commands slice landed on integration (`990e28b`,
+signing (the unsigned per-user `koko-setup.exe` dev
+installer merged at `fc2cd5f` from `4d3db02`, silent
+install/uninstall tested in CI, device-untested; signing
+is a Grope decision), and the gaps named per slice remain.
+The Svg/host-commands slice landed on integration (`990e28b`,
 `10300a3`; MVP run 50537049526 success, windows-exact-preview
 17.8MB real). Declared plan fetches and the remaining
 constructs named above have since landed (slices 7–8) and
@@ -179,8 +183,9 @@ fork diff minimal for rebase.
    real koko plan admitting under --check-plan with only
    EXACT_WINDOWS_MODULE set. Still not usable-complete:
    untested by Grope on a real Windows machine,
-   parity/installer/signing remain (attachment body_from
-   landed in slice 12).
+   parity/signing remain (unsigned per-user dev installer
+   merged at `fc2cd5f`; attachment body_from landed in
+   slice 12).
 
 9. Drag-over dispatch: SLICE LANDED on fork (82036c8df3, merge
    8533ebe3d2). OLE IDropTarget supersedes WM_DROPFILES;

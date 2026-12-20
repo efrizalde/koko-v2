@@ -1,8 +1,9 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `460e498`; CI is 10 jobs including `cargo-deny`
-> (run 50621898751 at `460e498`, all passing), and
+> HEAD `fc2cd5f`; CI is 10 jobs including `cargo-deny`
+> (run 50625150504 at `4fece3b`, all 10 passing; round 57
+> merged), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -25,13 +26,19 @@
 > feature so shipped `koko.exe` paints DirectWrite Geist
 > labels (before that fix it painted the bitmap strike and
 > never loaded the bundled fonts; a headless boot-shell
-> capture rides the MVP job, scratch evidence only, first
-> run still in progress at this audit), and the artifact
+> capture rides the MVP job, scratch evidence only, light
+> run 50619739256 measured with DirectWrite deltas in
+> `docs/exact-fork-plan.md` slice 16 and dark boot shell
+> added in `7aa04a7`), and the artifact
 > now also carries the
 > single-file `koko.exe` double-click build (plan, dll, and
 > fonts bundled; measured in MVP run 50566195978 at
 > `436819b`,
-> device-untested) — not a usable build):
+> device-untested) plus `koko-setup.exe`, an unsigned
+> per-user Inno Setup installer (merged `4d3db02` in
+> `fc2cd5f`, silent install/uninstall tested in CI,
+> device-untested by Grope; signing is a Grope decision)
+> — not a usable build, not release-ready):
 > this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and
 > stand. The forward-looking sections below — Protocol drift

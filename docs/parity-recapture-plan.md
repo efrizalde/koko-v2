@@ -95,9 +95,21 @@ were never loaded by the shipped exe). That slice also adds
 a headless boot-shell capture to the MVP job (bitmap vs
 DirectWrite+Geist scored against the light shell/sidebar/
 transcript/composer references, no daemon in CI) — scratch
-CI evidence, not a manifest capture, and its first MVP run
-(50619739256) was still in progress at this audit; fork pin
+CI evidence, not a manifest capture, and its light MVP run
+50619739256 has since measured the DirectWrite deltas
+(`docs/exact-fork-plan.md` slice 16); fork pin
 unchanged at `a6be2ba2be`, nothing re-captured for the
+manifest, no parity claim follows), and again at
+`fc2cd5f` (round 57 merged at `4fece3b`, CI run
+50625150504 10/10; parity-geist `7aa04a7` adds the dark
+boot-shell capture alongside bitmap/DirectWrite and records
+the Geist/DirectWrite deltas in slice 16 — scratch boot
+shell only, no daemon, not a manifest capture;
+windows-installer `4d3db02` merged in `fc2cd5f` adds the
+unsigned per-user `koko-setup.exe` to the MVP artifact with
+a silent install/uninstall CI test, device-untested by
+Grope, signing a Grope decision, not release-ready; fork
+pin unchanged at `a6be2ba2be`, nothing re-captured for the
 manifest, no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

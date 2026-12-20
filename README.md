@@ -71,9 +71,12 @@ the host with the `directwrite` feature so the shipped
 `koko.exe` paints DirectWrite Geist labels; before that fix
 it painted the bitmap strike and the bundled Geist fonts
 were never loaded. A headless boot-shell capture (bitmap vs
-DirectWrite+Geist, no daemon) rides the MVP job as scratch
-evidence, not a parity claim; no DirectWrite artifact is
-measured yet and the build is still device-untested.
+DirectWrite+Geist, no daemon; dark boot shell added in
+`7aa04a7`) rides the MVP job as scratch evidence, not a
+parity claim. Its light run 50619739256 is measured
+(bitmap vs DirectWrite deltas in `docs/exact-fork-plan.md`
+slice 16, incl. the fork line-height/letter-spacing gap);
+the build is still device-untested.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,

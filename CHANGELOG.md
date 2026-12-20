@@ -79,9 +79,11 @@ below is unreleased development, summarized from git history
   `directwrite` feature so shipped `koko.exe` paints
   DirectWrite Geist labels — before that fix it painted the
   bitmap strike and never loaded the bundled Geist fonts —
-  and a headless boot-shell capture rides the MVP job as
-  scratch evidence, not a parity claim; the artifact also
-  carries `koko-setup.exe`, an unsigned per-user
+  and a headless boot-shell capture (light, plus dark since
+  `7aa04a7`; DirectWrite deltas measured in MVP run
+  50619739256, `docs/exact-fork-plan.md` slice 16) rides the
+  MVP job as scratch evidence, not a parity claim; the
+  artifact also carries `koko-setup.exe`, an unsigned per-user
   Inno Setup installer wrapping `koko.exe` — no admin
   prompt, `%LOCALAPPDATA%\Programs\Koko`, Start Menu
   shortcut + uninstaller, desktop shortcut opt-in, silent
@@ -112,8 +114,9 @@ below is unreleased development, summarized from git history
 
 - No Windows packager in the Exact toolchain (the single-file
   `koko.exe` above is a fork-host bundle, not an upstream
-  packager or installer); the fork preview
-  host has the native module, HTTP/WebSocket carrier, live
+  packager; the `koko-setup.exe` above is an unsigned dev
+  installer, not a signed release installer); the fork
+  preview host has the native module, HTTP/WebSocket carrier, live
   refresh, `data:`/`symbol:` image rendering, and routed text
   fields (single-line paint; IME/mid-text editing landed
   on fork `a6be2ba2be`, device-untested),

@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `460e498`, framework
+State as of 2026-12-20 at integration HEAD `fc2cd5f`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -107,7 +107,11 @@ contract/platform plans, with the data/logic crates on the
   bitmap strike and never loaded the bundled fonts), and it
   now also carries
   the single-file `koko.exe` double-click build (plan, dll,
-  and fonts bundled), and it is untested on a
-  real Windows machine — not a usable build.
+  and fonts bundled) plus `koko-setup.exe`, an unsigned
+  per-user Inno Setup installer (merged `4d3db02` in
+  `fc2cd5f`; CI silent install/`--check-bundle`/uninstall
+  test; signing is a Grope decision), and both are untested
+  by Grope on a real Windows machine — not a usable build,
+  not release-ready.
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).
