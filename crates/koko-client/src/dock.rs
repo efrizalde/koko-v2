@@ -489,6 +489,56 @@ mod tests {
     }
 
     #[test]
+    fn ack_methods_accept_any_payload_shape_verbatim() {
+        // Daemon `Empty` results arrive as null, an empty
+        // object, or a future shape; none may fail decoding,
+        // because success itself is the signal.
+        for method in [
+            terminals::INPUT,
+            terminals::RESIZE,
+            terminals::CLOSE,
+            terminals::SUBSCRIBE,
+            terminals::UNSUBSCRIBE,
+            terminals::ACTIVITY_SET,
+            previews::CLOSE,
+            github_pr::PAGE,
+            github_pr::ACTION,
+        ] {
+            assert_eq!(dock_method(method), Some(method), "{method}");
+            for payload in [Value::Null, json!([]), json!("ok"), json!(0)] {
+                assert_eq!(
+                    decode_dock_result(method, payload.clone()).unwrap(),
+                    DockResult::Ack(payload),
+                    "{method}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typed_dock_method_rejects_null_payload() {
+        // A typed result arriving as null is a malformed reply
+        // naming the method, never an Ack-shaped success.
+        for method in [git::STATUS, files::READ, terminals::CREATE, github_pr::LIST] {
+            let err = decode_dock_result(method, Value::Null).unwrap_err();
+            assert_eq!(err.method, method);
+        }
+    }
+
+    #[test]
+    fn dock_pending_preserves_empty_context() {
+        // An empty-string context is still the caller's
+        // context (an editor path that happens to be blank
+        // must echo back blank, not vanish into None).
+        let pending = DockPending::new("files.list", Some(String::new())).unwrap();
+        assert_eq!(pending.context.as_deref(), Some(""));
+        assert_eq!(pending.method, files::LIST);
+        // Notification names are not dock calls.
+        assert!(DockPending::new("terminal.output", None).is_none());
+        assert!(DockPending::new("previews.open_requested", None).is_none());
+    }
+
+    #[test]
     fn typed_dock_payload_wrong_shape_names_the_method() {
         // A malformed typed payload is an inline dock error
         // naming the method, never an Ack or a panic.

@@ -187,9 +187,14 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 break;
             }
         }
+        // Sentence punctuation after the address (`…@example.com.`)
+        // is not part of the domain; without trimming it the
+        // whole address would slip past the mask.
+        while end > at + 1 && matches!(text.as_bytes()[end - 1], b'.' | b'-') {
+            end -= 1;
+        }
         let domain = &text[at + 1..end];
-        if start < at && domain.contains('.') && !domain.starts_with('.') && !domain.ends_with('.')
-        {
+        if start < at && domain.contains('.') && !domain.starts_with('.') {
             ranges.push(SensitiveRange { start, end });
         }
     }
@@ -360,7 +365,6 @@ mod tests {
         for text in [
             "mail a@localhost today",
             "mail a@.example.com today",
-            "mail a@example.com. today",
             "mail @example.com today",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
@@ -470,6 +474,67 @@ mod tests {
         // Multibyte chars inside the pairing-code window.
         let text = "pairing code éééééééééééééééé 123456";
         let _ = mask_sensitive_text(text);
+    }
+
+    #[test]
+    fn email_at_sentence_end_still_masks() {
+        // The full stop ending the sentence is not part of the
+        // domain and must not let the address through unmasked.
+        assert_eq!(
+            mask_sensitive_text("mail a@example.com."),
+            format!("mail {MASK}.")
+        );
+        assert_eq!(
+            mask_sensitive_text("mail a@example.com... really"),
+            format!("mail {MASK}... really")
+        );
+        assert_eq!(
+            mask_sensitive_text("(a@example.co.uk), thanks"),
+            format!("({MASK}), thanks")
+        );
+        // A domain that is only a trailing dot is no domain.
+        let text = "mail a@example. today";
+        assert_eq!(mask_sensitive_text(text), text);
+        // Hyphenated labels keep their interior hyphens.
+        assert_eq!(
+            mask_sensitive_text("mail a@my-example.com- today"),
+            format!("mail {MASK}- today")
+        );
+    }
+
+    #[test]
+    fn adjacent_secrets_mask_as_separate_ranges() {
+        // Two secrets separated by one space stay two masks;
+        // the merge only joins true overlaps.
+        assert_eq!(
+            mask_sensitive_text("sk-abcdefgh ghp_abcdefgh"),
+            format!("{MASK} {MASK}")
+        );
+        let ranges = sensitive_ranges("sk-abcdefgh ghp_abcdefgh");
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].end + 1, ranges[1].start);
+        // Ranges are byte offsets on char boundaries even
+        // after multibyte text.
+        let text = "héllo sk-abcdefgh";
+        let ranges = sensitive_ranges(text);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(&text[ranges[0].start..ranges[0].end], "sk-abcdefgh");
+    }
+
+    #[test]
+    fn assignment_and_link_detectors_share_the_mask() {
+        // A credentialed link masks its parameter even when
+        // the surrounding text names no assignment.
+        assert_eq!(
+            mask_sensitive_text("open https://x.test/?token=abc123 now"),
+            format!("open https://x.test/?token={MASK} now")
+        );
+        // Fragment-carried tokens still mask via the
+        // assignment detector (`access_token=` names TOKEN).
+        assert_eq!(
+            mask_sensitive_text("https://x.test/#access_token=abc123&x=1"),
+            format!("https://x.test/#access_token={MASK}&x=1")
+        );
     }
 
     #[test]

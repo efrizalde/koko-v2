@@ -218,4 +218,83 @@ mod tests {
         .unwrap();
         assert_eq!(fractional.retry_after_ms(), None);
     }
+
+    #[test]
+    fn request_id_numeric_extremes_round_trip() {
+        for id in [0, -1, i64::MAX, i64::MIN] {
+            let req = Request::new(RequestId::Number(id), "daemon.info", json!({}));
+            let wire = serde_json::to_value(&req).unwrap();
+            assert_eq!(wire["id"], json!(id));
+            let back: Inbound = serde_json::from_value(json!({"id": id, "result": null})).unwrap();
+            assert!(matches!(
+                back,
+                Inbound::Response(r) if r.id == RequestId::Number(id)
+            ));
+        }
+        // An integral float is not an integer id: correlating
+        // it as one would answer the wrong pending call.
+        assert!(serde_json::from_value::<Inbound>(json!({"id": 1.0, "result": {}})).is_err());
+        // A numeric string stays a text id, never coerced.
+        let text: Inbound = serde_json::from_value(json!({"id": "7", "result": {}})).unwrap();
+        assert!(matches!(
+            text,
+            Inbound::Response(r) if r.id == RequestId::Text("7".to_string())
+        ));
+    }
+
+    #[test]
+    fn inbound_null_id_and_null_error_edges() {
+        // `id: null` cannot correlate a response, so a frame
+        // that also names a method reads as a notification.
+        let notif: Inbound =
+            serde_json::from_value(json!({"id": null, "method": "event", "params": {"seq": 1}}))
+                .unwrap();
+        assert!(matches!(
+            notif,
+            Inbound::Notification(n) if n.method == "event" && n.params["seq"] == 1
+        ));
+        // With no method either, the frame decodes as neither.
+        assert!(serde_json::from_value::<Inbound>(json!({"id": null, "result": {}})).is_err());
+        assert!(serde_json::from_value::<Inbound>(json!({})).is_err());
+        // An explicit `"error": null` beside a result is a
+        // success, not an error response.
+        let ok: Inbound =
+            serde_json::from_value(json!({"id": 3, "result": {"ok": true}, "error": null}))
+                .unwrap();
+        assert!(matches!(
+            ok,
+            Inbound::Response(r) if r.error.is_none() && r.result.is_some()
+        ));
+    }
+
+    #[test]
+    fn rpc_error_detail_extraction_rejects_wrong_shapes() {
+        // `data` that is not an object carries no problem or
+        // retry hint, whatever it contains.
+        for data in [
+            json!("retry_after_ms"),
+            json!([250]),
+            json!(250),
+            json!(null),
+        ] {
+            let err: RpcError =
+                serde_json::from_value(json!({"code": -1, "message": "x", "data": data})).unwrap();
+            assert!(err.problem().is_none());
+            assert_eq!(err.retry_after_ms(), None);
+        }
+        // The largest retry hint survives; a string spelling
+        // of one does not parse as a number.
+        let err: RpcError = serde_json::from_value(json!({
+            "code": -1, "message": "x",
+            "data": {"retry_after_ms": u64::MAX, "problem": "capacity"}
+        }))
+        .unwrap();
+        assert_eq!(err.retry_after_ms(), Some(u64::MAX));
+        assert!(err.problem().is_none(), "problem must be an object");
+        let err: RpcError = serde_json::from_value(json!({
+            "code": -1, "message": "x", "data": {"retry_after_ms": "250"}
+        }))
+        .unwrap();
+        assert_eq!(err.retry_after_ms(), None);
+    }
 }

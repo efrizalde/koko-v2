@@ -516,3 +516,68 @@ fn pending_copy_follows_card_kind() {
         "The agent needs your input · it opens when you pause"
     );
 }
+
+#[test]
+fn command_segments_adjacent_and_stray_operators() {
+    // A third `&`/`|` belongs to the next segment, not a
+    // second separator: the card must not invent a command.
+    assert_eq!(command_segments("a &&& b"), vec!["a", "& b"]);
+    // A third pipe is a pipe separator in its own right.
+    assert_eq!(command_segments("a ||| b"), vec!["a", "b"]);
+    // Leading/trailing separators produce no empty rows.
+    assert_eq!(command_segments("&& ls;"), vec!["ls"]);
+    assert_eq!(command_segments("ls &&"), vec!["ls"]);
+    // A stray closing paren does not wedge the depth counter:
+    // later separators still split.
+    assert_eq!(command_segments("echo ) ; ls"), vec!["echo )", "ls"]);
+    // Newlines are ordinary characters in one segment.
+    assert_eq!(
+        command_segments("echo one\necho two"),
+        vec!["echo one\necho two"]
+    );
+}
+
+#[test]
+fn command_text_argv_quoting_and_fallbacks() {
+    // argv words that need quoting are single-quoted, with
+    // embedded quotes escaped the shell way.
+    assert_eq!(
+        command_text(&serde_json::json!({"argv": ["echo", "a b", "it's", ""]})),
+        "echo 'a b' 'it'\\''s' ''"
+    );
+    // Plain words, flags, paths, and assignments stay bare.
+    assert_eq!(
+        command_text(&serde_json::json!({"argv": ["git", "-C", "/tmp/x", "A=1"]})),
+        "git -C /tmp/x A=1"
+    );
+    // `command` wins over `cmd` and `argv`; a non-string
+    // `command` falls through to `cmd`.
+    assert_eq!(
+        command_text(&serde_json::json!({"command": "ls", "cmd": "pwd", "argv": ["id"]})),
+        "ls"
+    );
+    assert_eq!(
+        command_text(&serde_json::json!({"command": 7, "cmd": "pwd"})),
+        "pwd"
+    );
+    // A nested raw payload is read recursively; no shape at
+    // all is empty, never a fabricated command.
+    assert_eq!(
+        command_text(&serde_json::json!({"raw": {"raw": {"cmd": "id"}}})),
+        "id"
+    );
+    assert_eq!(command_text(&serde_json::json!({})), "");
+    assert_eq!(command_text(&serde_json::json!("ls")), "");
+}
+
+#[test]
+fn shell_quote_only_bare_safe_words() {
+    assert_eq!(shell_quote("plain-1.2/x"), "plain-1.2/x");
+    assert_eq!(shell_quote(""), "''");
+    // Glob, tilde, and substitution spellings must quote so
+    // the card shows the literal argument.
+    assert_eq!(shell_quote("*.rs"), "'*.rs'");
+    assert_eq!(shell_quote("~/x"), "'~/x'");
+    assert_eq!(shell_quote("$(id)"), "'$(id)'");
+    assert_eq!(shell_quote("a;b"), "'a;b'");
+}

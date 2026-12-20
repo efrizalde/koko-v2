@@ -648,4 +648,87 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    #[test]
+    fn marker_roles_decode_with_identity_intact() {
+        // Every marker role keeps seq/turn_id for ordering and
+        // grouping even when its payload fields are absent.
+        for role in [
+            "visual",
+            "browser_open",
+            "reverted",
+            "outside_repo_changed",
+            "pull_request_linked",
+            "rotation",
+            "session_cleared",
+            "settings_changed",
+            "history",
+        ] {
+            let e = decode_entry(&json!({"role": role, "seq": 42, "turn_id": "t1"}));
+            assert!(
+                !matches!(e, TranscriptEntry::Unknown { .. }),
+                "{role} must decode as its marker variant"
+            );
+            assert_eq!(e.seq(), 42, "{role}");
+            assert_eq!(e.turn_id(), "t1", "{role}");
+        }
+        // Role names are exact wire spellings, not folded.
+        assert!(matches!(
+            decode_entry(&json!({"role": "Visual", "seq": 1})),
+            TranscriptEntry::Unknown { .. }
+        ));
+        assert!(matches!(
+            decode_entry(&json!({"role": "session-cleared", "seq": 1})),
+            TranscriptEntry::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn oversized_counts_clamp_instead_of_wrapping() {
+        // A count past u32 must not wrap into a small segment
+        // or omitted tally that reorders the transcript.
+        match decode_entry(&json!({
+            "role": "assistant", "segment": 4_294_967_296_i64, "text": "hi"
+        })) {
+            TranscriptEntry::Assistant { segment, .. } => assert_eq!(segment, 0),
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({"role": "history", "omitted": i64::MAX})) {
+            TranscriptEntry::History { omitted, .. } => assert_eq!(omitted, 0),
+            other => panic!("{other:?}"),
+        }
+        // The exact u32 ceiling still decodes.
+        match decode_entry(&json!({"role": "history", "omitted": 4_294_967_295_i64})) {
+            TranscriptEntry::History { omitted, .. } => assert_eq!(omitted, u32::MAX),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn notice_and_summary_optional_fields_stay_absent() {
+        // Explicit null data is no data; a present payload is
+        // kept verbatim for the notice renderer.
+        match decode_entry(&json!({"role": "notice", "text": "hi", "data": null})) {
+            TranscriptEntry::Notice { data, text, .. } => {
+                assert_eq!(data, None);
+                assert_eq!(text, "hi");
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({"role": "notice", "data": {"code": 7}})) {
+            TranscriptEntry::Notice { data, .. } => {
+                assert_eq!(data, Some(json!({"code": 7})));
+            }
+            other => panic!("{other:?}"),
+        }
+        // A mistyped cost reads as absent, not zero-priced.
+        match decode_entry(&json!({"role": "turn_summary", "cost_usd": "1.25"})) {
+            TranscriptEntry::TurnSummary { cost_usd, .. } => assert_eq!(cost_usd, None),
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({"role": "turn_summary", "cost_usd": 0})) {
+            TranscriptEntry::TurnSummary { cost_usd, .. } => assert_eq!(cost_usd, Some(0.0)),
+            other => panic!("{other:?}"),
+        }
+    }
 }
