@@ -76,7 +76,7 @@ pub(crate) use koko_protocol::transcript::{ContentPart, DiffFile, ThreadsDiffRes
 pub(crate) use serde_json::{Value as Json, json};
 
 pub(crate) use crate::shapes::{self, ContractValue};
-pub(crate) use crate::{Koko, PatchInclusion, ThreadSource, arg_f64, arg_str};
+pub(crate) use crate::{Koko, PatchInclusion, ThreadSource, arg_f64, arg_index, arg_str};
 
 mod answer;
 mod attention;

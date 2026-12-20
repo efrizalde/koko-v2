@@ -181,22 +181,29 @@ impl Koko {
                 }
             }
             "handoffClose" => self.shell.handoff = None,
+            // A bogus toast id acts on nothing; a fractional
+            // cast would truncate onto a real toast.
             "toastDismiss" => {
-                let id = f64_usize(arg_f64(args, 0)) as u64;
-                self.shell.toasts.retain(|toast| toast.id != id);
+                if let Some(id) = arg_index(args, 0).and_then(|i| u64::try_from(i).ok()) {
+                    self.shell.toasts.retain(|toast| toast.id != id);
+                }
             }
             "toastAction" => {
-                frames.extend(self.shell_toast_action(store, f64_usize(arg_f64(args, 0)) as u64));
+                if let Some(id) = arg_index(args, 0).and_then(|i| u64::try_from(i).ok()) {
+                    frames.extend(self.shell_toast_action(store, id));
+                }
             }
             "toastOpen" => {
-                let id = f64_usize(arg_f64(args, 0)) as u64;
-                if let Some(thread_id) = self
-                    .shell
-                    .toasts
-                    .iter()
-                    .find(|toast| toast.id == id)
-                    .and_then(|toast| toast.thread_id.clone())
-                {
+                let id = arg_index(args, 0).and_then(|i| u64::try_from(i).ok());
+                if let Some(thread_id) = id.and_then(|id| {
+                    self.shell
+                        .toasts
+                        .iter()
+                        .find(|toast| toast.id == id)
+                        .and_then(|toast| toast.thread_id.clone())
+                        .map(|thread_id| (id, thread_id))
+                }) {
+                    let (id, thread_id) = thread_id;
                     self.shell.toasts.retain(|toast| toast.id != id);
                     frames.extend(self.shell_select_thread(&thread_id));
                 }
@@ -352,8 +359,10 @@ impl Koko {
                     .move_selection(f64_i64(arg_f64(args, 0)));
             }
             "sessionsSelect" => {
-                let at = f64_usize(arg_f64(args, 0));
-                if at < self.shell.sessions.dialog.rows.len() {
+                // A bogus index selects nothing, not row zero.
+                if let Some(at) = arg_index(args, 0)
+                    && at < self.shell.sessions.dialog.rows.len()
+                {
                     self.shell.sessions.dialog.selected = at;
                 }
             }

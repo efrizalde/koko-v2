@@ -934,10 +934,6 @@ fn json_opt_str_and_hash7_edge_cases() {
 fn numeric_casts_saturate_on_malformed_contract_numbers() {
     // Contract numbers arrive as f64: NaN, infinities, and
     // negatives must clamp, never wrap or panic.
-    assert_eq!(f64_usize(f64::NAN), 0);
-    assert_eq!(f64_usize(-3.9), 0);
-    assert_eq!(f64_usize(f64::INFINITY), usize::MAX);
-    assert_eq!(f64_usize(3.9), 3);
     assert_eq!(f64_i64(f64::NAN), 0);
     assert_eq!(f64_i64(f64::NEG_INFINITY), i64::MIN);
     assert_eq!(f64_i64(-3.9), -3);

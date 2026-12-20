@@ -28,17 +28,6 @@ pub(crate) fn u64_f64(value: u64) -> f64 {
     value as f64
 }
 
-/// Contract number to an index/id (values are small integers).
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "bounded by protocol ranges"
-)]
-pub(crate) fn f64_usize(value: f64) -> usize {
-    value as usize
-}
-
 /// Contract number to a signed delta.
 #[allow(
     clippy::cast_possible_truncation,
