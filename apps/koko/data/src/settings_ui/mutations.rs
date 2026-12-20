@@ -315,9 +315,10 @@ impl Koko {
     /// Routes an edit, special-casing toggles that are not plain
     /// document paths (disabled providers, MCP allowlist, OMP).
     pub(super) fn settings_edit_typed(&mut self, store: &mut Store, path: &str, value: Json) {
-        // An empty path names no setting; applying it would
-        // persist a "" entry (or a "" row status).
-        if path.is_empty() {
+        // An empty or padded-segment path names no setting;
+        // applying it would persist a junk entry (or row
+        // status) beside the real one.
+        if !crate::is_canonical_settings_path(path) {
             return;
         }
         if let Some(kind) = path.strip_prefix("disabled_providers.") {
@@ -374,7 +375,13 @@ impl Koko {
         if path == "providers.omp.env.OMP_PROFILE" {
             // Only a text pick names a profile; a non-text
             // value used to clear the stored profile.
-            let Some(pick) = value.as_str().map(str::to_string) else {
+            // A padded pick is no profile name either; it
+            // would store verbatim beside the real profile.
+            let Some(pick) = value
+                .as_str()
+                .filter(|pick| crate::is_canonical_id(pick))
+                .map(str::to_string)
+            else {
                 return;
             };
             let current = self
@@ -405,7 +412,13 @@ impl Koko {
             let tokens = match &value {
                 Json::Number(number) => number.as_u64().map(Some),
                 Json::String(text) if text == "Default" || text.is_empty() => Some(None),
-                Json::String(text) => text.parse::<u64>().ok().map(Some),
+                // Only the canonical spelling is a count:
+                // "+100000"/"0100000" name no row value.
+                Json::String(text) => text
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|tokens| text == &tokens.to_string())
+                    .map(Some),
                 _ => None,
             };
             match tokens {

@@ -492,6 +492,26 @@ pub(crate) fn is_canonical_id(value: &str) -> bool {
     !value.is_empty() && value.trim() == value
 }
 
+/// Whether a `kind:instance` account id names an account
+/// exactly: both halves canonical. The whole string can pass
+/// `is_canonical_id` while a half is padded (`"claude: default"`),
+/// which then rides to the daemon as a junk instance.
+pub(crate) fn is_canonical_account_id(value: &str) -> bool {
+    value
+        .split_once(':')
+        .is_some_and(|(kind, instance)| is_canonical_id(kind) && is_canonical_id(instance))
+}
+
+/// Whether a dotted settings path names a setting exactly:
+/// every segment canonical. A padded segment
+/// (`"background. session_idle_minutes"`, `" orchestration.max_depth"`)
+/// matches no validator and no known field, so the edit
+/// would land in the document's preserved extras and ride
+/// the next write as a junk twin of the real setting.
+pub(crate) fn is_canonical_settings_path(value: &str) -> bool {
+    !value.is_empty() && value.split('.').all(is_canonical_id)
+}
+
 /// The identity a wire id names, or `None` when it names
 /// nothing: padding is not part of an identity, and a blank
 /// id matches no row. Action args refuse padded ids
