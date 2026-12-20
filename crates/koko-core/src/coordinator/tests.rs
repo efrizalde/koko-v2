@@ -1129,3 +1129,129 @@ fn checks_label_total_without_breakdown_is_none() {
         Some(("2 checks skipped".to_string(), ChecksTone::Ok))
     );
 }
+
+#[test]
+fn validate_target_effort_uses_variant_catalog() {
+    use koko_protocol::composer::ModelVariant;
+    let mut catalog = status("codex", vec![PermissionMode::Supervised]);
+    catalog.models = vec![ProviderModel {
+        id: "fast".to_string(),
+        efforts: vec!["low".to_string()],
+        variants: vec![
+            ModelVariant {
+                id: "fast+1m".to_string(),
+                efforts: vec!["max".to_string()],
+                ..ModelVariant::default()
+            },
+            ModelVariant {
+                id: "fast+plain".to_string(),
+                ..ModelVariant::default()
+            },
+        ],
+        ..ProviderModel::default()
+    }];
+    let pick = |model: &str, effort: &str| CoordinatorTarget {
+        model: Some(model.to_string()),
+        effort: Some(effort.to_string()),
+        ..target("codex", "")
+    };
+    // A variant selector is sendable, so its own effort
+    // list governs: "max" is variant-only, "low"/"high"
+    // (model/provider) do not leak into it.
+    assert!(validate_target(&pick("fast+1m", "max"), std::slice::from_ref(&catalog)).is_ok());
+    assert_eq!(
+        validate_target(&pick("fast+1m", "low"), std::slice::from_ref(&catalog)),
+        Err(BAD_EFFORT_ERROR)
+    );
+    assert_eq!(
+        validate_target(&pick("fast+1m", "high"), std::slice::from_ref(&catalog)),
+        Err(BAD_EFFORT_ERROR)
+    );
+    // A variant with no efforts of its own uses the model's.
+    assert!(validate_target(&pick("fast+plain", "low"), std::slice::from_ref(&catalog)).is_ok());
+    assert_eq!(
+        validate_target(&pick("fast+plain", "high"), std::slice::from_ref(&catalog)),
+        Err(BAD_EFFORT_ERROR)
+    );
+    // A model with no efforts of its own uses the
+    // provider's list instead of accepting anything.
+    catalog.models[0].efforts.clear();
+    catalog.models[0].variants.clear();
+    assert!(validate_target(&pick("fast", "high"), std::slice::from_ref(&catalog)).is_ok());
+    assert_eq!(
+        validate_target(&pick("fast", "max"), std::slice::from_ref(&catalog)),
+        Err(BAD_EFFORT_ERROR)
+    );
+}
+
+#[test]
+fn validate_target_trims_kind_and_instance() {
+    let statuses = vec![status("codex", vec![PermissionMode::Supervised])];
+    // Padding is not part of the kind or the instance:
+    // both clean like model/effort already did.
+    let validated = validate_target(&target(" codex ", " work "), &statuses).expect("valid");
+    assert_eq!(validated.provider.kind, "codex");
+    assert_eq!(validated.provider.instance, "work");
+    // A blank kind names no harness, even when a malformed
+    // catalog row carries a blank kind and is available.
+    let blank_catalog = vec![status("", vec![PermissionMode::Supervised])];
+    assert_eq!(
+        validate_target(&target("  ", ""), &blank_catalog),
+        Err(NO_HARNESS_ERROR)
+    );
+    // Blank catalog instances are skipped when defaulting.
+    let mut named = status("codex", vec![PermissionMode::Supervised]);
+    named.instances = vec![String::new(), "  ".to_string(), "work".to_string()];
+    let validated =
+        validate_target(&target("codex", ""), std::slice::from_ref(&named)).expect("valid");
+    assert_eq!(validated.provider.instance, "work");
+    named.instances = vec![" ".to_string()];
+    let validated = validate_target(&target("codex", ""), &[named]).expect("valid");
+    assert_eq!(validated.provider.instance, "default");
+}
+
+#[test]
+fn open_params_and_decisions_clean_padded_ids() {
+    let picked = target("codex", "default");
+    // Blank thread/message ids are absent, not empty-string
+    // ids; padded ids and project id trim.
+    let params = build_open_params(" p1 ", &picked, Some("go"), Some("  "), Some(""));
+    assert_eq!(params.project_id, "p1");
+    assert_eq!(params.thread_id, None);
+    assert_eq!(params.message_id, None);
+    let params = build_open_params("p1", &picked, Some("go"), Some(" mine "), Some(" m1 "));
+    assert_eq!(params.thread_id.as_deref(), Some("mine"));
+    assert_eq!(params.message_id.as_deref(), Some("m1"));
+    // A padded existing-coordinator id sends to the real id.
+    assert_eq!(
+        decide_before_send(Some(" coord-1 "), params),
+        CoordinatorSendDecision::SendNormal {
+            thread_id: "coord-1".to_string()
+        }
+    );
+    // A padded echo of our optimistic thread is ours, not a
+    // race winner; a padded winner id trims too.
+    let ours: CoordinatorOpenResult = serde_json::from_value(json!({
+        "thread": { "id": " mine ", "project_id": "p1", "title": "Alpha coordinator" },
+        "created": true
+    }))
+    .expect("result");
+    assert_eq!(
+        decide_after_open("mine", &ours),
+        CoordinatorSendDecision::Opened {
+            thread_id: "mine".to_string(),
+            created: true
+        }
+    );
+    let winner: CoordinatorOpenResult = serde_json::from_value(json!({
+        "thread": { "id": " winner ", "project_id": "p1", "title": "Alpha coordinator" },
+        "created": false
+    }))
+    .expect("result");
+    assert_eq!(
+        decide_after_open("mine", &winner),
+        CoordinatorSendDecision::ResendToWinner {
+            thread_id: "winner".to_string()
+        }
+    );
+}

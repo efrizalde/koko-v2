@@ -61,7 +61,7 @@ fn resolve_with(
         // unusable as a blank one: fall through to the files
         // instead of emitting an endpoint no socket accepts.
         let ws_url = normalize_ws_url(url);
-        if !token.is_empty() && has_host(&ws_url) {
+        if !token.is_empty() && usable_authority(&ws_url) {
             return Ok(Endpoint {
                 ws_url,
                 token: token.to_string(),
@@ -82,7 +82,22 @@ fn resolve_with(
         // bare authority): a trailing slash or a missing
         // port must not produce `ws://host:9//ws` or a
         // portless authority no socket accepts.
-        (Some(listen), _) => normalize_ws_url(&listen),
+        (Some(listen), _) => {
+            // A hostless or bad-port listen file is a
+            // discovery error here, like a garbage port
+            // file, not an undialable endpoint later. It
+            // does not fall back to the port file: the
+            // listen file outranks it, so its contents are
+            // the daemon's stated address.
+            let ws_url = normalize_ws_url(&listen);
+            if !usable_authority(&ws_url) {
+                return Err(ClientError::Discovery(format!(
+                    "invalid daemon.listen in {} (is kokod running?)",
+                    dir.display()
+                )));
+            }
+            ws_url
+        }
         (None, Some(port)) => {
             // A garbage port file is a discovery error here,
             // not a confusing connect failure later.
@@ -104,23 +119,43 @@ fn resolve_with(
     Ok(Endpoint { ws_url, token })
 }
 
-/// Whether a normalized URL names a host: an authority of
-/// `:4173` or `user@:4173` carries a port/userinfo but no
-/// host, and no socket can dial it.
-fn has_host(ws_url: &str) -> bool {
+/// Whether a normalized URL names a dialable authority: a
+/// non-empty host and, when a port is spelled out, a real
+/// one. An authority of `:4173` or `user@:4173` carries a
+/// port/userinfo but no host, and `host:abc` / `host:0` /
+/// `host:65536` carry a port no socket accepts; both are as
+/// unusable as a blank address.
+fn usable_authority(ws_url: &str) -> bool {
     let Some((_, rest)) = ws_url.split_once("://") else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
+    let valid_port = |port: &str| port.parse::<u16>().is_ok_and(|port| port != 0);
     if let Some(bracketed) = host.strip_prefix('[') {
-        return bracketed
-            .split_once(']')
-            .is_some_and(|(inside, _)| !inside.is_empty());
+        return bracketed.split_once(']').is_some_and(|(inside, after)| {
+            !inside.is_empty()
+                && match after.strip_prefix(':') {
+                    Some(port) => valid_port(port),
+                    None => after.is_empty(),
+                }
+        });
     }
-    !host.split(':').next().unwrap_or_default().is_empty()
+    if host.contains(['[', ']']) {
+        return false;
+    }
+    match host.rsplit_once(':') {
+        Some((name, port)) => !name.is_empty() && valid_port(port),
+        None => !host.is_empty(),
+    }
 }
 
 /// Normalizes a user-supplied daemon address to a `/ws` WebSocket URL:
@@ -457,5 +492,70 @@ mod tests {
         .unwrap();
         assert_eq!(ep.ws_url, "ws://user@daemon.test:5000/ws");
         assert_eq!(ep.token, "env-token");
+    }
+
+    #[test]
+    fn resolve_bad_port_env_url_falls_through_to_files() {
+        let dir = ScratchDir::new("env-bad-port");
+        dir.write("daemon.token", "file-token");
+        dir.write("daemon.port", "4321");
+        // A spelled-out port no socket accepts (non-numeric,
+        // zero, out of range) or junk after a bracketed host
+        // is as unusable as a hostless URL.
+        for url in [
+            "ws://daemon.test:abc",
+            "ws://daemon.test:0",
+            "ws://daemon.test:65536",
+            "ws://daemon.test:-1",
+            "ws://[::1]:abc",
+            "ws://[::1]junk",
+            "ws://daemon test:4173",
+        ] {
+            let ep =
+                resolve_with(Some(url.into()), Some("env-token".into()), Some(&dir.0)).unwrap();
+            assert_eq!(ep.ws_url, "ws://127.0.0.1:4321/ws", "{url}");
+            assert_eq!(ep.token, "file-token", "{url}");
+        }
+        // Boundary ports in the env URL still win.
+        for port in ["1", "65535"] {
+            let ep = resolve_with(
+                Some(format!("ws://daemon.test:{port}")),
+                Some("env-token".into()),
+                Some(&dir.0),
+            )
+            .unwrap();
+            assert_eq!(ep.ws_url, format!("ws://daemon.test:{port}/ws"));
+        }
+    }
+
+    #[test]
+    fn resolve_garbage_listen_file_errors() {
+        let dir = ScratchDir::new("listen-garbage");
+        dir.write("daemon.token", "tok");
+        // The listen file outranks the port file, so a
+        // garbage listen address errors instead of silently
+        // dialing the port file's address or an undialable
+        // authority.
+        dir.write("daemon.port", "4321");
+        for listen in [
+            ":5000",
+            "ws://",
+            "daemon.test:abc",
+            "daemon.test:0",
+            "daemon.test:65536",
+            "[]:4173",
+            "[::1]:abc",
+        ] {
+            dir.write("daemon.listen", listen);
+            let err = resolve_with(None, None, Some(&dir.0)).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid daemon.listen"),
+                "{listen}: {err}"
+            );
+        }
+        // A usable listen address still beats the port file.
+        dir.write("daemon.listen", "[::1]:5000");
+        let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
+        assert_eq!(ep.ws_url, "ws://[::1]:5000/ws");
     }
 }

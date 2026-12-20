@@ -33,7 +33,15 @@ impl UsageProjection {
     /// Seeds from a snapshot usage value.
     pub fn seed(&mut self, usage: &ProviderUsage) {
         self.context = usage.context;
-        self.limits = usage.limits.clone().unwrap_or_default();
+        // Dedupe like a merge: a snapshot carrying one
+        // window twice must not keep a stale copy a later
+        // update can never reach (it would pin the tone).
+        self.limits = Vec::new();
+        if let Some(limits) = &usage.limits {
+            for limit in limits {
+                self.upsert_limit(limit);
+            }
+        }
         self.prompt_cache.clone_from(&usage.prompt_cache);
     }
 
@@ -48,17 +56,34 @@ impl UsageProjection {
         }
         if let Some(limits) = &usage.limits {
             for limit in limits {
-                let slot = self.limits.iter_mut().find(|existing| {
-                    match (existing.window_minutes, limit.window_minutes) {
-                        (Some(a), Some(b)) => a == b,
-                        _ => existing.name == limit.name,
-                    }
-                });
-                match slot {
-                    Some(existing) => *existing = limit.clone(),
-                    None => self.limits.push(limit.clone()),
-                }
+                self.upsert_limit(limit);
             }
+        }
+    }
+
+    fn upsert_limit(&mut self, limit: &UsageLimit) {
+        let slot = self.limits.iter_mut().find(|existing| {
+            match (existing.window_minutes, limit.window_minutes) {
+                (Some(a), Some(b)) => a == b,
+                _ => existing.name == limit.name,
+            }
+        });
+        match slot {
+            Some(existing) => {
+                let mut next = limit.clone();
+                // An update that omits the window (matched
+                // by name) or the name (matched by window)
+                // keeps the identity it matched on, instead
+                // of erasing it for the next update.
+                if next.window_minutes.is_none() {
+                    next.window_minutes = existing.window_minutes;
+                }
+                if next.name.trim().is_empty() {
+                    next.name.clone_from(&existing.name);
+                }
+                *existing = next;
+            }
+            None => self.limits.push(limit.clone()),
         }
     }
 
@@ -651,5 +676,63 @@ mod tests {
         // A NaN limit never poisons the tone.
         projection.seed(&usage(0, 200, vec![limit("bad", f64::NAN, None)]));
         assert_eq!(projection.tone(), RingTone::Normal);
+        // Negative percents are no pressure; infinite is.
+        projection.seed(&usage(0, 200, vec![limit("neg", -50.0, None)]));
+        assert_eq!(projection.tone(), RingTone::Normal);
+        projection.seed(&usage(0, 200, vec![limit("inf", f64::INFINITY, None)]));
+        assert_eq!(projection.tone(), RingTone::Critical);
+    }
+
+    #[test]
+    fn usage_seed_dedupes_duplicate_windows_last_wins() {
+        let mut projection = UsageProjection::default();
+        // One window spelled twice in a snapshot: the later
+        // entry is the current one, and no stale copy stays
+        // behind for a later update to miss.
+        projection.seed(&usage(
+            0,
+            200,
+            vec![
+                limit("5h", 99.0, Some(300)),
+                limit("weekly", 5.0, Some(10_080)),
+                limit("5h", 10.0, Some(300)),
+            ],
+        ));
+        assert_eq!(projection.limits.len(), 2);
+        assert_eq!(projection.tone(), RingTone::Normal);
+        projection.merge(&usage(0, 0, vec![limit("5h", 20.0, Some(300))]));
+        assert_eq!(projection.limits.len(), 2);
+        assert_eq!(projection.limits[0].used_percent, 20.0);
+        // Name-keyed duplicates (no window) dedupe too.
+        projection.seed(&usage(
+            0,
+            200,
+            vec![limit("session", 99.0, None), limit("session", 1.0, None)],
+        ));
+        assert_eq!(projection.limits.len(), 1);
+        assert_eq!(projection.tone(), RingTone::Normal);
+    }
+
+    #[test]
+    fn usage_merge_keeps_matched_identity() {
+        let mut projection = UsageProjection::default();
+        projection.seed(&usage(0, 200, vec![limit("5h", 10.0, Some(300))]));
+        // An update matched by name that omits the window
+        // keeps it, so the next window-keyed update still
+        // lands on the same slot instead of duplicating.
+        projection.merge(&usage(0, 0, vec![limit("5h", 50.0, None)]));
+        assert_eq!(projection.limits.len(), 1);
+        assert_eq!(projection.limits[0].window_minutes, Some(300));
+        projection.merge(&usage(0, 0, vec![limit("renamed", 60.0, Some(300))]));
+        assert_eq!(projection.limits.len(), 1);
+        assert_eq!(projection.limits[0].name, "renamed");
+        // A blank name matched by window keeps the label.
+        projection.merge(&usage(0, 0, vec![limit("", 70.0, Some(300))]));
+        assert_eq!(projection.limits.len(), 1);
+        assert_eq!(projection.limits[0].name, "renamed");
+        assert_eq!(projection.limits[0].used_percent, 70.0);
+        // Same name, different windows are different limits.
+        projection.merge(&usage(0, 0, vec![limit("renamed", 5.0, Some(10_080))]));
+        assert_eq!(projection.limits.len(), 2);
     }
 }

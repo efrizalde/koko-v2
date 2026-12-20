@@ -184,7 +184,12 @@ impl SettingsDocument {
             .map_or_default(|items| {
                 items
                     .iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
+                    // Blank entries name no provider; padding
+                    // is not part of a kind. Neither may ride
+                    // into the exclusion set sent back out.
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|kind| !kind.is_empty())
+                    .map(str::to_string)
                     .collect()
             })
     }
@@ -794,6 +799,15 @@ mod tests {
         assert_eq!(
             doc.untracked_providers(),
             BTreeSet::from(["codex".to_string(), "pi".to_string()])
+        );
+        // Blank entries name no provider and padding is not
+        // part of a kind: neither rides into the set.
+        let doc = SettingsDocument::from_value(json!({
+            "usage": {"untracked_providers": ["", "  ", " pi ", "pi"]}
+        }));
+        assert_eq!(
+            doc.untracked_providers(),
+            BTreeSet::from(["pi".to_string()])
         );
         for value in [
             json!({"usage": {"untracked_providers": "pi"}}),

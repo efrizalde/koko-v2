@@ -181,9 +181,13 @@ pub fn validate_target(
     target: &CoordinatorTarget,
     statuses: &[ProviderStatus],
 ) -> Result<CoordinatorTarget, &'static str> {
+    // Kind is trimmed like model/effort below, and a blank
+    // kind names no harness even if a malformed catalog row
+    // carries one.
+    let kind = target.provider.kind.trim();
     let provider = statuses
         .iter()
-        .find(|candidate| candidate.kind == target.provider.kind)
+        .find(|candidate| !kind.is_empty() && candidate.kind == kind)
         .filter(|candidate| candidate.available)
         .ok_or(NO_HARNESS_ERROR)?;
     let model = target
@@ -199,16 +203,12 @@ pub fn validate_target(
         .filter(|effort| !effort.is_empty())
         .map(str::to_string);
     if let Some(effort) = &effort {
-        let offered: &[String] = model
-            .as_deref()
-            .and_then(|model_id| {
-                provider.models.iter().find(|candidate| {
-                    candidate.id == model_id || candidate.resolved_id.as_deref() == Some(model_id)
-                })
-            })
-            .map_or(&provider.supported_efforts, |candidate| {
-                candidate.efforts.as_slice()
-            });
+        // The same resolution the composer chip uses:
+        // variant selector -> model -> provider. A variant
+        // id (`fast+1m`) is a sendable selector, so its own
+        // effort list governs, not the provider's.
+        let picked = crate::composer::find_model(provider, model.as_deref());
+        let offered = crate::composer::effort_options(provider, picked, model.as_deref());
         if !offered.is_empty() && !offered.iter().any(|entry| entry == effort) {
             return Err(BAD_EFFORT_ERROR);
         }
@@ -229,22 +229,28 @@ pub fn validate_target(
             }
         }
     };
-    let instance = if target.provider.instance.trim().is_empty() {
-        if provider.instances.iter().any(|entry| entry == "default") {
+    let picked_instance = target.provider.instance.trim();
+    let instance = if picked_instance.is_empty() {
+        // Blank catalog entries name no account: skip them
+        // when defaulting instead of sending one verbatim.
+        let mut usable = provider
+            .instances
+            .iter()
+            .map(|entry| entry.trim())
+            .filter(|entry| !entry.is_empty());
+        if usable.clone().any(|entry| entry == "default") {
             "default".to_string()
         } else {
-            provider
-                .instances
-                .first()
-                .cloned()
-                .unwrap_or_else(|| "default".to_string())
+            usable
+                .next()
+                .map_or_else(|| "default".to_string(), str::to_string)
         }
     } else {
-        target.provider.instance.clone()
+        picked_instance.to_string()
     };
     Ok(CoordinatorTarget {
         provider: ProviderInstance {
-            kind: target.provider.kind.clone(),
+            kind: kind.to_string(),
             instance,
         },
         model,
@@ -262,8 +268,16 @@ pub fn build_open_params(
     thread_id: Option<&str>,
     message_id: Option<&str>,
 ) -> CoordinatorOpenParams {
+    // Ids clean like the opening message: blank names no
+    // thread/message (absent, not an empty-string id the
+    // daemon must refuse), padding is not part of the id.
+    let clean_id = |id: Option<&str>| {
+        id.map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    };
     CoordinatorOpenParams {
-        project_id: project_id.to_string(),
+        project_id: project_id.trim().to_string(),
         provider: target.provider.clone(),
         model: target.model.clone(),
         effort: target.effort.clone(),
@@ -272,8 +286,8 @@ pub fn build_open_params(
             .map(str::trim)
             .filter(|message| !message.is_empty())
             .map(str::to_string),
-        thread_id: thread_id.map(str::to_string),
-        message_id: message_id.map(str::to_string),
+        thread_id: clean_id(thread_id),
+        message_id: clean_id(message_id),
     }
 }
 
@@ -311,8 +325,12 @@ pub fn decide_before_send(
     existing_coordinator_id: Option<&str>,
     params: CoordinatorOpenParams,
 ) -> CoordinatorSendDecision {
-    // A blank existing id names no coordinator to send to.
-    match existing_coordinator_id.filter(|id| !id.trim().is_empty()) {
+    // A blank existing id names no coordinator to send to;
+    // padding is not part of a real one.
+    match existing_coordinator_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
         Some(thread_id) => CoordinatorSendDecision::SendNormal {
             thread_id: thread_id.to_string(),
         },
@@ -326,14 +344,18 @@ pub fn decide_after_open(
     optimistic_thread_id: &str,
     result: &CoordinatorOpenResult,
 ) -> CoordinatorSendDecision {
-    if result.thread.id == optimistic_thread_id {
+    // Padding is not part of the id on either side: a
+    // padded echo of our own thread is still ours, not a
+    // race winner to resend to.
+    let thread_id = result.thread.id.trim();
+    if thread_id == optimistic_thread_id.trim() {
         CoordinatorSendDecision::Opened {
-            thread_id: result.thread.id.clone(),
+            thread_id: thread_id.to_string(),
             created: result.created,
         }
     } else {
         CoordinatorSendDecision::ResendToWinner {
-            thread_id: result.thread.id.clone(),
+            thread_id: thread_id.to_string(),
         }
     }
 }
