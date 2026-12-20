@@ -91,14 +91,33 @@ clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
 # space-before-colon spellings ([warning] / warning :) count
 # too: they are the same diagnostic under format drift, and
 # counting zero of them passes any ceiling by construction.
-errors=$(printf '%s\n' "$clean" \
-  | grep -ciE '(^|[^A-Za-z])(\[[[:space:]]*)?error[[:space:]]*(\]|\[|:|\(([A-Za-z0-9_-]{2,}|[A-Za-rt-z0-9_-])\):)' || true)
+# Count occurrences, not lines: grep -c counted a line holding
+# two diagnostics ("warning: a; warning: b", or adjacent
+# "warning:warning:") once, so a spliced/compacted log passed
+# the ceiling with warnings to spare. The awk scan advances one
+# character into each matched word, so the same diagnostic
+# cannot rematch but a following one sharing its prefix
+# character still counts.
+count_diag() { # <error|warning>
+  printf '%s\n' "$clean" | awk -v word="$1" '
+    {
+      line = tolower($0)
+      pat = "(^|[^a-z])(\\[[ \t]*)?" word \
+            "[ \t]*(\\]|\\[|:|\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\):)"
+      while (match(line, pat)) {
+        n++
+        at = RSTART + index(substr(line, RSTART, RLENGTH), word)
+        line = substr(line, at + 1)
+      }
+    }
+    END { print n + 0 }'
+}
+errors=$(count_diag error)
 if [ "$errors" -gt 0 ]; then
   echo "error: exact check reported $errors error(s)" >&2
   exit 1
 fi
-count=$(printf '%s\n' "$clean" \
-  | grep -ciE '(^|[^A-Za-z])(\[[[:space:]]*)?warning[[:space:]]*(\]|\[|:|\(([A-Za-z0-9_-]{2,}|[A-Za-rt-z0-9_-])\):)' || true)
+count=$(count_diag warning)
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then
   echo "error: $count exact warnings exceed ceiling $ceiling;" >&2

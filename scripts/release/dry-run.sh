@@ -191,23 +191,24 @@ magic_is() { # <path> <two-char-magic>
 # MZ/PK stubs, garbage fonts, or a whitespace log must not count
 # as real here while the verifier calls the same tree invalid.
 nonblank() { [ -f "$1" ] && grep -aq '[^[:space:]]' "$1" 2>/dev/null; }
-pe_ok() { # <path>: mirror verify's structural PE check --
+pe_ok() { # <path> [offset] [length]: mirror verify's PE check --
   # MZ + PE signature padded to the floor is still a stub;
   # COFF header, optional-header magic, section table and
   # section raw data must all lie inside the file.
   local off_hex off sig size coff machine sections opt_size
   local opt_magic table_start table_end i sec raw_size raw_ptr
+  local base=${2:-0}
   [ -f "$1" ] || return 1
-  off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
+  off_hex=$(dd if="$1" bs=1 skip=$((base + 60)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   [ "${#off_hex}" -eq 8 ] || return 1
   off=$((16#${off_hex:6:2}${off_hex:4:2}${off_hex:2:2}${off_hex:0:2}))
-  size=$(file_size "$1"); case "$size" in ''|*[!0-9]*) size=0 ;; esac
-  sig=$(dd if="$1" bs=1 skip="$off" count=4 2>/dev/null |
+  size=${3:-$(file_size "$1")}; case "$size" in ''|*[!0-9]*) size=0 ;; esac
+  sig=$(dd if="$1" bs=1 skip=$((base + off)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   [ "$off" -ge 64 ] && [ $((off + 24)) -le "$size" ] &&
     [ "$sig" = 50450000 ] || return 1
-  coff=$(dd if="$1" bs=1 skip=$((off + 4)) count=20 2>/dev/null |
+  coff=$(dd if="$1" bs=1 skip=$((base + off + 4)) count=20 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   [ "${#coff}" -eq 40 ] || return 1
   machine=$(hex_u16le "$coff" 0)
@@ -215,7 +216,7 @@ pe_ok() { # <path>: mirror verify's structural PE check --
   opt_size=$(hex_u16le "$coff" 16)
   [ "$machine" -ne 0 ] && [ "$sections" -ge 1 ] &&
     [ "$sections" -le 96 ] && [ "$opt_size" -ge 2 ] || return 1
-  opt_magic=$(dd if="$1" bs=1 skip=$((off + 24)) count=2 \
+  opt_magic=$(dd if="$1" bs=1 skip=$((base + off + 24)) count=2 \
     2>/dev/null | od -An -tx1 | tr -d ' \n')
   case "$opt_magic" in 0b01|0b02|0701) ;; *) return 1 ;; esac
   table_start=$((off + 24 + opt_size))
@@ -223,7 +224,7 @@ pe_ok() { # <path>: mirror verify's structural PE check --
   [ "$table_end" -le "$size" ] || return 1
   i=0
   while [ "$i" -lt "$sections" ]; do
-    sec=$(dd if="$1" bs=1 skip=$((table_start + i * 40)) \
+    sec=$(dd if="$1" bs=1 skip=$((base + table_start + i * 40)) \
       count=40 2>/dev/null | od -An -tx1 | tr -d ' \n')
     if [ "${#sec}" -eq 80 ]; then
       raw_size=$(hex_u32le "$sec" 16)
@@ -340,9 +341,8 @@ bundle_ok() {
         have_dll=1
         [ "$data_len" -ge 102400 ] ||
           { bundle_reason=trivial-koko_logic.dll; return 1; }
-        [ "$(dd if="$path" bs=1 skip="$data_start" count=2 \
-             2>/dev/null | tr -d '\0')" = MZ ] ||
-          { bundle_reason=bad-dll-magic; return 1; } ;;
+        pe_ok "$path" "$data_start" "$data_len" ||
+          { bundle_reason=bad-dll-pe; return 1; } ;;
       fonts/*.ttf|fonts/*.otf|fonts/*.ttc|fonts/*.TTF|fonts/*.OTF|fonts/*.TTC)
         case "${name#fonts/}" in
           */*|.*|*' '*|*.)
@@ -359,10 +359,16 @@ bundle_ok() {
         esac ;;
       fonts/*)
         # Licence/readme companions the bundler copies verbatim;
-        # anything else under fonts/ is not a staged face.
+        # anything else under fonts/ is not a staged face -- an
+        # .exe/.dll entry here extracts beside the real module.
         case "${name#fonts/}" in
           */*|.*|*' '*|*.)
             bundle_reason=unsafe-entry-name; return 1 ;;
+        esac
+        case "$name_lower" in
+          *.txt|*.md|fonts/license|fonts/licence|fonts/notice|\
+          fonts/readme|fonts/ofl|fonts/copying) ;;
+          *) bundle_reason=unexpected-entry; return 1 ;;
         esac ;;
       *)
         bundle_reason=unexpected-entry; return 1 ;;

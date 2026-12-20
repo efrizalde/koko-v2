@@ -28,6 +28,11 @@ MAGIC = b"EXACTBNDL1\0\0\0\0\0\0"
 FOOTER_LEN = len(MAGIC) + 8 + 4 + 8
 FONT_MAGICS = (b"\x00\x01\x00\x00", b"true", b"OTTO", b"ttcf")
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
+# Non-face companions the staged fonts dir carries (OFL.txt).
+# Anything else -- an .exe/.dll dropped into fonts/ -- would be
+# extracted under LocalAppData beside the real module.
+COMPANION_SUFFIXES = (".txt", ".md")
+COMPANION_STEMS = {"license", "licence", "notice", "readme", "ofl", "copying"}
 RESERVED_STEMS = (
     {"con", "prn", "aux", "nul"}
     | {f"com{i}" for i in range(1, 10)}
@@ -97,6 +102,40 @@ def read_input(path: Path, label: str) -> bytes:
     return data
 
 
+def check_pe(data: bytes, label: str, path: Path) -> None:
+    """Structural PE check, mirroring verify-mvp-artifact.sh.
+
+    MZ alone is a DOS stub wearing an .exe/.dll name: it bundled
+    exit 0 and only failed on the tester's machine. A real PE
+    carries a PE signature at e_lfanew, a COFF header (known
+    machine, sections), a PE32/PE32+ optional header, and
+    section raw data inside the file."""
+    def fail(why: str) -> None:
+        raise BundleError(f"{label} is not a PE image ({why}): {path}")
+    if len(data) < 64 or not data.startswith(b"MZ"):
+        fail("no DOS header")
+    (off,) = struct.unpack_from("<I", data, 60)
+    if off < 64 or off + 24 > len(data) or data[off:off + 4] != b"PE\0\0":
+        fail("no PE signature")
+    machine, sections = struct.unpack_from("<HH", data, off + 4)
+    (opt_size,) = struct.unpack_from("<H", data, off + 20)
+    if machine == 0 or not 1 <= sections <= 96 or opt_size < 2:
+        fail("bad COFF header")
+    (opt_magic,) = struct.unpack_from("<H", data, off + 24)
+    if opt_magic not in (0x10B, 0x20B, 0x107):
+        fail("bad optional header")
+    table = off + 24 + opt_size
+    if table + sections * 40 > len(data):
+        fail("section table outside file")
+    for i in range(sections):
+        raw_size, raw_ptr = struct.unpack_from(
+            "<II", data, table + i * 40 + 16)
+        if raw_size and table + sections * 40 <= raw_ptr \
+                and raw_ptr + raw_size <= len(data):
+            return
+    fail("no section data in file")
+
+
 def check_entry_name(name: str) -> None:
     encoded = name.encode("utf-8", "surrogateescape")
     if len(encoded) > 0xFFFF:
@@ -140,6 +179,11 @@ def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
                 raise BundleError(
                     f"font entry {child.name} has no TTF/OTF/TTC magic")
             font_count += 1
+        elif child.suffix.lower() not in COMPANION_SUFFIXES \
+                and child.stem.lower() not in COMPANION_STEMS:
+            raise BundleError(
+                f"fonts dir entry is not a font face or licence/"
+                f"readme companion: {child}")
         entries.append((name, data))
     if font_count == 0:
         raise BundleError(
@@ -173,8 +217,7 @@ def main(argv: list[str]) -> int:
                 f"output directory does not exist: {out_path.parent}")
 
         exe = read_input(exe_path, "host exe")
-        if not exe.startswith(b"MZ"):
-            raise BundleError(f"host exe has no MZ magic: {exe_path}")
+        check_pe(exe, "host exe", exe_path)
         if len(exe) >= FOOTER_LEN and \
                 exe[-FOOTER_LEN:-FOOTER_LEN + len(MAGIC)] == MAGIC:
             raise BundleError(
@@ -182,8 +225,7 @@ def main(argv: list[str]) -> int:
                 "(bundling it again buries a stale payload)")
         plan = read_input(plan_path, "app.plan")
         dll = read_input(dll_path, "koko_logic.dll")
-        if not dll.startswith(b"MZ"):
-            raise BundleError(f"koko_logic.dll has no MZ magic: {dll_path}")
+        check_pe(dll, "koko_logic.dll", dll_path)
 
         entries = [("app.plan", plan), ("koko_logic.dll", dll)]
         entries += collect_fonts(fonts_dir)
