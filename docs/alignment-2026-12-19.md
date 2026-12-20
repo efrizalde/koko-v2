@@ -1,19 +1,20 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `cc8272c`; CI is 10 jobs including `cargo-deny`
-> (last verified green on HEAD `cc8272c`: run
-> 50680981043, all 10 passing; round 70 merged — docs42
-> `2611397`, tests54 `37456c7` surface folds canonical,
-> junk identities drop, testscore44 `46ba029` padded
-> menu, note, and part identities fold; parity merge `0fb2172` landed the seeded Geist
+> HEAD `f39f275`; CI is 10 jobs including `cargo-deny`
+> (last verified green on HEAD `f39f275`: run
+> 50683382111, all 10 passing; round 71 merged — docs43
+> `a63ce61`, tests55 `5a84807` raw rows and nested fold
+> fields canonical (data 730 tests), testscore45 `835a3b7`
+> padded outbound link identities fold; parity merge `0fb2172` landed the seeded Geist
 > capture (`f3136d6`) and numbers (`c5f6b64`) from MVP
 > run 50663825220 on integration; quality40 scripts
 > slice still dirty/in flight; fork slice 18 landed
 > (editor authored fonts `db770b5e98`, inline Svg bound paint `51c85e30e5`,
 > baseline verdict `0462d21671`, merged fork head
 > `7e8893f2a3`; recorded `7dbdf76`, MVP fork-tests wired
-> `5dfaffa`; no new MVP result claimed in this audit); honest estimate
+> `5dfaffa`; MVP run 50681904107 queued, no result claimed
+> from it in this audit); honest estimate
 > ~89%, not 90%, device test still zero, unsigned
 > exe/installer, not release-ready), and
 > the Windows carrier preview ships `koko_logic.dll` with
