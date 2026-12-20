@@ -75,10 +75,12 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    copyText, showOpenFilePicker, drop/pan/paste/selectionchange
    handlers, decorations, list insets). Inputs, resources, and
    app sources no longer need degrade.
-   Limits: caret stays at text end (no mid-text editing or
-   selection), field paint is single-line (long composer text
-   scrolls left), no IME composition, paste fires the input
-   handler not the paste handler (no image paste).
+   Limits at that slice: caret stayed at text end (no
+   mid-text editing or selection), field paint is
+   single-line (long composer text scrolls left), no IME
+   composition, paste fires the input handler not the paste
+   handler (no image paste). IME/mid-text editing has since
+   landed (slice 15, fork a6be2ba2be, device-untested).
 6. Inline Svg + host commands: SLICE LANDED on fork (4515e5c130).
    Inline svg subtrees lower from the plan catalogue
    (exact_vector::lower::lower_catalogue, the packager's route)
@@ -111,11 +113,12 @@ paste/selection/pan/drop -> 8 end lists/insets/decorations
 (degrade removed) -> 9 drag-over dispatch -> 10 single-file
 double-click build -> 11 styled field paint -> 12 attachment
 upload body_from -> 13 line-clamp -> 14 indeterminate
-progress paint.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, and 14 have landed,
-including live daemon-event refresh via the announce
-transport (koko-data/koko-logic now build against fork rev
-`3576fac7e3`, slice 14): staged daemon HTTP/WebSocket/storage work runs
+progress paint -> 15 IME/mid-text editing.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, and 15 have
+landed, including live daemon-event refresh via the
+announce transport (koko-data/koko-logic now build
+against fork rev `a6be2ba2be`, slice 15): staged daemon
+HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
 watching resources with no input turn. Images landed after that
 (51c82860d2): data:/symbol: sources decode and render. Text
@@ -237,7 +240,7 @@ fork diff minimal for rebase.
     module's deadline instead of the agent's 15 s global one.
     koko-data/koko-logic pinned fork rev 8b8171150e at this
     slice so the shipped dll encodes the wrapper (pin has
-    since moved to 3576fac7e3, slice 14). Proven by
+    since moved to a6be2ba2be, slice 15). Proven by
     a_body_from_a_file_crosses_the_module_seam_by_path (codec
     round-trip and refusals) and
     later_upload_posts_the_staged_file_body (local server
@@ -258,7 +261,7 @@ fork diff minimal for rebase.
     similarity vs the v0.3.2 references (bitmap-font harness,
     scroll/seed offsets included; not a parity claim).
     koko-data/koko-logic pinned fork rev 09018564b8 at this
-    slice (pin has since moved to 3576fac7e3, slice 14).
+    slice (pin has since moved to a6be2ba2be, slice 15).
     Device-untested.
 14. Indeterminate progress paint: SLICE LANDED on fork
     (3576fac7e3, branch feat/parity-progress). The shared
@@ -281,5 +284,13 @@ fork diff minimal for rebase.
     parity claim). The same round measured the rail active
     fill at alpha 0.11 (was fill.hover 0.039) and a missing
     rail divider + add-space chip, fixed in koko-v2 tokens/
-    contract. koko-data/koko-logic pin fork rev 3576fac7e3.
-    Device-untested.
+    contract. koko-data/koko-logic pinned fork rev
+    3576fac7e3 at this slice (pin has since moved to
+    a6be2ba2be, slice 15). Device-untested.
+15. IME/mid-text editing: SLICE LANDED on fork
+    (a6be2ba2be). The fork pin in koko-data/koko-logic
+    moved from 3576fac7e3 to a6be2ba2be for IME and
+    mid-text editing in routed text fields, superseding
+    the slice-5 caret-at-end/no-IME limits. Single-line
+    field paint is unchanged in the docs' evidence.
+    Device-untested; no parity claim follows.

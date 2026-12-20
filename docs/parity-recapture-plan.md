@@ -59,14 +59,19 @@ projects/request surfaces, fixing the rail active fill,
 missing rail divider + add-space chip, unsized symbol
 icons, settings switch/card deltas, and the sidebar
 working glyph via indeterminate progress paint on fork
-`3576fac7e3`, now the data/logic pin; those captures are
+`3576fac7e3`; those captures are
 scratch bitmap-harness measurements, not manifest
 captures, so nothing below is re-captured and no parity
 claim follows; captures owed must be taken on the
-`3576fac7e3` pin), and again at `4e2c896`
+current pin), and again at `4e2c896`
 (round 52: data/crates tests and gate-script silent-pass
 fixes only, fork pin unchanged at `3576fac7e3`; nothing
-re-captured, no parity claim follows)
+re-captured, no parity claim follows), and again at
+`6bfa1e8` (round 53: data/crates tests and gate-script
+silent-pass fixes plus the IME/mid-text fork pin
+`a6be2ba2be`, now the data/logic pin; nothing
+re-captured, no parity claim follows; captures owed
+must be taken on the `a6be2ba2be` pin)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

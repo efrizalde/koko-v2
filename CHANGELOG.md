@@ -38,7 +38,8 @@ below is unreleased development, summarized from git history
   then `8b8171150e` for styled field paint and attachment
   upload `body_from`, then `02147f8d00` for line-clamp,
   then `09018564b8` for the form label clamp field,
-  then `3576fac7e3` for indeterminate progress paint
+  then `3576fac7e3` for indeterminate progress paint,
+  then `a6be2ba2be` for IME/mid-text editing
   (`docs/framework-pin.md`,
   `docs/exact-fork-plan.md`).
 - Cross-machine login: request-card handoff
@@ -99,7 +100,8 @@ below is unreleased development, summarized from git history
   packager or installer); the fork preview
   host has the native module, HTTP/WebSocket carrier, live
   refresh, `data:`/`symbol:` image rendering, and routed text
-  fields (caret at text end, single-line paint, no IME),
+  fields (single-line paint; IME/mid-text editing landed
+  on fork `a6be2ba2be`, device-untested),
   inline Svg + host commands, declared plan fetches, and
   paste/selection/pan/drop handlers, end lists, percentage
   row insets, and decorations (degrade mode removed, fork
@@ -109,7 +111,9 @@ below is unreleased development, summarized from git history
   device-untested), line-clamp (fork `02147f8d00`,
   device-untested), the form label clamp field (fork
   `09018564b8`, device-untested), and indeterminate
-  progress paint (fork `3576fac7e3`, device-untested); http(s) image
+  progress paint (fork `3576fac7e3`, device-untested), and
+  IME/mid-text editing (fork `a6be2ba2be`, device-untested);
+  http(s) image
   sources and symbol tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is
