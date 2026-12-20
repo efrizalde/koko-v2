@@ -456,6 +456,7 @@ jobs:
           # dark scheme (the CI runner's system scheme is light).
           mkdir -p "$RUNNER_TEMP/dark-app"
           cp apps/koko/app.forma "$RUNNER_TEMP/dark-app/"
+          cp -R apps/koko/assets "$RUNNER_TEMP/dark-app/"
           sed 's/main testId="root"/main color-scheme="dark" testId="root"/' apps/koko/app.contract > "$RUNNER_TEMP/dark-app/app.contract"
           grep -q 'color-scheme="dark" testId="root"' "$RUNNER_TEMP/dark-app/app.contract"
           EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/dark-app/app.contract" --target windows -o "$RUNNER_TEMP/app-dark.plan"
