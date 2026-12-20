@@ -1,4 +1,4 @@
-use super::{Link, LinkOutput, PatchInclusion, Pending, Stage};
+use super::{Link, LinkOutput, PatchInclusion, Pending, Stage, canonical_id, canonical_opt};
 use koko_protocol::methods;
 use koko_protocol::model::EventsSubscribeParams;
 use serde_json::{Value, json};
@@ -55,6 +55,11 @@ impl Link {
     /// (dock methods: [`Link::dock_call`]).
     pub fn call_raw(&mut self, method: &str, params: Value) -> LinkOutput {
         let mut out = LinkOutput::default();
+        // A padded method names no daemon method, and a
+        // blank one is not a call at all.
+        let Some(method) = canonical_id(method) else {
+            return out;
+        };
         self.call(
             &mut out,
             Pending::Call {
@@ -95,6 +100,12 @@ impl Link {
     /// …); the shell decodes `result` by tag. Mirrors PR #5.
     pub fn surface_call(&mut self, tag: &str, method: &str, params: Value) -> LinkOutput {
         let mut out = LinkOutput::default();
+        // Tag and method are routing identities: padding
+        // would strand the answer under a tag no fold
+        // recognizes, and a blank one routes nowhere.
+        let (Some(tag), Some(method)) = (canonical_id(tag), canonical_id(method)) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -115,6 +126,27 @@ impl Link {
     /// dropped like `call_raw`. No-op before live.
     pub fn call_m8(&mut self, method: &str, params: Value) -> LinkOutput {
         let mut out = LinkOutput::default();
+        // A padded method would miss every staleness
+        // comparison below and reach the daemon spelled
+        // wrong; a padded thread id in params is the
+        // canonical thread, and a blank one is absent.
+        let Some(method) = canonical_id(method) else {
+            return out;
+        };
+        let mut params = params;
+        if let Some(thread_id) = params.get("thread_id").and_then(Value::as_str) {
+            let canonical = canonical_id(thread_id).map(str::to_string);
+            if let Some(object) = params.as_object_mut() {
+                match canonical {
+                    Some(thread_id) => {
+                        object.insert("thread_id".to_string(), Value::String(thread_id));
+                    }
+                    None => {
+                        object.remove("thread_id");
+                    }
+                }
+            }
+        }
         if self.stage == Stage::Live {
             let thread_id = params
                 .get("thread_id")
@@ -245,6 +277,12 @@ impl Link {
     /// snapshot). Any previous thread subscription is replaced.
     pub fn open_thread(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        // A blank id opens nothing — and must not tear
+        // down the live subscription on its way to
+        // fetching no thread.
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage != Stage::Live {
             return out;
         }
@@ -319,6 +357,9 @@ impl Link {
     /// at `through_seq`).
     pub fn load_older(&mut self, thread_id: &str, before_seq: i64, through_seq: i64) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             let params = koko_protocol::transcript::ThreadsGetParams {
                 thread_id: thread_id.to_string(),
@@ -354,6 +395,11 @@ impl Link {
         start_seq: Option<i64>,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let (Some(thread_id), Some(tool_call_id)) =
+            (canonical_id(thread_id), canonical_id(tool_call_id))
+        else {
+            return out;
+        };
         if self.stage == Stage::Live {
             let params = koko_protocol::transcript::ThreadsToolOutputParams {
                 thread_id: thread_id.to_string(),
@@ -385,6 +431,10 @@ impl Link {
         patch: PatchInclusion,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let (Some(thread_id), Some(turn_id)) = (canonical_id(thread_id), canonical_id(turn_id))
+        else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -406,6 +456,13 @@ impl Link {
     /// Fetches one file's patch for the edited-files card.
     pub fn file_patch(&mut self, thread_id: &str, turn_id: &str, path: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let (Some(thread_id), Some(turn_id), Some(path)) = (
+            canonical_id(thread_id),
+            canonical_id(turn_id),
+            canonical_id(path),
+        ) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -432,6 +489,11 @@ impl Link {
         params: &koko_protocol::requests::ApprovalsRespondParams,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(approval_id) = canonical_id(&params.approval_id) else {
+            return out;
+        };
+        let mut params = params.clone();
+        params.approval_id = approval_id.to_string();
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -439,7 +501,7 @@ impl Link {
                     approval_id: params.approval_id.clone(),
                 },
                 methods::approvals::RESPOND,
-                serde_json::to_value(params).unwrap_or(Value::Null),
+                serde_json::to_value(&params).unwrap_or(Value::Null),
             );
         }
         out
@@ -453,7 +515,7 @@ impl Link {
                 &mut out,
                 Pending::ApprovalsList,
                 methods::approvals::LIST,
-                json!({ "thread_id": thread_id }),
+                json!({ "thread_id": canonical_opt(thread_id) }),
             );
         }
         out
@@ -467,6 +529,11 @@ impl Link {
         answers: &[String],
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let (Some(thread_id), Some(request_id)) =
+            (canonical_id(thread_id), canonical_id(request_id))
+        else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -492,7 +559,7 @@ impl Link {
                 &mut out,
                 Pending::RequestsProgress,
                 methods::requests::PROGRESS,
-                json!({ "thread_id": thread_id }),
+                json!({ "thread_id": canonical_opt(thread_id) }),
             );
         }
         out
@@ -504,6 +571,17 @@ impl Link {
         params: &koko_protocol::requests::RequestsActParams,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        // The action name is an identity too; its value
+        // (a pasted code, a callback address) stays exact.
+        let (Some(approval_id), Some(action)) = (
+            canonical_id(&params.approval_id),
+            canonical_id(&params.action),
+        ) else {
+            return out;
+        };
+        let mut params = params.clone();
+        params.approval_id = approval_id.to_string();
+        params.action = action.to_string();
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -511,7 +589,7 @@ impl Link {
                     approval_id: params.approval_id.clone(),
                 },
                 methods::requests::ACT,
-                serde_json::to_value(params).unwrap_or(Value::Null),
+                serde_json::to_value(&params).unwrap_or(Value::Null),
             );
         }
         out
@@ -520,6 +598,10 @@ impl Link {
     /// Reverts a turn's workspace changes (edited-files Undo).
     pub fn revert(&mut self, thread_id: &str, turn_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let (Some(thread_id), Some(turn_id)) = (canonical_id(thread_id), canonical_id(turn_id))
+        else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -537,6 +619,9 @@ impl Link {
     /// Interrupts the thread's running turn.
     pub fn interrupt(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,

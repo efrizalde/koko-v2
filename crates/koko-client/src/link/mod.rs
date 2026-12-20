@@ -51,6 +51,31 @@ pub struct LinkOutput {
     pub events: Vec<LinkEvent>,
 }
 
+/// Canonical spelling of an outbound identity (thread,
+/// project, message, approval, method, kind): padding is
+/// not identity, so a padded id must reach the daemon —
+/// and the pending table that matches its answer — in the
+/// spelling the daemon issued. A blank identity names
+/// nothing to act on, so the call does not go out at all
+/// instead of asking the daemon about no thread.
+fn canonical_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    (!id.is_empty()).then_some(id)
+}
+
+/// Canonical optional identity: blank reads as absent (an
+/// unscoped list, a free chat), never as an id spelled
+/// with spaces.
+fn canonical_opt(id: Option<&str>) -> Option<&str> {
+    id.and_then(canonical_id)
+}
+
+/// Canonical owned optional identity, for params structs
+/// cloned before sending.
+fn canonical_owned(id: &mut Option<String>) {
+    *id = id.as_deref().and_then(canonical_id).map(str::to_string);
+}
+
 /// Minimal standard-base64 decoder for `terminal.output` payloads.
 /// No new dependency for one notification; rejects bad padding.
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
