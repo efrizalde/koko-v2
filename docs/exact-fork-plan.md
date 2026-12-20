@@ -115,8 +115,9 @@ double-click build -> 11 styled field paint -> 12 attachment
 upload body_from -> 13 line-clamp -> 14 indeterminate
 progress paint -> 15 IME/mid-text editing -> 16 Geist/
 DirectWrite capture parity -> 17 symbol tint, http(s) images,
-multi-run measure.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, and 17 have
+multi-run measure -> 18 editor authored fonts, inline Svg
+bound paint, baseline verdict.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, and 18 have
 landed, including live daemon-event refresh via the
 announce transport (koko-data/koko-logic now build
 against fork rev `a6be2ba2be`, slice 15): staged daemon
@@ -411,7 +412,8 @@ fork diff minimal for rebase.
     line box; re-measured on the seeded captures above:
     sidebar ink rows sit +1px vs the reference in both
     themes and every scene, so the delta is real but small
-    and uniform. (3) Weights/sizes check
+    and uniform (slice 18 verdict: row placement, not the
+    label baseline; no paint shift). (3) Weights/sizes check
     out: sidebar title ink width matches Geist Regular 14px
     (reference "Fix the flaky checkout test" 168px ink,
     170.0px advance), brand 15px/700, prose pitch authored
@@ -446,14 +448,63 @@ fork diff minimal for rebase.
     multi-run measure test on windows-latest. No data/logic
     pin bump: host/engine paint only, the module ABI is
     unchanged (pin stays a6be2ba2be; the host floats on
-    koko-windows-host). Still named: baseline delta
-    (slice 16 item 2; seeded DirectWrite/Geist numbers now
-    measured in CI — sidebar 94.68/94.61, transcript
-    85.51/85.43, composer 93.47/93.60, sidebar ink +1px —
-    still no parity claim),
-    editor field text bitmap/fixed pitch and the
-    TSF editor's Segoe UI 16px/22px pitch (caret/selection
-    metrics are coupled to the bitmap face; plan-font
-    plumbing into the editor is its own slice), inline
-    Svg bound paint in neutral ink, redirecting image URLs.
+    koko-windows-host). Still named at that slice, since
+    resolved by slice 18: the baseline delta (slice 16
+    item 2 — verdict: row placement, not baseline), editor
+    field text bitmap/fixed pitch and the TSF editor's
+    Segoe UI 16px/22px pitch, and inline Svg bound paint
+    in neutral ink. Still named: redirecting image URLs.
     Device-untested; no parity claim follows.
+18. Editor authored fonts, inline Svg bound paint, baseline
+    verdict: SLICES LANDED on fork (editor-fonts
+    c1ec15e716..db770b5e98, svg-bound-paint 51c85e30e5,
+    dwrite-baseline 0462d21671; merged head 7e8893f2a3).
+    Fields are offered to native painters in their authored
+    face: the display host paints field text, caret, and
+    selection via DirectWrite in the plan face instead of
+    the bitmap strike at a fixed pitch, the form runner
+    resolves authored field fonts into the editor, and the
+    TSF editor takes the authored size, line-height pitch,
+    and letter-spacing (caret advance and selection height
+    follow the authored pitch, not Segoe UI 16px/22px).
+    Inline Svg bound paint resolves to the node's colour:
+    the vector provider is asked per mounted root with its
+    scheme and the engine's resolved paint rows, so bound
+    color/fill/stroke, currentColor, and a light-dark()
+    pair's scheme side rasterize in that ink, cache by
+    resolved ink, and re-rasterize/repaint when a bound
+    colour changes; authored static colours are unchanged
+    and symbol/data-URL drawings keep neutral coverage ink.
+    Baseline verdict (tests-only pin, no paint shift): the
+    seeded captures' sidebar ink +1px is row placement,
+    not the label baseline — the selected row's fill is
+    also 1px lower, ink sits 9px below the fill top in
+    both, and the machine row's ink is exact, so a -1px
+    paint hack would break the exact rows. The pin holds
+    the geometry: natural single-line measure ceils the
+    line height while the baseline stays the paint
+    layout's, authored pitch moves baseline and ink by
+    half-leading, and centred in a 28px row the snapped
+    measured box lands ink within half a pixel of the
+    ideal centred line box at either pitch. Measured
+    seeded Geist numbers (MVP run 50663825220, fork head
+    d68d5e229b, light/dark similarity): sidebar selected
+    94.68/94.61, transcript rich-bottom 85.51/85.43,
+    composer draft 93.47/93.60, composer model-picker
+    90.45/91.36 — the floor these slices paint against,
+    still no parity claim. Proof routes: svg-bound-paint
+    fork-tests green in MVP run 50670956376 and the
+    baseline pin in MVP run 50671090184; the editor slice
+    was labels/form-desktop verified only, so its first
+    windows compile is the MVP fork-tests step on the
+    merged head (exact-linux pixels
+    a_native_painter_is_offered, exact-windows-editor
+    authored_pitch + caret_advance, exact-linux pictures
+    inline_svg, exact-windows --lib inline_). No data/
+    logic pin bump: host/engine paint only, the module ABI
+    is unchanged (pin stays a6be2ba2be; the host floats on
+    koko-windows-host). Still named: redirecting image
+    URLs, seed/state capture deltas (transcript scroll
+    ~one turn, sidebar Alpha expanded, empty model-picker
+    popover, unpainted inline-code chip). Device-untested;
+    no parity claim follows.
