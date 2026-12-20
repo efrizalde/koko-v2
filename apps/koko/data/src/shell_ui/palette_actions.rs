@@ -47,6 +47,19 @@ impl Koko {
 
     /// Opens an archived row without un-archiving it.
     pub fn shell_archived_open_thread(&mut self, thread_id: &str) -> Vec<String> {
+        // An empty/unknown id names no archived row:
+        // opening it would close the dialog and select a
+        // ""/unknown thread over the open transcript.
+        if thread_id.is_empty()
+            || !self
+                .shell
+                .archived
+                .rows
+                .iter()
+                .any(|row| row.id == thread_id)
+        {
+            return Vec::new();
+        }
         if let Some(hit) = self
             .shell
             .archived
@@ -129,7 +142,7 @@ impl Koko {
     pub fn shell_palette_pick(&mut self, store: &mut Store, row_id: &str) -> Vec<String> {
         let mut frames = Vec::new();
         self.shell.palette.open = false;
-        if let Some(thread_id) = row_id.strip_prefix("thread:") {
+        if let Some(thread_id) = row_id.strip_prefix("thread:").filter(|id| !id.is_empty()) {
             let thread_id = thread_id.to_string();
             let archived = self
                 .shell
@@ -144,11 +157,11 @@ impl Koko {
             }
             return self.shell_select_thread(&thread_id);
         }
-        if let Some(project_id) = row_id.strip_prefix("project:") {
+        if let Some(project_id) = row_id.strip_prefix("project:").filter(|id| !id.is_empty()) {
             let project_id = project_id.to_string();
             return self.shell_open_draft(Some(project_id), DraftPurpose::Thread);
         }
-        if let Some(space_id) = row_id.strip_prefix("space:") {
+        if let Some(space_id) = row_id.strip_prefix("space:").filter(|id| !id.is_empty()) {
             self.shell.active_space = Some(space_id.to_string());
             self.shell.persist_dirty = true;
             return frames;
@@ -217,6 +230,11 @@ impl Koko {
     /// `Create coordinator` row / action: selects the existing
     /// coordinator, or opens a coordinator draft.
     pub fn shell_create_coordinator(&mut self, project_id: &str) -> Vec<String> {
+        // An empty project id names no project; opening a
+        // coordinator draft for it strands the draft.
+        if project_id.is_empty() {
+            return Vec::new();
+        }
         if let Some(existing) = self
             .threads
             .iter()
@@ -230,6 +248,10 @@ impl Koko {
 
     /// Picks the coordinator draft's project.
     pub fn shell_coordinator_pick_project(&mut self, project_id: &str) -> Vec<String> {
+        // An empty project id names no project to pick.
+        if project_id.is_empty() {
+            return Vec::new();
+        }
         let name = self
             .projects
             .iter()
@@ -328,6 +350,10 @@ impl Koko {
         mode: Option<PermissionMode>,
     ) -> Vec<String> {
         let mut frames = Vec::new();
+        // An empty harness kind names no harness to switch to.
+        if kind.is_empty() {
+            return frames;
+        }
         let Some(thread) = self.selected_thread().cloned() else {
             return frames;
         };

@@ -190,13 +190,20 @@ impl Koko {
                 self.announce();
             }
             "onboardingLoginInput" => {
+                // An empty code (or no live login) names no
+                // input: sending it would burn a sign-in
+                // attempt on a code nobody typed.
                 let id = self.onboarding.login_id.clone();
-                self.surface_call(
-                    store,
-                    "onboarding.login",
-                    "providers.accounts.login.input",
-                    json!({ "id": id, "code": arg_str(args, 0) }),
-                );
+                if !id.is_empty()
+                    && let Some(code) = arg_str_opt(args, 0).filter(|c| !c.trim().is_empty())
+                {
+                    self.surface_call(
+                        store,
+                        "onboarding.login",
+                        "providers.accounts.login.input",
+                        json!({ "id": id, "code": code }),
+                    );
+                }
                 self.announce();
             }
             "onboardingLoginCancel" => {
@@ -408,12 +415,21 @@ impl Koko {
                 self.announce();
             }
             "addProjectPath" => {
-                self.onboarding.add_project.path = arg_str(args, 0);
+                // A missing/non-string path keeps the typed
+                // one; an explicit "" still clears it.
+                if let Some(path) = arg_str_opt(args, 0) {
+                    self.onboarding.add_project.path = path;
+                }
                 self.announce();
             }
             "addProjectOpenFolder" => {
-                let path = arg_str(args, 0);
-                self.browse_folder(store, &path);
+                // A missing/non-string folder names none;
+                // reading it as "" would browse home and
+                // strand the picker on a loading state. An
+                // explicit "" is the home row.
+                if let Some(path) = arg_str_opt(args, 0) {
+                    self.browse_folder(store, &path);
+                }
             }
             "addProjectParent" => {
                 let parent = self.onboarding.add_project.parent.clone();

@@ -150,6 +150,12 @@ impl Koko {
                     }
                     let mut parts = line.split('\t');
                     let path = parts.next().unwrap_or_default().to_string();
+                    // A line with no source path names no
+                    // file: adding it queues a copyFile from
+                    // "" for an attachment nobody picked.
+                    if path.trim().is_empty() {
+                        continue;
+                    }
                     let name = parts
                         .next()
                         .filter(|n| !n.is_empty())

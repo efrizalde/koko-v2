@@ -131,6 +131,8 @@ mod m8_detail_fold_tests;
 #[cfg(test)]
 mod numeric_edge_tests;
 #[cfg(test)]
+mod panel_bogus_tests;
+#[cfg(test)]
 mod rows_ui_state_tests;
 #[cfg(test)]
 mod save_retry_tests;

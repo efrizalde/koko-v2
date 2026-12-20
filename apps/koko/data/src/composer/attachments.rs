@@ -239,19 +239,32 @@ impl Koko {
     /// Removes an attachment from the draft.
     pub fn remove_attachment(&mut self, label: &str) {
         let key = self.composer_key();
+        let mut removed = false;
         if let Some(draft) = self.composer.drafts.get_mut(&key) {
+            let before = draft.attachments.len();
             draft.attachments.retain(|a| a.label != label);
+            removed = draft.attachments.len() != before;
         }
         // Labels repeat across drafts (`image1` everywhere), so
         // only this draft's queued jobs are cancelled.
+        let before = self.composer.uploads.len();
         self.composer
             .uploads
             .retain(|j| !(j.key == key && j.label == label));
-        self.composer.persist_dirty = true;
+        // A bogus label removes nothing and persists nothing.
+        if removed || self.composer.uploads.len() != before {
+            self.composer.persist_dirty = true;
+        }
     }
 
     /// Re-attaches a stale/failed attachment from a fresh pick.
     pub fn reattach(&mut self, label: &str, path: &str, name: &str, size: u64, media: &str) {
+        // An empty source path or name is no fresh pick:
+        // applying it would wipe the attachment's name/size
+        // and queue a copyFile from "".
+        if path.trim().is_empty() || name.trim().is_empty() {
+            return;
+        }
         let key = self.composer_key();
         let local_path = format!("app:/data/attachments/{}-{}", label, sanitize_name(name));
         let found = if let Some(draft) = self.composer.drafts.get_mut(&key)
