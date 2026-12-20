@@ -34,7 +34,8 @@ fork `348a723a19` landed the last three constructs
 (end lists, percentage row insets, decorations), removed
 `EXACT_WINDOWS_DEGRADE`, and the MVP workflow now requires
 `--check-plan` admission with only `EXACT_WINDOWS_MODULE` set
-(`docs/packaging-status.md`, `docs/exact-fork-plan.md`).
+(MVP run 50550362680: windows-exact-preview 17.9MB real;
+`docs/packaging-status.md`, `docs/exact-fork-plan.md`).
 It is still not a usable build yet: untested by Grope on a
 real Windows machine, drag-over state does not light up, and
 attachment `body_from` cannot cross the module seam.

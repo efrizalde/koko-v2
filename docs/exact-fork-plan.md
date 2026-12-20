@@ -19,9 +19,10 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    rasterized — SMIL still values draw), data:image/png|jpeg|webp
    base64 (image crate, Linux raster limits), and symbol: glyphs
    in fixed neutral ink, all cached per source. Image nodes admit
-   without degrade (dynamic_images links). Still empty boxes:
-   http(s)/asset sources, symbol tint (provider sees only the
-   source string), inline Svg subtrees, dash/cap/join exactness.
+   without degrade (dynamic_images links). Still empty boxes
+   at that slice: http(s)/asset sources, symbol tint (provider
+   sees only the source string), dash/cap/join exactness.
+   (Inline Svg subtrees were empty then; slice 6 landed them.)
 3. HTTP/source carrier: SLICE LANDED on fork
    (host/windows/src/carrier.rs + module worker thread).
    Answer::Later executes: daemon HTTP (ureq, Linux agent shape),
@@ -34,7 +35,8 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    to its owning resource; mutation calls send on it. Async answers
    wake the window loop (tick settles the mailbox). Still refused by
    name: non-socket streams, surface/native/auth, continuations,
-   listeners; declared plan fetches (LINKS fetches/data still None).
+   listeners. (Declared plan fetches were still None then;
+   slice 7 landed them.)
    Daemon-event topic announce refreshes live (fork 59458e6a98):
    announced topics cross the logic ABI in the call reply, the
    Windows host maps them to the sources watching the topic, and
@@ -64,8 +66,9 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    resources admit without degrade for sources/inputs. Proven by
    fields_tests::typed_text_reaches_the_module_and_renders
    (click focus, type, paste, backspace; module mutation receives
-   the draft, echo resource re-renders). Still degrade-gated,
-   measured on the real koko plan by --check-plan in MVP run
+   the draft, echo resource re-renders). Still degrade-gated
+   at that measurement (cleared by slices 6–8), measured on
+   the real koko plan by --check-plan in MVP run
    50529507509 (no-degrade refuses on Svg; degrade admits):
    inline Svg/SvgPath/SvgCircle nodes, declared plan fetches,
    host commands (setSelectionRange; missing constructs
@@ -91,7 +94,8 @@ Program::admit + form/src/admit.rs FormPlan::admit.
    (AdmissionHost::Windows) so these constructs admit without
    degrade at admit and at boot. Proven by
    commands_tests::svg_and_host_commands_run_without_degrade.
-   Still degrade-gated on the real koko plan, measured by
+   Still degrade-gated at that measurement (cleared by
+   slices 7–8) on the real koko plan, measured by
    --check-plan in MVP run 50537049526 (no-degrade refuses on
    the HTTP carrier; degrade admits): declared plan fetches (no
    declared-fetch HTTP executor; module carrier HTTP is
@@ -102,9 +106,11 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 
 ## Order
 1 degrade (open shell) -> 4 module -> 3 HTTP -> 2 images -> 5 fields
--> 6 inline Svg + host commands.
-1, 4, 3, 2, 5, and 6 have landed, including live daemon-event refresh via the
-announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
+-> 6 inline Svg + host commands -> 7 declared fetches +
+paste/selection/pan/drop -> 8 end lists/insets/decorations
+(degrade removed).
+1, 4, 3, 2, 5, 6, 7, and 8 have landed, including live
+daemon-event refresh via the announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
 now build against): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
 watching resources with no input turn. Images landed after that
