@@ -201,6 +201,11 @@ impl Koko {
 
     /// Picks a checkpoint turn (Turn scope).
     pub fn shell_changes_pick_turn(&mut self, turn_id: &str) -> Vec<String> {
+        // An empty turn id names no checkpoint; picking it
+        // would clear the shown diff and fetch a bogus one.
+        if turn_id.is_empty() {
+            return Vec::new();
+        }
         self.shell.changes.turn_id = turn_id.to_string();
         self.shell.changes.expanded_path.clear();
         self.shell.changes.patch_state = "";
@@ -209,6 +214,10 @@ impl Koko {
 
     /// Picks a commit (Commit scope).
     pub fn shell_changes_pick_commit(&mut self, commit: &str) -> Vec<String> {
+        // As pick_turn: an empty commit names nothing.
+        if commit.is_empty() {
+            return Vec::new();
+        }
         self.shell.changes.commit = commit.to_string();
         self.shell.changes.expanded_path.clear();
         self.shell.changes.patch_state = "";
@@ -217,6 +226,11 @@ impl Koko {
 
     /// Expands/collapses one file's inline patch.
     pub fn shell_changes_file(&mut self, path: &str) -> Vec<String> {
+        // An empty path names no file; expanding it would
+        // collapse the open patch and fetch a bogus one.
+        if path.is_empty() {
+            return Vec::new();
+        }
         if self.shell.changes.expanded_path == path {
             self.shell.changes.expanded_path.clear();
             self.shell.changes.patch_text.clear();
@@ -352,6 +366,11 @@ impl Koko {
 
     /// Closes a terminal.
     pub fn shell_terminal_close(&mut self, terminal_id: &str) -> Vec<String> {
+        // An empty id names no terminal; closing it would
+        // send a bogus close and drop empty-ref tabs.
+        if terminal_id.is_empty() {
+            return Vec::new();
+        }
         let frames = self
             .link
             .surface_call(

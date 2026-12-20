@@ -6,9 +6,9 @@ use super::{
     Answer, ContractValue, DataError, Json, Koko, MaterialKind, MaterialPlatform, MaterialVariant,
     McpAccess, ProviderAccess, SettingsCtx, SettingsSection, SettingsTab, SettingsTabRow,
     SettingsToast, Store, SwitchState, ThemePreference, TranslucencyScope, Value, VariantMaterial,
-    ZOOM_STEPS, arg_bool_opt, arg_f64, arg_index, arg_str, density_from_wire, json, methods,
-    mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value, preview_folders,
-    search_enter_pick, shapes, theme_from_wire, window_from_wire,
+    ZOOM_STEPS, arg_bool_opt, arg_f64, arg_index, arg_str, arg_str_opt, density_from_wire, json,
+    methods, mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value,
+    preview_folders, search_enter_pick, shapes, theme_from_wire, window_from_wire,
 };
 
 impl Koko {
@@ -119,7 +119,11 @@ impl Koko {
                 self.announce();
             }
             "settingsSearch" => {
-                self.settings_page.search = arg_str(args, 0);
+                // A missing/non-string query keeps the live
+                // one; an explicit "" still clears it.
+                if let Some(query) = arg_str_opt(args, 0) {
+                    self.settings_page.search = query;
+                }
                 self.announce();
             }
             "settingsSearchEnter" => {
@@ -140,9 +144,15 @@ impl Koko {
                 self.announce();
             }
             "settingsEdit" => {
+                // A missing/non-string value names no edit:
+                // reading it as "" would persist an empty
+                // string over the setting. An explicit ""
+                // still clears a text setting.
                 let path = arg_str(args, 0);
-                let value = parse_edit_value(&arg_str(args, 1));
-                self.settings_edit_typed(store, &path, value);
+                if let Some(text) = arg_str_opt(args, 1) {
+                    let value = parse_edit_value(&text);
+                    self.settings_edit_typed(store, &path, value);
+                }
             }
             "settingsToggle" => {
                 // A missing/non-bool switch arg persists
@@ -173,6 +183,13 @@ impl Koko {
                 // A missing/non-bool switch arg carries no
                 // reading; reading it as off would persist
                 // false over a chosen switch/scope.
+                // The file-editor row clears on an explicit
+                // ""; a missing/non-string text arg names no
+                // editor and must not clear the chosen one.
+                if key == "fileEditor" && arg_str_opt(args, 1).is_none() {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 let state = arg_bool_opt(args, 3).map(|on| {
                     if on {
                         SwitchState::On
@@ -228,18 +245,33 @@ impl Koko {
                 self.announce();
             }
             "settingsNotificationStatus" => {
-                self.settings_page.notification_status = arg_str(args, 0);
-                self.settings_page.notification_busy = false;
+                // A missing/non-string status is no host
+                // report: it must not wipe the shown status
+                // or clear the busy flag mid-operation.
+                if let Some(status) = arg_str_opt(args, 0) {
+                    self.settings_page.notification_status = status;
+                    self.settings_page.notification_busy = false;
+                }
                 self.announce();
             }
             "settingsAppUpdate" => {
-                self.settings_page.app_update_status = arg_str(args, 0);
-                self.settings_page.app_update_busy = false;
+                // A missing/non-string status is no host
+                // report: it must not wipe the shown status
+                // or clear the busy flag mid-operation.
+                if let Some(status) = arg_str_opt(args, 0) {
+                    self.settings_page.app_update_status = status;
+                    self.settings_page.app_update_busy = false;
+                }
                 self.announce();
             }
             "settingsCli" => {
-                self.settings_page.cli_status = arg_str(args, 0);
-                self.settings_page.cli_busy = false;
+                // A missing/non-string status is no host
+                // report: it must not wipe the shown status
+                // or clear the busy flag mid-operation.
+                if let Some(status) = arg_str_opt(args, 0) {
+                    self.settings_page.cli_status = status;
+                    self.settings_page.cli_busy = false;
+                }
                 self.announce();
             }
             "notificationAccess" => {

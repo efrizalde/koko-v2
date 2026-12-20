@@ -458,7 +458,7 @@ mod tests {
 // document itself is owned by the M5 page store.
 
 use crate::shapes::{self, ContractValue};
-use crate::{Koko, arg_str};
+use crate::{Koko, arg_str_opt};
 use exact_data_seam::{Answer, DataError, Outcome, Store, Value as ExactValue};
 use koko_client::link::LinkEvent;
 
@@ -816,12 +816,21 @@ impl Koko {
                 reply()
             }
             "settingsPanelSearch" => {
-                self.settings_panel.search = arg_str(args, 0);
+                // A missing/non-string query keeps the live
+                // one; an explicit "" still clears it.
+                if let Some(query) = arg_str_opt(args, 0) {
+                    self.settings_panel.search = query;
+                }
                 reply()
             }
             "setPrivacyMask" => {
-                let next = matches!(args.first(), Some(ExactValue::Bool(true)));
-                if self.settings_panel.privacy.set(if next {
+                // A missing/non-bool arg names no mask state:
+                // reading it as off would unmask identities
+                // and persist the unmasking.
+                let Some(ExactValue::Bool(next)) = args.first() else {
+                    return reply();
+                };
+                if self.settings_panel.privacy.set(if *next {
                     MaskState::Masked
                 } else {
                     MaskState::Unmasked
@@ -831,7 +840,15 @@ impl Koko {
                 reply()
             }
             "pickIconPack" => {
-                self.settings_panel.icons.select(&arg_str(args, 0));
+                // An unknown/blank pack id resolves to the
+                // default set; picking it would reset (and
+                // persist) over the chosen pack.
+                let Some(id) =
+                    arg_str_opt(args, 0).filter(|id| self.settings_panel.icons.can_draw(id))
+                else {
+                    return reply();
+                };
+                self.settings_panel.icons.select(&id);
                 Ok(self.settings_panel.persist_prefs())
             }
             _ => Err(DataError::UnknownSource(source.into())),

@@ -409,6 +409,11 @@ impl Koko {
 
     /// Marks a thread unread (core signal update).
     pub fn shell_mark_unread(&mut self, thread_id: &str) {
+        // An empty id names no thread; marking it would
+        // persist a junk "" unread entry.
+        if thread_id.is_empty() {
+            return;
+        }
         let (unread, dismissals) =
             mark_unread_signals(&self.unread, &self.attention_dismissals, thread_id);
         self.unread = unread;
@@ -521,6 +526,10 @@ impl Koko {
 
     /// Un-archives a thread.
     pub fn shell_unarchive_thread(&mut self, thread_id: &str) -> Vec<String> {
+        // An empty id names no thread to un-archive.
+        if thread_id.is_empty() {
+            return Vec::new();
+        }
         let frames = self
             .link
             .surface_call(
