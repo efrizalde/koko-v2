@@ -102,7 +102,8 @@ def read_input(path: Path, label: str) -> bytes:
     return data
 
 
-def check_pe(data: bytes, label: str, path: Path) -> int:
+def check_pe(data: bytes, label: str, path: Path,
+             want_dll: bool = False) -> int:
     """Structural PE check, mirroring verify-mvp-artifact.sh.
 
     MZ alone is a DOS stub wearing an .exe/.dll name: it bundled
@@ -124,6 +125,14 @@ def check_pe(data: bytes, label: str, path: Path) -> int:
     (opt_size,) = struct.unpack_from("<H", data, off + 20)
     if machine == 0 or not 1 <= sections <= 96 or opt_size < 2:
         fail("bad COFF header")
+    # IMAGE_FILE_DLL: an exe image wearing the dll's name (or a
+    # dll image as the host) is structurally a PE and bundled
+    # exit 0, but the loader refuses it on the tester's machine
+    # exactly like a stub.
+    (characteristics,) = struct.unpack_from("<H", data, off + 22)
+    if bool(characteristics & 0x2000) != want_dll:
+        fail("DLL characteristic set" if characteristics & 0x2000
+             else "DLL characteristic missing")
     (opt_magic,) = struct.unpack_from("<H", data, off + 24)
     if opt_magic not in (0x10B, 0x20B, 0x107):
         fail("bad optional header")
@@ -252,7 +261,8 @@ def main(argv: list[str]) -> int:
                 "(bundling it again buries a stale payload)")
         plan = read_input(plan_path, "app.plan")
         dll = read_input(dll_path, "koko_logic.dll")
-        dll_machine = check_pe(dll, "koko_logic.dll", dll_path)
+        dll_machine = check_pe(dll, "koko_logic.dll", dll_path,
+                               want_dll=True)
         if dll_machine != exe_machine:
             raise BundleError(
                 f"koko_logic.dll machine 0x{dll_machine:04x} does not "

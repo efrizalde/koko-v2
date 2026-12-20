@@ -83,7 +83,13 @@ make_file() {
         dd of="$1" bs=1 seek=64 conv=notrunc 2>/dev/null
       if [ "$2" -ge 512 ]; then
         # COFF at 68: machine 0x8664, 1 section, opt size 240.
-        printf '\144\206\001\000\000\000\000\000\000\000\000\000\000\000\000\000\360\000\042\000' |
+        # Characteristics 0x0022, plus IMAGE_FILE_DLL (0x2000)
+        # for .dll paths, as a real cdylib carries.
+        case "$1" in
+          *.dll|*.DLL) pe_chars='\042\040' ;;
+          *) pe_chars='\042\000' ;;
+        esac
+        printf "\144\206\001\000\000\000\000\000\000\000\000\000\000\000\000\000\360\000$pe_chars" |
           dd of="$1" bs=1 seek=68 conv=notrunc 2>/dev/null
         # Optional header magic PE32+ at 88.
         printf '\013\002' |
@@ -1060,6 +1066,19 @@ printf 'MZ' | dd of="$bs/mz-only.dll" bs=1 conv=notrunc 2>/dev/null
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/mz-only.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle MZ-only dll rejected" 2
+# IMAGE_FILE_DLL must match the claimed kind: an exe image
+# wearing the dll's name (or a dll image as host) is a PE the
+# loader refuses, and bundled exit 0.
+cp "$bs/host.exe" "$bs/exe-image.dll"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/exe-image.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle exe-image dll rejected" 2
+expect_contains "exe-image dll named" "DLL characteristic missing"
+cp "$bs/koko_logic.dll" "$bs/dll-image.exe"
+bundle "$bs/dll-image.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll-image host rejected" 2
+expect_contains "dll-image host named" "DLL characteristic set"
 # A non-face, non-licence file in fonts/ would extract beside
 # the real module under LocalAppData.
 mkdir -p "$bs/evil-fonts"
@@ -1097,6 +1116,9 @@ for spec in specs:
     mz_only = size.endswith(":mz")
     if mz_only:
         size = size[:-3]
+    exe_image = size.endswith(":exeimg")
+    if exe_image:
+        size = size[:-7]
     data = bytearray(int(size))
     if name.endswith(".dll"):
         data[0:2] = b"MZ"
@@ -1107,7 +1129,8 @@ for spec in specs:
             struct.pack_into("<I", data, 60, 64)
             data[64:68] = b"PE\0\0"
             struct.pack_into("<HHIIIHH", data, 68, 0x8664, 1,
-                             0, 0, 0, 240, 0x22)
+                             0, 0, 0, 240,
+                             0x22 if exe_image else 0x2022)
             struct.pack_into("<H", data, 88, 0x20B)
             data[328:336] = b".text\0\0\0"
             struct.pack_into("<II", data, 344, len(data) - 512, 512)
@@ -1188,6 +1211,23 @@ forge_bundle "$TMP/win-mz-dll-bundle/koko.exe" \
 verify windows-exact "$TMP/win-mz-dll-bundle"
 expect_status "windows-exact MZ-only bundled dll invalid" 1
 expect_contains "MZ-only bundled dll named" "bad-dll-pe"
+# An exe image as the bundled (or loose) dll carries no
+# IMAGE_FILE_DLL; the loader refuses it like a stub.
+cp -R "$TMP/win-real" "$TMP/win-exeimg-dll-bundle"
+forge_bundle "$TMP/win-exeimg-dll-bundle/koko.exe" \
+  "$TMP/win-exeimg-dll-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:exeimg \
+  fonts/Geist-Regular.ttf=130000
+verify windows-exact "$TMP/win-exeimg-dll-bundle"
+expect_status "windows-exact exe-image bundled dll invalid" 1
+expect_contains "exe-image bundled dll named" "bad-dll-pe"
+cp -R "$TMP/win-real" "$TMP/win-exeimg-dll"
+cp "$TMP/win-exeimg-dll/exact-windows.exe" \
+  "$TMP/win-exeimg-dll/koko_logic.dll"
+verify windows-exact "$TMP/win-exeimg-dll"
+expect_status "windows-exact exe-image loose dll invalid" 1
+expect_contains "exe-image loose dll named" \
+  "missing-dll-characteristic"
 cp -R "$TMP/win-real" "$TMP/win-evil-font-bundle"
 forge_bundle "$TMP/win-evil-font-bundle/koko.exe" \
   "$TMP/win-evil-font-bundle/exact-windows.exe" \
@@ -1688,6 +1728,40 @@ expect_status "private-CSI warnings counted" 1
 printf '\033Mwarning: one\n\033Mwarning: two\n' > "$TMP/log-fe"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-fe"
 expect_status "Fe-escape warnings counted" 1
+# Dash/bang separators, a parenthesized code with no colon,
+# summary-only counts, and a fatal line are the same
+# diagnostics under format drift; each counted zero before.
+printf 'warning - one\nwarning - two\n' > "$TMP/log-dash"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-dash"
+expect_status "dash warnings counted" 1
+printf 'warning! one\nwarning! two\n' > "$TMP/log-bang"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-bang"
+expect_status "bang warnings counted" 1
+printf 'warning (E123) one\nwarning (E124) two\n' > "$TMP/log-paren-nocolon"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-paren-nocolon"
+expect_status "paren-no-colon warnings counted" 1
+printf 'warnings: 5\n' > "$TMP/log-summary"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-summary"
+expect_status "summary warnings counted" 1
+expect_contains "summary warning count" "warnings: 5"
+printf '3 warnings generated\n' > "$TMP/log-summary2"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-summary2"
+expect_status "generated-summary warnings counted" 1
+printf 'errors: 2\n' > "$TMP/log-error-summary"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-error-summary"
+expect_status "summary errors rejected" 1
+printf 'fatal: contract is invalid\n' > "$TMP/log-fatal"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-fatal"
+expect_status "fatal exact log rejected" 1
+# Diagnostics plus their summary must not double-count, and
+# hyphenated prose is not a diagnostic.
+printf 'warning[a]: one\n1 warning\n' > "$TMP/log-diag-summary"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-diag-summary"
+expect_status "diagnostic plus summary not double-counted" 0
+printf 'error-prone code checked ok: 0 warnings, 0 errors\n' \
+  > "$TMP/log-prose"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-prose"
+expect_status "hyphenated prose not a diagnostic" 0
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -1715,6 +1789,15 @@ expect_file "collect sidecar dll" "$TMP/collect2/dist/windows/runtime.dll"
 expect_file "collect sidecar assets" "$TMP/collect2/dist/windows/assets/app.txt"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/missing.exe' _ "$TMP/collect2" "$ROOT"
 expect_status "collect missing explicit artifact" 1
+# An exe image renamed .dll (no IMAGE_FILE_DLL) was
+# checksummed as the distributable sidecar.
+mkdir -p "$TMP/collect-exeimg/build"
+make_file "$TMP/collect-exeimg/build/koko.exe" 200000 MZ
+cp "$TMP/collect-exeimg/build/koko.exe" \
+  "$TMP/collect-exeimg/build/runtime.dll"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect-exeimg" "$ROOT"
+expect_status "collect exe-image sidecar dll rejected" 1
+expect_contains "exe-image sidecar named" "no DLL characteristic"
 mkdir -p "$TMP/collect3/empty"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android empty' _ "$TMP/collect3" "$ROOT"
 expect_status "collect nothing found" 1
@@ -2404,6 +2487,19 @@ expect_status "perf medians capital verdict caught" 1
 sed 's/median 0.258/median 0.0001/' "$perf_log" > "$TMP/perf-4dp.log"
 run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-4dp.log"
 expect_status "perf medians 4-decimal median caught" 1
+# An indented verdict spliced beside the canonical PASS was
+# ignored outright; leading whitespace is drift, not silence.
+sed 's/^perf gate: PASS/  perf gate: FAIL\nperf gate: PASS/' \
+  "$perf_log" > "$TMP/perf-indented-fail.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-indented-fail.log"
+expect_status "perf medians indented FAIL caught" 1
+expect_contains "indented verdict named" "unparseable verdict line"
+sed 's/^perf gate: PASS/\tperf gate: PASS/' \
+  "$perf_log" > "$TMP/perf-indented-pass.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-indented-pass.log"
+expect_status "perf medians indented PASS caught" 1
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -2730,6 +2826,49 @@ expect_contains "duplicate step named" "want x1 each"
 cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored after shell round" 0
+# Workflow-level defaults/env apply to the perf job too, a
+# container/working-directory/PATH changes what the exact
+# run: lines execute, and a filtered pull_request trigger
+# never runs on the PRs it gates; all kept the step text.
+printf '\ndefaults:\n  run:\n    shell: echo {0}\n' \
+  >> "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "workflow defaults shell caught" 1
+expect_contains "workflow defaults named" "workflow defaults"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's/^env:/env:\n  PATH: \/tmp\/fake:\/usr\/bin:\/bin/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "workflow env PATH caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    container: alpine:3.19' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf container caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    defaults: { run: { working-directory: /tmp } }' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf working-directory caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/check-perf-medians/i\        env: { PATH: /tmp/fake:/usr/bin:/bin }' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf step env PATH caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's/^  pull_request:$/  pull_request:\n    branches: [never-branch]/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "filtered pull_request branches caught" 1
+expect_contains "filtered trigger named" "pull_request trigger is filtered"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's/^  pull_request:$/  pull_request:\n    paths: [never\/**]/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "filtered pull_request paths caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after workflow round" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -3371,6 +3510,22 @@ def gray_png(extra=b""):
 for name in ("gray-plte-a.png", "gray-plte-b.png"):
     open(root + "/" + name, "wb").write(
         gray_png(chunk(b"PLTE", b"\x00\x00\x00")))
+# Malformed rendering-metadata values (not just lengths):
+# identical copies must not compare as clean rendering.
+malformed = {
+    "gamma-zero": png(chunk(b"gAMA", struct.pack(">I", 0))),
+    "phys-unit": png(chunk(b"pHYs", struct.pack(">IIB", 100, 100, 7))),
+    "sbit-len": png(chunk(b"sBIT", b"\x08\x08")),
+    "sbit-depth": png(chunk(b"sBIT", b"\x09\x08\x08")),
+    "bkgd-len": png(chunk(b"bKGD", b"\x00\x01")),
+    "iccp-nonul": png(chunk(b"iCCP", b"nonulhere")),
+    "iccp-stream": png(chunk(b"iCCP", b"name\x00\x00garbage")),
+    "cicp-matrix": png(chunk(b"cICP", bytes([9, 13, 1, 1]))),
+    "exif-notiff": png(chunk(b"eXIf", b"garbage!")),
+}
+for name, data in malformed.items():
+    open(root + "/" + name + "-a.png", "wb").write(data)
+    open(root + "/" + name + "-b.png", "wb").write(data)
 PYEOF2
 run python3 "$TMP/make_png_fixtures.py" "$TMP"
 expect_status "parity png fixtures written" 0
@@ -3409,6 +3564,31 @@ run python3 "$ROOT/scripts/parity/compare.py" pair \
   "$TMP/gray-plte-a.png" "$TMP/gray-plte-b.png"
 expect_status "parity grayscale PLTE rejected" 2
 expect_contains "parity grayscale PLTE named" "PLTE with colour type"
+for bad_meta in gamma-zero phys-unit sbit-len sbit-depth \
+                bkgd-len iccp-nonul iccp-stream cicp-matrix \
+                exif-notiff; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/$bad_meta-a.png" "$TMP/$bad_meta-b.png"
+  expect_status "parity malformed $bad_meta rejected" 2
+done
+# Explicit empty --surface/--root are caller bugs: empty
+# surface compared every surface, empty root compared the
+# tree under the cwd, both exit 0 on a valid tree.
+mkdir -p "$TMP/parity-tree/composer/reference" \
+  "$TMP/parity-tree/composer/new"
+cp "$TMP/plain.png" "$TMP/parity-tree/composer/reference/main-dark-2x2.png"
+cp "$TMP/plain.png" "$TMP/parity-tree/composer/new/main-dark-2x2.png"
+printf 'composer\tmain\tdark\t2x2\n' > "$TMP/parity-tree-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/parity-tree-manifest.tsv"
+expect_status "parity valid tree passes" 0
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/parity-tree-manifest.tsv" \
+  --surface ""
+expect_status "parity empty surface rejected" 2
+run bash -c 'cd "$1" && python3 "$2/scripts/parity/compare.py" tree --root "" --manifest "$3"' \
+  _ "$TMP/parity-tree" "$ROOT" "$TMP/parity-tree-manifest.tsv"
+expect_status "parity empty root rejected" 2
 # Case-only duplicate manifest scenes name the same files on a
 # case-insensitive capture filesystem.
 printf 'composer\tmain\tDark\t1280x820\ncomposer\tmain\tdark\t1280x820\n' \

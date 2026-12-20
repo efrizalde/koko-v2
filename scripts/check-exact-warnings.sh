@@ -115,12 +115,17 @@ clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
 # format "warning[check.warning] finding: ..." is ONE warning,
 # and rescanning inside the brackets counted its code as a
 # second one.
-count_diag() { # <error|warning>
+count_diag() { # <error|warning|fatal>
   printf '%s\n' "$clean" | awk -v word="$1" '
     {
       line = tolower($0)
+      # Dash/bang separators and a parenthesized code with no
+      # colon ("warning - x", "warning! x", "warning (E123) x")
+      # are the same diagnostic under format drift; counting
+      # zero of them passed any ceiling by construction.
       pat = "(^|[^a-z])(\\[[ \t]*)?" word \
-            "[ \t]*(\\]|\\[|:|\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\):)"
+            "[ \t]*(\\]|\\[|:|!|-[ \t]|" \
+            "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?)"
       while (match(line, pat)) {
         n++
         matched = substr(line, RSTART, RLENGTH)
@@ -133,12 +138,55 @@ count_diag() { # <error|warning>
     }
     END { print n + 0 }'
 }
+# Summary spellings ("warnings: 5", "5 warnings generated",
+# "errors: 2") carry the count with no per-diagnostic lines to
+# count; a log in that format passed the ceiling with zero.
+# The summary is a floor, not an addition: a log printing both
+# diagnostics and their summary must not double-count.
+count_summary() { # <warning|error>
+  printf '%s\n' "$clean" | awk -v word="$1" '
+    {
+      line = tolower($0)
+      rest = line
+      while (match(rest, "(^|[^a-z0-9])([0-9]+)[ \t]+" word "s?([^a-z]|$)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          # Cap absurd digit runs instead of overflowing awk
+          # arithmetic into a small plausible count.
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word "s?[ \t]*[:=][ \t]*([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+    }
+    END { print best + 0 }'
+}
 errors=$(count_diag error)
+# A fatal diagnostic is a failed check with no error line:
+# "fatal: ..." alone passed the ceiling exactly like an
+# error-only log did before errors were counted.
+fatals=$(count_diag fatal)
+errors=$((errors + fatals))
+error_summary=$(count_summary error)
+[ "$error_summary" -gt "$errors" ] && errors=$error_summary
 if [ "$errors" -gt 0 ]; then
   echo "error: exact check reported $errors error(s)" >&2
   exit 1
 fi
 count=$(count_diag warning)
+warning_summary=$(count_summary warning)
+[ "$warning_summary" -gt "$count" ] && count=$warning_summary
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then
   echo "error: $count exact warnings exceed ceiling $ceiling;" >&2

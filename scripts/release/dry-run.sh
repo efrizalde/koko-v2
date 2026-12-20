@@ -191,13 +191,21 @@ magic_is() { # <path> <two-char-magic>
 # MZ/PK stubs, garbage fonts, or a whitespace log must not count
 # as real here while the verifier calls the same tree invalid.
 nonblank() { [ -f "$1" ] && grep -aq '[^[:space:]]' "$1" 2>/dev/null; }
-pe_ok() { # <path> [offset] [length]: mirror verify's PE check --
-  # MZ + PE signature padded to the floor is still a stub;
-  # COFF header, optional-header magic, section table and
-  # section raw data must all lie inside the file.
+pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
+  # verify's PE check -- MZ + PE signature padded to the floor
+  # is still a stub; COFF header, optional-header magic,
+  # section table and section raw data must all lie inside
+  # the file, and IMAGE_FILE_DLL must match the claimed kind
+  # (from the argument, else the path extension).
   local off_hex off sig size coff machine sections opt_size
   local opt_magic table_start table_end i sec raw_size raw_ptr
-  local base=${2:-0}
+  local base=${2:-0} kind=${4:-} characteristics
+  if [ -z "$kind" ]; then
+    case "$(basename "$1" | tr 'A-Z' 'a-z')" in
+      *.dll) kind=dll ;;
+      *.exe) kind=exe ;;
+    esac
+  fi
   [ -f "$1" ] || return 1
   off_hex=$(dd if="$1" bs=1 skip=$((base + 60)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
@@ -216,6 +224,11 @@ pe_ok() { # <path> [offset] [length]: mirror verify's PE check --
   opt_size=$(hex_u16le "$coff" 16)
   [ "$machine" -ne 0 ] && [ "$sections" -ge 1 ] &&
     [ "$sections" -le 96 ] && [ "$opt_size" -ge 2 ] || return 1
+  characteristics=$(hex_u16le "$coff" 18)
+  case "$kind" in
+    dll) [ $((characteristics & 8192)) -ne 0 ] || return 1 ;;
+    exe) [ $((characteristics & 8192)) -eq 0 ] || return 1 ;;
+  esac
   opt_magic=$(dd if="$1" bs=1 skip=$((base + off + 24)) count=2 \
     2>/dev/null | od -An -tx1 | tr -d ' \n')
   case "$opt_magic" in 0b01|0b02|0701) ;; *) return 1 ;; esac
@@ -522,7 +535,7 @@ bundle_ok() {
         have_dll=1
         [ "$data_len" -ge 102400 ] ||
           { bundle_reason=trivial-koko_logic.dll; return 1; }
-        pe_ok "$path" "$data_start" "$data_len" ||
+        pe_ok "$path" "$data_start" "$data_len" dll ||
           { bundle_reason=bad-dll-pe; return 1; } ;;
       fonts/*.ttf|fonts/*.otf|fonts/*.ttc|fonts/*.TTF|fonts/*.OTF|fonts/*.TTC)
         case "${name#fonts/}" in

@@ -118,6 +118,49 @@ if [ -f "$ci" ] &&
   echo "perf coverage: ci.yml has no pull_request trigger; gate never runs on PRs" >&2
   fail=1
 fi
+# A pull_request trigger filtered to a branch/path/type set
+# that never matches keeps the trigger text while the gate
+# never runs on the PRs it gates. Any filter child under
+# pull_request (block or flow spelling) narrows it.
+if [ -f "$ci" ]; then
+  pr_block=$(grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
+    awk '
+      /^  ["'\'']?pull_request["'\'']?[[:space:]]*:/ { f = 1; print; next }
+      f && /^  [^ ]/ { exit }
+      f && /^[^ ]/ { exit }
+      f { print }
+    ')
+  if printf '%s\n' "$pr_block" |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(branches|branches-ignore|paths|paths-ignore|types)[\"']?[[:space:]]*:" ||
+     grep -vE '^[[:space:]]*#' "$ci" |
+       grep -qE '^on:.*pull_request[^}]*[{,][[:space:]]*["'\'']?(branches|branches-ignore|paths|paths-ignore|types)["'\'']?[[:space:]]*:'; then
+    echo "perf coverage: pull_request trigger is filtered; gate may not run on PRs" >&2
+    fail=1
+  fi
+  # Workflow-level defaults/env apply to the perf job too: a
+  # top-level defaults.run.shell neutralizes the exact run:
+  # lines exactly like a job-level one, a top-level
+  # working-directory moves them off the tree, and a PATH in
+  # env (any level) shadows the cargo/bash the steps name.
+  top_block() { # <key>: top-level block incl. flow-style line
+    grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
+      awk -v key="$1" '
+        $0 ~ "^[\"'\'']?" key "[\"'\'']?[[:space:]]*:" { f = 1; print; next }
+        f && /^[^ ]/ { exit }
+        f { print }
+      '
+  }
+  if top_block defaults |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(shell|working-directory)[\"']?[[:space:]]*:"; then
+    echo "perf coverage: workflow defaults set shell/working-directory; gate may not run" >&2
+    fail=1
+  fi
+  if top_block env |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?PATH[\"']?[[:space:]]*:"; then
+    echo "perf coverage: workflow env sets PATH; gate commands may be shadowed" >&2
+    fail=1
+  fi
+fi
 
 # CI must actually run the gate, in release mode (debug timings
 # would blow the half-frame budgets and mean nothing), inside
@@ -195,6 +238,21 @@ else
   if printf '%s\n' "$perf_job_code" |
        grep -qE "^[[:space:]]*(-[[:space:]]*)?[\"']?shell[\"']?[[:space:]]*:"; then
     echo "perf coverage: perf job/step has a shell: override; gate may not run" >&2
+    fail=1
+  fi
+  # A container image or a working-directory (job defaults or
+  # step, block or flow spelling) runs the exact run: lines
+  # somewhere other than the calibrated ubuntu runner/tree,
+  # and a PATH in env shadows the cargo/bash they name; all
+  # keep every guarded step text while changing what runs.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(container|working-directory)[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job has container/working-directory; gate may not run as calibrated" >&2
+    fail=1
+  fi
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?PATH[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job env sets PATH; gate commands may be shadowed" >&2
     fail=1
   fi
   # Exactly one of each gate step, medians after perf_gate: a
