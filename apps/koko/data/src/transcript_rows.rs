@@ -9,16 +9,22 @@ impl Koko {
         self.fold_composer_event(event);
         // Transcript fold for the open thread.
         if let Some(state) = &mut self.transcript
-            && event.thread_id.as_deref() == Some(state.thread_id.as_str())
+            && event
+                .thread_id
+                .as_deref()
+                .is_some_and(|id| same_id(id, &state.thread_id))
         {
             let decoded = koko_protocol::transcript::decode_event(&event.body);
+            // A padded turn id keys the same turn; a blank
+            // one names no turn at all.
             let turn_id = event
                 .body
                 .get("turn_id")
-                .and_then(serde_json::Value::as_str);
+                .and_then(serde_json::Value::as_str)
+                .and_then(canonical_id);
             let changed = state.apply_event(
                 event.seq,
-                turn_id,
+                turn_id.as_deref(),
                 event.at.as_deref().unwrap_or_default(),
                 &decoded,
             );
@@ -36,7 +42,7 @@ impl Koko {
                 }
             }
         }
-        let kind = event.kind.as_deref().unwrap_or_default();
+        let kind = event.kind.as_deref().unwrap_or_default().trim();
         match kind {
             "thread_created" | "thread_updated" => {
                 if let Some(raw) = event.body.get("thread")

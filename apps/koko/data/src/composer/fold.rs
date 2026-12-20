@@ -2,6 +2,40 @@
 
 use super::*;
 
+/// Canonicalizes a wire queue for one thread: blank/padded/
+/// duplicate message ids fold by identity (first mention
+/// wins), a message naming another thread is stale junk for
+/// this queue, and a blank thread id fills from the queue's.
+fn canonical_queue(messages: Vec<QueuedMessage>, thread_id: &str) -> Vec<QueuedMessage> {
+    let kept: Vec<QueuedMessage> = messages
+        .into_iter()
+        .filter(|m| m.thread_id.trim().is_empty() || same_id(&m.thread_id, thread_id))
+        .map(|mut m| {
+            m.thread_id = thread_id.to_string();
+            m
+        })
+        .collect();
+    dedupe_by_id(kept, |m| &mut m.id)
+}
+
+/// Canonical provider commands: blank/padded/duplicate names
+/// fold by identity, aliases trim and dedupe.
+fn canonical_commands(commands: Vec<ProviderCommand>) -> Vec<ProviderCommand> {
+    dedupe_by_id(commands, |c| &mut c.name)
+        .into_iter()
+        .map(|mut c| {
+            let mut seen = std::collections::HashSet::new();
+            c.aliases = c
+                .aliases
+                .iter()
+                .filter_map(|a| canonical_id(a))
+                .filter(|a| seen.insert(a.clone()))
+                .collect();
+            c
+        })
+        .collect()
+}
+
 impl Koko {
     /// Folds composer link events. Returns frames to send.
     pub fn fold_composer(&mut self, event: &koko_client::link::LinkEvent) -> Vec<String> {
@@ -11,14 +45,24 @@ impl Koko {
             LinkEvent::ThreadCreated { thread, org } => {
                 self.m8.fold_thread_org((**org).clone());
                 frames.extend(self.upsert_thread((**thread).clone(), ThreadSource::Snapshot));
-                if let Some(create) = self.composer.create_pending.take()
-                    && create.thread_id == thread.id
+                // Only the pending create's own thread consumes
+                // it: another thread landing first (a schedule
+                // run, a second client) must not eat the create
+                // and leave the real thread unselected. A padded
+                // spelling is still that thread.
+                if let Some(id) = canonical_id(&thread.id)
+                    && self
+                        .composer
+                        .create_pending
+                        .as_ref()
+                        .is_some_and(|create| same_id(&create.thread_id, &id))
                 {
-                    self.selected_id = Some(thread.id.clone());
+                    self.composer.create_pending = None;
+                    self.selected_id = Some(id.clone());
                     self.draft_project_id = None;
                     self.draft_chosen = true;
-                    self.transcript = Some(crate::TranscriptState::new(&thread.id));
-                    frames.extend(self.link.open_thread(&thread.id).send);
+                    self.transcript = Some(crate::TranscriptState::new(&id));
+                    frames.extend(self.link.open_thread(&id).send);
                     frames.extend(self.on_surface_changed());
                 }
                 self.announce();
@@ -29,19 +73,23 @@ impl Koko {
                 queued,
                 ..
             } => {
-                if *queued {
-                    // Steer fell back to the queue: move the pending
-                    // bubble into the tray.
-                    if let Some(send) = self.pending_sends.get(message_id).cloned() {
-                        self.pending_sends.remove(message_id);
-                        self.composer.queue.upsert(QueuedMessage {
-                            id: message_id.clone(),
-                            thread_id: thread_id.clone(),
-                            message: UserMessage { parts: send.parts },
-                        });
+                // A padded message id is the pending bubble's
+                // identity; a blank one names no send.
+                if let Some(message_id) = canonical_id(message_id) {
+                    if *queued {
+                        // Steer fell back to the queue: move the
+                        // pending bubble into the tray.
+                        if let Some(send) = self.pending_sends.get(&message_id).cloned() {
+                            self.pending_sends.remove(&message_id);
+                            self.composer.queue.upsert(QueuedMessage {
+                                id: message_id,
+                                thread_id: thread_id.trim().to_string(),
+                                message: UserMessage { parts: send.parts },
+                            });
+                        }
+                    } else {
+                        self.pending_sends.accept(&message_id, self.last_now_ms);
                     }
-                } else {
-                    self.pending_sends.accept(message_id, self.last_now_ms);
                 }
                 self.announce();
             }
@@ -55,14 +103,15 @@ impl Koko {
                 } else {
                     message.clone()
                 };
+                let message_id = canonical_id(message_id).unwrap_or_default();
                 if self
                     .composer
                     .create_pending
                     .as_ref()
-                    .is_some_and(|create| create.message_id == *message_id)
+                    .is_some_and(|create| same_id(&create.message_id, &message_id))
                     && let Some(create) = self.composer.create_pending.take()
                 {
-                    self.pending_sends.remove(message_id);
+                    self.pending_sends.remove(&message_id);
                     let (draft, refs) = draft_from_parts(&create.parts);
                     let text = draft.text.clone();
                     let caret = utf16_len(&text);
@@ -76,31 +125,64 @@ impl Koko {
                     return frames;
                 }
                 let _ = thread_id;
-                self.pending_sends.fail(message_id, fallback);
+                if !message_id.is_empty() {
+                    self.pending_sends.fail(&message_id, fallback);
+                }
                 self.announce();
             }
             LinkEvent::QueueChanged {
                 thread_id,
                 messages,
             } => {
-                if self.selected_id.as_deref() == Some(thread_id.as_str()) {
-                    self.composer.queue.replace(messages.clone());
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| same_id(id, thread_id))
+                {
+                    let thread_id = thread_id.trim();
+                    self.composer
+                        .queue
+                        .replace(canonical_queue(messages.clone(), thread_id));
                     self.announce();
                 }
             }
-            LinkEvent::QueueCallFailed { message, .. } => {
-                self.composer.feedback = message.clone();
-                if let Some(id) = self.selected_id.clone() {
-                    frames.extend(self.link.queue_list(&id).send);
+            LinkEvent::QueueCallFailed {
+                thread_id, message, ..
+            } => {
+                // A failure for a thread the person left must
+                // not banner (or refetch) the open thread.
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| same_id(id, thread_id))
+                {
+                    self.composer.feedback = message.clone();
+                    if let Some(id) = self.selected_id.clone() {
+                        frames.extend(self.link.queue_list(&id).send);
+                    }
+                    self.announce();
                 }
-                self.announce();
             }
-            LinkEvent::ComposerCallFailed { message, .. } => {
-                self.composer.feedback = message.clone();
-                self.announce();
+            LinkEvent::ComposerCallFailed { thread_id, message } => {
+                // Thread-scoped failures drop when stale;
+                // unscoped ones (pickers) still surface.
+                let stale = thread_id.as_deref().is_some_and(|thread_id| {
+                    !self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, thread_id))
+                });
+                if !stale {
+                    self.composer.feedback = message.clone();
+                    self.announce();
+                }
             }
             LinkEvent::TargetState { thread_id, state } => {
-                if self.selected_id.as_deref() == Some(thread_id.as_str()) {
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| same_id(id, thread_id))
+                {
                     self.composer.target = ComposerTarget::from_state(state);
                     frames.extend(self.ensure_active_catalog());
                     self.announce();
@@ -109,65 +191,157 @@ impl Koko {
             LinkEvent::ThreadUpdated { thread, org } => {
                 self.m8.fold_thread_org((**org).clone());
                 frames.extend(self.upsert_thread((**thread).clone(), ThreadSource::Snapshot));
-                if self.selected_id.as_deref() == Some(thread.id.as_str()) {
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| same_id(id, &thread.id))
+                {
                     self.composer.target.mode = thread.permission_mode;
                 }
                 self.announce();
             }
             LinkEvent::Providers { providers } => {
-                self.composer.providers = providers.clone();
+                // Blank/padded/duplicate kinds list junk picker
+                // rows no pick can match; models fold the same.
+                self.composer.providers = dedupe_by_id(providers.clone(), |p| &mut p.kind)
+                    .into_iter()
+                    .map(|mut p| {
+                        p.models = dedupe_by_id(p.models, |m| &mut m.id);
+                        p.instances = dedupe_by_id(p.instances, |i| i);
+                        p
+                    })
+                    .collect();
                 frames.extend(self.ensure_active_catalog());
                 self.announce();
             }
             LinkEvent::AccountCatalog { provider, status } => {
-                self.composer.catalogs.insert(
-                    format!("{}/{}", provider.kind, provider.instance),
-                    (**status).clone(),
-                );
-                self.announce();
+                // A blank kind/instance names no account; keying
+                // it would shadow nothing and match no lookup.
+                if let (Some(kind), Some(instance)) = (
+                    canonical_id(&provider.kind),
+                    canonical_id(&provider.instance),
+                ) {
+                    let mut status = (**status).clone();
+                    status.kind = kind.clone();
+                    status.models = dedupe_by_id(status.models, |m| &mut m.id);
+                    self.composer
+                        .catalogs
+                        .insert(format!("{kind}/{instance}"), status);
+                    self.announce();
+                }
             }
             LinkEvent::Accounts { accounts } => {
-                self.composer.accounts = accounts.clone();
+                let mut seen = std::collections::HashSet::new();
+                self.composer.accounts = accounts
+                    .iter()
+                    .filter_map(|account| {
+                        let kind = canonical_id(&account.provider.kind)?;
+                        let instance = canonical_id(&account.provider.instance)?;
+                        seen.insert((kind.clone(), instance.clone())).then(|| {
+                            let mut account = account.clone();
+                            account.provider.kind = kind;
+                            account.provider.instance = instance;
+                            account
+                        })
+                    })
+                    .collect();
             }
             LinkEvent::FilesFound { query, files, .. } => {
                 if self.composer.files_query == *query {
-                    self.composer.files = files.clone();
+                    // Blank paths are junk rows; a repeated path
+                    // is one completion, not two. Spellings keep
+                    // their spaces (a path may carry them).
+                    let mut seen = std::collections::HashSet::new();
+                    self.composer.files = files
+                        .iter()
+                        .filter(|f| !f.trim().is_empty() && seen.insert((*f).clone()))
+                        .cloned()
+                        .collect();
                     self.composer.files_loading = false;
                     self.announce();
                 }
             }
             LinkEvent::SkillsFound { key, skills } => {
                 if self.composer.skills_key == *key {
-                    self.composer.skills = skills.clone();
+                    // A blank name invokes nothing; duplicates by
+                    // path (else name) list one skill once.
+                    let mut seen = std::collections::HashSet::new();
+                    self.composer.skills = skills
+                        .iter()
+                        .filter_map(|skill| {
+                            let name = canonical_id(&skill.name)?;
+                            let identity = if skill.path.trim().is_empty() {
+                                name.clone()
+                            } else {
+                                skill.path.clone()
+                            };
+                            seen.insert(identity).then(|| {
+                                let mut skill = skill.clone();
+                                skill.name = name;
+                                skill
+                            })
+                        })
+                        .collect();
                     self.composer.skills_loading = false;
                     self.announce();
                 }
             }
             LinkEvent::MentionThreads { query, hits } => {
                 if self.composer.mention_query == *query {
-                    self.composer.mention_threads =
-                        hits.iter().map(|h| self.candidate(&h.thread)).collect();
+                    let hits = dedupe_by_id(hits.clone(), |hit| &mut hit.thread.id);
+                    self.composer.mention_threads = hits
+                        .iter()
+                        .map(|hit| {
+                            let mut thread = hit.thread.clone();
+                            thread.project_id = thread.project_id.trim().to_string();
+                            self.candidate(&thread)
+                        })
+                        .collect();
                     self.composer.mention_loading = false;
                     self.announce();
                 }
             }
             LinkEvent::Branches { project_id, result } => {
-                if self.composer_project().as_deref() == Some(project_id.as_str()) {
-                    self.composer.branches = result.branches.clone();
-                    self.composer.branch_current = result.current.clone().unwrap_or_default();
+                if self
+                    .composer_project()
+                    .as_deref()
+                    .is_some_and(|id| same_id(id, project_id))
+                {
+                    self.composer.branches = dedupe_by_id(result.branches.clone(), |b| &mut b.name)
+                        .into_iter()
+                        .map(|mut b| {
+                            b.upstream = b.upstream.and_then(|u| canonical_id(&u));
+                            b
+                        })
+                        .collect();
+                    self.composer.branch_current = result
+                        .current
+                        .as_deref()
+                        .and_then(canonical_id)
+                        .unwrap_or_default();
                     self.announce();
                 }
             }
             LinkEvent::WorkspaceProgress { progress } => {
-                self.composer.workspace_line = if progress.total > 0 {
-                    format!(
-                        "Preparing workspace… {} of {}",
-                        progress.done, progress.total
-                    )
-                } else {
-                    "Preparing workspace…".to_string()
-                };
-                self.announce();
+                // Progress for a create the person already
+                // settled is stale; done past total is a count
+                // the line must not claim.
+                let stale = self.composer.create_pending.as_ref().is_some_and(|create| {
+                    !progress.thread_id.trim().is_empty()
+                        && !same_id(&create.thread_id, &progress.thread_id)
+                });
+                if !stale {
+                    self.composer.workspace_line = if progress.total > 0 {
+                        format!(
+                            "Preparing workspace… {} of {}",
+                            progress.done.min(progress.total),
+                            progress.total
+                        )
+                    } else {
+                        "Preparing workspace…".to_string()
+                    };
+                    self.announce();
+                }
             }
             LinkEvent::WorkspaceSkipped { .. } => {
                 self.composer.workspace_line.clear();
@@ -185,20 +359,40 @@ impl Koko {
                 frames.extend(self.link.accounts_list().send);
                 frames.extend(self.on_surface_changed());
             }
-            LinkEvent::ThreadSnapshot { snapshot, .. } => {
-                if let Some(usage) = &snapshot.provider_usage {
-                    self.composer.usage.seed(usage);
-                }
-                self.composer.provider_commands = snapshot.provider_commands.clone();
-            }
-            LinkEvent::ThreadSubscribed {
-                snapshot: Some(snapshot),
+            LinkEvent::ThreadSnapshot {
+                thread_id,
+                snapshot,
                 ..
             } => {
+                // A stale snapshot (the person switched threads
+                // mid-fetch) must not seed this thread's usage
+                // or slash commands.
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| same_id(id, thread_id))
+                {
+                    if let Some(usage) = &snapshot.provider_usage {
+                        self.composer.usage.seed(usage);
+                    }
+                    self.composer.provider_commands =
+                        canonical_commands(snapshot.provider_commands.clone());
+                }
+            }
+            LinkEvent::ThreadSubscribed {
+                thread_id,
+                snapshot: Some(snapshot),
+                ..
+            } if self
+                .selected_id
+                .as_deref()
+                .is_some_and(|id| same_id(id, thread_id)) =>
+            {
                 if let Some(usage) = &snapshot.provider_usage {
                     self.composer.usage.seed(usage);
                 }
-                self.composer.provider_commands = snapshot.provider_commands.clone();
+                self.composer.provider_commands =
+                    canonical_commands(snapshot.provider_commands.clone());
             }
             _ => {}
         }
@@ -208,7 +402,17 @@ impl Koko {
     /// Folds one daemon event's composer side (queue, usage,
     /// commands, pending-send swap).
     pub fn fold_composer_event(&mut self, event: &koko_protocol::model::RawEvent) {
-        if event.thread_id.as_deref() != self.selected_id.as_deref() {
+        // A padded spelling is the open thread; a missing or
+        // blank one names no thread (it used to match a missing
+        // selection and fold into whatever was open).
+        let Some(thread_id) = event.thread_id.as_deref().and_then(canonical_id) else {
+            return;
+        };
+        if !self
+            .selected_id
+            .as_deref()
+            .is_some_and(|id| same_id(id, &thread_id))
+        {
             return;
         }
         let decoded = koko_protocol::transcript::decode_event(&event.body);
@@ -216,23 +420,32 @@ impl Koko {
         match decoded {
             TranscriptEvent::TurnStarted { message_id, .. }
             | TranscriptEvent::MessageSteered { message_id, .. } => {
-                self.pending_sends.remove(&message_id);
-                self.composer.queue.remove(&message_id);
+                if let Some(message_id) = canonical_id(&message_id) {
+                    self.pending_sends.remove(&message_id);
+                    self.composer.queue.remove(&message_id);
+                }
             }
-            TranscriptEvent::MessageQueued { message } => {
-                self.composer.queue.upsert(message);
-                self.announce();
+            TranscriptEvent::MessageQueued { message }
+            | TranscriptEvent::MessageQueueUpdated { message } => {
+                // One canonical message for this thread; a
+                // blank id or another thread's message is junk.
+                if let Some(mut message) = canonical_queue(vec![message], &thread_id)
+                    .into_iter()
+                    .next()
+                {
+                    message.thread_id = thread_id.clone();
+                    self.composer.queue.upsert(message);
+                    self.announce();
+                }
             }
             TranscriptEvent::MessageRemoved { message_id } => {
-                self.composer.queue.remove(&message_id);
-                self.announce();
-            }
-            TranscriptEvent::MessageQueueUpdated { message } => {
-                self.composer.queue.upsert(message);
-                self.announce();
+                if let Some(message_id) = canonical_id(&message_id) {
+                    self.composer.queue.remove(&message_id);
+                    self.announce();
+                }
             }
             TranscriptEvent::ProviderCommandsUpdated { commands } => {
-                self.composer.provider_commands = commands;
+                self.composer.provider_commands = canonical_commands(commands);
                 self.announce();
             }
             TranscriptEvent::ProviderUsageUpdated { usage } => {
