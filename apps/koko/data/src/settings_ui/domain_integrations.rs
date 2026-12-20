@@ -3,8 +3,8 @@
 //! re-exported by the parent module.
 
 use super::{
-    Answer, ContractValue, DataError, Json, Koko, Store, Value, arg_str, json, json_bool, json_str,
-    shapes,
+    Answer, ContractValue, DataError, Json, Koko, Store, Value, arg_str_opt, json, json_bool,
+    json_str, shapes,
 };
 
 impl Koko {
@@ -16,21 +16,35 @@ impl Koko {
     ) -> Option<Result<Answer, DataError>> {
         match source {
             "integrationsAgent" => {
-                self.settings_page.integrations_agent = arg_str(args, 0);
-                self.settings_fetch_tab(store);
+                // Only the agent picks exist; a bogus word
+                // replaced the chosen agent and refetched.
+                if let Some(agent) = arg_str_opt(args, 0)
+                    .filter(|agent| matches!(agent.as_str(), "claude-code" | "codex"))
+                {
+                    self.settings_page.integrations_agent = agent;
+                    self.settings_fetch_tab(store);
+                }
                 self.announce();
             }
             "integrationsProject" => {
-                self.settings_page.integrations_project = arg_str(args, 0);
-                self.settings_fetch_tab(store);
+                if let Some(project) = arg_str_opt(args, 0).filter(|project| !project.is_empty()) {
+                    self.settings_page.integrations_project = project;
+                    self.settings_fetch_tab(store);
+                }
                 self.announce();
             }
             "integrationsKind" => {
-                self.settings_page.integrations_kind = arg_str(args, 0);
+                if let Some(kind) = arg_str_opt(args, 0)
+                    .filter(|kind| matches!(kind.as_str(), "plugins" | "connectors"))
+                {
+                    self.settings_page.integrations_kind = kind;
+                }
                 self.announce();
             }
             "integrationsSearch" => {
-                self.settings_page.integrations_search = arg_str(args, 0);
+                if let Some(search) = arg_str_opt(args, 0) {
+                    self.settings_page.integrations_search = search;
+                }
                 self.announce();
             }
             "integrationsRefresh" => {
@@ -38,13 +52,18 @@ impl Koko {
                 self.announce();
             }
             "integrationsChange" => {
-                let id = arg_str(args, 0);
-                let enabled = self
-                    .settings_page
-                    .integrations
-                    .iter()
-                    .find(|entry| json_str(entry, "id") == id)
-                    .is_some_and(|entry| json_bool(entry, "enabled"));
+                // A bogus/stale id named no listed row and
+                // sent an "enable" for it anyway.
+                let Some((id, enabled)) = arg_str_opt(args, 0).and_then(|id| {
+                    self.settings_page
+                        .integrations
+                        .iter()
+                        .find(|entry| json_str(entry, "id") == id)
+                        .map(|entry| (id, json_bool(entry, "enabled")))
+                }) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.settings_page.integrations_busy = id.clone();
                 self.surface_call(
                     store,
@@ -61,20 +80,28 @@ impl Koko {
                 self.announce();
             }
             "integrationsLogin" => {
-                self.surface_call(
-                    store,
-                    "settings.integrations.changed",
-                    "integrations.login",
-                    json!({ "thread_id": self.selected_id.as_deref().unwrap_or_default(), "id": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.integrations.changed",
+                        "integrations.login",
+                        json!({ "thread_id": self.selected_id.as_deref().unwrap_or_default(), "id": id }),
+                    );
+                }
                 self.announce();
             }
             "skillsFilter" => {
-                self.settings_page.skills_filter = arg_str(args, 0);
+                if let Some(filter) = arg_str_opt(args, 0)
+                    .filter(|filter| matches!(filter.as_str(), "all" | "enabled" | "disabled"))
+                {
+                    self.settings_page.skills_filter = filter;
+                }
                 self.announce();
             }
             "skillsSearch" => {
-                self.settings_page.skills_search = arg_str(args, 0);
+                if let Some(search) = arg_str_opt(args, 0) {
+                    self.settings_page.skills_search = search;
+                }
                 self.announce();
             }
             "skillsMore" => {
@@ -86,29 +113,39 @@ impl Koko {
                 self.announce();
             }
             "skillsCopy" => {
-                self.surface_call(
-                    store,
-                    "settings.skills",
-                    "skills.copy",
-                    json!({ "name": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.skills",
+                        "skills.copy",
+                        json!({ "name": id }),
+                    );
+                }
                 self.announce();
             }
             "skillsCopyMissing" => {
-                self.surface_call(
-                    store,
-                    "settings.skills",
-                    "skills.copy",
-                    json!({ "machine_id": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.skills",
+                        "skills.copy",
+                        json!({ "machine_id": id }),
+                    );
+                }
                 self.announce();
             }
             "pluginsFilter" => {
-                self.settings_page.plugins_filter = arg_str(args, 0);
+                if let Some(filter) = arg_str_opt(args, 0)
+                    .filter(|filter| matches!(filter.as_str(), "all" | "enabled" | "disabled"))
+                {
+                    self.settings_page.plugins_filter = filter;
+                }
                 self.announce();
             }
             "pluginsSearch" => {
-                self.settings_page.plugins_search = arg_str(args, 0);
+                if let Some(search) = arg_str_opt(args, 0) {
+                    self.settings_page.plugins_search = search;
+                }
                 self.announce();
             }
             "pluginsRefresh" => {
@@ -116,18 +153,24 @@ impl Koko {
                 self.announce();
             }
             "pluginsCopy" => {
-                self.surface_call(
-                    store,
-                    "settings.plugins",
-                    "plugins.copy",
-                    json!({ "key": arg_str(args, 0) }),
-                );
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.plugins",
+                        "plugins.copy",
+                        json!({ "key": id }),
+                    );
+                }
                 self.announce();
             }
             "projectsSelect" => {
-                self.settings_page.projects_selected = arg_str(args, 0);
-                self.settings_page.worktrees_loaded = false;
-                self.settings_fetch_tab(store);
+                // A bogus pick cleared the chosen project
+                // and dropped the loaded worktrees.
+                if let Some(project) = arg_str_opt(args, 0).filter(|project| !project.is_empty()) {
+                    self.settings_page.projects_selected = project;
+                    self.settings_page.worktrees_loaded = false;
+                    self.settings_fetch_tab(store);
+                }
                 self.announce();
             }
             "worktreesRefresh" => {
@@ -135,55 +178,84 @@ impl Koko {
                 self.announce();
             }
             "worktreeUsage" => {
-                self.surface_call(
-                    store,
-                    "settings.worktree.usage",
-                    "cleanup.worktree.usage",
-                    json!({ "project_id": self.settings_page.projects_selected, "path": arg_str(args, 0) }),
-                );
+                // An empty path named no worktree to
+                // measure or clean.
+                if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.worktree.usage",
+                        "cleanup.worktree.usage",
+                        json!({ "project_id": self.settings_page.projects_selected, "path": path }),
+                    );
+                }
                 self.announce();
             }
             "worktreeClean" => {
-                self.surface_call(
-                    store,
-                    "settings.worktree.clean",
-                    "cleanup.worktree.clean",
-                    json!({ "project_id": self.settings_page.projects_selected, "path": arg_str(args, 0) }),
-                );
+                // An empty path named no worktree to
+                // measure or clean.
+                if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.is_empty()) {
+                    self.surface_call(
+                        store,
+                        "settings.worktree.clean",
+                        "cleanup.worktree.clean",
+                        json!({ "project_id": self.settings_page.projects_selected, "path": path }),
+                    );
+                }
                 self.announce();
             }
             "computerSetup" => {
-                self.surface_call(
-                    store,
-                    "settings.computer.changed",
-                    "computer.setup",
-                    json!({ "action": arg_str(args, 0) }),
-                );
+                if let Some(action) = arg_str_opt(args, 0).filter(|action| {
+                    matches!(
+                        action.as_str(),
+                        "accessibility" | "screen-recording" | "grant" | "install"
+                    )
+                }) {
+                    self.surface_call(
+                        store,
+                        "settings.computer.changed",
+                        "computer.setup",
+                        json!({ "action": action }),
+                    );
+                }
                 self.announce();
             }
             "computerNoteEdit" => {
-                let id = arg_str(args, 0);
-                self.settings_page.note_text = self
-                    .settings_page
-                    .computer_notes
-                    .iter()
-                    .find(|note| json_str(note, "id") == id)
-                    .map_or_else(String::new, |note| json_str(note, "text"));
-                self.settings_page.note_edit = id;
+                // A bogus/stale id wiped the editor draft
+                // and pointed it at no note.
+                if let Some(note) = arg_str_opt(args, 0).and_then(|id| {
+                    self.settings_page
+                        .computer_notes
+                        .iter()
+                        .find(|note| json_str(note, "id") == id)
+                        .cloned()
+                }) {
+                    self.settings_page.note_text = json_str(&note, "text");
+                    self.settings_page.note_edit = json_str(&note, "id");
+                }
                 self.announce();
             }
             "computerNoteText" => {
-                self.settings_page.note_text = arg_str(args, 1);
+                // Bogus text wiped the draft; text naming a
+                // different note than the one being edited
+                // overwrote it with stale typing.
+                if let (Some(id), Some(text)) = (arg_str_opt(args, 0), arg_str_opt(args, 1))
+                    && id == self.settings_page.note_edit
+                {
+                    self.settings_page.note_text = text;
+                }
                 self.announce();
             }
             "computerNoteSave" => {
-                let id = arg_str(args, 0);
-                let app = self
-                    .settings_page
-                    .computer_notes
-                    .iter()
-                    .find(|note| json_str(note, "id") == id)
-                    .map_or_else(String::new, |note| json_str(note, "app"));
+                let Some((id, app)) = arg_str_opt(args, 0).and_then(|id| {
+                    self.settings_page
+                        .computer_notes
+                        .iter()
+                        .find(|note| json_str(note, "id") == id)
+                        .map(|note| (id, json_str(note, "app")))
+                }) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 self.surface_call(
                     store,
                     "settings.computer.changed",
@@ -194,22 +266,26 @@ impl Koko {
                 self.announce();
             }
             "computerNoteDelete" => {
-                let id = arg_str(args, 0);
-                if let Some(note) = self
-                    .settings_page
-                    .computer_notes
-                    .iter()
-                    .find(|note| json_str(note, "id") == id)
-                    .cloned()
-                {
-                    let app = json_str(&note, "app");
-                    self.settings_page.deleted_note = Some(note);
-                    self.settings_page.toast(
-                        "computer-note-delete",
-                        &format!("Deleted the notes on {app}"),
-                        "Undo",
-                    );
-                }
+                // A bogus/stale id still sent a delete for
+                // a note that is not there.
+                let Some(note) = arg_str_opt(args, 0).and_then(|id| {
+                    self.settings_page
+                        .computer_notes
+                        .iter()
+                        .find(|note| json_str(note, "id") == id)
+                        .cloned()
+                }) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
+                let id = json_str(&note, "id");
+                let app = json_str(&note, "app");
+                self.settings_page.deleted_note = Some(note);
+                self.settings_page.toast(
+                    "computer-note-delete",
+                    &format!("Deleted the notes on {app}"),
+                    "Undo",
+                );
                 self.surface_call(
                     store,
                     "settings.computer.changed",
@@ -230,7 +306,10 @@ impl Koko {
                 self.announce();
             }
             "computerAllowedRemove" => {
-                let app = arg_str(args, 0);
+                let Some(app) = arg_str_opt(args, 0).filter(|app| !app.is_empty()) else {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                };
                 let mut allowed: Vec<String> = self
                     .settings_page
                     .doc()
@@ -244,16 +323,24 @@ impl Koko {
                             .collect()
                     })
                     .unwrap_or_default();
-                allowed.retain(|entry| entry != &app);
-                self.settings_edit(store, "computer_use.allowed_apps", json!(allowed));
+                // Removing an app that is not allowed
+                // rewrote the stored list for nothing.
+                if allowed.contains(&app) {
+                    allowed.retain(|entry| entry != &app);
+                    self.settings_edit(store, "computer_use.allowed_apps", json!(allowed));
+                }
             }
             "antigravityKey" => {
-                let value = arg_str(args, 0);
-                self.settings_edit(
-                    store,
-                    "antigravity.has_api_key",
-                    Json::Bool(!value.is_empty()),
-                );
+                // Bogus text read as "" and persisted
+                // has_api_key false; an explicit "" still
+                // removes the key flag.
+                if let Some(value) = arg_str_opt(args, 0) {
+                    self.settings_edit(
+                        store,
+                        "antigravity.has_api_key",
+                        Json::Bool(!value.is_empty()),
+                    );
+                }
             }
             _ => return None,
         }
