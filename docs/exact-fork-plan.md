@@ -424,8 +424,11 @@ fork diff minimal for rebase.
     pin bump: host/engine paint only, the module ABI is
     unchanged (pin stays a6be2ba2be; the host floats on
     koko-windows-host). Still named: baseline delta
-    (slice 16 item 2, needs the owed capture re-score
-    first), editor field text bitmap/fixed pitch and the
+    (slice 16 item 2; the seeded bitmap-floor re-score is
+    merged — sidebar 94.68/94.62, transcript 85.30/85.23,
+    composer 93.64/93.75 — but seeded DirectWrite/Geist
+    numbers are still owed, so no parity claim follows),
+    editor field text bitmap/fixed pitch and the
     TSF editor's Segoe UI 16px/22px pitch (caret/selection
     metrics are coupled to the bitmap face; plan-font
     plumbing into the editor is its own slice), inline

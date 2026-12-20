@@ -19,7 +19,9 @@ form label clamp field on fork 09018564b8, and
 indeterminate progress paint on fork 3576fac7e3, and
 IME/mid-text editing on fork a6be2ba2be, and authored
 line-height/letter-spacing in DirectWrite labels on
-fork b97758dc9f, all device-untested), so a web build
+fork b97758dc9f, and symbol tint/http(s) images/multi-run
+measure on fork d68d5e229b (slice 17), all
+device-untested), so a web build
 would still help. The refusal chain below is unchanged.)
 
 ## Restructure landed

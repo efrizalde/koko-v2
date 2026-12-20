@@ -1,7 +1,8 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `8dd1345`
-(last verified green CI run 50648969819, 10/10; MVP run
+State at 2026-12-21, integration HEAD `7b24b25`
+(last verified green CI run 50657398152 on `697a1f2`,
+10/10; quality40 scripts slice still in flight; MVP run
 50649782515 was cancelled, not a success, and no
 artifact is claimed from it;
 windows-installer `4d3db02` merged in `fc2cd5f`), Exact pin
@@ -103,8 +104,11 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    handlers (fork `5f79a9b51d` + `2ef6bd2e5c`), live
    daemon-event refresh
    (topic announce across the logic ABI), image rendering
-   (`data:`/`symbol:` sources, fork `51c82860d2`; http(s) sources
-   and symbol tint still empty), and routed text fields (fork
+   (`data:`/`symbol:` sources, fork `51c82860d2`; http(s)
+   sources and symbol tint landed on fork `d68d5e229b`,
+   slice 17, with multi-run DirectWrite measure;
+   redirecting image URLs still empty), and routed text
+   fields (fork
    `0c4f4db4cc`; single-line paint, IME/mid-text editing
    landed on fork `a6be2ba2be`, device-untested), and
    inline Svg + host commands (fork `4515e5c130`) have

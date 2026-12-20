@@ -151,8 +151,14 @@ authored line-height/letter-spacing in the DirectWrite
 label path has since landed on fork `b97758dc9f` (prose
 14px/23px now measures and paints at 23px pitch, was
 Geist's natural 18.2px; `docs/exact-fork-plan.md` slice
-16), with a capture re-score after that slice still
-owed — the numbers above predate it. The build remains
+16); the seeded bitmap-harness re-score merged (sidebar 94.68% light /
+94.62% dark, transcript 85.30% / 85.23%, composer 93.64% / 93.75% —
+bitmap floor only, no parity claim; seeded DirectWrite/Geist numbers
+still owed) — the boot numbers above still
+predate the line-height slice. Symbol tint, http(s)
+images, and multi-run DirectWrite measure have since
+landed on fork `d68d5e229b` (slice 17, host branch;
+data/logic pin unchanged). The build remains
 device-untested. To run it, double-click
 `koko-setup.exe` to install it, or double-click `koko.exe`
 to run portable with no install (first launch extracts the
@@ -210,8 +216,9 @@ Text fields type in the routed host (fork
 0c4f4db4cc: click focus, WM_CHAR, Backspace, Ctrl+V;
 single-line field paint; IME/mid-text editing landed on
 fork a6be2ba2be, device-untested). Images render for
-data:/symbol: sources (fork 51c82860d2; http(s) sources and
-symbol tint do not), and daemon events refresh the UI live via
+data:/symbol: sources (fork 51c82860d2) and http(s) sources
+with symbol tint (fork d68d5e229b, slice 17; redirecting
+image URLs still empty), and daemon events refresh the UI live via
 topic announce. No degrade flag is needed or exists (fork
 348a723a19): declared fetches, drop/pan/paste/selectionchange
 handlers, decorations, row insets, and window-policy all work.
@@ -224,7 +231,8 @@ label clamp field on fork 09018564b8, and indeterminate
 progress paint on fork 3576fac7e3, IME/mid-text
 editing on fork a6be2ba2be, and authored
 line-height/letter-spacing in DirectWrite labels on
-fork b97758dc9f, but are device-untested (a
+fork b97758dc9f, and symbol tint/http(s) images/multi-run
+measure on fork d68d5e229b, but are device-untested (a
 real pick/drop/paste
 upload against a live kokod is still owed).
 A separate forms

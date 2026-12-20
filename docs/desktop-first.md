@@ -60,8 +60,13 @@ form label clamp field on fork `09018564b8`, and
 indeterminate progress paint on fork `3576fac7e3`, and
 IME/mid-text editing on fork `a6be2ba2be`, and authored
 line-height/letter-spacing in DirectWrite labels on
-fork `b97758dc9f` (capture re-score still owed; all
-device-untested), so it is not a usable build yet.
+fork `b97758dc9f` (seeded bitmap-harness re-score merged (sidebar 94.68%
+light / 94.62% dark, transcript 85.30% / 85.23%, composer 93.64% /
+93.75% — bitmap floor only, no parity claim; seeded DirectWrite/Geist
+numbers still owed)),
+and symbol tint, http(s) images, and multi-run
+DirectWrite measure on fork `d68d5e229b` (slice 17;
+all device-untested), so it is not a usable build yet.
 Still owed: hostless driver tests (blocked
 on format-7 constructs — paste/drop/decorations/file picker)
 and parity recapture (needs a running host).

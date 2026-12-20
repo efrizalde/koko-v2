@@ -136,9 +136,14 @@ below is unreleased development, summarized from git history
   progress paint (fork `3576fac7e3`, device-untested), and
   IME/mid-text editing (fork `a6be2ba2be`, device-untested),
   and authored line-height/letter-spacing in DirectWrite
-  labels (fork `b97758dc9f`, host branch; capture re-score
-  still owed, device-untested); http(s) image
-  sources and symbol tint do not render, and no run on a real Windows machine has
+  labels (fork `b97758dc9f`, host branch; seeded bitmap-harness re-score
+  merged (sidebar 94.68% light / 94.62% dark, transcript 85.30% /
+  85.23%, composer 93.64% / 93.75% — bitmap floor only, no parity claim;
+  seeded DirectWrite/Geist numbers still owed),
+  device-untested), and symbol tint, http(s) images, and
+  multi-run DirectWrite measure (fork `d68d5e229b`,
+  slice 17; redirecting image URLs still empty); no run
+  on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is
   `0.1.0`, koko main is at 0.3.2; which line v2 releases on is a

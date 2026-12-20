@@ -150,7 +150,22 @@ branch, data/logic pin unchanged at `a6be2ba2be`;
 capture re-score after that slice is still owed; MVP
 run 50649782515 was cancelled, not a success, and no
 artifact is claimed from it; nothing re-captured for
-the manifest, no parity claim follows)
+the manifest, no parity claim follows), and again at
+`7b24b25` (round 63 merged; CI run 50657398152 10/10 on
+`697a1f2`; quality40 scripts slice still in flight, not
+merged; symbol tint, http(s) images, and multi-run
+DirectWrite measure landed on fork `d68d5e229b`,
+slice 17, host branch, data/logic pin unchanged at
+`a6be2ba2be`; the seeded headless bitmap-harness
+re-score is merged — sidebar selected 94.68% light /
+94.62% dark, transcript rich-bottom 85.30% / 85.23%,
+composer draft 93.64% / 93.75% similarity vs the
+v0.3.2 references, `docs/exact-fork-plan.md` slice 16 —
+but the bitmap painter ignores authored line-height, so
+those numbers are a floor, not a parity claim, and
+seeded DirectWrite/Geist numbers are still owed;
+nothing re-captured for the manifest, device-untested,
+not release-ready)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

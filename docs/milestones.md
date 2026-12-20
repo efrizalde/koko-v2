@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `8dd1345` (2026-12-21): M1–M4 done;
+Status at integration HEAD `7b24b25` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,9 +29,10 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50648969819, all 10 passing; MVP run 50649782515 was
-cancelled, not a success, and no artifact is claimed
-from it). The Windows preview
+50657398152 on `697a1f2`, all 10 passing; MVP run
+50649782515 was cancelled, not a success, and no
+artifact is claimed from it; quality40 scripts slice
+still in flight, not merged). The Windows preview
 artifact is real and no-degrade (measured in
 MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set, and now also carrying the
@@ -44,8 +45,13 @@ form label clamp field on fork 09018564b8, and
 indeterminate progress paint on fork 3576fac7e3, and
 IME/mid-text editing on fork a6be2ba2be, and authored
 line-height/letter-spacing in DirectWrite labels on
-fork b97758dc9f (host branch; capture re-score still
-owed; all device-untested), and the five Geist TTFs +
+fork b97758dc9f (host branch; seeded bitmap-harness re-score merged
+(sidebar 94.68% light / 94.62% dark, transcript 85.30% / 85.23%,
+composer 93.64% / 93.75% — bitmap floor only, no parity claim; seeded
+DirectWrite/Geist numbers still owed)), and symbol
+tint, http(s) images, and multi-run DirectWrite measure
+on fork d68d5e229b (slice 17; all device-untested), and
+the five Geist TTFs +
 `OFL.txt` staged in the artifact's `fonts/` folder, with
 the host built with the `directwrite` feature since
 `059780a` so shipped `koko.exe` paints DirectWrite Geist
