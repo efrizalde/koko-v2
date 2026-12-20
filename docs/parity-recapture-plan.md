@@ -165,7 +165,16 @@ but the bitmap painter ignores authored line-height, so
 those numbers are a floor, not a parity claim, and
 seeded DirectWrite/Geist numbers are still owed;
 nothing re-captured for the manifest, device-untested,
-not release-ready)
+not release-ready), and again at
+`3a5ba72` (round 64 merged — docs36 `9681955`, tests48
+`4690a51` persisted junk identities drop on restore
+(data 661 tests), testscore38 `37241a0` padded/blank
+ids fold by identity in core (core 558 tests); CI run
+50660839583 10/10; quality40 scripts slice still in
+flight, not merged; MVP run 50657218469 in progress,
+no artifact claimed from it yet; fork pin unchanged at
+`a6be2ba2be`; no new surfaces, nothing re-captured for
+the manifest, device-untested, not release-ready)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

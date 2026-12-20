@@ -1,10 +1,12 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `7b24b25`
-(last verified green CI run 50657398152 on `697a1f2`,
-10/10; quality40 scripts slice still in flight; MVP run
-50649782515 was cancelled, not a success, and no
-artifact is claimed from it;
+State at 2026-12-21, integration HEAD `3a5ba72`
+(last verified green CI run 50660839583, 10/10; round 64
+merged — docs36 `9681955`, tests48 `4690a51` (data 661
+tests), testscore38 `37241a0` (core 558 tests);
+quality40 scripts slice still in flight, not merged;
+MVP run 50657218469 in progress, no artifact claimed
+from it yet;
 windows-installer `4d3db02` merged in `fc2cd5f`), Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut and nothing is
