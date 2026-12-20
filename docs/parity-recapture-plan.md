@@ -110,7 +110,18 @@ unsigned per-user `koko-setup.exe` to the MVP artifact with
 a silent install/uninstall CI test, device-untested by
 Grope, signing a Grope decision, not release-ready; fork
 pin unchanged at `a6be2ba2be`, nothing re-captured for the
-manifest, no parity claim follows)
+manifest, no parity claim follows), and again at
+`1e64d51` (round 58 merged, CI run 50632331548 10/10;
+the dark boot-shell capture is now measured — light+dark
+MVP run 50627816742, dark connecting mean-delta 1.73
+bitmap → 1.48 DirectWrite Geist and empty-dark 3.22 →
+2.96, `docs/exact-fork-plan.md` slice 16 — after `582f266`
+staged the Geist font assets beside the dark scratch
+`app.contract` (run 50624527682 had failed at
+lower-font-unreadable); scratch boot shell only, no
+daemon, not a manifest capture; fork pin unchanged at
+`a6be2ba2be`, nothing re-captured for the manifest, no
+parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

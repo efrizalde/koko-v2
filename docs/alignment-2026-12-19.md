@@ -1,8 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `fc2cd5f`; CI is 10 jobs including `cargo-deny`
-> (run 50625150504 at `4fece3b`, all 10 passing; round 57
+> HEAD `1e64d51`; CI is 10 jobs including `cargo-deny`
+> (run 50632331548 at `1e64d51`, all 10 passing; round 58
 > merged), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
@@ -27,9 +27,13 @@
 > labels (before that fix it painted the bitmap strike and
 > never loaded the bundled fonts; a headless boot-shell
 > capture rides the MVP job, scratch evidence only, light
-> run 50619739256 measured with DirectWrite deltas in
-> `docs/exact-fork-plan.md` slice 16 and dark boot shell
-> added in `7aa04a7`), and the artifact
+> run 50619739256 and light+dark run 50627816742 measured
+> with DirectWrite deltas in `docs/exact-fork-plan.md`
+> slice 16 — dark connecting mean-delta 1.73 bitmap →
+> 1.48 DirectWrite Geist, empty-dark 3.22 → 2.96; the dark
+> scratch plan needed its Geist font assets staged beside
+> `app.contract` (`582f266`, after run 50624527682 failed
+> at lower-font-unreadable) — and the artifact
 > now also carries the
 > single-file `koko.exe` double-click build (plan, dll, and
 > fonts bundled; measured in MVP run 50566195978 at

@@ -80,8 +80,12 @@ below is unreleased development, summarized from git history
   DirectWrite Geist labels — before that fix it painted the
   bitmap strike and never loaded the bundled Geist fonts —
   and a headless boot-shell capture (light, plus dark since
-  `7aa04a7`; DirectWrite deltas measured in MVP run
-  50619739256, `docs/exact-fork-plan.md` slice 16) rides the
+  `7aa04a7` with its Geist font assets staged beside the
+  dark scratch contract in `582f266`; DirectWrite deltas
+  measured in MVP runs 50619739256 (light) and 50627816742
+  (light+dark; dark connecting mean-delta 1.73 bitmap →
+  1.48 DirectWrite Geist, empty-dark 3.22 → 2.96),
+  `docs/exact-fork-plan.md` slice 16) rides the
   MVP job as scratch evidence, not a parity claim; the
   artifact also carries `koko-setup.exe`, an unsigned per-user
   Inno Setup installer wrapping `koko.exe` — no admin
