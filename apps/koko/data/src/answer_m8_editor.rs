@@ -29,6 +29,15 @@ impl Koko {
         let result = match source {
             "m8EditorOpen" => {
                 let kind = arg_str(args, 0);
+                // An unknown kind names no editor: opening it
+                // used to wipe the open editor (draft included)
+                // plus the browse/scan state under it.
+                if !matches!(
+                    kind.as_str(),
+                    "schedule" | "tags" | "roots" | "note" | "task"
+                ) {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                }
                 let id = arg_str(args, 1);
                 self.m8_browse = None;
                 self.m8_scan = None;
@@ -160,13 +169,27 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "m8EditorEdit" => {
-                let value = arg_str(args, 1);
+                // A missing/non-string value names no edit:
+                // reading it as "" would wipe the field (and,
+                // for provider, the chosen model with it). An
+                // explicit "" still clears text/model fields.
+                let Some(value) = arg_str_opt(args, 1) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
                 match arg_str(args, 0).as_str() {
                     "title" => self.m8_editor.title = value,
                     "body" => self.m8_editor.body = value,
                     "time" => self.m8_editor.time = value,
-                    "project" => self.m8_editor.project_id = value,
-                    "timing" => {
+                    // No picker row names an empty project or
+                    // provider; "" there is a bogus arg, not a
+                    // choice (model "" is the default row).
+                    "project" if !value.is_empty() => self.m8_editor.project_id = value,
+                    "timing"
+                        if matches!(
+                            value.as_str(),
+                            "daily" | "weekly" | "cron" | "once" | "every_hours" | "after_finish"
+                        ) =>
+                    {
                         // Sensible value when switching kinds.
                         self.m8_editor.time = match value.as_str() {
                             "cron" => "0 9 * * 1".to_string(),
@@ -181,7 +204,7 @@ impl Koko {
                         self.m8_editor.timing_kind = value;
                     }
                     "days" => self.m8_editor.days = value,
-                    "provider" => {
+                    "provider" if !value.is_empty() => {
                         self.m8_editor.provider_kind = value;
                         self.m8_editor.model.clear();
                         self.m8_editor.provider_instance = self

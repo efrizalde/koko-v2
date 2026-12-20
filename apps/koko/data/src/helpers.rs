@@ -471,6 +471,14 @@ pub(crate) fn arg_str(args: &[Value], index: usize) -> String {
         .unwrap_or_default()
 }
 
+/// A text arg, or `None` when it names no text: missing or
+/// non-string. `arg_str` reads both as "", which would wipe
+/// a query/draft/filter the user never cleared; an explicit
+/// "" still reads as `Some("")` and clears for real.
+pub(crate) fn arg_str_opt(args: &[Value], index: usize) -> Option<String> {
+    args.get(index).and_then(|v| v.as_str()).map(str::to_string)
+}
+
 pub(crate) fn arg_f64(args: &[Value], index: usize) -> f64 {
     match args.get(index) {
         Some(Value::Number(n)) => *n,

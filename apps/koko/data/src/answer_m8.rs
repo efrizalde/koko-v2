@@ -65,22 +65,34 @@ impl Koko {
             }
             "setFilter" => {
                 // args: kind ("all"|"pinned"|"working"), agent ("" = none).
-                self.filter.threads = match arg_str(args, 0).as_str() {
-                    "pinned" => ThreadFilterKind::Pinned,
-                    "working" => ThreadFilterKind::Working,
-                    _ => ThreadFilterKind::All,
+                // An unknown kind (or a missing/non-string agent)
+                // names no filter: defaulting to All/no-agent
+                // would clear a filter nobody chose to clear.
+                let kind = match arg_str(args, 0).as_str() {
+                    "all" => Some(ThreadFilterKind::All),
+                    "pinned" => Some(ThreadFilterKind::Pinned),
+                    "working" => Some(ThreadFilterKind::Working),
+                    _ => None,
                 };
-                let agent = arg_str(args, 1);
-                self.filter.agent = if agent.is_empty() { None } else { Some(agent) };
+                if let (Some(kind), Some(agent)) = (kind, arg_str_opt(args, 1)) {
+                    self.filter.threads = kind;
+                    self.filter.agent = if agent.is_empty() { None } else { Some(agent) };
+                }
                 Ok(self.persist_ui())
             }
             "setSearch" => {
+                // A missing/non-string query names no search:
+                // reading it as "" would wipe the live query,
+                // its results, and its paging cursor.
+                let Some(query) = arg_str_opt(args, 0) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
                 self.search_append = false;
                 // The old cursor pages the old query; keeping it
                 // would let load-more append that query's next
                 // page under the new one (and show has-more).
                 self.search_cursor = None;
-                self.search = arg_str(args, 0);
+                self.search = query;
                 if self.search.trim().is_empty()
                     && self.search_tab == koko_core::projects::PaletteTab::Active
                 {
@@ -180,7 +192,12 @@ impl Koko {
                 Ok(Answer::Now(self.git_graph_rows_value()))
             }
             "gitGraphSearch" => {
-                self.git_graph_query = arg_str(args, 0);
+                // As setSearch: a missing/non-string query
+                // keeps the live one and fetches nothing.
+                let Some(query) = arg_str_opt(args, 0) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
+                self.git_graph_query = query;
                 let frames = self.git_graph_fetch();
                 self.send_frames(store, &frames);
                 self.announce();
@@ -206,21 +223,36 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "setSidebarView" => {
-                self.sidebar_view = if arg_str(args, 0) == "activity" {
-                    koko_core::projects::SidebarView::Activity
-                } else {
-                    koko_core::projects::SidebarView::Projects
-                };
+                // Only the two contract views name a view; an
+                // unknown value keeps the chosen one instead
+                // of resetting Activity back to Projects.
+                match arg_str(args, 0).as_str() {
+                    "activity" => {
+                        self.sidebar_view = koko_core::projects::SidebarView::Activity;
+                    }
+                    "projects" => {
+                        self.sidebar_view = koko_core::projects::SidebarView::Projects;
+                    }
+                    _ => return Some(Ok(Answer::Now(Reply { ok: true }.to_value()))),
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "setSearchTab" => {
-                self.search_tab = match arg_str(args, 0).as_str() {
-                    "archived" => koko_core::projects::PaletteTab::Archived,
-                    "all" => koko_core::projects::PaletteTab::All,
-                    _ => koko_core::projects::PaletteTab::Active,
+                // As setSidebarView, plus the query arg: an
+                // unknown tab or missing/non-string query
+                // keeps tab, query, and cursor, sends nothing.
+                let tab = match arg_str(args, 0).as_str() {
+                    "active" => Some(koko_core::projects::PaletteTab::Active),
+                    "archived" => Some(koko_core::projects::PaletteTab::Archived),
+                    "all" => Some(koko_core::projects::PaletteTab::All),
+                    _ => None,
                 };
-                self.search = arg_str(args, 1);
+                let (Some(tab), Some(query)) = (tab, arg_str_opt(args, 1)) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
+                self.search_tab = tab;
+                self.search = query;
                 // A tab switch is a new search: the previous
                 // tab's cursor must not page into this one.
                 self.search_append = false;
@@ -288,7 +320,12 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "noteSearch" => {
-                self.m8_note_search_query = arg_str(args, 0);
+                // As setSearch: a missing/non-string query
+                // keeps the live one, its hits, and pending.
+                let Some(query) = arg_str_opt(args, 0) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
+                self.m8_note_search_query = query;
                 if self.m8_note_search_query.trim().is_empty() {
                     self.m8_note_search.clear();
                     self.m8_note_search_pending = false;

@@ -94,12 +94,19 @@ impl Koko {
                 ok()
             }
             "composerFilter" => {
-                self.composer.at_filter = Some(match arg_str(args, 0).as_str() {
-                    "threads" => AtFilter::Threads,
-                    "files" => AtFilter::Files,
-                    "plugins" => AtFilter::Plugins,
-                    _ => AtFilter::All,
-                });
+                // Only the four contract filters name one; an
+                // unknown value keeps the chosen filter
+                // instead of resetting it to All.
+                let filter = match arg_str(args, 0).as_str() {
+                    "all" => Some(AtFilter::All),
+                    "threads" => Some(AtFilter::Threads),
+                    "files" => Some(AtFilter::Files),
+                    "plugins" => Some(AtFilter::Plugins),
+                    _ => None,
+                };
+                if let Some(filter) = filter {
+                    self.composer.at_filter = Some(filter);
+                }
                 ok()
             }
             "composerSend" => {

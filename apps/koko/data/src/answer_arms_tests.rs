@@ -103,8 +103,14 @@ fn set_filter_kinds_agent_and_clearing() {
     );
     assert_eq!(koko.filter.threads, ThreadFilterKind::Working);
     assert_eq!(koko.filter.agent, None, "empty agent clears the filter");
-    // Unknown kinds fall back to All, never a stuck filter.
+    // Unknown kinds keep the chosen filter; "all" clears it.
     koko.answer_m8(&mut store, "setFilter", &[Value::str("bogus")]);
+    assert_eq!(koko.filter.threads, ThreadFilterKind::Working);
+    koko.answer_m8(
+        &mut store,
+        "setFilter",
+        &[Value::str("all"), Value::str("")],
+    );
     assert_eq!(koko.filter.threads, ThreadFilterKind::All);
     assert_eq!(koko.filter.agent, None);
 }
@@ -118,7 +124,13 @@ fn set_sidebar_view_activity_else_projects() {
         koko.sidebar_view,
         koko_core::projects::SidebarView::Activity
     );
+    // Unknown views keep the chosen one; "projects" switches.
     koko.answer_m8(&mut store, "setSidebarView", &[Value::str("bogus")]);
+    assert_eq!(
+        koko.sidebar_view,
+        koko_core::projects::SidebarView::Activity
+    );
+    koko.answer_m8(&mut store, "setSidebarView", &[Value::str("projects")]);
     assert_eq!(
         koko.sidebar_view,
         koko_core::projects::SidebarView::Projects
@@ -291,12 +303,14 @@ fn composer_filter_kinds_default_to_all() {
     use koko_core::composer::AtFilter;
     let mut koko = Koko::default();
     let mut store = Store::default();
+    // Unknown kinds keep the chosen filter; "all" is explicit.
     for (arg, expected) in [
         ("threads", AtFilter::Threads),
         ("files", AtFilter::Files),
         ("plugins", AtFilter::Plugins),
-        ("bogus", AtFilter::All),
-        ("", AtFilter::All),
+        ("bogus", AtFilter::Plugins),
+        ("", AtFilter::Plugins),
+        ("all", AtFilter::All),
     ] {
         koko.composer_answer(&mut store, "composerFilter", &[Value::str(arg)])
             .unwrap();
