@@ -347,6 +347,7 @@ jobs:
           cargo test --locked --release -p exact-logic-abi a_body_from_a_file_crosses
           cargo test --locked --release -p exact-windows --lib module::tests::later_upload_posts_the_staged_file_body
           cargo test --locked --release -p exact-linux --test pixels a_styled_field_paints
+          cargo test --locked --release -p exact-windows --features directwrite --test labels
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -355,7 +356,7 @@ jobs:
             ~/.cargo/bin/contract.exe
             ~/exact-windows-form.exe
             ~/exact-windows.exe
-          key: exact-windows-form-fork-${{ steps.fork.outputs.sha }}-${{ runner.os }}-${{ runner.arch }}
+          key: exact-windows-form-fork-dwrite1-${{ steps.fork.outputs.sha }}-${{ runner.os }}-${{ runner.arch }}
       - name: Install contract CLI + combined Windows preview
         if: steps.win-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -364,8 +365,11 @@ jobs:
           cd "$RUNNER_TEMP/exact"
           cargo build --release -p exact-windows-form --features apps,exact-windows/directwrite
           cp target/release/exact-windows-form.exe ~/exact-windows-form.exe
-          cargo build --release -p exact-windows || true
-          cp target/release/exact-windows.exe ~/exact-windows.exe || true
+          # The shipped host must carry the DirectWrite label path:
+          # without the feature it paints the bitmap strike at every
+          # size and the bundled Geist fonts are never loaded.
+          cargo build --release -p exact-windows --features directwrite
+          cp target/release/exact-windows.exe ~/exact-windows.exe
       - name: Build app.plan for Windows (capture refusal verbatim)
         shell: bash
         working-directory: apps/koko
@@ -435,6 +439,46 @@ jobs:
             grep -q "check-bundle exit: 0" dist-win-exact/windows-plan.log || { echo "error: koko.exe --check-bundle failed; double-click defaults broken; see windows-plan.log" >&2; cat dist-win-exact/windows-plan.log; exit 1; }
             echo "real koko plan admitted; koko.exe bundle defaults verified"
           fi
+      # Headless capture parity: render the real plan at 1280x820
+      # through the display host twice, bitmap labels (the old
+      # shipped path) and DirectWrite with the staged Geist fonts,
+      # and score both against the shell references. Boot shell
+      # only (no daemon in CI); numbers land in the job log and the
+      # captures upload as their own artifact. Not a parity claim.
+      - name: Capture boot shell (bitmap vs DirectWrite Geist)
+        if: hashFiles('dist-win-exact/app.plan') != ''
+        shell: bash
+        run: |
+          set -e
+          cp scripts/parity/capture_test.rs "$RUNNER_TEMP/exact/host/windows/tests/koko_capture.rs"
+          mkdir -p dist-captures
+          cd "$RUNNER_TEMP/exact"
+          for mode in bitmap dwrite; do
+            dwrite=0; [ "$mode" = dwrite ] && dwrite=1
+            KOKO_CAPTURE_PLAN="$GITHUB_WORKSPACE/dist-win-exact/app.plan" \
+            KOKO_CAPTURE_OUT="$GITHUB_WORKSPACE/dist-captures/boot-$mode.ppm" \
+            KOKO_CAPTURE_DWRITE=$dwrite \
+            EXACT_WINDOWS_MODULE="$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" \
+            EXACT_WINDOWS_FONTS="$GITHUB_WORKSPACE/dist-win-exact/fonts" \
+              cargo test --locked --release -p exact-windows --features directwrite --test koko_capture -- --nocapture
+            python3 "$GITHUB_WORKSPACE/scripts/parity/ppm_to_png.py" \
+              "$GITHUB_WORKSPACE/dist-captures/boot-$mode.ppm" \
+              "$GITHUB_WORKSPACE/dist-captures/boot-$mode.png"
+          done
+          cd "$GITHUB_WORKSPACE"
+          for mode in bitmap dwrite; do
+            for ref in shell/reference/onboarding-light-1280x820 shell/reference/empty-light-1280x820 shell/reference/connecting-light-1280x820 shell/reference/disconnected-light-1280x820 sidebar/reference/selected-light-1280x820 transcript/reference/rich-bottom-light-1280x820 composer/reference/draft-light-1280x820; do
+              echo "=== $mode vs parity/$ref ==="
+              python3 scripts/parity/compare.py --min-similarity 0 pair "parity/$ref.png" "dist-captures/boot-$mode.png" || true
+            done
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: hashFiles('dist-captures/boot-dwrite.png') != ''
+        with:
+          name: koko-parity-captures-${{ github.sha }}
+          path: dist-captures/
+          if-no-files-found: error
+          retention-days: 90
       - name: Verify artifact (real preview or labelled refusal)
         id: verify
         shell: bash
