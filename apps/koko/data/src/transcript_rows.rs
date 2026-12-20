@@ -399,12 +399,18 @@ impl Koko {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
             return;
         };
+        // The action arms refuse blank/padded identities, so
+        // a persisted one is junk from an older/corrupt file:
+        // restoring it would re-persist it forever and match
+        // no row. Drop it at the door, like the arms do.
         let set = |key: &str| -> HashSet<String> {
             v.get(key)
                 .and_then(|a| a.as_array())
                 .map(|a| {
                     a.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .filter_map(|x| x.as_str())
+                        .filter(|x| is_canonical_id(x))
+                        .map(str::to_string)
                         .collect()
                 })
                 .unwrap_or_default()
@@ -412,13 +418,24 @@ impl Koko {
         self.collapsed = set("collapsed");
         self.show_all = set("showAll");
         self.older_open = set("olderOpen");
+        // Same junk-identity drop as the sets, plus first
+        // mention wins: a duplicated id must not ride along
+        // (and re-persist) just because ranking tolerates it.
         self.project_order = v
             .get("order")
             .and_then(|a| a.as_array())
             .map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .collect()
+                let mut order: Vec<String> = Vec::new();
+                for id in a
+                    .iter()
+                    .filter_map(|x| x.as_str())
+                    .filter(|x| is_canonical_id(x))
+                {
+                    if !order.iter().any(|kept| kept == id) {
+                        order.push(id.to_string());
+                    }
+                }
+                order
             })
             .unwrap_or_default();
         self.filter.threads = match v.get("filterKind").and_then(|k| k.as_str()) {
@@ -432,7 +449,7 @@ impl Koko {
         self.filter.agent = v
             .get("agent")
             .and_then(|a| a.as_str())
-            .filter(|a| !a.is_empty())
+            .filter(|a| is_canonical_id(a))
             .map(str::to_string);
         if let Some(shell) = v.get("shell") {
             self.shell_load_state(shell);
@@ -440,12 +457,14 @@ impl Koko {
         if let Some(map) = v.get("attentionDismissals").and_then(|m| m.as_object()) {
             self.attention_dismissals = map
                 .iter()
+                .filter(|(id, _)| is_canonical_id(id))
                 .filter_map(|(id, seq)| seq.as_i64().map(|seq| (id.clone(), seq)))
                 .collect();
         }
         if let Some(map) = v.get("childrenExpanded").and_then(|m| m.as_object()) {
             self.children_expanded = map
                 .iter()
+                .filter(|(id, _)| is_canonical_id(id))
                 .filter_map(|(id, open)| open.as_bool().map(|open| (id.clone(), open)))
                 .collect();
         }
@@ -453,6 +472,7 @@ impl Koko {
         if let Some(map) = v.get("snoozeWokeSeen").and_then(|m| m.as_object()) {
             self.snooze_woke_seen = map
                 .iter()
+                .filter(|(id, _)| is_canonical_id(id))
                 .filter_map(|(id, woke)| woke.as_str().map(|woke| (id.clone(), woke.to_string())))
                 .collect();
         }

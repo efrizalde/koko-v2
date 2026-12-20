@@ -90,6 +90,12 @@ impl Koko {
         };
         if let Some(drafts) = v.get("drafts").and_then(|d| d.as_object()) {
             for (key, d) in drafts {
+                // Draft keys are thread:/project: identities;
+                // a blank/padded key names no surface, so the
+                // draft would never show and re-persist forever.
+                if !crate::is_canonical_id(key) {
+                    continue;
+                }
                 let mut draft = ComposerDraft {
                     text: d
                         .get("text")
@@ -105,7 +111,7 @@ impl Koko {
                             asset_id: a
                                 .get("assetId")
                                 .and_then(|x| x.as_str())
-                                .filter(|s| !s.is_empty())
+                                .filter(|s| crate::is_canonical_id(s))
                                 .map(str::to_string),
                             name: str_field(a, "name"),
                             media_type: str_field(a, "mediaType"),
@@ -116,7 +122,7 @@ impl Koko {
                             state: if a
                                 .get("assetId")
                                 .and_then(|x| x.as_str())
-                                .is_some_and(|s| !s.is_empty())
+                                .is_some_and(crate::is_canonical_id)
                             {
                                 koko_core::composer::AttachmentState::Ready
                             } else {
@@ -162,7 +168,7 @@ impl Koko {
                 .unwrap_or_default()
         };
         if let Some(entries) = v.get("stash").and_then(|s| s.as_array()) {
-            let mut loaded = Vec::new();
+            let mut loaded: Vec<koko_core::composer::StashEntry> = Vec::new();
             for e in entries {
                 let mut attachments = Vec::new();
                 if let Some(items) = e.get("attachments").and_then(|a| a.as_array()) {
@@ -172,7 +178,7 @@ impl Koko {
                             asset_id: a
                                 .get("assetId")
                                 .and_then(|x| x.as_str())
-                                .filter(|s| !s.is_empty())
+                                .filter(|s| crate::is_canonical_id(s))
                                 .map(str::to_string),
                             name: str_field(a, "name"),
                             media_type: str_field(a, "mediaType"),
@@ -183,7 +189,7 @@ impl Koko {
                             state: if a
                                 .get("assetId")
                                 .and_then(|x| x.as_str())
-                                .is_some_and(|s| !s.is_empty())
+                                .is_some_and(crate::is_canonical_id)
                             {
                                 koko_core::composer::AttachmentState::Ready
                             } else {
@@ -230,6 +236,12 @@ impl Koko {
                     machine: String::new(),
                 });
             }
+            // Restore/remove address entries by id: a blank
+            // or padded id names none, and a duplicate makes
+            // the second copy unreachable yet re-persisted.
+            let mut seen = std::collections::HashSet::new();
+            loaded
+                .retain(|entry| crate::is_canonical_id(&entry.id) && seen.insert(entry.id.clone()));
             self.composer.stash = koko_core::composer::PromptStash::new(loaded);
         }
         // Picker memory is a set/order, not a bag: duplicates
@@ -240,7 +252,7 @@ impl Koko {
             let mut seen = std::collections::HashSet::new();
             entries
                 .into_iter()
-                .filter(|entry| !entry.is_empty() && seen.insert(entry.clone()))
+                .filter(|entry| crate::is_canonical_id(entry) && seen.insert(entry.clone()))
                 .collect()
         };
         self.composer.favorites = deduped(list("favorites"));
@@ -255,12 +267,12 @@ impl Koko {
                 model: target
                     .get("model")
                     .and_then(|x| x.as_str())
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| crate::is_canonical_id(s))
                     .map(str::to_string),
                 effort: target
                     .get("effort")
                     .and_then(|x| x.as_str())
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| crate::is_canonical_id(s))
                     .map(str::to_string),
                 mode: target
                     .get("mode")
@@ -268,10 +280,10 @@ impl Koko {
                     .map_or(PermissionMode::Supervised, PermissionMode::parse),
                 ..ComposerTarget::default()
             };
-            if self.composer.draft_target.provider.kind.is_empty() {
+            if !crate::is_canonical_id(&self.composer.draft_target.provider.kind) {
                 self.composer.draft_target.provider.kind = "claude-code".to_string();
             }
-            if self.composer.draft_target.provider.instance.is_empty() {
+            if !crate::is_canonical_id(&self.composer.draft_target.provider.instance) {
                 self.composer.draft_target.provider.instance = "default".to_string();
             }
         }
@@ -282,7 +294,7 @@ impl Koko {
         self.composer.base_branch = v
             .get("baseBranch")
             .and_then(|x| x.as_str())
-            .filter(|branch| !branch.trim().is_empty())
+            .filter(|branch| crate::is_canonical_id(branch))
             .map(str::to_string);
     }
 }

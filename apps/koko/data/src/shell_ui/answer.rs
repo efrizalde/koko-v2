@@ -104,8 +104,13 @@ impl Koko {
         {
             self.shell.rail_page = page.to_string();
         }
-        self.shell.machine_filter = json_opt_str(state, "machine_filter");
-        self.shell.active_space = json_opt_str(state, "active_space");
+        // The pick arms refuse padded identities; a persisted
+        // one matches no machine/space and would re-persist
+        // forever, filtering the sidebar to nothing.
+        self.shell.machine_filter =
+            json_opt_str(state, "machine_filter").filter(|id| crate::is_canonical_id(id));
+        self.shell.active_space =
+            json_opt_str(state, "active_space").filter(|id| crate::is_canonical_id(id));
         if let Some(dock) = state.get("dock") {
             self.shell.dock.open = dock.get("open").and_then(Json::as_bool).unwrap_or(false);
             if let Some(width) = dock.get("width").and_then(Json::as_f64) {
@@ -126,30 +131,35 @@ impl Koko {
             self.shell.dock.per_thread.clear();
             self.shell.dock.per_thread_order.clear();
             for (thread_id, saved) in threads {
-                if thread_id.is_empty() {
+                if !crate::is_canonical_id(thread_id) {
                     continue;
                 }
                 let panels = saved_panels(saved.get("panels"));
-                let tabs: Vec<DockTab> = saved
-                    .get("tabs")
-                    .and_then(Json::as_array)
-                    .map(|tabs| {
-                        tabs.iter()
-                            .filter_map(|tab| {
-                                let kind = tab
-                                    .get("kind")
-                                    .and_then(Json::as_str)
-                                    .and_then(TabKind::from_id)?;
-                                Some(DockTab::new(
-                                    kind,
-                                    json_str(tab, "title"),
-                                    thread_id.clone(),
-                                    json_str(tab, "ref_id"),
-                                ))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                // One tab per key, first mention wins: the
+                // open/focus path dedupes by key, so a saved
+                // duplicate would render two rows fighting
+                // over one active key.
+                let mut tabs: Vec<DockTab> = Vec::new();
+                if let Some(saved_tabs) = saved.get("tabs").and_then(Json::as_array) {
+                    for tab in saved_tabs {
+                        let Some(kind) = tab
+                            .get("kind")
+                            .and_then(Json::as_str)
+                            .and_then(TabKind::from_id)
+                        else {
+                            continue;
+                        };
+                        let tab = DockTab::new(
+                            kind,
+                            json_str(tab, "title"),
+                            thread_id.clone(),
+                            json_str(tab, "ref_id"),
+                        );
+                        if !tabs.iter().any(|kept| kept.key == tab.key) {
+                            tabs.push(tab);
+                        }
+                    }
+                }
                 self.shell.dock.per_thread_order.push(thread_id.clone());
                 self.shell.dock.per_thread.insert(
                     thread_id.clone(),
