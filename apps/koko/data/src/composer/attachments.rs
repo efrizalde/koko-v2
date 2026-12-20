@@ -18,13 +18,24 @@ impl Koko {
         } else {
             media_type.to_string()
         };
-        // Duplicate content/path refused with feedback.
+        // Duplicate content/path refused with feedback. The
+        // draft's local_path is the app-storage copy, never the
+        // picked source, so the source path only matches a
+        // queued/in-flight upload job; without that check the
+        // same file re-adds while its first upload is pending
+        // whenever the size is unknown (0) or changed.
         let duplicate = self.draft().is_some_and(|d| {
             d.attachments.iter().any(|a| {
                 a.local_path.as_deref() == Some(path)
                     || (a.name == name && a.size == size && size > 0)
             })
-        });
+        }) || (!path.is_empty()
+            && self
+                .composer
+                .uploads
+                .iter()
+                .chain(self.composer.upload_in_flight.iter())
+                .any(|job| job.key == key && job.source == path));
         if duplicate {
             self.composer.feedback = "That file is already attached.".to_string();
             return Vec::new();
