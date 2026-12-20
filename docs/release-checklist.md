@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `25d4a8e`, Exact pin
+State at 2026-12-20, integration HEAD `6b22278`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
