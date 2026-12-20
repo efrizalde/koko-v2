@@ -30,7 +30,9 @@ parity token slices and `button.primary` wired to the
 onboarding CTA — token values measured from reference PNGs
 only, `surface.under`/`ring.focus` still unused and
 documented below; no new surfaces, nothing re-captured,
-no parity claim follows)
+no parity claim follows), and again at `d546315` (round 46:
+tests/scripts/docs only, no new surfaces, nothing
+re-captured, no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
