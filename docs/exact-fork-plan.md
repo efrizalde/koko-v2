@@ -244,3 +244,16 @@ fork diff minimal for rebase.
     run on windows-latest in the koko-v2 MVP job.
     Device-untested: a real pick/drop/paste upload against a
     live kokod is still owed.
+13. Line-clamp: SLICE LANDED on fork (02147f8d00). Clamped
+    paragraphs measured and painted every wrapped line in both
+    the bitmap and DirectWrite hosts, so sidebar/project/thread
+    titles wrapped to two or three lines instead of
+    ellipsizing on one. Both measurers now cap at the clamp
+    and both painters ellipsize the last line, matching the
+    Pango host. Headless recapture (parity round 3, light):
+    sidebar selected 94.22% -> 94.47%, transcript rich-bottom
+    84.56% -> 85.09%, composer draft 90.95% -> 91.53%
+    similarity vs the v0.3.2 references (bitmap-font harness,
+    scroll/seed offsets included; not a parity claim).
+    koko-data/koko-logic pin fork rev 02147f8d00.
+    Device-untested.

@@ -1716,10 +1716,8 @@ component Koko
                             if shell.filterSummary != ""
                               text shell.filterSummary color="accent.controlFg" font-size="12px" testId="filter-summary"
                             column flex=1
-                            button press=pickSidebarView("projects") testId="view-projects" aria-label="Projects view" height="24px" border-radius="6px" border="none" padding="0 6px" background-color=(sidebarView == "projects" ? "fill.selected" : "transparent")
-                              text "Projects" font-size="11px"
-                            button press=pickSidebarView("activity") testId="view-activity" aria-label="Activity view" height="24px" border-radius="6px" border="none" padding="0 6px" background-color=(sidebarView == "activity" ? "fill.selected" : "transparent")
-                              text "Activity" font-size="11px"
+                            button press=pickSidebarView(sidebarView == "activity" ? "projects" : "activity") testId="view-toggle" aria-label=(sidebarView == "activity" ? "Projects view" : "Activity view") height="24px" border-radius="6px" border="none" padding="0 6px" background-color="transparent"
+                              text (sidebarView == "activity" ? "Projects" : "Activity") color="text.tertiary" font-size="11px"
                             button press=toggleFilter testId="projects-filter" aria-label="Filter threads" width="24px" height="24px" background-color="transparent" border="none"
                               image "symbol:layers" width="15px" height="15px"
                             button press=addProjectOpen(false) testId="projects-add" aria-label="Add project" width="24px" height="24px" background-color="transparent" border="none"
@@ -1754,7 +1752,7 @@ component Koko
                                 button press=clearFilter testId="message-clear-filter" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px" align-self="flex-start"
                                   text "Clear filter" font-size="12px"
                         elif r.kind == "project"
-                          row height="28px" margin=(r.first ? "0" : "12px 0 0 0") padding="0 6px" display="flex" align-items="center" gap=8 border-radius="8px" background-color=(r.active ? "fill.selected" : "transparent") testId=`project-${r.id}` hover=rowHover(r.key) contextmenu=menuOpen("project", r.id) contextPopover="shell-menu"
+                          row height="28px" margin=(r.first ? "0" : "12px 0 0 0") padding="0 6px" display="flex" align-items="center" gap=8 border-radius="8px" background-color=(hoveredRow == r.key ? "fill.hover" : "transparent") testId=`project-${r.id}` hover=rowHover(r.key) contextmenu=menuOpen("project", r.id) contextPopover="shell-menu"
                             button press=toggleProject(r.id) testId=`project-toggle-${r.id}` aria-label=(r.open ? "Collapse" : "Expand") width="16px" height="16px" background-color="transparent" border="none" display="flex" align-items="center" justify-content="center"
                               if hoveredRow == r.key
                                 if r.open
@@ -1770,8 +1768,6 @@ component Koko
                             else
                               button press=pressProject(r.id, r.active) testId=`project-name-${r.id}` flex=1 height="28px" background-color="transparent" border="none" display="flex" align-items="center" padding="0"
                                 text r.title line-clamp=1 testId=`project-title-${r.id}`
-                            if r.draft
-                              column width="6px" height="6px" border-radius="999px" background-color="accent.control" testId=`project-draft-${r.id}`
                             if !r.open && r.glyph != "none" && hoveredRow != r.key
                               column width="15px" height="15px" display="flex" align-items="center" justify-content="center" testId=`project-glyph-${r.id}`
                                 if r.glyph == "pending"

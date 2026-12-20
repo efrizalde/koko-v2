@@ -10,7 +10,7 @@
 - Fork exception (Windows live refresh, attachment upload):
   `koko-data` (`exact-data-seam`) and `koko-logic`
   (`exact-logic-abi`) depend on `efrizalde/exact` rev
-  `8b8171150ec227ba2327609c18da378fb5bbaa06`, not the upstream
+  `02147f8d00c8c036facccb3b6c9d52ecd8afa434`, not the upstream
   pin, because announced topics and a file body with its deadline
   crossing the logic ABI exist only on the fork
   (`docs/exact-fork-plan.md` slices 3 and 12). The module must be

@@ -14,7 +14,7 @@ name = "koko_data"
 crate-type = ["rlib"]
 
 [dependencies]
-exact-data-seam = { git = "https://github.com/efrizalde/exact.git", rev = "8b8171150ec227ba2327609c18da378fb5bbaa06" }
+exact-data-seam = { git = "https://github.com/efrizalde/exact.git", rev = "02147f8d00c8c036facccb3b6c9d52ecd8afa434" }
 koko-protocol = { path = "../../../crates/koko-protocol" }
 koko-client = { path = "../../../crates/koko-client", default-features = false }
 koko-core = { path = "../../../crates/koko-core" }

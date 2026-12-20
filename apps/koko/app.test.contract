@@ -315,11 +315,11 @@ test "activity view groups threads and back"
   clock data
   clock +2000 real
   clock data
-  tap "view-activity"
+  tap "view-toggle"
   clock data
   expect state sidebarView == "activity"
   expect tree has "thread-01a2583e-0000-7000-8000-000000000001"
-  tap "view-projects"
+  tap "view-toggle"
   clock data
   expect state sidebarView == "projects"
   expect tree has "projects-label"
