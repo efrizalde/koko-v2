@@ -1452,7 +1452,7 @@ case "$kind" in
       require_magic "$dir/koko_logic.dll" MZ koko_logic.dll
       require_pe "$dir/koko_logic.dll" koko_logic.dll
       status=real
-      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 02147f8d00, device-untested); untested on a real device, not a usable app claim yet)"
+      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 09018564b8, device-untested); untested on a real device, not a usable app claim yet)"
     else
       require_nonblank "$dir/windows-plan.log" windows-plan.log
       refusal_bundled_exe

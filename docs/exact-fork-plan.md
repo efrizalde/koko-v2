@@ -244,7 +244,7 @@ fork diff minimal for rebase.
     run on windows-latest in the koko-v2 MVP job.
     Device-untested: a real pick/drop/paste upload against a
     live kokod is still owed.
-13. Line-clamp: SLICE LANDED on fork (02147f8d00). Clamped
+13. Line-clamp: SLICE LANDED on fork (09018564b8). Clamped
     paragraphs measured and painted every wrapped line in both
     the bitmap and DirectWrite hosts, so sidebar/project/thread
     titles wrapped to two or three lines instead of
@@ -255,5 +255,5 @@ fork diff minimal for rebase.
     84.56% -> 85.09%, composer draft 90.95% -> 91.53%
     similarity vs the v0.3.2 references (bitmap-font harness,
     scroll/seed offsets included; not a parity claim).
-    koko-data/koko-logic pin fork rev 02147f8d00.
+    koko-data/koko-logic pin fork rev 09018564b8.
     Device-untested.
