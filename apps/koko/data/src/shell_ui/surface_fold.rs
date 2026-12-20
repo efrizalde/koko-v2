@@ -16,17 +16,30 @@ impl Koko {
         let mut frames = Vec::new();
         match tag {
             "threads.archive" => {
-                if let Ok(thread) = ThreadSummary::deserialize(result)
-                    && self.selected_id.as_deref() == Some(thread.id.as_str())
+                // A padded id is the canonical thread, not
+                // a stranger the selection never matches.
+                if let Ok(mut thread) = ThreadSummary::deserialize(result)
+                    && let Some(id) = crate::canonical_id(&thread.id)
+                    && self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|selected| crate::same_id(selected, &id))
                 {
+                    thread.id = id;
+                    thread.project_id = thread.project_id.trim().to_string();
                     self.shell.archived_selected = Some(thread);
                 }
             }
             "threads.unarchive" => {
-                if let Ok(thread) = ThreadSummary::deserialize(result) {
-                    let id = thread.id.clone();
+                if let Ok(thread) = ThreadSummary::deserialize(result)
+                    && let Some(id) = crate::canonical_id(&thread.id)
+                {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
-                    if self.selected_id.as_deref() == Some(id.as_str()) {
+                    if self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|selected| crate::same_id(selected, &id))
+                    {
                         frames.extend(self.shell_select_thread(&id));
                     }
                 }
@@ -51,23 +64,41 @@ impl Koko {
                     let now_days =
                         (self.last_now_ms + self.utc_offset_min * 60_000).div_euclid(86_400_000);
                     let appending = self.shell.archived.cursor.is_some();
+                    // Row ids are picked/restored verbatim:
+                    // padded twins the canonical thread, a
+                    // blank id names none, a repeat lists
+                    // once (also against the appended page).
+                    let mut seen: HashSet<String> = if appending {
+                        self.shell
+                            .archived
+                            .rows
+                            .iter()
+                            .map(|row| row.id.clone())
+                            .collect()
+                    } else {
+                        HashSet::new()
+                    };
                     let mut rows: Vec<ArchivedRow> = found
                         .threads
                         .into_iter()
                         .filter(|hit| {
                             hit.thread.status == ThreadStatus::Archived && !hit.thread.is_child()
                         })
-                        .map(|hit| {
+                        .filter_map(|hit| {
+                            let id = crate::canonical_id(&hit.thread.id)?;
+                            if !seen.insert(id.clone()) {
+                                return None;
+                            }
                             let title = thread_title(&hit.thread);
                             let project_name =
-                                project_name_of(&self.projects, &hit.thread.project_id);
-                            ArchivedRow {
-                                id: hit.thread.id,
+                                project_name_of(&self.projects, hit.thread.project_id.trim());
+                            Some(ArchivedRow {
+                                id,
                                 title,
                                 detail: hit.snippet.unwrap_or_else(|| "Title match".to_string()),
                                 project_name,
                                 updated_at: hit.thread.updated_at,
-                            }
+                            })
                         })
                         .collect();
                     rows = archived_date_filter(rows, &self.shell.archived.date_range, now_days);
@@ -77,21 +108,39 @@ impl Koko {
                         self.shell.archived.rows = rows;
                         self.shell.archived.selected = 0;
                     }
+                    // A blank cursor pages nowhere; a padded
+                    // one rides verbatim to the next fetch.
                     self.shell.archived.cursor = result
                         .get("next_cursor")
                         .and_then(Json::as_str)
-                        .map(str::to_string);
+                        .and_then(crate::canonical_id);
                     self.shell.archived.has_more = self.shell.archived.cursor.is_some();
                 }
             }
             "palette.search" => {
                 self.shell.palette.searching = false;
                 if let Ok(found) = koko_protocol::model::ThreadsSearchResult::deserialize(result) {
-                    self.shell.palette.hits = found.threads;
+                    // Hit ids are picked verbatim: fold
+                    // padded, drop blank, list repeats once.
+                    let mut seen = HashSet::new();
+                    self.shell.palette.hits = found
+                        .threads
+                        .into_iter()
+                        .filter_map(|mut hit| {
+                            hit.thread.id = crate::canonical_id(&hit.thread.id)?;
+                            hit.thread.project_id = hit.thread.project_id.trim().to_string();
+                            seen.insert(hit.thread.id.clone()).then_some(hit)
+                        })
+                        .collect();
                 }
             }
             "coordinator.open" => {
-                if let Ok(opened) = CoordinatorOpenResult::deserialize(result) {
+                // A blank thread id names no winner: the
+                // resend would address the opening message
+                // to nobody.
+                if let Ok(opened) = CoordinatorOpenResult::deserialize(result)
+                    && crate::canonical_id(&opened.thread.id).is_some()
+                {
                     let pending = self.shell.coord_pending.take();
                     let optimistic = pending
                         .as_ref()
@@ -124,8 +173,9 @@ impl Koko {
                 }
             }
             "coordinator.switch" | "coordinator.setup" => {
-                if let Ok(thread) = ThreadSummary::deserialize(result) {
-                    let id = thread.id.clone();
+                if let Ok(thread) = ThreadSummary::deserialize(result)
+                    && let Some(id) = crate::canonical_id(&thread.id)
+                {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     if tag == "coordinator.setup" {
                         frames.extend(self.shell_select_thread(&id));
@@ -147,17 +197,29 @@ impl Koko {
                         .get("thread")
                         .and_then(|thread| ThreadSummary::deserialize(thread).ok())
                 });
-                if let Some(thread) = thread {
-                    let id = thread.id.clone();
+                // A blank id resumes nothing and must not
+                // close the dialog over a pick nobody made;
+                // a padded one selects its canonical thread.
+                if let Some(thread) = thread
+                    && let Some(id) = crate::canonical_id(&thread.id)
+                {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     self.shell.sessions.open = false;
                     frames.extend(self.shell_select_thread(&id));
                 }
             }
             "projects.update" => {
-                if let Ok(project) = ProjectSummary::deserialize(result)
-                    && let Some(existing) = self.projects.iter_mut().find(|p| p.id == project.id)
+                if let Ok(mut project) = ProjectSummary::deserialize(result)
+                    && let Some(id) = crate::canonical_id(&project.id)
+                    && let Some(existing) = self
+                        .projects
+                        .iter_mut()
+                        .find(|p| crate::same_id(&p.id, &id))
                 {
+                    project.id = id;
+                    project.space_id = project
+                        .space_id
+                        .and_then(|space| crate::canonical_id(&space));
                     *existing = project;
                 }
             }
@@ -167,7 +229,7 @@ impl Koko {
             "spaces.list" => {
                 self.shell.spaces_loaded = true;
                 if let Ok(list) = SpacesListResult::deserialize(result) {
-                    let mut spaces = list.spaces;
+                    let mut spaces = crate::dedupe_by_id(list.spaces, |space| &mut space.id);
                     spaces.sort_by_key(|space| space.position);
                     self.shell.spaces = spaces;
                 }
@@ -177,12 +239,13 @@ impl Koko {
                 if let Some(entry) = self.shell.new_space.take() {
                     frames.extend(self.shell_refresh_spaces());
                     if let Some(space) = created
-                        && !entry.project_id.is_empty()
+                        && let Some(space_id) = crate::canonical_id(&space.id)
+                        && let Some(project_id) = crate::canonical_id(&entry.project_id)
                     {
                         frames.extend(self.shell_move_project_space(
                             store,
-                            &entry.project_id,
-                            Some(space.id),
+                            &project_id,
+                            Some(space_id),
                             MoveAnnouncement::Announce,
                         ));
                     }
@@ -203,8 +266,10 @@ impl Koko {
                         .as_ref()
                         .is_some_and(|inspection| inspection.exists);
                     if !exists
-                        && let Some(thread) =
-                            self.threads.iter_mut().find(|t| t.id == worktree.thread_id)
+                        && let Some(thread) = self
+                            .threads
+                            .iter_mut()
+                            .find(|t| crate::same_id(&t.id, &worktree.thread_id))
                     {
                         thread.worktree = None;
                     }
@@ -216,34 +281,47 @@ impl Koko {
                 }
             }
             "terminals.create" => {
-                if let Ok(info) = TerminalInfo::deserialize(result) {
-                    let title = if info.command.is_empty() {
+                // A blank id subscribes/opens nothing; a
+                // padded one folds so output folds and the
+                // subscribe names the canonical terminal.
+                if let Ok(info) = TerminalInfo::deserialize(result)
+                    && let Some(id) = crate::canonical_id(&info.id)
+                {
+                    let thread_id = info.thread_id.trim().to_string();
+                    let title = if info.command.trim().is_empty() {
                         "Terminal".to_string()
                     } else {
                         info.command
                     };
-                    self.shell.terminals.push(TerminalUi {
-                        id: info.id.clone(),
-                        thread_id: info.thread_id.clone(),
-                        title: title.clone(),
-                        lines: Vec::new(),
-                        partial: String::new(),
-                        running: info.running,
-                        input: String::new(),
-                    });
+                    if !self
+                        .shell
+                        .terminals
+                        .iter()
+                        .any(|t| crate::same_id(&t.id, &id))
+                    {
+                        self.shell.terminals.push(TerminalUi {
+                            id: id.clone(),
+                            thread_id: thread_id.clone(),
+                            title: title.clone(),
+                            lines: Vec::new(),
+                            partial: String::new(),
+                            running: info.running,
+                            input: String::new(),
+                        });
+                    }
                     frames.extend(
                         self.link
                             .surface_call(
                                 "terminals.subscribe",
                                 methods::terminals::SUBSCRIBE,
-                                json!({ "terminal_id": info.id }),
+                                json!({ "terminal_id": id }),
                             )
                             .send,
                     );
                     self.shell.dock.choose_panel(ShellPanel::Activity);
                     let key = dock_tab_open(
                         &mut self.shell.dock.tabs,
-                        DockTab::new(TabKind::Terminal, title, info.thread_id, info.id),
+                        DockTab::new(TabKind::Terminal, title, thread_id, id),
                     );
                     self.shell.dock.active_tab = key;
                 }
@@ -252,12 +330,17 @@ impl Koko {
                 if let Some(items) = result.get("terminals").and_then(Json::as_array) {
                     for item in items {
                         if let Ok(info) = TerminalInfo::deserialize(item)
-                            && !self.shell.terminals.iter().any(|t| t.id == info.id)
+                            && let Some(id) = crate::canonical_id(&info.id)
+                            && !self
+                                .shell
+                                .terminals
+                                .iter()
+                                .any(|t| crate::same_id(&t.id, &id))
                         {
                             self.shell.terminals.push(TerminalUi {
-                                id: info.id,
-                                thread_id: info.thread_id,
-                                title: if info.command.is_empty() {
+                                id,
+                                thread_id: info.thread_id.trim().to_string(),
+                                title: if info.command.trim().is_empty() {
                                     "Terminal".to_string()
                                 } else {
                                     info.command
@@ -274,10 +357,15 @@ impl Koko {
             "tasks.list" => {
                 self.shell.tasks_loading = false;
                 if let Some(items) = result.get("tasks").and_then(Json::as_array) {
-                    self.shell.tasks = items
+                    let tasks: Vec<TaskSummary> = items
                         .iter()
                         .filter_map(|item| TaskSummary::deserialize(item).ok())
+                        .map(|mut task| {
+                            task.thread_id = task.thread_id.trim().to_string();
+                            task
+                        })
                         .collect();
+                    self.shell.tasks = crate::dedupe_by_id(tasks, |task| &mut task.id);
                 }
             }
             "tasks.stop" => {
@@ -324,7 +412,11 @@ impl Koko {
                 }
             }
             "dock.gitstatus" => {
-                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
+                {
                     match GitStatus::deserialize(result) {
                         Ok(status) => {
                             self.shell.changes.status = Some(status);
@@ -338,16 +430,18 @@ impl Koko {
                 }
             }
             "dock.checkpoints" => {
-                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str())
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
                     && let Ok(found) = CheckpointsResult::deserialize(result)
                 {
-                    self.shell.changes.checkpoints = found.checkpoints;
-                    let known = self
-                        .shell
-                        .changes
-                        .checkpoints
-                        .iter()
-                        .any(|entry| entry.turn_id == self.shell.changes.turn_id);
+                    self.shell.changes.checkpoints =
+                        crate::dedupe_by_id(found.checkpoints, |entry| &mut entry.turn_id);
+                    let known =
+                        self.shell.changes.checkpoints.iter().any(|entry| {
+                            crate::same_id(&entry.turn_id, &self.shell.changes.turn_id)
+                        });
                     if !known {
                         self.shell.changes.turn_id = self
                             .shell
@@ -368,16 +462,20 @@ impl Koko {
                 }
             }
             "dock.gitlog" => {
-                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str())
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
                     && let Ok(found) = GitLogResult::deserialize(result)
                 {
-                    self.shell.changes.commits = found.commits;
+                    self.shell.changes.commits =
+                        crate::dedupe_by_id(found.commits, |entry| &mut entry.hash);
                     let known = self
                         .shell
                         .changes
                         .commits
                         .iter()
-                        .any(|entry| entry.hash == self.shell.changes.commit);
+                        .any(|entry| crate::same_id(&entry.hash, &self.shell.changes.commit));
                     if !known {
                         self.shell.changes.commit = self
                             .shell
@@ -398,23 +496,32 @@ impl Koko {
                 }
             }
             "dock.diff" => {
-                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
+                {
                     self.shell.changes.loading = false;
                     self.shell.changes.loaded = true;
                     match ThreadsDiffResult::deserialize(result) {
                         Ok(diff) => {
                             self.shell.changes.diff_error.clear();
-                            self.shell.changes.diff_from = if diff.from.is_empty() {
+                            self.shell.changes.diff_from = if diff.from.trim().is_empty() {
                                 result
                                     .get("base")
                                     .and_then(Json::as_str)
                                     .unwrap_or_default()
+                                    .trim()
                                     .to_string()
                             } else {
-                                diff.from
+                                diff.from.trim().to_string()
                             };
-                            self.shell.changes.files = diff.files;
-                            let expanded = self.shell.changes.expanded_path.clone();
+                            // File paths are picked/patched
+                            // verbatim: fold padded, drop
+                            // blank, list repeats once.
+                            self.shell.changes.files =
+                                crate::dedupe_by_id(diff.files, |file| &mut file.path);
+                            let expanded = self.shell.changes.expanded_path.trim().to_string();
                             if !expanded.is_empty() {
                                 if self
                                     .shell
@@ -437,11 +544,16 @@ impl Koko {
                 }
             }
             "dock.patch" => {
-                if self.selected_id.as_deref() == Some(self.shell.changes.thread_id.as_str()) {
+                if self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
+                {
                     match ThreadsDiffResult::deserialize(result) {
                         Ok(diff) => {
                             let binary = diff.files.iter().any(|file| {
-                                file.path == self.shell.changes.expanded_path && file.binary
+                                file.path.trim() == self.shell.changes.expanded_path.trim()
+                                    && file.binary
                             });
                             self.shell.changes.patch_truncated = diff.patch_truncated;
                             if binary {
@@ -482,13 +594,15 @@ impl Koko {
             }
             "explorer.search" => {
                 self.shell.explorer_loading = false;
+                let mut seen = HashSet::new();
                 self.shell.explorer_files = result
                     .get("files")
                     .and_then(Json::as_array)
                     .map(|files| {
                         files
                             .iter()
-                            .filter_map(|file| file.as_str().map(str::to_string))
+                            .filter_map(|file| file.as_str().and_then(crate::canonical_id))
+                            .filter(|file| seen.insert(file.clone()))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -510,19 +624,35 @@ impl Koko {
                 if let Some(fork) = &mut self.shell.fork {
                     fork.sending = false;
                 }
-                if let Ok(thread) = ThreadSummary::deserialize(result) {
-                    let id = thread.id.clone();
+                // A blank id forks nothing and keeps the
+                // sheet; a padded one selects canonical.
+                if let Ok(thread) = ThreadSummary::deserialize(result)
+                    && let Some(id) = crate::canonical_id(&thread.id)
+                {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     self.shell.fork = None;
                     frames.extend(self.shell_select_thread(&id));
                 }
             }
             _ => {
-                if let Some(provider) = tag.strip_prefix("sessions.list:") {
-                    let provider = provider.to_string();
+                if let Some(provider) = tag
+                    .strip_prefix("sessions.list:")
+                    .and_then(crate::canonical_id)
+                {
                     let sessions = SessionsListResult::deserialize(result)
-                        .map(|list| list.sessions)
+                        .map(|list| {
+                            list.sessions
+                                .into_iter()
+                                .filter_map(|mut session| {
+                                    session.id = crate::canonical_id(&session.id)?;
+                                    session.provider = session.provider.trim().to_string();
+                                    session.cwd = session.cwd.trim().to_string();
+                                    Some(session)
+                                })
+                                .collect()
+                        })
                         .unwrap_or_default();
+                    let sessions = crate::dedupe_by_id(sessions, |session| &mut session.id);
                     self.shell.sessions.partial.insert(provider, sessions);
                     self.shell.sessions.outstanding =
                         self.shell.sessions.outstanding.saturating_sub(1);

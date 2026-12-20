@@ -522,9 +522,22 @@ impl Koko {
                 role.is_some()
                     && (value.is_empty()
                         || value == "default"
-                        || value.split_once(':').is_none_or(|(kind, model)| {
-                            crate::is_canonical_id(kind) && crate::is_canonical_id(model)
-                        }))
+                        // A bare kind (no model) is a real
+                        // value, but a padded/blank one names
+                        // no harness: it used to slip past the
+                        // colon check and ride as a junk kind.
+                        || match value.split_once(':') {
+                            None => {
+                                crate::is_canonical_id(value)
+                                    && !value.chars().any(char::is_whitespace)
+                            }
+                            Some((kind, model)) => {
+                                crate::is_canonical_id(kind)
+                                    && crate::is_canonical_id(model)
+                                    && !kind.chars().any(char::is_whitespace)
+                                    && !model.chars().any(char::is_whitespace)
+                            }
+                        })
             }
         };
         if !valid {

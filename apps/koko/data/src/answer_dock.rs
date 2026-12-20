@@ -77,7 +77,10 @@ impl Koko {
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
                     "dockM7CommentOpen" => {
-                        self.comment_path = path;
+                        // Padding is not part of the path: the
+                        // queued comment must name the canonical
+                        // file, like the core dock intents fold.
+                        self.comment_path = path.trim().to_string();
                         self.comment_line = 0;
                         self.comment_side = "RIGHT".to_string();
                         self.comment_draft.clear();
@@ -88,13 +91,13 @@ impl Koko {
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
                     "dockM7CommentOpenLine" => {
-                        self.comment_path = path;
+                        self.comment_path = path.trim().to_string();
                         self.comment_line = arg_index(args, 1)
                             .and_then(|line| u32::try_from(line).ok())
                             .unwrap_or(0);
                         // Only the two diff sides exist; anything
                         // else would ride to the daemon verbatim.
-                        self.comment_side = if arg_str(args, 2) == "LEFT" {
+                        self.comment_side = if arg_str(args, 2).trim() == "LEFT" {
                             "LEFT".to_string()
                         } else {
                             "RIGHT".to_string()

@@ -134,6 +134,8 @@ mod fold_nested_tests;
 #[cfg(test)]
 mod fold_source_tests;
 #[cfg(test)]
+mod fold_surface_tests;
+#[cfg(test)]
 mod link_state_tests;
 #[cfg(test)]
 mod m8_detail_fold_tests;
