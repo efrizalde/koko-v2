@@ -48,7 +48,11 @@ removed and `--check-plan` admission with only
 `EXACT_WINDOWS_MODULE` set is now required; MVP run
 50550362680 produced the real 17.9MB no-degrade artifact;
 the artifact now also carries the single-file `koko.exe`
-double-click build; measured in MVP run 50566195978),
+double-click build, measured in MVP run 50566195978, plus
+`koko-setup.exe`, an unsigned per-user Inno Setup installer
+merged at `fc2cd5f` from `4d3db02` with silent
+install/uninstall tested in CI; both device-untested by
+Grope, signing a Grope decision, not release-ready),
 drag-over dispatch landed on fork `82036c8df3` (OLE drop target, device-untested) and attachment upload
 `body_from` plus styled field paint landed on fork
 `8b8171150e`, line-clamp on fork `02147f8d00`, and the

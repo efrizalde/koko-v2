@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `460e498` (2026-12-20): M1–M4 done;
+Status at integration HEAD `fc2cd5f` (2026-12-20): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -23,11 +23,14 @@ it does not close the recapture owed. M10 mobile surfaces are
 deferred per `docs/desktop-first.md` (protocol pieces only);
 M11 is in progress and not release-ready — no verified Windows
 exe, no signed APK, and human decisions still open on the
-version line, installer shape, and signing
+version line and signing (the dev installer shape is settled:
+unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
+`4d3db02`, silent install/uninstall tested in CI,
+device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50621898751 at `460e498`, all passing). The Windows
-preview artifact is real and no-degrade (measured in
+50625150504 at `4fece3b`, all 10 passing; round 57
+merged). The Windows preview artifact is real and no-degrade (measured in
 MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set, and now also carrying the
 single-file `koko.exe` double-click build with plan, dll,
@@ -44,7 +47,10 @@ the host built with the `directwrite` feature since
 `059780a` so shipped `koko.exe` paints DirectWrite Geist
 labels instead of the bitmap strike (bundled fonts were
 never loaded before that fix; headless boot-shell capture
-in the MVP job is scratch evidence, not a parity claim).
+in the MVP job, light plus dark since `7aa04a7`, is scratch
+evidence, not a parity claim — light DirectWrite deltas
+measured in MVP run 50619739256, `docs/exact-fork-plan.md`
+slice 16).
 
 1. **M1 — App shell + window materials + theme system.** Done.
 2. **M2 — Thread list / sidebar.** Done.

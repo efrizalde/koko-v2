@@ -132,10 +132,16 @@ own copy). The same slice adds a headless boot-shell parity
 capture to the windows-latest MVP job (real `app.plan` at
 1280x820, bitmap vs DirectWrite+Geist scored against the
 light shell/sidebar/transcript/composer references, no
-daemon in CI; boot shell only, not a parity claim). Its
-first MVP run (50619739256) was still in progress at the
-2026-12-20 audit, so no DirectWrite artifact is measured
-yet and the build remains device-untested. To run it, double-click
+daemon in CI; boot shell only, not a parity claim; dark
+boot shell added in `7aa04a7`). Its light MVP run
+50619739256 is measured: vs connecting-light, bitmap
+97.74% similarity / mean-delta 1.48, DirectWrite Geist
+97.72% / 1.13, with ink extents matching the reference;
+the remaining fork delta is authored line-height/
+letter-spacing ignored by the DirectWrite label path
+(prose 23px pitch painting at 18.2px), fix shape in
+`docs/exact-fork-plan.md` slice 16. The build remains
+device-untested. To run it, double-click
 `koko-setup.exe` to install it, or double-click `koko.exe`
 to run portable with no install (first launch extracts the
 dll/fonts to `%LOCALAPPDATA%\exact-windows`; a running
