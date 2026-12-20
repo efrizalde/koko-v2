@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `04eb519`, Exact pin
+State at 2026-12-20, integration HEAD `25d4a8e`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -108,7 +108,8 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    claim is unverified on device. A usable Windows app needs
    that device verification (drag-over dispatch landed on fork
    82036c8df3, device-untested; attachment `body_from` still
-   remains, `docs/exact-fork-plan.md`)
+   remains, `docs/exact-fork-plan.md`; the five Geist TTFs +
+   `OFL.txt` are now staged in the artifact's `fonts/`)
    or an upstream packager. The preview host is built from the fork's
    floating `koko-windows-host` branch: CI records its HEAD in
    the artifact (`FORK.txt`) and keys the host cache on it, but

@@ -134,8 +134,11 @@ windows-exact-preview 17.9MB real, plan admitted with only
 `EXACT_WINDOWS_MODULE` set), and the carrier slice has only
 CI/headless evidence behind it.
 
-Honest limits: preview runs views/text/scroll/lists/buttons/routes
-with a bitmap font. Text fields type in the routed host (fork
+Honest limits: preview runs views/text/scroll/lists/buttons/routes;
+the staged Geist faces in `fonts/` are loaded by the host from
+beside the exe (without them the plan silently falls back to
+Segoe UI/Consolas, which is why the verifier requires them).
+Text fields type in the routed host (fork
 0c4f4db4cc: click focus, WM_CHAR, Backspace, Ctrl+V; caret at
 text end, single-line field paint, no IME). Images render for
 data:/symbol: sources (fork 51c82860d2; http(s) sources and

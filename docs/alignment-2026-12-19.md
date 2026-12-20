@@ -1,8 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `04eb519`; CI is 10 jobs including `cargo-deny`
-> (run 50552572313 at `83cd52c`, all passing), and
+> HEAD `25d4a8e`; CI is 10 jobs including `cargo-deny`
+> (run 50561343498 at `25d4a8e`, all passing), and
 > the Windows carrier preview ships `koko-logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -14,7 +14,9 @@
 > untested on a real Windows machine (drag-over dispatch
 > landed on fork `82036c8df3`, device-untested), and attachment
 > `body_from` cannot cross the
-> module seam — not a usable build):
+> module seam, and the MVP artifact now stages the five
+> Geist TTFs + `OFL.txt` in `fonts/` for the host to load
+> automatically — not a usable build):
 > this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and
 > stand. The forward-looking sections below — Protocol drift
