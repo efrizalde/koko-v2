@@ -25,7 +25,8 @@ below is unreleased development, summarized from git history
   codes and account identity, animated icon sets; downloadable
   icon packs are not shipped — no catalogue/artwork/protocol in
   repo), dock (diff comments to
-  composer, git history, terminal notifications), and projects
+  composer, git history, terminal notifications, Notes panel
+  wired to daemon notes), and projects
   (org controls, group scan/creation, schedule runs, note search,
   tidy offer, schedule/note/task editor). (M5–M8)
 - Transcript/composer polish: compact attachment chips, chip
