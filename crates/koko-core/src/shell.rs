@@ -275,4 +275,33 @@ mod tests {
             Banner::Hidden
         );
     }
+
+    #[test]
+    fn phase_precedence_selected_and_pairing() {
+        // A selected thread beats the welcome-empty state.
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t9".to_string());
+        assert_eq!(
+            phase(&ConnectionState::Ready, &i),
+            ShellPhase::ThreadOpen {
+                thread_id: "t9".to_string()
+            }
+        );
+        // Lists not loaded yet: never welcome-empty on a guess.
+        let mut i = ready_inputs();
+        i.lists_loaded = false;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // Any content at all also leaves welcome-empty.
+        let mut i = ready_inputs();
+        i.thread_count = 1;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // NeedsPairing is unavailable even mid-session: the
+        // pairing flow owns the shell.
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t9".to_string());
+        assert_eq!(
+            phase(&ConnectionState::NeedsPairing, &i),
+            ShellPhase::Unavailable
+        );
+    }
 }

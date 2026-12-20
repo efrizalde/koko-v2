@@ -1741,3 +1741,56 @@ fn stash_preview_fallbacks_truncate_like_text() {
         "No stashed prompts yet \u{2014} Ctrl+S stashes the current draft"
     );
 }
+
+#[test]
+fn command_items_query_caps_and_skills_only_scope() {
+    let skills: Vec<SkillInfo> = (0..30)
+        .map(|i| skill(&format!("alpha{i:02}"), &format!("/skills/alpha{i:02}")))
+        .collect();
+    let ctx = CommandContext {
+        draft: false,
+        free_chat: false,
+        can_compact: true,
+        can_clear: true,
+    };
+    // With a query the merged list caps at 16 rows.
+    let items = command_items("alpha", ctx, &[], "codex", &skills, &[], CommandScope::All);
+    assert_eq!(items.len(), 16);
+    // SkillsOnly (the `$` trigger) never offers local/native
+    // commands, even when a command name matches the query.
+    let items = command_items(
+        "settings",
+        ctx,
+        &[],
+        "codex",
+        &[skill("settings-helper", "/skills/settings-helper")],
+        &[],
+        CommandScope::SkillsOnly,
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].section, "Skills");
+    // Empty query in All scope is the fixed browse order: no
+    // rank cap, commands before skills.
+    let items = command_items("", ctx, &[], "codex", &skills, &[], CommandScope::All);
+    assert!(items.len() > 16);
+    assert_eq!(items[0].section, "Commands");
+}
+
+#[test]
+fn fuzzy_score_gaps_and_case() {
+    // Consecutive beats scattered; exact case beats folded.
+    let tight = fuzzy_score("abc", "abc").unwrap();
+    let scattered = fuzzy_score("abc", "axbxc").unwrap();
+    assert!(tight > scattered);
+    // Word-boundary hits earn their bonus back: a hyphenated
+    // candidate outscores the same letters mid-word.
+    assert!(fuzzy_score("abc", "a-b-c").unwrap() > scattered);
+    assert!(fuzzy_score("abc", "ABC").unwrap() < tight);
+    // A match late in a long candidate still matches, scoring
+    // below the same match at the start.
+    let late = fuzzy_score("abc", "xxxxxxxxxxxxxxxxxxxxabc").unwrap();
+    assert!(late < tight);
+    // Repeated query chars need repeated candidate chars.
+    assert!(fuzzy_score("aaa", "aa").is_none());
+    assert!(fuzzy_score("aaa", "banana").is_some());
+}

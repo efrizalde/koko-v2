@@ -1554,3 +1554,67 @@ fn markdown_table_escaped_pipes_and_empty_cells() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].kind, "prose");
 }
+
+#[test]
+fn pr_checks_skipped_runs_are_not_pending() {
+    let label = |checks: Value| {
+        pull_request_presentation(&pr_detail(json!({"state": "open", "checks": checks})))
+            .checks_label
+    };
+    // Skipped/neutral runs settled without a verdict: they
+    // must not read as pending forever.
+    assert_eq!(
+        label(json!([
+            {"conclusion": "success"},
+            {"conclusion": "skipped"},
+            {"conclusion": "neutral"}
+        ])),
+        "1/3 checks passing"
+    );
+    assert_eq!(
+        label(json!([{"conclusion": "skipped"}])),
+        "0/1 checks passing"
+    );
+    // A total with no breakdown falls back to the state word
+    // instead of "0/N checks passing".
+    assert_eq!(
+        label(json!({"total": 5, "state": "success"})),
+        "Checks passing"
+    );
+    assert_eq!(label(json!({"total": 5})), "No checks");
+}
+
+#[test]
+fn group_turns_terminal_empty_and_interleaved() {
+    // The terminal message is the answer even when its text is
+    // empty (reasoning-only settlement): no fallback to an
+    // earlier interim message.
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "interim", None),
+        assistant_block("t1", 3, "a2", "", Some("thought")),
+        end_block("t1", 4, StopReason::Completed, Some("a2")),
+    ];
+    let groups = group_turns(&blocks);
+    let answer = groups[0].answer.as_ref().expect("terminal answer");
+    assert_eq!(answer.message_id, "a2");
+    assert_eq!(answer.text, "");
+    assert_eq!(answer.thinking.as_deref(), Some("thought"));
+    assert_eq!(groups[0].work, vec![1]);
+
+    // Interleaved turns keep first-seen order; a second user
+    // block in one turn is work, not a second prompt.
+    let blocks = vec![
+        user_block("t1", 1),
+        user_block("t2", 2),
+        user_block("t1", 3),
+        assistant_block("t2", 4, "a1", "hi", None),
+    ];
+    let groups = group_turns(&blocks);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].turn_id, "t1");
+    assert_eq!(groups[0].prompt, Some(0));
+    assert_eq!(groups[0].work, vec![2]);
+    assert_eq!(groups[1].turn_id, "t2");
+    assert_eq!(groups[1].work, vec![3]);
+}

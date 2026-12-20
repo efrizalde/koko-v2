@@ -1245,3 +1245,28 @@ fn typed_thread_calls_are_noops_before_live() {
     };
     assert_eq!(link.requests_act(&act).send.len(), 0);
 }
+
+#[test]
+fn terminal_output_segmented_and_invalid_base64() {
+    let mut link = live_link();
+    // Concatenated padded segments decode as one stream
+    // (the daemon may segment terminal output).
+    let out = link.on_frame(
+        &json!({"method": "terminal.output",
+                "params": {"terminal_id": "t1", "data": "aGk=aGk="}})
+        .to_string(),
+    );
+    assert!(matches!(&out.events[0],
+        LinkEvent::TerminalOutput { text, .. } if text == "hihi"));
+    // Invalid base64 delivers an empty chunk, never drops the
+    // notification or kills the link.
+    let out = link.on_frame(
+        &json!({"method": "terminal.output",
+                "params": {"terminal_id": "t1", "data": "!!!"}})
+        .to_string(),
+    );
+    assert!(matches!(&out.events[0],
+        LinkEvent::TerminalOutput { terminal_id, text }
+        if terminal_id == "t1" && text.is_empty()));
+    assert!(link.is_live());
+}
