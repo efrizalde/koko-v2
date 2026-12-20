@@ -219,7 +219,22 @@ runs 50671090184 / 50670956376 running, not landed,
 no artifact claimed from either; fork pin unchanged
 at `a6be2ba2be`; device test still zero, unsigned
 exe/installer, not release-ready; honest estimate
-~89%, not 90%)
+~89%, not 90%), and again at `210c8c0` (round 68
+merged — docs40 `37d8b2a`, tests52 `4da8998` padded
+compound ids and blank names act on nothing (data 699
+tests), testscore42 `6525b0a` padded turn and ordering
+identities fold (core 574 tests); CI run 50676646666
+10/10; seeded Geist numbers from MVP run 50663825220
+already landed at `0fb2172` — sidebar 94.68% / 94.61%,
+transcript 85.51% / 85.43%, composer draft 93.47% /
+93.60%, model-picker 90.45% / 91.36% light/dark, no
+parity claim; quality40 scripts slice still
+dirty/in flight; dwrite-baseline-proof `2f7ce11` and
+svg-bound-paint-proof `96e8a11` still in flight, not
+landed, no artifact claimed from either; fork pin
+unchanged at `a6be2ba2be`; device test still zero,
+unsigned exe/installer, not release-ready; honest
+estimate ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
