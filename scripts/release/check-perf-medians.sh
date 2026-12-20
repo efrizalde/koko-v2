@@ -124,12 +124,15 @@ while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
     "perf gate: PASS"|"perf gate: FAIL") ;;
     *)
-      case "$trimmed" in
-        "perf gate:"*)
-          echo "perf medians: unparseable verdict line: $line" >&2
-          fail=1
-          continue ;;
-      esac ;;
+      # A verdict anywhere in the line, not only at its start:
+      # 'perf gate : FAIL', 'perf-gate: FAIL', or a timestamped
+      # '...Z perf gate: FAIL' spliced beside the canonical
+      # PASS matched no prefix spelling and was ignored.
+      if [[ $lower =~ (^|[^a-z])perf[[:space:]-]gate[[:space:]]*: ]]; then
+        echo "perf medians: unparseable verdict line: $line" >&2
+        fail=1
+        continue
+      fi ;;
   esac
   case "$line" in
     *": median "*" ms, budget "*" ms, "*) ;;
@@ -230,7 +233,10 @@ while IFS= read -r line || [ -n "$line" ]; do
   else
     echo "perf medians: $label median $median ms <= ceiling $ceiling ms"
   fi
-done < "$input"
+done < <(tr '\r' '\n' < "$input")
+# CR is a line separator, not only CRLF padding: a terminal
+# log's 'building...<CR>perf gate: FAIL' hid the verdict
+# mid-line where no prefix spelling matched it.
 
 # Every canonical measurement must have been seen; a truncated
 # log must not pass by measuring less.

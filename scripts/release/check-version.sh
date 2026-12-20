@@ -31,7 +31,7 @@ toml_version() {
   # TOML key; reading only the bare spelling let a second,
   # quoted version key hide beside the one that was checked.
   awk -v table="[$2]" '
-    /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+    /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
              gsub(/[ \t]/, "", line); f = (line == table) }
     f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ {
       # The quoted value must be the whole value: junk before it
@@ -113,8 +113,10 @@ fi
 # A second [workspace.package] table (even without a version
 # key) or a second [workspace] table is the same invalid TOML
 # with the same first-wins hiding, so table counts gate too.
+# Headers may be indented ('  [workspace]' is the same table);
+# column-0-only matching missed the duplicate entirely.
 ws_count=$(awk '
-  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+  /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[workspace.package]")
           if (f) tables++
           if (line == "[workspace]") ws_tables++ }
@@ -155,7 +157,7 @@ members=$(awk '
     }
     return out
   }
-  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+  /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[workspace]") }
   f && /^[ \t]*("members"|'\''members'\''|members)[ \t]*=/ {
     # A second members key is invalid TOML; merging both arrays
@@ -221,6 +223,14 @@ for member in $members; do
   while case "$member_norm" in ./*) true ;; *) false ;; esac; do
     member_norm=${member_norm#./}
   done
+  # 'crates//x' and 'crates/./x' name the same member as
+  # 'crates/x'; stripping only a leading ./ let the duplicate
+  # through to be checked twice and pass.
+  while case "$member_norm" in *//*|*/./*) true ;; *) false ;; esac; do
+    member_norm=${member_norm//\/\//\/}
+    member_norm=${member_norm//\/.\//\/}
+  done
+  member_norm=${member_norm%/.}
   member_norm=${member_norm%/}
   case "
 $seen_members
@@ -241,7 +251,7 @@ $member_norm"
   # version.workspace (true beside false) or a duplicate table is
   # invalid TOML whose first value used to stand in for the rest.
   inherit=$(awk '
-    /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+    /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
             gsub(/[ \t]/, "", line); f = (line == "[package]")
             if (f) tables++ }
     f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*\.[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*=/ {
@@ -259,7 +269,7 @@ $member_norm"
   # a second, drifting carrier (and invalid to cargo); the
   # inheritance grep alone would pass it.
   if awk '
-    /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+    /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
             gsub(/[ \t]/, "", line); f = (line == "[package]") }
     f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ { found = 1 }
     END { exit !found }
@@ -285,7 +295,7 @@ fi
 # table) in the Tauri manifest: first-wins parsing hid whichever
 # value drifted, exactly as in [workspace.package] above.
 tauri_count=$(awk '
-  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+  /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
           gsub(/[ \t]/, "", line); f = (line == "[package]")
           if (f) tables++ }
   f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ { n++ }
@@ -391,7 +401,19 @@ json_top_version() {
           token = token d; j++
         }
         if (j > n) bad = 1  # unterminated string
-        if (depth == 1 && token == "version") {
+        if (depth == 1 && token == "version" &&
+            prev != "open" && prev != "comma") {
+          # "version" in value position followed by a colon
+          # ({"name": "version": "0.1.0"}) is invalid JSON,
+          # not the top-level key; capturing its following
+          # string passed a carrier no JSON parser can read.
+          # (A plain value "version" with no colon is fine.)
+          k = j + 1
+          while (k <= n && substr(buf, k, 1) ~ /[ \t\r\n]/) k++
+          if (substr(buf, k, 1) == ":") bad = 1
+        }
+        if (depth == 1 && token == "version" &&
+            (prev == "open" || prev == "comma")) {
           # Expect : "value" after the key.
           k = j + 1
           while (k <= n && substr(buf, k, 1) ~ /[ \t\r\n]/) k++

@@ -56,6 +56,11 @@ for arg in "$@"; do
   esac
 done
 cd "$(dirname "$0")/../.."
+# Inherited GIT_DIR/GIT_WORK_TREE would make the tag check
+# below read another repo's tags while this script claims
+# this repo has none; the repo is the one the script lives in.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 
 fail=0
 note() { echo "dry-run: $*"; }
@@ -71,7 +76,7 @@ fi
 # quote variants are valid TOML); an empty $ws here would silently
 # skip the heading/tag checks below.
 ws=$(awk '
-  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+  /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
            gsub(/[ \t]/, "", line); f = (line == "[workspace.package]") }
   f && /^[ \t]*version[ \t]*=/ {
     if (match($0, /"[^"]*"/) || match($0, /'\''[^'\'']*'\''/)) {
@@ -87,17 +92,46 @@ ws=$(awk '
 #    [Unreleased] may already be gone. An undated heading is an
 #    unfinished finalization. Headings for other versions are
 #    history and ignored.
+# Markdown H2 spellings: up to 3 leading spaces and any
+# space/tab run after ## are the same heading ('  ## [0.1.0]'
+# hid a duplicate, '##  [Unreleased]' hid a second section),
+# while suffix junk glued to the bracket ('## [0.1.0]9',
+# '## [Unreleased]XYZ') is not that heading at all. Prints
+# "<count>" then the first heading line.
+changelog_headings() { # <literal, e.g. '[0.1.0]'>
+  awk -v lit="$1" '
+    function is_heading(line,   s, i) {
+      s = line
+      i = 0
+      while (substr(s, 1, 1) == " " && i < 4) { s = substr(s, 2); i++ }
+      if (i > 3 || substr(s, 1, 2) != "##") return 0
+      s = substr(s, 3)
+      if (substr(s, 1, 1) !~ /[ \t]/) return 0
+      while (substr(s, 1, 1) ~ /[ \t]/) s = substr(s, 2)
+      if (index(s, lit) != 1) return 0
+      s = substr(s, length(lit) + 1)
+      return (s == "" || substr(s, 1, 1) ~ /[ \t]/)
+    }
+    is_heading($0) { n++; if (first == "") first = $0 }
+    END { print n + 0; print first }
+  ' CHANGELOG.md
+}
 heading=""
 if [ -n "$ws" ]; then
-  heading=$(awk -v h="## [$ws]" 'index($0, h) == 1 { print; exit }' CHANGELOG.md)
+  headings=$(changelog_headings "[$ws]")
+  heading_count=${headings%%$'\n'*}
+  heading=${headings#*$'\n'}
+  [ "$heading" != "$headings" ] || heading=""
   # A second heading for the same version (or a second
   # [Unreleased]) is a malformed changelog; first-wins parsing
   # would hide the duplicate and whichever state it claims.
-  heading_count=$(awk -v h="## [$ws]" 'index($0, h) == 1 { n++ } END { print n + 0 }' CHANGELOG.md)
   [ "$heading_count" -le 1 ] ||
     bad "CHANGELOG.md has $heading_count [$ws] headings, want at most 1"
 fi
-unreleased_count=$(grep -c '^## \[Unreleased\]' CHANGELOG.md || true)
+unreleased=$(changelog_headings '[Unreleased]')
+unreleased_count=${unreleased%%$'\n'*}
+unreleased_heading=${unreleased#*$'\n'}
+[ "$unreleased_heading" != "$unreleased" ] || unreleased_heading=""
 [ "$unreleased_count" -le 1 ] ||
   bad "CHANGELOG.md has $unreleased_count [Unreleased] headings, want at most 1"
 tagged=0
@@ -108,7 +142,7 @@ if ! git rev-parse --git-dir >/dev/null 2>&1; then
 elif [ -n "$ws" ] && git rev-parse -q --verify "refs/tags/v$ws" >/dev/null 2>&1; then
   tagged=1
 fi
-if grep -q '^## \[Unreleased\]' CHANGELOG.md; then
+if [ -n "$unreleased_heading" ]; then
   note "CHANGELOG.md has an [Unreleased] section"
 elif [ -n "$heading" ]; then
   note "CHANGELOG.md has no [Unreleased] section (finalized changelog)"

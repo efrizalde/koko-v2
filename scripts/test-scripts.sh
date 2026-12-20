@@ -4112,6 +4112,242 @@ for bad in ster-bad fctl fdat; do
   expect_status "parity malformed $bad rejected" 2
 done
 
+echo "== q49 silent-pass gates =="
+# Plural / (s) per-diagnostic spellings counted zero.
+printf 'check ok\nerror(s): boom\n' > "$TMP/q49-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q49-exact.log"
+expect_status "exact error(s) diagnostic rejected" 1
+printf 'warnings: one\nwarnings: two\n' > "$TMP/q49-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q49-exact.log"
+expect_status "exact warnings: diagnostics counted" 1
+# A verdict not at line start, or after a bare CR, was ignored
+# beside the canonical PASS.
+for verdict in 'perf gate : FAIL' 'perf-gate: FAIL' \
+               '2026-12-20T13:00:00Z perf gate: FAIL'; do
+  head -n 6 "$perf_log" > "$TMP/q49-perf.log"
+  printf '%s\nperf gate: PASS\n' "$verdict" >> "$TMP/q49-perf.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q49-perf.log"
+  expect_status "perf verdict '$verdict' rejected" 1
+done
+head -n 6 "$perf_log" > "$TMP/q49-perf.log"
+printf 'building...\rperf gate: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/q49-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q49-perf.log"
+expect_status "perf CR-spliced FAIL rejected" 1
+# check-version: "version" in JSON value position, duplicate
+# member under // and /./ spellings, indented duplicate tables.
+printf '{"name": "version": "0.1.0"}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version json version in value position rejected" 1
+printf '{"name": "version", "version": "0.1.0"}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version json plain version value passes" 0
+printf '{"version": "0.1.0"}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+for dup in 'crates//x' 'crates/./x'; do
+  printf '[workspace]\nmembers = ["crates/x", "%s", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' \
+    "$dup" > "$VFIX/Cargo.toml"
+  run bash "$VFIX/scripts/release/check-version.sh"
+  expect_status "check-version duplicate member '$dup' rejected" 1
+done
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n  [workspace]\nmembers = ["crates/evil"]\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version indented duplicate workspace rejected" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+printf '[package]\nversion.workspace = true\n\n\t[package]\nversion = "9.9.9"\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version indented duplicate package rejected" 1
+printf '[package]\nversion.workspace = true\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored after q49" 0
+# Perf coverage: trailing-comment trigger, block-scalar steps,
+# printf -v ceilings reassignment.
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+python3 - "$covfix/.github/workflows/ci.yml" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace("on:\n  push:\n    branches: [main]\n"
+                    "  pull_request:\n",
+                    "on: push # pull_request\n", 1)
+open(path, "w").write(text)
+PYEOF2
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage trailing-comment trigger rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+python3 - "$covfix/.github/workflows/ci.yml" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace(
+    "      - name: Perf gate\n"
+    "        run: cargo run --release -p koko-core "
+    "--example perf_gate > perf-gate.log\n"
+    "      - name: Perf medians (calibrated ceilings)\n"
+    "        run: bash scripts/release/check-perf-medians.sh "
+    "perf-gate.log\n",
+    "    env:\n      NOTES: |\n"
+    "        run: cargo run --release -p koko-core "
+    "--example perf_gate > perf-gate.log\n"
+    "        run: bash scripts/release/check-perf-medians.sh "
+    "perf-gate.log\n", 1)
+open(path, "w").write(text)
+PYEOF2
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage block-scalar steps rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+printf "\nprintf -v ceilings 'snapshot fold (1000 messages)|999.00|50.000'\n" \
+  >> "$covfix/scripts/release/check-perf-medians.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage printf -v ceilings rejected" 1
+cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after q49" 0
+# Suggested PLTE on RGB: same pixels, different palette.
+python3 - "$TMP" <<'PYEOF2'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(plte):
+    ihdr = struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0)
+    raw = b"\x00\xff\x00\x00\x00\xff\x00"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"PLTE", plte)
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+open(root + "/q49-plte-a.png", "wb").write(
+    png(b"\xff\x00\x00\x00\xff\x00"))
+open(root + "/q49-plte-b.png", "wb").write(
+    png(b"\x00\x00\xff\xff\xff\x00"))
+PYEOF2
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/q49-plte-a.png" "$TMP/q49-plte-b.png"
+expect_status "parity suggested PLTE difference rejected" 2
+# Collect: symlinked sidecar tree walked, msi structure.
+mkdir -p "$TMP/q49-collect/src" "$TMP/q49-evil-assets"
+make_file "$TMP/q49-collect/src/koko.exe" 200000 MZ
+head -c 210000 /dev/zero | tr '\0' 'g' \
+  > "$TMP/q49-evil-assets/evil.dll"
+ln -s "$TMP/q49-evil-assets" "$TMP/q49-collect/src/assets"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src src/koko.exe' _ "$TMP/q49-collect" "$ROOT"
+expect_status "collect symlinked sidecar garbage dll rejected" 1
+mkdir -p "$TMP/q49-msi/src"
+python3 - "$TMP/q49-msi/src/koko.msi" <<'PYEOF2'
+import sys
+open(sys.argv[1], "wb").write(
+    bytes.fromhex("d0cf11e0a1b11ae1") + b"\0" * 200000)
+PYEOF2
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src src/koko.msi' _ "$TMP/q49-msi" "$ROOT"
+expect_status "collect signature-only msi rejected" 1
+python3 - "$TMP/q49-msi/src/koko.msi" <<'PYEOF2'
+import struct, sys
+sector = 512
+data = bytearray(512 + sector * 200)
+data[0:8] = bytes.fromhex("d0cf11e0a1b11ae1")
+struct.pack_into("<HHHHH", data, 24, 0x003e, 3, 0xfffe, 9, 6)
+struct.pack_into("<I", data, 44, 1)      # num FAT sectors
+struct.pack_into("<I", data, 48, 1)      # first directory sector
+struct.pack_into("<I", data, 56, 4096)   # mini stream cutoff
+struct.pack_into("<I", data, 76, 0)      # DIFAT[0] = FAT sector 0
+for i in range(1, 109):
+    struct.pack_into("<I", data, 76 + i * 4, 0xFFFFFFFF)
+dir_off = 512 + sector
+name = "Root Entry".encode("utf-16-le") + b"\0\0"
+data[dir_off:dir_off + len(name)] = name
+struct.pack_into("<H", data, dir_off + 64, len(name))
+data[dir_off + 66] = 5                   # root storage object
+open(sys.argv[1], "wb").write(bytes(data))
+PYEOF2
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src src/koko.msi' _ "$TMP/q49-msi" "$ROOT"
+expect_status "collect structured msi passes" 0
+# Verify: ARM64 module beside x64 hosts (loose and bundled),
+# reserved bundle entry name, GITHUB_OUTPUT hardlink.
+cp -R "$TMP/win-real" "$TMP/q49-arm-loose"
+printf '\144\252' | dd of="$TMP/q49-arm-loose/koko_logic.dll" \
+  bs=1 seek=68 conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/q49-arm-loose"
+expect_status "verify ARM64 loose dll rejected" 1
+cp -R "$TMP/win-real" "$TMP/q49-arm-bundle"
+cp -R "$TMP/win-real" "$TMP/q49-reserved-bundle"
+python3 - "$TMP/q49-arm-bundle/koko.exe" \
+  "$TMP/q49-reserved-bundle/koko.exe" <<'PYEOF2'
+import struct, sys
+def patch(path, fn):
+    data = bytearray(open(path, "rb").read())
+    payload_len = struct.unpack_from("<Q", data, len(data) - 20)[0]
+    pos = len(data) - 36 - payload_len
+    fn(data, pos)
+    h = 14695981039346656037
+    for b in data[pos:len(data) - 36]:
+        h = ((h ^ b) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    struct.pack_into("<Q", data, len(data) - 8, h)
+    open(path, "wb").write(bytes(data))
+def arm(data, pos):
+    at = data.index(b"koko_logic.dll", pos)
+    struct.pack_into("<H", data, at + 14 + 8 + 68, 0xAA64)
+def reserved(data, pos):
+    at = data.index(b"fonts/Geist-Regular.ttf", pos)
+    data[at:at + 23] = b"fonts/CON...........ttf"
+patch(sys.argv[1], arm)
+patch(sys.argv[2], reserved)
+PYEOF2
+verify windows-exact "$TMP/q49-arm-bundle"
+expect_status "verify ARM64 bundled dll rejected" 1
+verify windows-exact "$TMP/q49-reserved-bundle"
+expect_status "verify reserved bundle font name rejected" 1
+mkdir -p "$TMP/q49-hardlink"
+make_text "$TMP/q49-hardlink/macos-build.log" "refused"
+ln "$TMP/q49-hardlink/macos-build.log" "$TMP/q49-gh-out"
+GITHUB_OUTPUT="$TMP/q49-gh-out" \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos \
+  "$TMP/q49-hardlink"
+expect_status "verify GITHUB_OUTPUT hardlink rejected" 2
+# Dry-run: indented/extra-space duplicate headings, suffix-junk
+# heading, inherited GIT_DIR pointing at an empty repo.
+cp -R "$FIX" "$TMP/q49-dry"
+(cd "$TMP/q49-dry" && git tag -d v0.1.0 >/dev/null)
+printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n  ## [0.1.0] - 2020-01-01\n' \
+  > "$TMP/q49-dry/CHANGELOG.md"
+run bash "$TMP/q49-dry/scripts/release/dry-run.sh"
+expect_status "dry-run indented duplicate heading rejected" 1
+printf '# Changelog\n\n## [Unreleased]\n\n##  [Unreleased]\n' \
+  > "$TMP/q49-dry/CHANGELOG.md"
+run bash "$TMP/q49-dry/scripts/release/dry-run.sh"
+expect_status "dry-run extra-space duplicate Unreleased rejected" 1
+printf '# Changelog\n\n## [0.1.0]9 - 2026-12-20\n' \
+  > "$TMP/q49-dry/CHANGELOG.md"
+run bash "$TMP/q49-dry/scripts/release/dry-run.sh"
+expect_status "dry-run suffix-junk heading rejected" 1
+mkdir -p "$TMP/q49-empty-repo"
+(cd "$TMP/q49-empty-repo" && git init -q)
+printf '# Changelog\n\n## [Unreleased]\n' \
+  > "$TMP/q49-dry/CHANGELOG.md"
+(cd "$TMP/q49-dry" && git tag v0.1.0)
+run env GIT_DIR="$TMP/q49-empty-repo/.git" \
+  bash "$TMP/q49-dry/scripts/release/dry-run.sh"
+expect_status "dry-run inherited GIT_DIR does not hide tag" 1
+# Measure-idle: exec or SIGSTOP mid-window.
+bash -c 'sleep 0.3; exec sleep 10' &
+q49_pid=$!
+run bash "$ROOT/scripts/release/measure-idle.sh" "$q49_pid" 1 50
+expect_status "idle exec mid-window rejected" 1
+kill "$q49_pid" 2>/dev/null || true
+sleep 10 &
+q49_pid=$!
+( sleep 0.2; kill -STOP "$q49_pid"; sleep 1.4;
+  kill -CONT "$q49_pid" ) &
+run bash "$ROOT/scripts/release/measure-idle.sh" "$q49_pid" 2 50
+expect_status "idle stopped mid-window rejected" 1
+kill "$q49_pid" 2>/dev/null || true
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
