@@ -38,13 +38,37 @@ pub enum FolderKind {
     Root,
 }
 
+/// Canonical spelling of a relative member/candidate path:
+/// padding and leading `./` segments are not identity, so
+/// `"api"`, `"./api"`, `".//api"` and `" api "` name one
+/// member. The group folder itself canonicalizes to `"."`;
+/// a blank path names nothing. Absolute paths keep their
+/// trimmed spelling.
+fn clean_member_path(path: &str) -> Option<String> {
+    let mut member = path.trim();
+    if member.is_empty() {
+        return None;
+    }
+    if member.starts_with('/') {
+        return Some(member.to_string());
+    }
+    while let Some(rest) = member.strip_prefix("./") {
+        member = rest.trim_start_matches('/');
+    }
+    if member.is_empty() || member == "." {
+        return Some(".".to_string());
+    }
+    Some(member.to_string())
+}
+
 /// Every folder of a project: main first, then group members,
 /// then additional roots in display order.
 #[must_use]
 pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
+    let main_path = project.path.trim().to_string();
     let mut out = vec![ProjectFolder {
-        alias: project.name.clone(),
-        path: project.path.clone(),
+        alias: project.name.trim().to_string(),
+        path: main_path.clone(),
         access: RootAccess::ReadWrite,
         status: MemberStatus::Ok,
         kind: FolderKind::Main,
@@ -54,17 +78,30 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
             // Member paths are relative, but a malformed absolute
             // one (or an empty project path) must not be glued
             // into an invented nested path.
-            let member = m.path.trim_start_matches("./");
-            if member.trim().is_empty() || member == "." {
+            let Some(member) = clean_member_path(&m.path) else {
+                continue;
+            };
+            if member == "." {
                 continue; // the group folder is the main row
             }
-            let path = if member.starts_with('/') || project.path.trim().is_empty() {
-                member.to_string()
+            let path = if member.starts_with('/') || main_path.is_empty() {
+                member.clone()
             } else {
-                format!("{}/{member}", project.path.trim_end_matches('/'))
+                format!("{}/{member}", main_path.trim_end_matches('/'))
             };
+            // One folder listed twice (any spelling) is one
+            // row; duplicates would inflate the folder count
+            // and offer the same folder under two scopes.
+            if out.iter().any(|folder| folder.path == path) {
+                continue;
+            }
+            let alias = m.name.trim();
             out.push(ProjectFolder {
-                alias: m.name.clone(),
+                alias: if alias.is_empty() {
+                    member
+                } else {
+                    alias.to_string()
+                },
                 path,
                 access: RootAccess::ReadWrite,
                 status: m.status,
@@ -73,9 +110,21 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
         }
     }
     for r in &project.roots {
+        // A blank root path names no folder, and a root
+        // repeating an already-listed folder is that folder,
+        // not a second row with its own access grant.
+        let path = r.path.trim();
+        if path.is_empty() || out.iter().any(|folder| folder.path == path) {
+            continue;
+        }
+        let alias = r.alias.trim();
         out.push(ProjectFolder {
-            alias: r.alias.clone(),
-            path: r.path.clone(),
+            alias: if alias.is_empty() {
+                path.to_string()
+            } else {
+                alias.to_string()
+            },
+            path: path.to_string(),
             access: r.access,
             status: r.status,
             kind: FolderKind::Root,
@@ -110,13 +159,20 @@ fn scan_is_existing(scan: &ProjectsScanReposResult) -> bool {
 pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -> Vec<String> {
     // A scan listing one path twice still names one member;
     // duplicates must not satisfy the two-member minimum.
+    // Spellings canonicalize first: "./api" selected as
+    // "api" (or listed twice under both) is one member,
+    // and the canonical spelling is what goes on the wire.
+    let selected: Vec<String> = selected
+        .iter()
+        .filter_map(|path| clean_member_path(path))
+        .collect();
     let mut members: Vec<String> = Vec::new();
     for candidate in &scan.candidates {
-        if selectable(candidate)
-            && selected.contains(&candidate.path)
-            && !members.contains(&candidate.path)
-        {
-            members.push(candidate.path.clone());
+        let Some(path) = clean_member_path(&candidate.path) else {
+            continue;
+        };
+        if selectable(candidate) && selected.contains(&path) && !members.contains(&path) {
+            members.push(path);
         }
     }
     members
@@ -129,10 +185,13 @@ pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -
 /// groups only, so there is no wire call for it.
 #[must_use]
 pub fn scan_can_create_group(scan: &ProjectsScanReposResult) -> bool {
-    let mut paths: Vec<&str> = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
     for candidate in &scan.candidates {
-        if selectable(candidate) && !paths.contains(&candidate.path.as_str()) {
-            paths.push(candidate.path.as_str());
+        if selectable(candidate)
+            && let Some(path) = clean_member_path(&candidate.path)
+            && !paths.contains(&path)
+        {
+            paths.push(path);
         }
     }
     !scan_is_existing(scan) && paths.len() >= 2
@@ -154,7 +213,7 @@ pub fn group_add_params(
         return None;
     }
     Some(ProjectsAddParams {
-        path: scan.path.clone(),
+        path: scan.path.trim().to_string(),
         name: None,
         space_id: None,
         kind: Some(ProjectKind::Group),
@@ -244,7 +303,13 @@ pub fn effective_root_access(
     project: &ProjectDetail,
     root_id: &str,
 ) -> RootAccess {
-    match project.roots.iter().find(|r| r.id == root_id) {
+    // A blank root id names no root: it must not match a
+    // malformed blank-id root and inherit its grant.
+    let root_id = root_id.trim();
+    match (!root_id.is_empty())
+        .then(|| project.roots.iter().find(|r| r.id.trim() == root_id))
+        .flatten()
+    {
         Some(root) => thread_access.narrowest(root.access),
         // Root removed from the project: history keeps the alias,
         // access falls to read-only.

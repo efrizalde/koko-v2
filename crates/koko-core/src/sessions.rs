@@ -139,27 +139,55 @@ pub fn scope_queries(
             Some(trimmed.to_string())
         }
     };
-    let cursor = cursor.map(str::to_string);
+    // A blank cursor names no page; padding is not part of
+    // the cursor the daemon issued.
+    let cursor = cursor
+        .map(str::trim)
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string);
     let make = |provider: &str, project_id: Option<String>| SessionsQuery {
         provider: provider.to_string(),
         query: query.clone(),
         project_id,
         cursor: cursor.clone(),
     };
+    // An explicit provider scope still names a session
+    // provider: a blank or unknown kind has no sessions to
+    // list, and querying it verbatim only earns a refusal.
+    // Kinds are wire words, so the canonical spelling is
+    // what goes out. A blank project id likewise names no
+    // project; it must not widen into an unscoped query.
+    let clean_kind = |kind: &str| {
+        let kind = kind.trim().to_lowercase();
+        is_session_provider(&kind).then_some(kind)
+    };
+    let clean_project = |project_id: &str| {
+        let project_id = project_id.trim();
+        (!project_id.is_empty()).then(|| project_id.to_string())
+    };
     match scope {
         SessionScope::AllAgents => all_agents_kinds(statuses)
             .iter()
             .map(|kind| make(kind, None))
             .collect(),
-        SessionScope::Provider(kind) => vec![make(kind, None)],
-        SessionScope::Project { project_id } => all_agents_kinds(statuses)
-            .iter()
-            .map(|kind| make(kind, Some(project_id.clone())))
+        SessionScope::Provider(kind) => clean_kind(kind)
+            .map(|kind| make(&kind, None))
+            .into_iter()
             .collect(),
+        SessionScope::Project { project_id } => match clean_project(project_id) {
+            Some(project_id) => all_agents_kinds(statuses)
+                .iter()
+                .map(|kind| make(kind, Some(project_id.clone())))
+                .collect(),
+            None => Vec::new(),
+        },
         SessionScope::ProviderInProject {
             provider,
             project_id,
-        } => vec![make(provider, Some(project_id.clone()))],
+        } => match (clean_kind(provider), clean_project(project_id)) {
+            (Some(kind), Some(project_id)) => vec![make(&kind, Some(project_id))],
+            _ => Vec::new(),
+        },
     }
 }
 
@@ -172,20 +200,21 @@ pub fn session_in_visible_projects(session: &SavedSession, project_paths: &[Stri
     }
     // An unknown cwd belongs to no project; without this it
     // would equal the trimmed root path below.
-    if session.cwd.is_empty() {
+    if session.cwd.trim().is_empty() {
         return false;
     }
     // Trailing separators on either side name the same
     // directory; the root path owns every absolute cwd.
     // Windows daemons report backslash paths, so compare in
-    // one separator spelling.
-    let cwd = session.cwd.replace('\\', "/");
+    // one separator spelling. Padding around a recorded
+    // path is not part of the directory name.
+    let cwd = session.cwd.trim().replace('\\', "/");
     let cwd = cwd.trim_end_matches('/');
     project_paths.iter().any(|path| {
-        if path.is_empty() {
+        if path.trim().is_empty() {
             return false;
         }
-        let path = path.replace('\\', "/");
+        let path = path.trim().replace('\\', "/");
         let path = path.trim_end_matches('/');
         cwd == path
             || cwd
@@ -367,7 +396,11 @@ impl SessionsDialog {
     /// Replaces the rows after a load, keeping the selection in range.
     pub fn set_rows(&mut self, rows: Vec<SavedSession>, next_cursor: Option<String>) {
         self.rows = rows;
-        self.next_cursor = next_cursor.filter(|cursor| !cursor.trim().is_empty());
+        // Keep the cursor the daemon issued, not its padded
+        // echo: querying with the padding names no page.
+        self.next_cursor = next_cursor
+            .map(|cursor| cursor.trim().to_string())
+            .filter(|cursor| !cursor.is_empty());
         self.load = SessionsLoadState::Ready;
         if self.selected >= self.rows.len() {
             self.selected = self.rows.len().saturating_sub(1);
@@ -491,9 +524,11 @@ impl SessionsDialog {
     pub fn next_page(&mut self) -> Option<String> {
         let cursor = self
             .next_cursor
-            .clone()
-            .filter(|cursor| !cursor.trim().is_empty())?;
-        self.cursor_stack.push(self.next_cursor.clone());
+            .as_deref()
+            .map(str::trim)
+            .filter(|cursor| !cursor.is_empty())?
+            .to_string();
+        self.cursor_stack.push(Some(cursor.clone()));
         Some(cursor)
     }
 
@@ -551,18 +586,25 @@ pub enum ResumeDecision {
 /// Decides what resuming a session does.
 #[must_use]
 pub fn resume_decision(session: &SavedSession, project_id: Option<&str>) -> ResumeDecision {
+    // Padding is not identity: the ids that go back out
+    // are the trimmed ones, and a blank project scope is
+    // no scope rather than an empty-string project.
     match session
         .thread_id
         .as_deref()
-        .filter(|id| !id.trim().is_empty())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
     {
         Some(thread_id) => ResumeDecision::OpenThread {
             thread_id: thread_id.to_string(),
         },
         None => ResumeDecision::Resume {
-            provider: session.provider.clone(),
-            session_id: session.id.clone(),
-            project_id: project_id.map(str::to_string),
+            provider: session.provider.trim().to_lowercase(),
+            session_id: session.id.trim().to_string(),
+            project_id: project_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
         },
     }
 }
@@ -1050,5 +1092,108 @@ mod tests {
             all_agents_kinds(&statuses),
             vec!["codex".to_string(), "pi".to_string()]
         );
+    }
+
+    #[test]
+    fn scope_queries_refuse_blank_and_unknown_scopes() {
+        let statuses = vec![status("codex", true)];
+        // A blank or unknown provider kind names no session
+        // list; it must not go out verbatim.
+        for kind in ["", "  ", "acp", "future-kind"] {
+            assert!(
+                scope_queries(
+                    &SessionScope::Provider(kind.to_string()),
+                    &statuses,
+                    "",
+                    None
+                )
+                .is_empty(),
+                "{kind:?}"
+            );
+        }
+        // A padded, differently-cased kind queries under its
+        // canonical spelling, cursor trimmed with it.
+        let one = scope_queries(
+            &SessionScope::Provider(" Codex ".to_string()),
+            &statuses,
+            "",
+            Some(" cur "),
+        );
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].provider, "codex");
+        assert_eq!(one[0].cursor.as_deref(), Some("cur"));
+        // A blank cursor is no cursor, not a first-page
+        // re-query under a whitespace spelling.
+        let one = scope_queries(
+            &SessionScope::Provider("codex".to_string()),
+            &statuses,
+            "",
+            Some("  "),
+        );
+        assert!(one[0].cursor.is_none());
+        // A blank project id names no project: no queries,
+        // never an unscoped fan-out or an empty-string id.
+        for scope in [
+            SessionScope::Project {
+                project_id: "  ".to_string(),
+            },
+            SessionScope::ProviderInProject {
+                provider: "codex".to_string(),
+                project_id: String::new(),
+            },
+            SessionScope::ProviderInProject {
+                provider: "acp".to_string(),
+                project_id: "p1".to_string(),
+            },
+        ] {
+            assert_eq!(scope_queries(&scope, &statuses, "", None).len(), 0);
+        }
+        let scoped = scope_queries(
+            &SessionScope::Project {
+                project_id: " p1 ".to_string(),
+            },
+            &statuses,
+            "",
+            None,
+        );
+        assert_eq!(scoped[0].project_id.as_deref(), Some("p1"));
+    }
+
+    #[test]
+    fn padded_paths_and_ids_resolve_to_their_trimmed_identity() {
+        let mut row = session(" Codex ", " a ", "2026-12-01T00:00:00Z");
+        row.cwd = " /work/alpha/sub ".to_string();
+        assert!(session_in_visible_projects(
+            &row,
+            &[" /work/alpha ".to_string()]
+        ));
+        // A whitespace cwd belongs to no project, not even
+        // a whitespace "project path".
+        row.cwd = "  ".to_string();
+        assert!(!session_in_visible_projects(&row, &["  ".to_string()]));
+        assert!(!session_in_visible_projects(&row, &["/".to_string()]));
+        // Resume sends trimmed ids; a blank project scope
+        // is no scope.
+        assert_eq!(
+            resume_decision(&row, Some("  ")),
+            ResumeDecision::Resume {
+                provider: "codex".to_string(),
+                session_id: "a".to_string(),
+                project_id: None,
+            }
+        );
+        row.thread_id = Some(" t1 ".to_string());
+        assert_eq!(
+            resume_decision(&row, Some("p1")),
+            ResumeDecision::OpenThread {
+                thread_id: "t1".to_string()
+            }
+        );
+        // A padded daemon cursor is kept trimmed, so the
+        // next page queries the page it names.
+        let mut dialog = SessionsDialog::default();
+        dialog.set_rows(Vec::new(), Some(" c2 ".to_string()));
+        assert_eq!(dialog.next_cursor.as_deref(), Some("c2"));
+        assert_eq!(dialog.next_page().as_deref(), Some("c2"));
     }
 }

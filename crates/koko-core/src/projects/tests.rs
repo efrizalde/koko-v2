@@ -1707,6 +1707,112 @@ fn project_folders_member_path_joining_edges() {
 }
 
 #[test]
+fn project_folders_dedupe_spellings_and_drop_blank_roots() {
+    let mut p = project("p1", " Group ");
+    p.kind = ProjectKind::Group;
+    p.path = " /group ".to_string();
+    let member = |path: &str, name: &str| ProjectMember {
+        path: path.to_string(),
+        name: name.to_string(),
+        status: MemberStatus::Ok,
+    };
+    p.members = vec![
+        member("api", "api"),
+        // Same folder under other spellings: one row.
+        member("./api", "api again"),
+        member(" .//api ", "api thrice"),
+        member(" ./ ", "group itself"),
+        member("web", "  "),
+    ];
+    let root = |id: &str, alias: &str, path: &str| ProjectRoot {
+        id: id.to_string(),
+        alias: alias.to_string(),
+        path: path.to_string(),
+        is_git: false,
+        git_top_level: None,
+        access: RootAccess::ReadOnly,
+        status: MemberStatus::Ok,
+    };
+    p.roots = vec![
+        root("r1", "docs", "/docs"),
+        // Repeats of listed folders and blank paths drop.
+        root("r2", "docs again", " /docs "),
+        root("r3", "main again", "/group"),
+        root("r4", "blank", "  "),
+        root("r5", "  ", "/notes"),
+    ];
+    let folders = project_folders(&p);
+    let paths: Vec<&str> = folders.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/group", "/group/api", "/group/web", "/docs", "/notes"]
+    );
+    assert_eq!(folders[0].alias, "Group");
+    // Blank display names fall back to the folder itself.
+    assert_eq!(folders[2].alias, "web");
+    assert_eq!(folders[4].alias, "/notes");
+}
+
+#[test]
+fn scan_member_spellings_are_one_member() {
+    // "api" listed as "./api" and " api " is one member:
+    // it cannot satisfy the two-member minimum alone, and
+    // a selection under any spelling picks it once.
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": " /home/u/group ", "name": "group", "is_git": false,
+        "candidates": [
+            {"path": "./api", "name": "api"},
+            {"path": " api ", "name": "api again"}
+        ]
+    }))
+    .unwrap();
+    assert!(!scan_can_create_group(&scan));
+    assert_eq!(
+        scan_group_members(&scan, &["api".to_string()]),
+        vec!["api".to_string()]
+    );
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": " /home/u/group ", "name": "group", "is_git": false,
+        "candidates": [
+            {"path": "./api", "name": "api"},
+            {"path": "web", "name": "web"}
+        ]
+    }))
+    .unwrap();
+    assert!(scan_can_create_group(&scan));
+    let params = group_add_params(&scan, &["./web".to_string(), " api ".to_string()]).unwrap();
+    assert_eq!(params.path, "/home/u/group");
+    assert_eq!(params.members, Some(vec!["api".into(), "web".into()]));
+}
+
+#[test]
+fn effective_root_access_blank_id_grants_nothing() {
+    let mut p = project("p1", "Alpha");
+    p.roots = vec![ProjectRoot {
+        id: "  ".to_string(),
+        alias: "docs".to_string(),
+        path: "/docs".to_string(),
+        is_git: false,
+        git_top_level: None,
+        access: RootAccess::ReadWrite,
+        status: MemberStatus::Ok,
+    }];
+    // A blank id must not match the blank-id root and
+    // inherit its read-write grant.
+    for blank in ["", "  "] {
+        assert_eq!(
+            effective_root_access(RootAccess::ReadWrite, &p, blank),
+            RootAccess::ReadOnly
+        );
+    }
+    p.roots[0].id = "r1".to_string();
+    assert_eq!(
+        effective_root_access(RootAccess::ReadWrite, &p, " r1 "),
+        RootAccess::ReadWrite
+    );
+}
+
+#[test]
 fn root_draft_unc_needs_server_and_share() {
     let draft = |path: &str| RootDraft {
         id: None,
