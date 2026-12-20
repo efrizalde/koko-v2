@@ -916,4 +916,108 @@ mod tests {
             serde_json::json!({"kind": "branch", "base": "origin/main"})
         );
     }
+
+    #[test]
+    fn diff_source_unit_variants_and_missing_fields() {
+        // Unit variants carry only the kind tag, both ways.
+        for (wire, source) in [
+            ("thread", DiffSource::Thread),
+            ("uncommitted", DiffSource::Uncommitted),
+        ] {
+            assert_eq!(
+                serde_json::to_value(&source).expect("serializes"),
+                serde_json::json!({"kind": wire})
+            );
+            let back: DiffSource =
+                serde_json::from_value(serde_json::json!({"kind": wire})).expect("parses");
+            assert_eq!(back, source);
+        }
+        // A scoped source without its selector is a decode
+        // error, never a silently widened diff.
+        assert!(serde_json::from_value::<DiffSource>(serde_json::json!({"kind": "turn"})).is_err());
+        assert!(
+            serde_json::from_value::<DiffSource>(serde_json::json!({"kind": "commit"})).is_err()
+        );
+        // An explicit null branch base is the same as absent.
+        let branch: DiffSource =
+            serde_json::from_value(serde_json::json!({"kind": "branch", "base": null}))
+                .expect("parses");
+        assert_eq!(branch, DiffSource::Branch { base: None });
+        // Params keep an explicit false include_patch and a
+        // path restriction; absence omits both.
+        let params = serde_json::to_value(ThreadsDiffParams {
+            thread_id: "t1".to_string(),
+            include_patch: Some(false),
+            path: Some("src/main.rs".to_string()),
+            ..ThreadsDiffParams::default()
+        })
+        .expect("serializes");
+        assert_eq!(
+            params,
+            serde_json::json!({
+                "thread_id": "t1",
+                "include_patch": false,
+                "path": "src/main.rs",
+            })
+        );
+    }
+
+    #[test]
+    fn visual_frame_git_log_and_pr_create_defaults() {
+        // A frame reply missing its ticket/url decodes empty
+        // rather than failing the visuals call.
+        let frame: VisualFrameResult =
+            serde_json::from_value(serde_json::json!({})).expect("parses");
+        assert_eq!(frame, VisualFrameResult::default());
+        let frame: VisualFrameResult = serde_json::from_value(serde_json::json!({
+            "ticket": "tk1", "url": "/frame/tk1",
+        }))
+        .expect("parses");
+        assert_eq!(frame.ticket, "tk1");
+        // Log entries default field by field; an absent
+        // branch stays absent on the way back out.
+        let log: GitLogResult = serde_json::from_value(serde_json::json!({
+            "commits": [{"hash": "abc", "subject": "init"}],
+        }))
+        .expect("parses");
+        assert_eq!(log.commits[0].author, "");
+        assert!(log.branch.is_none());
+        let wire = serde_json::to_value(&log).expect("serializes");
+        assert!(wire.get("branch").is_none());
+        // PR create result keeps its number verbatim,
+        // including a zero a daemon should never send.
+        let created: PrCreateResult =
+            serde_json::from_value(serde_json::json!({"number": 0})).expect("parses");
+        assert_eq!(created.number, 0);
+        assert_eq!(created.url, "");
+    }
+
+    #[test]
+    fn browse_params_and_coordinator_result_shapes() {
+        // Browsing with no path asks for the default root:
+        // the field is omitted, not sent as null or empty.
+        assert_eq!(
+            serde_json::to_value(ProjectsBrowseParams { path: None }).expect("serializes"),
+            serde_json::json!({})
+        );
+        assert_eq!(
+            serde_json::to_value(ProjectsBrowseParams {
+                path: Some("/work".to_string()),
+            })
+            .expect("serializes"),
+            serde_json::json!({"path": "/work"})
+        );
+        // A coordinator open that reused an existing thread
+        // reports created=false by default.
+        let result: CoordinatorOpenResult = serde_json::from_value(serde_json::json!({
+            "thread": {"id": "t9", "title": "Coord"},
+        }))
+        .expect("parses");
+        assert!(!result.created);
+        assert_eq!(result.thread.id, "t9");
+        // Checkpoints default to an empty list.
+        let checkpoints: CheckpointsResult =
+            serde_json::from_value(serde_json::json!({})).expect("parses");
+        assert_eq!(checkpoints, CheckpointsResult::default());
+    }
 }

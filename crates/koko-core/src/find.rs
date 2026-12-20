@@ -86,7 +86,10 @@ impl FindState {
     /// after an empty page: offsets cannot advance past it.
     #[must_use]
     pub fn next_offset(&self) -> Option<u32> {
-        (self.truncated && !self.loading && self.fetched > 0).then_some(self.fetched)
+        // A saturated fetched count cannot advance: another
+        // page would re-request the same offset forever.
+        (self.truncated && !self.loading && self.fetched > 0 && self.fetched < u32::MAX)
+            .then_some(self.fetched)
     }
 
     /// Marks a next-page request in flight; returns its
@@ -127,7 +130,7 @@ impl FindState {
         self.fetched = offset.saturating_add(raw);
         // An empty page cannot advance the offset; paging
         // stops even if the daemon still claims truncation.
-        self.truncated = result.truncated && raw > 0;
+        self.truncated = result.truncated && raw > 0 && self.fetched < u32::MAX;
         self.through_seq = result.through_seq;
         if self.index.is_none() && !self.hits.is_empty() {
             self.index = Some(0);
@@ -663,5 +666,19 @@ mod tests {
         let parts: Vec<&str> = find.hits.iter().map(|h| h.part.as_str()).collect();
         assert_eq!(parts, ["input", "output"]);
         assert_eq!(find.fetched, 3, "raw count drives the offset");
+    }
+
+    #[test]
+    fn paging_stops_when_fetched_count_saturates() {
+        // Once the raw fetched count saturates at u32::MAX the
+        // offset cannot advance, so offering another page
+        // would re-request the same offset forever.
+        let mut find = FindState::new();
+        find.begin_search("x");
+        find.apply_result(result(vec![hit(1, 0)], true), None);
+        find.fetched = u32::MAX;
+        assert_eq!(find.next_offset(), None);
+        assert_eq!(find.begin_next_page(), None);
+        assert!(!find.loading, "no page was started");
     }
 }

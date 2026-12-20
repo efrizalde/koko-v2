@@ -389,4 +389,40 @@ mod tests {
         assert!(shell.sidebar_min < shell.sidebar_width);
         assert!(shell.sidebar_width < shell.sidebar_max);
     }
+
+    #[test]
+    fn semantic_colors_are_distinct_and_focus_ring_translucent() {
+        for palette in [DARK.palette, LIGHT.palette] {
+            // Success/danger/warning must never collapse into
+            // one another or into the accents.
+            let semantic = [palette.green, palette.red, palette.warning];
+            for (i, a) in semantic.iter().enumerate() {
+                for (j, b) in semantic.iter().enumerate() {
+                    assert_eq!(a == b, i == j);
+                }
+                assert_ne!(*a, palette.accent);
+                assert_ne!(*a, palette.control_accent);
+                assert_eq!(a.a, 255, "semantic fills are opaque");
+            }
+            // The focus ring is a translucent control-accent
+            // wash, not a solid outline.
+            assert!(palette.focus_ring.a < 255);
+            assert_eq!(
+                (
+                    palette.focus_ring.r,
+                    palette.focus_ring.g,
+                    palette.focus_ring.b
+                ),
+                (
+                    palette.control_accent.r,
+                    palette.control_accent.g,
+                    palette.control_accent.b
+                )
+            );
+        }
+        // The light composer is a translucent fill over the
+        // content surface; the dark one is solid.
+        assert_eq!(LIGHT.palette.composer.a, 220);
+        assert_eq!(DARK.palette.composer.a, 255);
+    }
 }

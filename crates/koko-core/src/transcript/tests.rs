@@ -1618,3 +1618,10 @@ fn group_turns_terminal_empty_and_interleaved() {
     assert_eq!(groups[1].turn_id, "t2");
     assert_eq!(groups[1].work, vec![3]);
 }
+
+#[test]
+fn disclosure_default_resolves_to_expanded_state() {
+    assert!(DisclosureDefault::Open.is_open());
+    assert!(!DisclosureDefault::Closed.is_open());
+    assert_ne!(DisclosureDefault::Open, DisclosureDefault::Closed);
+}

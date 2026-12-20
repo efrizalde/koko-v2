@@ -244,15 +244,39 @@ fn numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
     if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
         return x == y;
     }
-    // One side is fractional (or a negative against a huge
-    // unsigned): f64 decides, and a huge unsigned against a
-    // negative is never equal whatever f64 rounding says.
-    if (a.as_u64().is_some() && b.as_i64().is_some_and(|y| y < 0))
-        || (b.as_u64().is_some() && a.as_i64().is_some_and(|x| x < 0))
-    {
+    // One side is a float. Comparing through f64 would round
+    // a large integer to the float beside it (2^53+1 reads as
+    // 2^53, u64::MAX as 2^64), so an integer only equals a
+    // float that names it exactly.
+    match (a.is_f64(), b.is_f64()) {
+        (true, false) => a.as_f64().is_some_and(|f| integer_equals_float(b, f)),
+        (false, true) => b.as_f64().is_some_and(|f| integer_equals_float(a, f)),
+        _ => a.as_f64() == b.as_f64(),
+    }
+}
+
+/// Whether the integer `n` is exactly the float `f`: `f` must
+/// be integral and inside the integer's range, so the
+/// conversion back cannot round or saturate.
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    reason = "range and integrality checked above, conversion is exact"
+)]
+fn integer_equals_float(n: &serde_json::Number, f: f64) -> bool {
+    if !f.is_finite() || f.fract() != 0.0 {
         return false;
     }
-    a.as_f64() == b.as_f64()
+    if let Some(u) = n.as_u64() {
+        // 2^64 is the first float past u64::MAX.
+        return (0.0..18_446_744_073_709_551_616.0).contains(&f) && f as u64 == u;
+    }
+    if let Some(i) = n.as_i64() {
+        // -2^63 is representable; 2^63 is past i64::MAX.
+        return (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&f)
+            && f as i64 == i;
+    }
+    false
 }
 
 /// One settings row's value state: current, default, and whether the
@@ -676,6 +700,37 @@ mod tests {
         assert!(is_customized(&json!(u64::MAX), &json!(-1)));
         assert!(!is_customized(&json!(-5), &json!(-5.0)));
         assert!(is_customized(&json!(-5), &json!(5)));
+    }
+
+    #[test]
+    fn customized_integer_against_float_compares_exactly() {
+        // An integer past f64's exact range must not read as
+        // equal to the float it rounds to: the float spelling
+        // is a different number, so the value is customized.
+        assert!(is_customized(
+            &json!(9_007_199_254_740_993_u64),
+            &json!(9_007_199_254_740_992.0_f64)
+        ));
+        assert!(is_customized(
+            &json!(-9_007_199_254_740_993_i64),
+            &json!(-9_007_199_254_740_992.0_f64)
+        ));
+        // u64::MAX rounds up to 2^64 as f64; that float is
+        // still not u64::MAX.
+        assert!(is_customized(
+            &json!(u64::MAX),
+            &json!(18_446_744_073_709_551_616.0_f64)
+        ));
+        // Exactly representable integers still match their
+        // float spelling, in both argument orders.
+        assert!(!is_customized(
+            &json!(9_007_199_254_740_992_u64),
+            &json!(9_007_199_254_740_992.0_f64)
+        ));
+        assert!(!is_customized(&json!(2.0), &json!(2)));
+        assert!(!is_customized(&json!(-0.0), &json!(0)));
+        assert!(is_customized(&json!(1.5), &json!(1)));
+        assert!(is_customized(&json!(1), &json!(1.5)));
     }
 
     #[test]

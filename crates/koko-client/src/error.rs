@@ -102,4 +102,45 @@ mod tests {
         // source (none for a frame-size failure).
         assert!(std::error::Error::source(&err).is_none());
     }
+
+    #[test]
+    fn error_sources_only_where_an_inner_error_exists() {
+        use std::error::Error as _;
+        // Unreachable wraps the I/O failure as its source, so
+        // callers walking the chain reach the OS error.
+        let err = ClientError::Unreachable {
+            endpoint: "ws://127.0.0.1:4173/ws".into(),
+            source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+        };
+        let source = err.source().expect("io source");
+        assert_eq!(
+            source
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::ConnectionRefused)
+        );
+        // Message-only variants have no inner error to expose.
+        for err in [
+            ClientError::AuthFailed("bad token".into()),
+            ClientError::Rpc {
+                code: -32000,
+                message: "nope".into(),
+            },
+            ClientError::ConnectionLost,
+            ClientError::Discovery("none".into()),
+            ClientError::Timeout("threads.list".into()),
+            ClientError::ProtocolVersion {
+                expected: 1,
+                got: 2,
+            },
+        ] {
+            assert!(err.source().is_none(), "{err}");
+        }
+        // A malformed-frame protocol error forwards the serde
+        // error as its source through the transparent variant.
+        let serde_err = serde_json::from_str::<serde_json::Value>("{nope").unwrap_err();
+        let err = ClientError::from(koko_protocol::error::ProtocolError::from(serde_err));
+        assert!(err.to_string().starts_with("malformed frame: "));
+        assert!(err.source().is_some());
+    }
 }
