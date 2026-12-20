@@ -165,10 +165,7 @@ impl Koko {
                 list.threads
                     .iter()
                     .cloned()
-                    .map(|mut t| {
-                        t.project_id = t.project_id.trim().to_string();
-                        t
-                    })
+                    .filter_map(canonical_thread)
                     .collect(),
                 |t| &mut t.id,
             );
@@ -223,41 +220,16 @@ impl Koko {
     /// the thread names an unknown project).
     pub(crate) fn upsert_thread(
         &mut self,
-        mut thread: ThreadSummary,
+        thread: ThreadSummary,
         source: ThreadSource,
     ) -> Vec<String> {
         let mut frames = Vec::new();
         // A blank id names no thread; a padded spelling is
         // the canonical thread, not a second row beside it
         // (and an archived padded spelling still removes it).
-        let Some(id) = canonical_id(&thread.id) else {
+        let Some(mut thread) = canonical_thread(thread) else {
             return frames;
         };
-        thread.id = id;
-        thread.project_id = thread.project_id.trim().to_string();
-        // Nested identities compare/send verbatim
-        // (provider kind/instance pick accounts and ride
-        // sends, model/effort select rows, parent and
-        // coordinator ids match other rows): padding
-        // twins or matches nothing, blank names none.
-        thread.provider.kind = thread.provider.kind.trim().to_string();
-        thread.provider.instance = thread.provider.instance.trim().to_string();
-        thread.model = thread.model.and_then(|model| canonical_id(&model));
-        thread.effort = thread.effort.and_then(|effort| canonical_id(&effort));
-        thread.cwd = thread.cwd.trim().to_string();
-        thread.provider_session_id = thread
-            .provider_session_id
-            .and_then(|session| canonical_id(&session));
-        thread.parent_thread_id = thread
-            .parent_thread_id
-            .and_then(|parent| canonical_id(&parent));
-        thread.coordinator_project_id = thread
-            .coordinator_project_id
-            .and_then(|project| canonical_id(&project));
-        if let Some(worktree) = &mut thread.worktree {
-            crate::trim_json_field(worktree, "path");
-            crate::trim_json_field(worktree, "branch");
-        }
         if thread.status == ThreadStatus::Archived {
             self.remove_thread(&thread.id);
             return frames;
@@ -344,7 +316,7 @@ impl Koko {
                 // would list a junk row and key the runs to
                 // nothing the detail pane can match.
                 if let Some(id) = canonical_id(&detail.schedule.id) {
-                    let mut schedule = detail.schedule.clone();
+                    let mut schedule = canonical_schedule(detail.schedule.clone());
                     schedule.id = id.clone();
                     if let Some(existing) =
                         self.m8.schedules.iter_mut().find(|sc| same_id(&sc.id, &id))
@@ -353,7 +325,20 @@ impl Koko {
                     } else {
                         self.m8.schedules.push(schedule);
                     }
-                    self.m8_schedule_runs = detail.runs.clone();
+                    self.m8_schedule_runs = dedupe_by_id(
+                        detail
+                            .runs
+                            .iter()
+                            .cloned()
+                            .map(|mut run| {
+                                run.schedule_id = run.schedule_id.trim().to_string();
+                                run.machine_id = run.machine_id.trim().to_string();
+                                run.thread_id = run.thread_id.and_then(|id| canonical_id(&id));
+                                run
+                            })
+                            .collect(),
+                        |run| &mut run.id,
+                    );
                     self.m8_schedule_runs_for = id;
                 }
             }
@@ -361,7 +346,7 @@ impl Koko {
                 if let Some(task) = &detail.task
                     && let Some(id) = canonical_id(&task.id)
                 {
-                    let mut task = task.clone();
+                    let mut task = canonical_task(task.clone());
                     task.id = id.clone();
                     if let Some(existing) = self.m8.tasks.iter_mut().find(|t| same_id(&t.id, &id)) {
                         *existing = task;

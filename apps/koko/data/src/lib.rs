@@ -97,10 +97,11 @@ mod transcript_rows;
 pub(crate) use composer::SendMode;
 pub(crate) use helpers::{
     arg_index, arg_str, arg_str_opt, arg_u64, base64_decode, base64_encode, canonical_id,
-    canonical_json_list, canonical_json_rows, canonical_json_words, daemon_http_base, dedupe_by_id,
-    find_result_surfaces, find_segments, glyph_name, image_media_type, is_canonical_account_id,
-    is_canonical_id, is_canonical_settings_path, row_shape, row_shape_default, same_id,
-    split_patch_files, trim_json_field, url_encode,
+    canonical_json_list, canonical_json_rows, canonical_json_words, canonical_note,
+    canonical_project_detail, canonical_schedule, canonical_task, canonical_thread,
+    daemon_http_base, dedupe_by_id, find_result_surfaces, find_segments, glyph_name,
+    image_media_type, is_canonical_account_id, is_canonical_id, is_canonical_settings_path,
+    row_shape, row_shape_default, same_id, split_patch_files, trim_json_field, url_encode,
 };
 pub(crate) use link_state::{ListUpdate, ThreadSource};
 pub(crate) use shell_rows::RowEntry;
@@ -130,6 +131,8 @@ mod enum_bogus_tests;
 mod fetch_guard_tests;
 #[cfg(test)]
 mod fold_identity_tests;
+#[cfg(test)]
+mod fold_list_nested_tests;
 #[cfg(test)]
 mod fold_nested_tests;
 #[cfg(test)]

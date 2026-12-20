@@ -18,15 +18,13 @@ impl Koko {
             "threads.archive" => {
                 // A padded id is the canonical thread, not
                 // a stranger the selection never matches.
-                if let Ok(mut thread) = ThreadSummary::deserialize(result)
-                    && let Some(id) = crate::canonical_id(&thread.id)
+                if let Ok(thread) = ThreadSummary::deserialize(result)
+                    && let Some(thread) = crate::canonical_thread(thread)
                     && self
                         .selected_id
                         .as_deref()
-                        .is_some_and(|selected| crate::same_id(selected, &id))
+                        .is_some_and(|selected| crate::same_id(selected, &thread.id))
                 {
-                    thread.id = id;
-                    thread.project_id = thread.project_id.trim().to_string();
                     self.shell.archived_selected = Some(thread);
                 }
             }
@@ -127,8 +125,7 @@ impl Koko {
                         .threads
                         .into_iter()
                         .filter_map(|mut hit| {
-                            hit.thread.id = crate::canonical_id(&hit.thread.id)?;
-                            hit.thread.project_id = hit.thread.project_id.trim().to_string();
+                            hit.thread = crate::canonical_thread(hit.thread)?;
                             seen.insert(hit.thread.id.clone()).then_some(hit)
                         })
                         .collect();
