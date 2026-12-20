@@ -329,11 +329,11 @@ jobs:
           pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
           echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
           echo "pin=$pin" >> "$GITHUB_OUTPUT"
-      - name: Clone exact fork (koko-windows-host carrier slice)
+      - name: Clone exact fork (feat/svg-bound-paint proof slice)
         id: fork
         shell: bash
         run: |
-          git clone --filter=blob:none --branch koko-windows-host https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
+          git clone --filter=blob:none --branch feat/svg-bound-paint https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
           sha=$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)
           echo "exact fork HEAD: $sha"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
@@ -353,6 +353,8 @@ jobs:
           cargo test --locked --release -p exact-linux --test pictures symbol
           cargo test --locked --release -p exact-linux --test pictures current_color
           cargo test --locked --release -p exact-windows --lib images::tests::an_http_image_fetches_then_caches
+          cargo test --locked --release -p exact-linux --test pictures inline_svg
+          cargo test --locked --release -p exact-windows --lib inline_
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -402,7 +404,7 @@ jobs:
             cp "$GITHUB_WORKSPACE"/apps/koko/assets/fonts/*.ttf "$GITHUB_WORKSPACE/dist-win-exact/fonts/"
             cp "$GITHUB_WORKSPACE/apps/koko/assets/fonts/OFL.txt" "$GITHUB_WORKSPACE/dist-win-exact/fonts/"
           fi
-          printf 'efrizalde/exact branch koko-windows-host\nfork HEAD: ${{ steps.fork.outputs.sha }}\n' > "$GITHUB_WORKSPACE/dist-win-exact/FORK.txt"
+          printf 'efrizalde/exact branch feat/svg-bound-paint\nfork HEAD: ${{ steps.fork.outputs.sha }}\n' > "$GITHUB_WORKSPACE/dist-win-exact/FORK.txt"
           if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
             echo "=== check-plan (module set, no degrade flag exists) ===" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
             EXACT_WINDOWS_MODULE="$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" "$GITHUB_WORKSPACE/dist-win-exact/exact-windows.exe" --check-plan "$GITHUB_WORKSPACE/dist-win-exact/app.plan" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log" 2>&1; echo "check-plan exit: $?" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
