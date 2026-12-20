@@ -105,7 +105,9 @@ impl SettingsDocument {
         let mut parts = path.split('.').peekable();
         let mut map = &self.fields;
         while let Some(part) = parts.next() {
-            let cur = map.get(part)?;
+            // Padding around a segment is not part of the
+            // key (`" usage . enabled "` reads `usage.enabled`).
+            let cur = map.get(part.trim())?;
             if parts.peek().is_none() {
                 return Some(cur);
             }
@@ -125,6 +127,10 @@ impl SettingsDocument {
         let mut parts = path.split('.').peekable();
         let mut map = &mut self.fields;
         while let Some(part) = parts.next() {
+            // Trimmed segments, like `get_path`: a padded
+            // path must not write padded keys into the
+            // document sent back to the daemon.
+            let part = part.trim();
             if parts.peek().is_none() {
                 return map.insert(part.to_string(), value);
             }
@@ -155,12 +161,12 @@ impl SettingsDocument {
             Some(parent) => {
                 let mut map = &mut self.fields;
                 for part in parent.split('.') {
-                    map = map.get_mut(part)?.as_object_mut()?;
+                    map = map.get_mut(part.trim())?.as_object_mut()?;
                 }
                 map
             }
         };
-        map.remove(leaf)
+        map.remove(leaf.trim())
     }
 
     /// A boolean field, or `None` when absent/not a boolean.
@@ -1038,5 +1044,27 @@ mod tests {
             serde_json::to_value(&params).unwrap()["env"],
             json!({"KEY": "value"})
         );
+    }
+
+    #[test]
+    fn settings_document_padded_path_segments_fold() {
+        // Padding around a segment is not part of the key:
+        // padded paths read, write, and remove the canonical
+        // field instead of creating padded keys that would
+        // ride back to the daemon.
+        let mut doc = SettingsDocument::from_value(json!({
+            "usage": {"untracked_providers": ["pi"]},
+            "notifications": true
+        }));
+        assert_eq!(
+            doc.get_path(" usage . untracked_providers "),
+            Some(&json!(["pi"]))
+        );
+        assert_eq!(doc.bool_at(" notifications "), Some(true));
+        assert_eq!(doc.set_path(" usage . enabled ", json!(false)), None);
+        assert_eq!(doc.get_path("usage.enabled"), Some(&json!(false)));
+        assert_eq!(doc.to_value().get(" usage "), None);
+        assert_eq!(doc.remove_path(" usage . enabled "), Some(json!(false)));
+        assert_eq!(doc.get_path("usage.enabled"), None);
     }
 }

@@ -157,7 +157,9 @@ struct Style {
 }
 
 fn style(pack: &str) -> Style {
-    match pack {
+    // Padding is not part of a pack id (selection
+    // resolution trims too); case stays significant.
+    match pack.trim() {
         "kawaii" => Style {
             fills: ["#ffd6e8", "#c9e7ff", "#ffe9b8", "#e3d7ff", "#d8f3dc"],
             accent: "#ff9ec4",
@@ -572,5 +574,20 @@ mod tests {
         assert_eq!(IconKind::for_file_name(" Dockerfile "), IconKind::Code);
         assert_eq!(IconKind::for_file_name(" .env.local "), IconKind::Config);
         assert_eq!(IconKind::for_file_name("   "), IconKind::File);
+    }
+
+    #[test]
+    fn padded_pack_id_draws_that_pack() {
+        // Padding is not part of a pack id (selection
+        // resolution trims too); unknown ids still draw
+        // the default set.
+        assert_eq!(
+            icon_data_url(" kawaii ", IconKind::Folder),
+            icon_data_url("kawaii", IconKind::Folder)
+        );
+        assert_ne!(
+            icon_data_url(" kawaii ", IconKind::Folder),
+            icon_data_url("anime", IconKind::Folder)
+        );
     }
 }

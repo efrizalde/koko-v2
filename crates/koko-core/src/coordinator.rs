@@ -373,13 +373,23 @@ pub fn is_coordinator_thread(thread: &ThreadSummary) -> bool {
 /// Composer placeholder on an idle coordinator thread.
 #[must_use]
 pub fn thread_placeholder(project_name: &str) -> String {
+    // A blank name names no project; padding is not part
+    // of the name either.
+    let project_name = project_name.trim();
+    let project_name = if project_name.is_empty() {
+        "this project"
+    } else {
+        project_name
+    };
     format!("What should we work on in {project_name}?")
 }
 
 /// Whether the daemon can block file edits for this harness.
 #[must_use]
 pub fn edits_enforced(kind: &str) -> bool {
-    matches!(kind, "claude-code" | "opencode" | "pi" | "omp")
+    // Padding is not part of the kind (case stays
+    // significant, matching the wire spelling).
+    matches!(kind.trim(), "claude-code" | "opencode" | "pi" | "omp")
 }
 
 /// The edits-not-blocked chip, when the harness cannot block.

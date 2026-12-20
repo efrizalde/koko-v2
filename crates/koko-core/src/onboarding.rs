@@ -92,7 +92,9 @@ impl OnboardingScene {
     /// Scene from a dev-override name.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
+        // Padding (e.g. from an env override) is not part
+        // of the name; case stays significant.
+        match name.trim() {
             "hero" => Some(Self::Hero),
             "agents" => Some(Self::Agents),
             "projects" => Some(Self::Projects),
@@ -1038,5 +1040,17 @@ mod tests {
         scene.candidates[0].imported_count = 99;
         assert_eq!(scene.chats_to_import(), 0);
         assert_eq!(scene.total_label(), "0 chats");
+    }
+
+    #[test]
+    fn scene_name_padding_is_not_identity() {
+        // A padded dev-override name still names its scene;
+        // case stays significant.
+        assert_eq!(
+            OnboardingScene::from_name(" agents "),
+            Some(OnboardingScene::Agents)
+        );
+        assert_eq!(OnboardingScene::from_name(" Agents "), None);
+        assert_eq!(OnboardingScene::from_name("  "), None);
     }
 }
