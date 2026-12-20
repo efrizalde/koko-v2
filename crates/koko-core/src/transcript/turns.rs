@@ -56,7 +56,12 @@ pub fn group_turns(blocks: &[Block]) -> Vec<TurnGroup> {
     let mut order: Vec<String> = Vec::new();
     let mut by_turn: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, block) in blocks.iter().enumerate() {
-        let turn = block.turn_id().to_string();
+        // Padding is not identity: a padded copy of a turn
+        // groups with its turn instead of splitting the
+        // prompt, work, and settlement across two groups.
+        // The group carries the canonical spelling, so
+        // disclosure/diff keys derive from it too.
+        let turn = block.turn_id().trim().to_string();
         if !by_turn.contains_key(&turn) {
             order.push(turn.clone());
         }
@@ -90,61 +95,7 @@ fn group_one(blocks: &[Block], turn_id: String, indices: &[usize]) -> TurnGroup 
         }
     }
     let running = end.is_none() && prompt.is_some();
-    // Answer selection.
-    let mut answer = None;
-    if let Some(end_idx) = end
-        && let Block::TurnEnd {
-            stop_reason,
-            terminal_message_id,
-            ..
-        } = &blocks[end_idx]
-    {
-        let answer_id = terminal_message_id.clone().or_else(|| {
-            if *stop_reason == StopReason::Completed {
-                indices.iter().rev().find_map(|&idx| match &blocks[idx] {
-                    Block::Assistant { id, text, .. } if !text.trim().is_empty() => {
-                        Some(id.clone())
-                    }
-                    _ => None,
-                })
-            } else {
-                None
-            }
-        });
-        if let Some(message_id) = answer_id {
-            let mut text = String::new();
-            let mut thinking = String::new();
-            let mut first_index = usize::MAX;
-            for &idx in indices {
-                if let Block::Assistant {
-                    id,
-                    text: seg_text,
-                    thinking: seg_thinking,
-                    ..
-                } = &blocks[idx]
-                    && *id == message_id
-                {
-                    first_index = first_index.min(idx);
-                    text.push_str(seg_text);
-                    if let Some(t) = seg_thinking {
-                        thinking.push_str(t);
-                    }
-                }
-            }
-            if first_index != usize::MAX {
-                answer = Some(Answer {
-                    message_id,
-                    text,
-                    thinking: if thinking.is_empty() {
-                        None
-                    } else {
-                        Some(thinking)
-                    },
-                    first_index,
-                });
-            }
-        }
-    }
+    let answer = end.and_then(|end_idx| settle_answer(blocks, indices, end_idx));
     let answer_id = answer.as_ref().map(|a| a.message_id.clone());
     let mut work = Vec::new();
     let mut images = Vec::new();
@@ -152,7 +103,7 @@ fn group_one(blocks: &[Block], turn_id: String, indices: &[usize]) -> TurnGroup 
         match &blocks[idx] {
             Block::User { .. } if Some(idx) == prompt => {}
             Block::TurnEnd { .. } | Block::Marker { .. } => {}
-            Block::Assistant { id, .. } if answer_id.as_deref() == Some(id.as_str()) => {
+            Block::Assistant { id, .. } if answer_id.as_deref() == Some(id.trim()) => {
                 // Answer segments leave the work list; reasoning is
                 // rendered at the message's first position by rows.
             }
@@ -171,4 +122,67 @@ fn group_one(blocks: &[Block], turn_id: String, indices: &[usize]) -> TurnGroup 
         running,
         started_at,
     }
+}
+
+/// The settled answer for a turn ending at `end_idx`: the
+/// terminal message's segments joined, or (completed only)
+/// the last non-empty assistant message. A padded terminal
+/// id still names its message; a blank one names nothing
+/// and falls back like an absent one instead of matching
+/// blank-id segments.
+fn settle_answer(blocks: &[Block], indices: &[usize], end_idx: usize) -> Option<Answer> {
+    let Block::TurnEnd {
+        stop_reason,
+        terminal_message_id,
+        ..
+    } = &blocks[end_idx]
+    else {
+        return None;
+    };
+    let message_id = terminal_message_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if *stop_reason == StopReason::Completed {
+                indices.iter().rev().find_map(|&idx| match &blocks[idx] {
+                    Block::Assistant { id, text, .. } if !text.trim().is_empty() => {
+                        Some(id.trim().to_string())
+                    }
+                    _ => None,
+                })
+            } else {
+                None
+            }
+        })?;
+    let mut text = String::new();
+    let mut thinking = String::new();
+    let mut first_index = usize::MAX;
+    for &idx in indices {
+        if let Block::Assistant {
+            id,
+            text: seg_text,
+            thinking: seg_thinking,
+            ..
+        } = &blocks[idx]
+            && id.trim() == message_id
+        {
+            first_index = first_index.min(idx);
+            text.push_str(seg_text);
+            if let Some(t) = seg_thinking {
+                thinking.push_str(t);
+            }
+        }
+    }
+    (first_index != usize::MAX).then_some(Answer {
+        message_id,
+        text,
+        thinking: if thinking.is_empty() {
+            None
+        } else {
+            Some(thinking)
+        },
+        first_index,
+    })
 }
