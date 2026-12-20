@@ -22,7 +22,9 @@ if [ $# -gt 1 ]; then
   exit 2
 fi
 
-ceiling=${EXACT_WARNING_CEILING:-1}
+# No :- default: an explicitly empty ceiling is a caller bug,
+# not a request for the default, and must not pass silently.
+ceiling=${EXACT_WARNING_CEILING-1}
 case "$ceiling" in
   ''|*[!0-9]*)
     echo "error: EXACT_WARNING_CEILING '$ceiling' is not a count" >&2
@@ -46,7 +48,7 @@ cd "$(dirname "$0")/.." || exit 1
 if [ $# -ge 1 ]; then
   :
 else
-  out=$(cd apps/koko && "${EXACT_BIN:-exact}" check app.contract 2>&1)
+  out=$(cd apps/koko && "${EXACT_BIN-exact}" check app.contract 2>&1)
   status=$?
 fi
 printf '%s\n' "$out"
@@ -71,8 +73,15 @@ fi
 # diagnostic format drifts, the gate must keep counting warnings
 # rather than silently counting zero of a new spelling.
 esc=$(printf '\033')
+bel=$(printf '\007')
 bom=$(printf '\357\273\277')
-clean=$(printf '%s\n' "$out" \
+# CR is a line separator too: a terminal log's progress line
+# overwritten by a warning ("building...\rwarning[a]: ...")
+# is one physical line, and '^warning' counted none of it.
+# OSC/DCS/APC string sequences (hyperlinks and friends) prefix
+# a warning the same way CSI colour does.
+clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
+  | sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
   | sed -e "s/^$bom//" -e "s/$esc\[[0-9;?]*[A-Za-z]//g" \
         -e "s/$esc[()][A-Za-z0-9]//g")
 # Error diagnostics fail the gate even in logfile mode, where

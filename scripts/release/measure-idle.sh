@@ -28,8 +28,11 @@ if [ $# -lt 1 ] || [ $# -gt 3 ]; then
   exit 2
 fi
 pid=$1
-seconds="${2:-30}"
-budget="${3:-1}"
+# No :- defaults: an explicit empty window/budget is a caller
+# bug, not a request for 30 s / 1%, and must not measure a
+# different window than the one asked for.
+seconds="${2-30}"
+budget="${3-1}"
 proc_root="${KOKO_PROC_ROOT:-/proc}"
 
 case "$pid" in

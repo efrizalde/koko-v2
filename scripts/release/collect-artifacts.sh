@@ -18,7 +18,9 @@ if [ $# -lt 1 ] || [ $# -gt 3 ]; then
   exit 2
 fi
 platform=$1
-root="${2:-apps/koko}"
+# No :- default: an explicit empty search root is a caller
+# bug, not a request for the default tree.
+root="${2-apps/koko}"
 artifact="${3:-}"
 out="dist/$platform"
 
@@ -95,6 +97,39 @@ if [ -z "$artifact" ] && [ ! -d "$root" ]; then
   echo "error: search root is not a directory: $root" >&2
   exit 2
 fi
+if [ -z "$artifact" ]; then
+  # Searching inside the framework checkout itself (any
+  # spelling) would collect the framework's own binaries as
+  # the app; the prune in the search only covers a checkout
+  # nested under the root.
+  case "$(canon "$root")" in
+    */.exact/checkout|*/.exact/checkout/*)
+      echo "error: search root is inside the framework checkout: $root" >&2
+      exit 2 ;;
+  esac
+fi
+
+# Extension is not content: a text file renamed .exe/.apk
+# passed the extension and non-empty checks and was
+# checksummed as the distributable. Check the container
+# magic every real artifact of these kinds carries.
+check_magic() { # <path>
+  local lower hex want
+  lower=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  case "$lower" in
+    *.exe|*.dll) want=4d5a ;;            # MZ
+    *.msi) want=d0cf11e0 ;;              # OLE compound file
+    *.msix|*.apk|*.aab) want=504b ;;    # PK zip
+    *) return 0 ;;
+  esac
+  hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  case "$hex" in
+    "$want"*) ;;
+    *)
+      echo "error: file has wrong magic (want $want): $1" >&2
+      exit 1 ;;
+  esac
+}
 
 # Runtime files Exact ships beside the executable (assets/,
 # deck/, shaders/, redistributable DLLs) are part of the
@@ -104,6 +139,7 @@ fi
 collected_sidecar_sources=""
 collect_sidecars() { # <artifact-dir>
   local dir=$1 sidecar name entry lower existing
+  local seen_entry_lower entry_lower
   # Case-insensitive names: the artifact search accepts
   # KOKO.EXE, so a RUNTIME.DLL / Assets sidecar beside it must
   # not be invisible here and ship missing from the artifact.
@@ -127,7 +163,10 @@ collect_sidecars() { # <artifact-dir>
     # Duplicate names compare case-insensitively: a.dll and
     # A.DLL are distinct here but overwrite each other on a
     # Windows extraction, exactly like duplicate artifacts.
-    for existing in "$out"/*; do
+    # Dotfile sidecars (.runtime.dll) count too: the plain
+    # glob missed them and a second copy silently overwrote
+    # the first in the staging dir.
+    for existing in "$out"/* "$out"/.[!.]*; do
       [ -e "$existing" ] || [ -L "$existing" ] || continue
       [ "$(basename "$existing" | tr 'A-Z' 'a-z')" = "$lower" ] || continue
       # Same sidecar beside two search-found artifacts in one
@@ -150,6 +189,11 @@ collect_sidecars() { # <artifact-dir>
       echo "error: sidecar directory has no files: $sidecar" >&2
       exit 1
     fi
+    # A .dll sidecar with no MZ magic is not a runtime library,
+    # however it was named.
+    if [ -f "$sidecar" ]; then
+      check_magic "$sidecar"
+    fi
     # Names anywhere in a sidecar tree land in SHA256SUMS;
     # newline/CR/backslash corrupts or escapes that listing
     # exactly as it would for the artifact itself. Symlinks and
@@ -159,11 +203,22 @@ collect_sidecars() { # <artifact-dir>
     # Symlinks to real files/dirs are dereferenced by cp -RL
     # below so the artifact is self-contained and checksummed;
     # anything else (broken link, FIFO, socket) is an error.
+    seen_entry_lower=""
     while IFS= read -r -d '' entry; do
       case "${entry#"$dir"/}" in
         *$'\n'*|*$'\r'*|*\\*)
           echo "error: sidecar name has newline/CR/backslash: $sidecar" >&2
           exit 1 ;;
+      esac
+      # Case-only duplicates inside the tree (assets/A.txt
+      # beside assets/a.txt) overwrite each other on a
+      # Windows extraction, exactly like top-level duplicates.
+      entry_lower=$(printf '%s' "${entry#"$dir"/}" | tr 'A-Z' 'a-z')
+      case $'\n'"$seen_entry_lower"$'\n' in
+        *$'\n'"$entry_lower"$'\n'*)
+          echo "error: case-duplicate name inside sidecar: $entry" >&2
+          exit 1 ;;
+        *) seen_entry_lower="$seen_entry_lower"$'\n'"$entry_lower" ;;
       esac
       if [ -L "$entry" ]; then
         if [ ! -f "$entry" ] && [ ! -d "$entry" ]; then
@@ -202,10 +257,14 @@ if [ -n "$artifact" ]; then
     exit 1
   fi
   [ -s "$artifact" ] || { echo "error: artifact is empty: $artifact" >&2; exit 1; }
+  check_magic "$artifact"
   cp "$artifact" "$out/"
   echo "collected: $artifact"
   found=$((found + 1))
-  collect_sidecars "$(dirname "$artifact")"
+  # Sidecars live beside the real file: an artifact symlink's
+  # own directory holds whatever the link was staged with,
+  # not the runtime files the executable needs.
+  collect_sidecars "$(dirname "$(canon "$artifact")")"
 fi
 if [ -z "$artifact" ]; then
   # List first, copy second: a find failure (unreadable subtree)
@@ -216,10 +275,15 @@ if [ -z "$artifact" ]; then
   trap 'rm -f "$list"' EXIT
   for pattern in "${patterns[@]}"; do
     # Exclude the framework checkout: its own binaries are not the app.
+    # Both prune spellings: root=".exact" yields paths starting
+    # ".exact/checkout", which '*/.exact/checkout' does not match.
     # -iname: a KOKO.EXE the explicit path accepts (it lowercases
     # before matching) must not be invisible to the search.
-    find "$root" -path '*/.exact/checkout' -prune -o \
-      -type f -iname "$pattern" -print0 >> "$list" || {
+    # Symlinked hits are listed too and rejected below: -type f
+    # alone silently skipped one beside a real artifact.
+    find "$root" \( -path '*/.exact/checkout' \
+        -o -path '.exact/checkout' \) -prune -o \
+      \( -type f -o -type l \) -iname "$pattern" -print0 >> "$list" || {
       echo "error: search under $root failed" >&2
       exit 1
     }
@@ -246,6 +310,12 @@ if [ -z "$artifact" ]; then
       echo "error: artifact is empty: $file" >&2
       exit 1
     }
+    if [ -L "$file" ]; then
+      echo "error: search-found artifact is a symlink: $file" >&2
+      echo "pass the intended artifact path explicitly" >&2
+      exit 1
+    fi
+    check_magic "$file"
     case "$(basename "$file")" in
       *$'\n'*|*$'\r'*|*\\*)
         echo "error: artifact name has newline/CR/backslash: $file" >&2
@@ -270,12 +340,15 @@ fi
 (
   cd "$out"
   if command -v sha256sum >/dev/null 2>&1; then
-    find . -type f ! -name SHA256SUMS.txt -print0 \
+    # Only the top-level sums file is excluded: a nested
+    # assets/SHA256SUMS.txt is payload, and excluding it by
+    # basename shipped it unchecksummed.
+    find . -type f ! -path ./SHA256SUMS.txt -print0 \
       | sort -z | xargs -0 sha256sum -- > SHA256SUMS.txt
   else
     # Git Bash on windows-latest ships sha256sum; this fallback is
     # for a bare MSYS2/MinGW shell without coreutils.
-    find . -type f ! -name SHA256SUMS.txt | sort | while IFS= read -r f; do
+    find . -type f ! -path ./SHA256SUMS.txt | sort | while IFS= read -r f; do
       # printf, not sed "s|$|  $f|": a filename containing & or |
       # would corrupt (or inject into) the checksum line.
       hash=$(certutil -hashfile "$f" SHA256 | sed -n '2p' | tr -d ' \r')

@@ -153,10 +153,12 @@ def _samples(row_bytes, count, bit_depth):
 
 # Ancillary chunks that change how the same pixels render
 # (gamma, colour profile, background, aspect, significant
-# bits). Ignoring them compared two screenshots that display
-# differently as 100% identical.
+# bits, EXIF orientation, CICP colour space, HDR mastering /
+# light-level metadata). Ignoring them compared two
+# screenshots that display differently as 100% identical.
 RENDER_META = {b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"bKGD",
-               b"pHYs", b"sBIT"}
+               b"pHYs", b"sBIT", b"eXIf", b"cICP", b"mDCv",
+               b"cLLi"}
 KNOWN_CRITICAL = {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
 
 
@@ -245,7 +247,10 @@ def _decode_png(path):
             if ctype in meta:
                 raise PngError("%s: duplicate %s chunk"
                                % (path, ctype.decode("latin-1")))
-            if seen_idat:
+            # eXIf may legitimately follow IDAT; the colour/HDR
+            # chunks must precede it. Either way the bytes are
+            # compared, never ignored.
+            if seen_idat and ctype != b"eXIf":
                 raise PngError("%s: %s chunk after IDAT"
                                % (path, ctype.decode("latin-1")))
             meta[ctype] = chunk

@@ -146,6 +146,25 @@ count_matches() {
     tr -cd '\0' | wc -c | tr -d ' '
 }
 
+# Payload staged deeper than the expected depth (or as a
+# directory wearing the payload name) is invisible to the
+# maxdepth-2/-type f searches above: the kind then reads as a
+# refusal and the real bits ship inside a NOT-A-BUILD artifact,
+# or ride checksummed-but-unchecked beside a real payload.
+# Either shape is broken staging, never a refusal.
+# misplaced_payload <name-pattern> <label>
+misplaced_payload() {
+  local deep nonfile
+  deep=$(find "$dir" -mindepth 3 -iname "$1" -type f -print -quit \
+    2>/dev/null)
+  [ -z "$deep" ] ||
+    problems="$problems misplaced:$2($(safe_label "$deep"))"
+  nonfile=$(find "$dir" -mindepth 1 -maxdepth 2 -iname "$1" \
+    ! -type f ! -type l -print -quit 2>/dev/null)
+  [ -z "$nonfile" ] ||
+    problems="$problems not-a-file:$2($(safe_label "$nonfile"))"
+}
+
 # safe_label <path>: basename for problems/detail, unless the
 # name itself contains newline/CR/backslash -- echoing it would
 # inject forged lines into MANIFEST.txt's detail (the scan below
@@ -166,10 +185,11 @@ safe_label() {
 # lines of its own.
 scan=$(mktemp "${TMPDIR:-/tmp}/koko-verify-scan.XXXXXX") || exit 2
 trap 'rm -f "$scan"' EXIT
-find "$dir" -mindepth 1 ! -type d -print0 > "$scan" || {
+find "$dir" -mindepth 1 -print0 > "$scan" || {
   echo "error: cannot list artifact directory: $dir" >&2
   exit 2
 }
+seen_lower=""
 while IFS= read -r -d '' entry; do
   rel=${entry#"$dir"/}
   case "$rel" in
@@ -182,7 +202,19 @@ while IFS= read -r -d '' entry; do
       continue
       ;;
   esac
-  if [ -L "$entry" ]; then
+  # Paths differing only by case (app.plan beside a stub
+  # APP.PLAN, Assets/ beside assets) are distinct here but
+  # overwrite each other on a Windows/macOS extraction, so
+  # which bits survive is extraction order, not staging.
+  lower=$(printf '%s' "$rel" | tr 'A-Z' 'a-z')
+  case $'\n'"$seen_lower"$'\n' in
+    *$'\n'"$lower"$'\n'*)
+      problems="$problems case-duplicate:$rel" ;;
+    *) seen_lower="$seen_lower"$'\n'"$lower" ;;
+  esac
+  if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+    continue
+  elif [ -L "$entry" ]; then
     problems="$problems symlink:$rel"
   elif [ ! -f "$entry" ]; then
     # FIFO/socket/device: omitted from MANIFEST/SHA256SUMS by the
@@ -218,7 +250,7 @@ case "$kind" in
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
       status=real
-      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19); declared fetches/handlers, decorations, row insets, window-policy work; untested on a real device, not a usable app claim yet)"
+      detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), only EXACT_WINDOWS_MODULE; declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam; untested on a real device, not a usable app claim yet)"
     else
       require_file "$dir/windows-plan.log" 1 windows-plan.log
       status=refusal
@@ -226,6 +258,7 @@ case "$kind" in
     fi
     ;;
   macos)
+    misplaced_payload 'Koko-macos-unsigned-*.zip' macos-zip
     zip_count=$(count_matches 'Koko-macos-unsigned-*.zip')
     if [ "$zip_count" -gt 1 ]; then
       problems="$problems multiple:macos-zip($zip_count)"
@@ -244,7 +277,13 @@ case "$kind" in
     ;;
   web)
     require_file "$dir/web-build.log" 1 web-build.log
-    if [ -d "$dir/site" ]; then
+    if [ -e "$dir/site" ] && [ ! -d "$dir/site" ]; then
+      # A regular file (or FIFO) named site is broken staging,
+      # not a refusal: it would ride in a log-only artifact.
+      problems="$problems not-a-directory:site"
+      status=refusal
+      detail="site exists but is not a directory"
+    elif [ -d "$dir/site" ]; then
       total=0
       while IFS= read -r -d '' site_file; do
         sz=$(size_of "$site_file"); total=$((total + ${sz:-0}))
@@ -277,6 +316,7 @@ case "$kind" in
     fi
     ;;
   windows-tauri)
+    misplaced_payload 'Koko-MVP-windows-unsigned-*.exe' tauri-exe
     exe_count=$(count_matches 'Koko-MVP-windows-unsigned-*.exe')
     if [ "$exe_count" -gt 1 ]; then
       problems="$problems multiple:tauri-exe($exe_count)"
@@ -309,7 +349,10 @@ case "$kind" in
       problems="$problems trivial:build-log(0B<1B)"
     fi
     big=""
-    if [ -d "$dir/output" ]; then
+    if [ -e "$dir/output" ] && [ ! -d "$dir/output" ]; then
+      # A file named output is broken staging, not a refusal.
+      problems="$problems not-a-directory:output"
+    elif [ -d "$dir/output" ]; then
       big=$(find "$dir/output" -type f -size +1048575c 2>/dev/null | head -1)
     fi
     if [ -n "$big" ]; then
@@ -346,6 +389,14 @@ case "$kind" in
     if [ "$payload_count" -eq 0 ]; then
       problems="$problems missing:payload-library"
     fi
+    # A library below the top level is never size/magic
+    # checked above; beside a real top-level payload a nested
+    # stub would ride along checksummed but unverified.
+    nested_lib=$(find "$dir" -mindepth 2 -type f \
+      \( -iname '*.dll' -o -iname '*.dylib' -o -iname '*.so' \
+         -o -iname '*.exe' \) -print -quit 2>/dev/null)
+    [ -z "$nested_lib" ] ||
+      problems="$problems misplaced:payload-library($(safe_label "$nested_lib"))"
     status=real
     detail="unsigned dev workspace libraries present (logic cdylib; not an app or installer)"
     ;;
