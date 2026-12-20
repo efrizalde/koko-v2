@@ -138,8 +138,11 @@ below is unreleased development, summarized from git history
   and authored line-height/letter-spacing in DirectWrite
   labels (fork `b97758dc9f`, host branch; seeded bitmap-harness re-score
   merged (sidebar 94.68% light / 94.62% dark, transcript 85.30% /
-  85.23%, composer 93.64% / 93.75% — bitmap floor only, no parity claim;
-  seeded DirectWrite/Geist numbers still owed),
+  85.23%, composer 93.64% / 93.75% — bitmap floor only, no parity
+  claim; seeded DirectWrite/Geist numbers landed at `0fb2172`
+  from MVP run 50663825220 — sidebar 94.68% / 94.61%,
+  transcript 85.51% / 85.43%, composer draft 93.47% / 93.60%,
+  model-picker 90.45% / 91.36% light/dark),
   device-untested), and symbol tint, http(s) images, and
   multi-run DirectWrite measure (fork `d68d5e229b`,
   slice 17; redirecting image URLs still empty); no run

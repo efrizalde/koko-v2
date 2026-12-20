@@ -83,8 +83,12 @@ authored line-height/letter-spacing in DirectWrite
 labels has since landed on fork `b97758dc9f`; the
 seeded bitmap-harness re-score merged (sidebar 94.68% light / 94.62%
 dark, transcript 85.30% / 85.23%, composer 93.64% / 93.75% — bitmap
-floor only, no parity claim; seeded DirectWrite/Geist numbers still
-owed));
+floor only, no parity claim; seeded DirectWrite/Geist numbers
+landed at `0fb2172` from MVP run 50663825220 — sidebar
+94.68% / 94.61%, transcript 85.51% / 85.43%, composer draft
+93.47% / 93.60%, model-picker 90.45% / 91.36% light/dark,
+mean-delta better than the bitmap floor, still no parity
+claim));
 the build is still device-untested, not release-ready.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).

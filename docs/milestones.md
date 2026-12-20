@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `d2c101a` (2026-12-21): M1–M4 done;
+Status at integration HEAD `0fb2172` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,17 +29,17 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50671390506, all 10 passing; round 66 merged — docs38
-`f52c208`, tests50 `1bb43ea` stale/padded event folds
-drop or canonicalize, testscore40 `d76c4f1` padded
-paths/kinds/blank identities fold in crates;
-parity-seeded-geist MVP run 50663825220 succeeded but
-its seeded Geist numbers are on that branch only, not
-yet on integration; dwrite-baseline-proof MVP run
-50671090184 and svg-bound-paint-proof MVP run
-50670956376 in progress, no artifact claimed from
-either; quality40 scripts slice still dirty/unmerged;
-honest estimate ~89%, not 90%). The Windows preview
+50674615071 on prior head `29ea313`, all 10 passing;
+round 67 merged — docs39 `6f787fa`, testscore41
+`cc218e9`, tests51 `e924dd8`; parity merge `0fb2172`
+landed the seeded Geist capture and numbers from MVP
+run 50663825220 on integration; dwrite-baseline-proof
+`2f7ce11` and svg-bound-paint-proof `96e8a11` still in
+flight, MVP runs 50671090184 / 50670956376 running,
+not landed, no artifact claimed from either;
+quality40 scripts slice still dirty/in flight; honest
+estimate ~89%, not 90%, device test still zero,
+unsigned exe/installer). The Windows preview
 artifact is real and no-degrade (measured in
 MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set, and now also carrying the
@@ -54,8 +54,11 @@ IME/mid-text editing on fork a6be2ba2be, and authored
 line-height/letter-spacing in DirectWrite labels on
 fork b97758dc9f (host branch; seeded bitmap-harness re-score merged
 (sidebar 94.68% light / 94.62% dark, transcript 85.30% / 85.23%,
-composer 93.64% / 93.75% — bitmap floor only, no parity claim; seeded
-DirectWrite/Geist numbers still owed)), and symbol
+composer 93.64% / 93.75% — bitmap floor only, no parity claim;
+seeded DirectWrite/Geist numbers landed at `0fb2172`, MVP run
+50663825220 — sidebar 94.68% / 94.61%, transcript 85.51% /
+85.43%, composer draft 93.47% / 93.60%, model-picker 90.45% /
+91.36% light/dark)), and symbol
 tint, http(s) images, and multi-run DirectWrite measure
 on fork d68d5e229b (slice 17; all device-untested), and
 the five Geist TTFs +
