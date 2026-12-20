@@ -169,6 +169,77 @@ fn work_runs_fold_into_summary_rows() {
 }
 
 #[test]
+fn reconcile_places_final_thinking_exactly_once() {
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snapshot(&[], 0));
+    let mut ev = |seq, kind: Value| {
+        let event = koko_protocol::transcript::decode_event(&kind);
+        state.apply_event(seq, Some("turn1"), "2026-12-09T06:00:00Z", &event)
+    };
+    assert!(ev(
+        1,
+        json!({"kind": "turn_started", "message_id": "m1",
+        "message": {"parts": [{"type": "text", "text": "go"}]}})
+    ));
+    assert!(ev(
+        2,
+        json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "Hel"})
+    ));
+    assert!(ev(
+        3,
+        json!({"kind": "tool_call_started",
+        "call": {"id": "c1", "name": "Bash", "input": {"command": "ls"}}})
+    ));
+    assert!(ev(
+        4,
+        json!({"kind": "assistant_text_delta", "message_id": "a1", "delta": "lo"})
+    ));
+    assert!(ev(
+        5,
+        json!({"kind": "assistant_message_completed", "message_id": "a1",
+        "text": "Hello!", "thinking": "plan"})
+    ));
+    assert!(ev(
+        6,
+        json!({"kind": "turn_completed", "stop_reason": "completed",
+        "usage": {}, "duration_ms": 1000, "terminal_message_id": "a1"})
+    ));
+    let groups = group_turns(&state.blocks);
+    let answer = groups[0].answer.as_ref().unwrap();
+    assert_eq!(answer.text, "Hello!");
+    // Not "planplanplan": one copy across all segments.
+    assert_eq!(answer.thinking.as_deref(), Some("plan"));
+
+    // A thinking-only completion keeps its thinking.
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snapshot(&[], 0));
+    let mut ev = |seq, kind: Value| {
+        let event = koko_protocol::transcript::decode_event(&kind);
+        state.apply_event(seq, Some("turn1"), "2026-12-09T06:00:00Z", &event)
+    };
+    assert!(ev(
+        1,
+        json!({"kind": "turn_started", "message_id": "m1",
+        "message": {"parts": [{"type": "text", "text": "go"}]}})
+    ));
+    assert!(ev(
+        2,
+        json!({"kind": "assistant_message_completed", "message_id": "a1",
+        "text": "", "thinking": "only thinking"})
+    ));
+    assert!(ev(
+        3,
+        json!({"kind": "turn_completed", "stop_reason": "completed",
+        "usage": {}, "duration_ms": 1000, "terminal_message_id": "a1"})
+    ));
+    let groups = group_turns(&state.blocks);
+    assert_eq!(
+        groups[0].answer.as_ref().unwrap().thinking.as_deref(),
+        Some("only thinking")
+    );
+}
+
+#[test]
 fn fold_deltas_and_reconcile() {
     let mut state = TranscriptState::new("t1");
     state.seed(&snapshot(&[], 0));

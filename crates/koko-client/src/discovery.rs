@@ -137,14 +137,18 @@ fn with_default_port(authority: &str) -> String {
     }
     if let Some(rest) = host.strip_prefix('[') {
         // `[::1]` needs a port; `[::1]:4173` already has one.
-        return if rest.contains("]:") {
-            authority.to_string()
-        } else {
-            format!("{userinfo}{host}:{DEFAULT_PORT}")
+        // A trailing colon with no port (`[::1]:`) is no port.
+        return match rest.split_once(']') {
+            Some((_, "")) => format!("{userinfo}{host}:{DEFAULT_PORT}"),
+            Some((_, ":")) => format!("{userinfo}{host}{DEFAULT_PORT}"),
+            _ => authority.to_string(),
         };
     }
     match host.matches(':').count() {
         0 => format!("{userinfo}{host}:{DEFAULT_PORT}"),
+        // `host:` carries an empty port: fill the default
+        // instead of emitting an authority no socket accepts.
+        1 if host.ends_with(':') => format!("{userinfo}{host}{DEFAULT_PORT}"),
         1 => authority.to_string(),
         // Bare IPv6 literal: bracket it before adding the port.
         _ => format!("{userinfo}[{host}]:{DEFAULT_PORT}"),
@@ -184,6 +188,11 @@ mod tests {
             "ws://user:pass@host:4173/ws"
         );
         assert_eq!(normalize_ws_url("user@host:9"), "ws://user@host:9/ws");
+        // An empty port is no port: the default fills in
+        // rather than leaving an unusable `host:/ws`.
+        assert_eq!(normalize_ws_url("host:"), "ws://host:4173/ws");
+        assert_eq!(normalize_ws_url("[::1]:"), "ws://[::1]:4173/ws");
+        assert_eq!(normalize_ws_url("user@host:/ws"), "ws://user@host:4173/ws");
     }
 
     #[test]

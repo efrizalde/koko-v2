@@ -16,6 +16,8 @@ impl Link {
             last_seq: 0,
             subscription_id: None,
             thread_subscription: None,
+            thread_sub_intent: None,
+            thread_sub_gen: 0,
             m8_next_seq: 0,
             latest_search_seq: 0,
             latest_git_log_seq: 0,
@@ -273,10 +275,14 @@ impl Link {
             gap_snapshot: Some(params),
         };
         if let Ok(value) = serde_json::to_value(sub) {
+            self.thread_sub_gen = self.thread_sub_gen.wrapping_add(1);
+            let generation = self.thread_sub_gen;
+            self.thread_sub_intent = Some((thread_id.to_string(), generation));
             self.call(
                 &mut out,
                 Pending::ThreadSubscribe {
                     thread_id: thread_id.to_string(),
+                    generation,
                 },
                 methods::events::SUBSCRIBE,
                 value,
@@ -293,6 +299,9 @@ impl Link {
     }
 
     pub(super) fn close_thread_subscription(&mut self, out: &mut LinkOutput) {
+        // Cancel any in-flight subscribe intent too: its late
+        // reply will unsubscribe itself on arrival.
+        self.thread_sub_intent = None;
         if let Some((_, subscription_id)) = self.thread_subscription.take() {
             self.call(
                 out,

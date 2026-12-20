@@ -376,7 +376,9 @@ pub(super) fn prefix_candidates(text: &str) -> Vec<SecretCandidate> {
         }
         if rest.len() >= 4
             && rest.starts_with("gh")
-            && rest[3..].starts_with('_')
+            // Byte check, not `rest[3..]`: a multibyte char at
+            // byte 2 (`ghé…`) makes 3 a non-boundary slice.
+            && rest.as_bytes().get(3) == Some(&b'_')
             && matches!(rest.as_bytes()[2], b'p' | b'o' | b'u' | b's' | b'r')
         {
             let end = consume_token(text, index + 4, |c| c.is_ascii_alphanumeric());
@@ -393,6 +395,9 @@ pub(super) fn prefix_candidates(text: &str) -> Vec<SecretCandidate> {
         if rest.starts_with("AKIA") || rest.starts_with("ASIA") {
             let end = index + 20;
             if end <= text.len()
+                // Fixed-width slice: `end` can land inside a
+                // multibyte char, which is not a key body.
+                && text.is_char_boundary(end)
                 && text[index + 4..end]
                     .chars()
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
@@ -417,7 +422,8 @@ fn more_prefix_candidates(
 ) {
     if rest.starts_with("xox")
         && rest.len() >= 5
-        && rest[4..].starts_with('-')
+        // Byte check, not `rest[4..]`: `xoxé…` slices inside é.
+        && rest.as_bytes().get(4) == Some(&b'-')
         && matches!(rest.as_bytes()[3], b'a' | b'b' | b'p' | b'o' | b's' | b'r')
     {
         let end = consume_token(text, index + 5, |c| c.is_ascii_alphanumeric() || c == '-');
@@ -446,6 +452,7 @@ fn more_prefix_candidates(
     if rest.starts_with("AIza") {
         let end = index + 39;
         if end <= text.len()
+            && text.is_char_boundary(end)
             && text[index + 4..end].chars().all(is_token_char)
             && text[end..].chars().next().is_none_or(|c| !is_token_char(c))
         {
@@ -579,11 +586,17 @@ pub(super) fn url_candidate(text: &str) -> Option<SecretCandidate> {
             .find(|(_, c)| c.is_whitespace())
             .map_or(rest.len(), |(index, _)| index);
         let url = &rest[..url_len];
-        let Some(at) = url.rfind('@') else { continue };
-        let Some(colon) = url[..at].find(':') else {
+        // Credentials live in the authority only: an `@` in
+        // the path/query (`host:8080/@user`) is not userinfo,
+        // and the port colon is not a password separator.
+        let authority = url.split(['/', '?', '#']).next().unwrap_or_default();
+        let Some(at) = authority.rfind('@') else {
             continue;
         };
-        let password = &url[colon + 1..at];
+        let Some(colon) = authority[..at].find(':') else {
+            continue;
+        };
+        let password = &authority[colon + 1..at];
         if password.is_empty() || placeholder_password(password) {
             continue;
         }

@@ -152,6 +152,9 @@ enum Pending {
     },
     ThreadSubscribe {
         thread_id: String,
+        /// Open generation: a reply from a superseded open
+        /// (closed or switched before it landed) is stale.
+        generation: u64,
     },
     CreateThread {
         thread_id: String,
@@ -266,6 +269,11 @@ pub struct Link {
     last_seq: i64,
     subscription_id: Option<String>,
     thread_subscription: Option<(String, String)>, // (thread_id, subscription_id)
+    /// In-flight per-thread subscribe intent (`thread_id`, generation);
+    /// cleared on close/switch so a late reply unsubscribes
+    /// itself instead of resurrecting a deselected thread.
+    thread_sub_intent: Option<(String, u64)>,
+    thread_sub_gen: u64,
     m8_next_seq: u64,
     latest_search_seq: u64,
     latest_git_log_seq: u64,

@@ -858,6 +858,111 @@ fn open_thread_replaces_subscription_and_close_unsubscribes() {
 }
 
 #[test]
+fn null_result_is_a_success_event_not_silence() {
+    let mut link = live_link();
+    link.call_raw("threads.archive", json!({"thread_id": "t1"}));
+    let out = link.on_frame(&json!({"id": 5, "result": null}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::CallSucceeded { method, result }
+            if method == "threads.archive" && result.is_null()
+    ));
+}
+
+#[test]
+fn malformed_session_replies_fail_instead_of_stalling() {
+    // Projects row missing its required name.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    let out = link.on_frame(&json!({"id": 2, "result": {"projects": [{"id": "p1"}]}}).to_string());
+    assert!(matches!(
+        out.events.last(),
+        Some(LinkEvent::Failed { fatal: true, .. })
+    ));
+    assert!(!link.is_live());
+
+    // Subscribe reply missing head_seq.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 5}}).to_string());
+    let out = link.on_frame(&json!({"id": 4, "result": {"subscription_id": "s1"}}).to_string());
+    assert!(matches!(
+        out.events.last(),
+        Some(LinkEvent::Failed { fatal: true, .. })
+    ));
+    assert!(!link.is_live());
+}
+
+#[test]
+fn stray_or_duplicate_events_ready_does_not_go_live() {
+    // Before any handshake, a ready frame is not a session.
+    let mut link = Link::new();
+    let out = link.on_frame(
+        &json!({"method": "events.ready",
+                "params": {"subscription_id": "sX", "head_seq": 99}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    assert!(!link.is_live());
+    assert_eq!(link.last_seq(), 0);
+
+    // Duplicate ready while live emits no second Live.
+    let mut link = live_link();
+    let out = link.on_frame(
+        &json!({"method": "events.ready",
+                "params": {"subscription_id": "s1", "head_seq": 5}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    assert!(link.is_live());
+}
+
+#[test]
+fn thread_subscribe_reply_after_close_unsubscribes_itself() {
+    let mut link = live_link();
+    let out = link.open_thread("t1");
+    assert_eq!(out.send.len(), 2); // get id 5, subscribe id 6
+    // Deselect before the subscribe reply lands.
+    assert_eq!(link.close_thread().send.len(), 0);
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"subscription_id": "sub-t1", "head_seq": 5,
+                                    "replay_ready": false}})
+        .to_string(),
+    );
+    // No resurrection: the late subscription unsubscribes.
+    assert_eq!(out.events.len(), 0);
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("events.unsubscribe"));
+    assert!(out.send[0].contains("sub-t1"));
+
+    // Switching threads before the first reply: the stale
+    // reply unsubscribes, the current one still lands.
+    let mut link = live_link();
+    link.open_thread("t1"); // get 5, subscribe 6
+    link.open_thread("t2"); // get 7, subscribe 8
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"subscription_id": "sub-t1", "head_seq": 5,
+                                    "replay_ready": false}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    assert!(out.send[0].contains("events.unsubscribe"));
+    assert!(out.send[0].contains("sub-t1"));
+    let out = link.on_frame(
+        &json!({"id": 8, "result": {"subscription_id": "sub-t2", "head_seq": 5,
+                                    "replay_ready": false}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::ThreadSubscribed { thread_id, .. } if thread_id == "t2"
+    ));
+}
+
+#[test]
 fn notification_aliases_and_malformed_payloads() {
     let mut link = live_link();
     // Lagged is its own event (driver resubscribes).

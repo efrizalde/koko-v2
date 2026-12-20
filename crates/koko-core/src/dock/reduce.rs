@@ -195,7 +195,18 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::EditorClosed(path) => {
+            // Closing a tab before the active one shifts the
+            // active tab left; follow it instead of landing
+            // on whichever tab slid into its index.
+            let closed_before_active = state
+                .editor_tabs
+                .iter()
+                .position(|t| t.path == path)
+                .is_some_and(|at| at < state.active_editor);
             state.editor_tabs.retain(|t| t.path != path);
+            if closed_before_active {
+                state.active_editor = state.active_editor.saturating_sub(1);
+            }
             state.active_editor = state
                 .active_editor
                 .min(state.editor_tabs.len().saturating_sub(1));

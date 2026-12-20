@@ -69,16 +69,33 @@ impl Link {
                     });
                 }
             }
-            Pending::ThreadSubscribe { thread_id } => {
+            Pending::ThreadSubscribe {
+                thread_id,
+                generation,
+            } => {
                 if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result) {
-                    self.thread_subscription =
-                        Some((thread_id.clone(), sub.subscription_id.clone()));
-                    out.events.push(LinkEvent::ThreadSubscribed {
-                        thread_id,
-                        subscription_id: sub.subscription_id,
-                        head_seq: sub.head_seq,
-                        snapshot: sub.snapshot,
-                    });
+                    if self.thread_sub_intent.as_ref() == Some(&(thread_id.clone(), generation)) {
+                        self.thread_sub_intent = None;
+                        self.thread_subscription =
+                            Some((thread_id.clone(), sub.subscription_id.clone()));
+                        out.events.push(LinkEvent::ThreadSubscribed {
+                            thread_id,
+                            subscription_id: sub.subscription_id,
+                            head_seq: sub.head_seq,
+                            snapshot: sub.snapshot,
+                        });
+                    } else {
+                        // Closed or superseded before the reply
+                        // landed: drop it and unsubscribe, or
+                        // the daemon keeps a subscription nobody
+                        // owns.
+                        self.call(
+                            out,
+                            Pending::FireAndForget,
+                            methods::events::UNSUBSCRIBE,
+                            json!({ "subscription_id": sub.subscription_id }),
+                        );
+                    }
                 }
             }
             _ => {}
@@ -357,8 +374,23 @@ impl Link {
                         .thread_subscription
                         .as_ref()
                         .is_some_and(|(_, id)| *id == ready.subscription_id);
-                    if !is_thread_sub {
+                    // Only the global subscription we are
+                    // awaiting may take the link Live: a stray,
+                    // duplicate, or thread-subscription ready
+                    // must not skip the info/version handshake
+                    // or emit a second Live. The ready may race
+                    // ahead of the subscribe response, so an
+                    // as-yet-unknown id is accepted in
+                    // AwaitingSubscribe; a known id must match.
+                    let id_matches = self
+                        .subscription_id
+                        .as_ref()
+                        .is_none_or(|id| *id == ready.subscription_id);
+                    if !is_thread_sub && self.stage == Stage::AwaitingSubscribe && id_matches {
                         self.stage = Stage::Live;
+                        self.subscription_id = Some(ready.subscription_id.clone());
+                        self.head_seq = ready.head_seq;
+                        self.last_seq = self.last_seq.max(ready.head_seq);
                         out.events.push(LinkEvent::Live {
                             subscription_id: ready.subscription_id,
                             head_seq: ready.head_seq,

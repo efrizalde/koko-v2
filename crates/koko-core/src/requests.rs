@@ -667,7 +667,13 @@ pub fn answer_floor_remaining_ms(
         return 0;
     }
     match created_ms {
-        Some(created) => (created + floor - now_ms).max(0),
+        // Saturating: a creation time at either i64 extreme
+        // (corrupt clock / far-future timestamp) clamps to
+        // "wait the floor" or "answer now", never overflows.
+        Some(created) => created
+            .saturating_add(floor)
+            .saturating_sub(now_ms)
+            .clamp(0, floor),
         None => 0,
     }
 }

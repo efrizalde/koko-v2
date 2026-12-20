@@ -182,12 +182,14 @@ async fn resolve(pending: &Pending, resp: Response) {
     let Some(tx) = pending.lock().await.remove(&id) else {
         return;
     };
+    // Error wins when both are present (a malformed frame
+    // must not read as success), matching the link layer.
     let result = match (resp.result, resp.error) {
-        (Some(value), _) => Ok(value),
-        (None, Some(err)) => Err(ClientError::Rpc {
+        (_, Some(err)) => Err(ClientError::Rpc {
             code: err.code,
             message: err.message,
         }),
+        (Some(value), None) => Ok(value),
         (None, None) => Ok(Value::Null),
     };
     // Caller may have hung up; the result has nowhere to go then.
@@ -245,7 +247,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_result_wins_over_error_and_empty_is_null() {
+    async fn resolve_error_wins_over_result_and_empty_is_null() {
+        // Both present is malformed; the error wins, matching
+        // the link layer, so a failure never reads as success.
         let (pending, rx) = pending_with(1);
         resolve(
             &pending,
@@ -260,7 +264,10 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(rx.await.unwrap().unwrap(), json!(42));
+        assert!(matches!(
+            rx.await.unwrap(),
+            Err(ClientError::Rpc { code: -1, .. })
+        ));
 
         let (pending, rx) = pending_with(2);
         resolve(&pending, response(RequestId::Number(2), None, None)).await;

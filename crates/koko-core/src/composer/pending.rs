@@ -150,7 +150,9 @@ impl PendingSends {
     /// Drops accepted sends whose event never arrived (60s TTL).
     pub fn expire(&mut self, now_ms: i64) {
         self.sends.retain(|s| match s.state {
-            PendingState::Accepted { at_ms } => now_ms - at_ms < ACCEPTED_TTL_MS,
+            // Saturating: a clock at either i64 extreme must
+            // expire (or keep) by age, never overflow.
+            PendingState::Accepted { at_ms } => now_ms.saturating_sub(at_ms) < ACCEPTED_TTL_MS,
             _ => true,
         });
     }
@@ -181,9 +183,17 @@ pub struct QueueState {
 }
 
 impl QueueState {
-    /// Replaces from `queue.list`.
+    /// Replaces from `queue.list`. An edit in progress survives
+    /// only while its message is still queued: a list that no
+    /// longer carries it (delivered or removed elsewhere) must
+    /// not leave the composer editing a ghost.
     pub fn replace(&mut self, messages: Vec<QueuedMessage>) {
         self.items = messages;
+        if let Some(editing) = &self.editing
+            && !self.items.iter().any(|m| &m.id == editing)
+        {
+            self.editing = None;
+        }
     }
 
     /// Folds `message_queued` / `message_queue_updated`.
@@ -390,6 +400,38 @@ mod tests {
         assert!(pending.get("fresh").is_none());
         assert!(pending.get("sending").is_some());
         assert!(pending.get("failed").is_some());
+    }
+
+    #[test]
+    fn pending_expire_at_clock_extremes() {
+        let mut pending = PendingSends::default();
+        pending.add(send("ancient", "t1", "a"));
+        pending.add(send("future", "t1", "b"));
+        pending.accept("ancient", i64::MIN);
+        pending.accept("future", i64::MAX);
+        // Age computation saturates: ancient expires, the
+        // future-dated send (clock skew) is kept, no overflow.
+        pending.expire(i64::MAX);
+        assert!(pending.get("ancient").is_none());
+        assert!(pending.get("future").is_some());
+        pending.expire(i64::MIN);
+        assert!(pending.get("future").is_some());
+    }
+
+    #[test]
+    fn queue_replace_drops_editing_for_vanished_message() {
+        let mut queue = QueueState::default();
+        queue.replace(vec![queued("q1", "one"), queued("q2", "two")]);
+        queue.editing = Some("q2".to_string());
+        // Still queued: the edit survives a list refresh.
+        queue.replace(vec![queued("q2", "two"), queued("q3", "three")]);
+        assert_eq!(queue.editing.as_deref(), Some("q2"));
+        // Delivered/removed elsewhere: no ghost edit remains.
+        queue.replace(vec![queued("q3", "three")]);
+        assert_eq!(queue.editing, None);
+        queue.editing = Some("q3".to_string());
+        queue.replace(Vec::new());
+        assert_eq!(queue.editing, None);
     }
 
     #[test]

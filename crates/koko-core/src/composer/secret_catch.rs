@@ -14,6 +14,14 @@ use super::{byte_to_utf16, utf16_len};
 /// is only a second signal right after a key-like assignment.
 #[must_use]
 pub fn find_secret_in_range(text: &str, from: usize, to: usize) -> Option<SecretMatch> {
+    secret_matches_in_range(text, from, to).into_iter().next()
+}
+
+/// Every secret in `text` overlapping `[from, to)`, earliest
+/// first. Callers that skip a value (kept, or not the caught
+/// one) must see past the first match: a kept secret early in
+/// a paste must not mask an unkept one after it.
+fn secret_matches_in_range(text: &str, from: usize, to: usize) -> Vec<SecretMatch> {
     let mut candidates = prefix_candidates(text);
     if let Some(candidate) = pem_candidate(text) {
         candidates.push(candidate);
@@ -63,7 +71,7 @@ pub fn find_secret_in_range(text: &str, from: usize, to: usize) -> Option<Secret
         });
     }
     matches.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
-    matches.into_iter().next()
+    matches
 }
 
 /// The first secret anywhere in `text`.
@@ -132,13 +140,18 @@ pub struct SecretCatch {
 }
 
 impl SecretCatch {
-    /// Catches an inserted secret, unless its value was kept before.
+    /// Catches an inserted secret, unless its value was kept
+    /// before. A kept value earlier in the same paste does
+    /// not clear a different secret after it.
     #[must_use]
     pub fn scan(previous: &str, next: &str, kept_values: &BTreeSet<String>) -> Option<Self> {
-        let secret = scan_insert(previous, next)?;
-        if kept_values.contains(&secret.value) {
+        let (start, end) = inserted_range(previous, next)?;
+        if end - start < SECRET_MIN_INSERT {
             return None;
         }
+        let secret = secret_matches_in_range(next, start, end)
+            .into_iter()
+            .find(|m| !kept_values.contains(&m.value))?;
         Some(Self {
             secret,
             phase: SecretCatchPhase::Detected,
@@ -147,12 +160,13 @@ impl SecretCatch {
     }
 
     /// Re-locates the secret after an edit; None when it left.
+    /// Another secret appearing before it does not clear the
+    /// strip while the caught value is still present.
     #[must_use]
     pub fn relocate(&self, text: &str) -> Option<Self> {
-        let again = find_secret(text)?;
-        if again.value != self.secret.value {
-            return None;
-        }
+        let again = secret_matches_in_range(text, 0, utf16_len(text))
+            .into_iter()
+            .find(|m| m.value == self.secret.value)?;
         Some(Self {
             secret: again,
             phase: self.phase,

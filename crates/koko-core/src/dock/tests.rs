@@ -468,6 +468,38 @@ fn patch_lines_hunk_counts_bound_content() {
 }
 
 #[test]
+fn editor_close_keeps_active_tab_identity() {
+    let tab = |path: &str| EditorTab {
+        path: path.to_string(),
+        content: String::new(),
+        version: None,
+        encoding: None,
+        read_only: false,
+        save: SaveState::Clean,
+        idle_ticks: 0,
+    };
+    let mut s = DockState::default();
+    for path in ["a.rs", "b.rs", "c.rs", "d.rs"] {
+        reduce(&mut s, DockIntent::EditorOpened(tab(path)));
+    }
+    s.active_editor = 2; // c.rs
+    // Closing a tab before the active one follows c.rs left.
+    reduce(&mut s, DockIntent::EditorClosed("a.rs".into()));
+    assert_eq!(s.editor_tabs[s.active_editor].path, "c.rs");
+    // Closing after the active tab leaves it alone.
+    reduce(&mut s, DockIntent::EditorClosed("d.rs".into()));
+    assert_eq!(s.editor_tabs[s.active_editor].path, "c.rs");
+    // Closing the active tab lands on the neighbour that
+    // slid into its place (clamped at the end).
+    reduce(&mut s, DockIntent::EditorClosed("c.rs".into()));
+    assert_eq!(s.editor_tabs[s.active_editor].path, "b.rs");
+    // Closing an unknown path changes nothing.
+    reduce(&mut s, DockIntent::EditorClosed("ghost.rs".into()));
+    assert_eq!(s.editor_tabs.len(), 1);
+    assert_eq!(s.active_editor, 0);
+}
+
+#[test]
 fn patch_lines_huge_hunk_start_saturates() {
     // A hostile/corrupt hunk header near u32::MAX must not
     // overflow-panic the counter advance.
