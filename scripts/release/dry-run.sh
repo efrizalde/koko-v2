@@ -362,6 +362,14 @@ EOF
          magic_is "$dir/exact-windows-form.exe" MZ &&
          size_at_least "$dir/hello.plan" 128; then
         payload=1
+        # Geist faces in fonts/ beside the exes, same floor as
+        # the verifier; without them the plan renders in Segoe UI.
+        for font in Geist-Regular.ttf Geist-Medium.ttf \
+                    Geist-SemiBold.ttf Geist-Bold.ttf \
+                    GeistMono-Regular.ttf; do
+          size_at_least "$dir/fonts/$font" 65536 || payload=0
+        done
+        size_at_least "$dir/fonts/OFL.txt" 1 || payload=0
       fi
       [ -e "$dir/app.plan" ] && payload_partial=1 || payload_partial=0
       ;;

@@ -372,6 +372,16 @@ jobs:
           cargo build --release -p koko-logic >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
           cp ../../target/release/koko_logic.dll "$GITHUB_WORKSPACE/dist-win-exact/" || true
           if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
+          # Geist faces beside the exes: the host loads plan fonts
+          # from a fonts/ directory next to the executable
+          # (EXACT_WINDOWS_FONTS overrides), so no tester setup.
+          # verify-mvp-artifact.sh requires them when app.plan is
+          # staged; a failed copy here fails that gate.
+          if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/dist-win-exact/fonts"
+            cp "$GITHUB_WORKSPACE"/apps/koko/assets/fonts/*.ttf "$GITHUB_WORKSPACE/dist-win-exact/fonts/"
+            cp "$GITHUB_WORKSPACE/apps/koko/assets/fonts/OFL.txt" "$GITHUB_WORKSPACE/dist-win-exact/fonts/"
+          fi
           printf 'efrizalde/exact branch koko-windows-host\nfork HEAD: ${{ steps.fork.outputs.sha }}\n' > "$GITHUB_WORKSPACE/dist-win-exact/FORK.txt"
           if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
             echo "=== check-plan (module set, no degrade flag exists) ===" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
@@ -379,7 +389,7 @@ jobs:
             cat "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
           fi
           if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
-            printf 'Koko Windows MVP (Exact fork, carrier + live-refresh + images + fields + svg/commands + fetches/paste/pan/drop + end-list/insets/decorations slice).\r\nFirst check the module loads (no window):\r\n  .\\exact-windows.exe --check-module .\\koko_logic.dll .\\app.plan\r\nThen run from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_MODULE="$PWD\\koko_logic.dll"\r\n  .\\exact-windows.exe .\\app.plan\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nThe module answers app-source calls and staged host work runs: daemon HTTP ticket, WebSocket frames, storage files under %%LOCALAPPDATA%%\\exact-windows (override EXACT_WINDOWS_DATA_DIR). Needs kokod running (daemon.token/port discovery) or KOKO_URL+KOKO_TOKEN set. Daemon events refresh the UI live (topic announce re-asks watching resources). Images and inline svg render; text fields type (click a field, type, Backspace, Ctrl+V paste); copyText, the file picker, and setSelectionRange work; declared fetches execute, paste/selectionchange/pan/drop handlers dispatch (drag-over state does not light up yet); the transcript list opens at its end and follows growth, percentage row insets resolve, and composer decoration spans paint; no degrade flag is needed or exists; not yet a usable app (docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+            printf 'Koko Windows MVP (Exact fork, carrier + live-refresh + images + fields + svg/commands + fetches/paste/pan/drop + end-list/insets/decorations slice).\r\nFirst check the module loads (no window):\r\n  .\\exact-windows.exe --check-module .\\koko_logic.dll .\\app.plan\r\nThen run from PowerShell in this folder:\r\n  $env:EXACT_WINDOWS_MODULE="$PWD\\koko_logic.dll"\r\n  .\\exact-windows.exe .\\app.plan\r\nfonts\\ ships the Geist faces and the host loads them automatically from beside the exe; no setup needed, just keep fonts\\ with the exes (EXACT_WINDOWS_FONTS can point at another folder to override).\r\nSanity check: .\\exact-windows-form.exe .\\hello.plan\r\nThe module answers app-source calls and staged host work runs: daemon HTTP ticket, WebSocket frames, storage files under %%LOCALAPPDATA%%\\exact-windows (override EXACT_WINDOWS_DATA_DIR). Needs kokod running (daemon.token/port discovery) or KOKO_URL+KOKO_TOKEN set. Daemon events refresh the UI live (topic announce re-asks watching resources). Images and inline svg render; text fields type (click a field, type, Backspace, Ctrl+V paste); copyText, the file picker, and setSelectionRange work; declared fetches execute, paste/selectionchange/pan/drop handlers dispatch (drag-over state does not light up yet); the transcript list opens at its end and follows growth, percentage row insets resolve, and composer decoration spans paint; no degrade flag is needed or exists; not yet a usable app (docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file. Unsigned dev MVP, not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           else
             printf 'No app.plan in this artifact: contract build refused (see windows-plan.log).\r\nThe host exes alone are not Koko; do not try to run this as the app.\r\nUnsigned dev MVP workflow; not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
           fi

@@ -28,8 +28,9 @@
 #
 # Size floors are grounded in verified artifacts, with headroom:
 # app.plan was 537 KB and exact-windows.exe 8.9 MB (run 50458429468,
-# docs/packaging-status.md). Floors catch stubs/empty files, they do
-# not prove the app runs.
+# docs/packaging-status.md); the Geist TTFs in
+# apps/koko/assets/fonts/ are 126-149 KB each. Floors catch
+# stubs/empty files, they do not prove the app runs.
 #
 # Exit codes: 0 real/refusal, 1 invalid, 2 usage or I/O error
 # (a manifest/marker/output that cannot be written must fail the
@@ -84,6 +85,7 @@ MIN_ZIP=1048576    # 1 MiB: a real .app zip is well above this
 MIN_SITE=10240     # 10 KiB total static site payload
 MIN_HTML=512
 MIN_LIB=102400     # 100 KiB: logic cdylib links the whole data layer
+MIN_FONT=65536     # 64 KiB: shipped Geist TTFs are 126-149 KB each
 
 status=""
 detail=""
@@ -215,6 +217,16 @@ case "$kind" in
       require_file "$dir/hello.plan" "$MIN_HELLO" hello.plan
       require_file "$dir/windows-plan.log" 1 windows-plan.log
       require_file "$dir/README.txt" 1 README.txt
+      # The host loads plan fonts from a fonts/ directory beside
+      # the exe (EXACT_WINDOWS_FONTS overrides); without the
+      # shipped Geist faces the plan silently falls back to
+      # Segoe UI/Consolas, so a real preview must carry them.
+      for font in Geist-Regular.ttf Geist-Medium.ttf \
+                  Geist-SemiBold.ttf Geist-Bold.ttf \
+                  GeistMono-Regular.ttf; do
+        require_file "$dir/fonts/$font" "$MIN_FONT" "fonts/$font"
+      done
+      require_file "$dir/fonts/OFL.txt" 1 fonts/OFL.txt
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
       status=real
