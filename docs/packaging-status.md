@@ -163,7 +163,8 @@ So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity
 unproven, drag-over dispatch landed on fork 82036c8df3 but is device-untested, and attachment
 upload `body_from` plus styled field paint landed on fork
-8b8171150e but are device-untested (a real pick/drop/paste
+8b8171150e and line-clamp on fork 02147f8d00 but are
+device-untested (a real pick/drop/paste
 upload against a live kokod is still owed).
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native

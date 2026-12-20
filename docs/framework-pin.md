@@ -7,13 +7,15 @@
   CI reads the first 40-hex string in this file as the pin
   (`.github/workflows/ci.yml`), so keep the upstream pin above any
   other full rev mentioned here.
-- Fork exception (Windows live refresh, attachment upload):
+- Fork exception (Windows live refresh, attachment upload,
+  line-clamp):
   `koko-data` (`exact-data-seam`) and `koko-logic`
   (`exact-logic-abi`) depend on `efrizalde/exact` rev
   `02147f8d00c8c036facccb3b6c9d52ecd8afa434`, not the upstream
-  pin, because announced topics and a file body with its deadline
-  crossing the logic ABI exist only on the fork
-  (`docs/exact-fork-plan.md` slices 3 and 12). The module must be
+  pin, because announced topics, a file body with its deadline
+  crossing the logic ABI, and line-clamp honoured in measure
+  and paint exist only on the fork
+  (`docs/exact-fork-plan.md` slices 3, 12, and 13). The module must be
   built at this rev or its uploads encode the old refusal.
   The `exact` CLI, contract check, and macOS/web/Linux plan builds
   still use the upstream pin; the Windows preview host builds from
