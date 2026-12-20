@@ -7,10 +7,21 @@ use serde_json::Value;
 pub(super) fn decode_org(value: &Value) -> koko_protocol::projects::ThreadOrg {
     let mut org: koko_protocol::projects::ThreadOrg =
         koko_protocol::projects::ThreadOrg::deserialize(value).unwrap_or_default();
-    if org.id.is_empty()
+    if org.id.trim().is_empty()
         && let Some(id) = value.get("id").and_then(Value::as_str)
     {
         org.id = id.to_string();
+    }
+    // Padding is not identity: the org joins its summary by
+    // id, so a padded join key (or lineage id) would never
+    // match the canonical thread id downstream. Blank
+    // lineage ids name nothing and read as absent.
+    org.id = org.id.trim().to_string();
+    for lineage in [&mut org.archived_with, &mut org.comparison_group_id] {
+        *lineage = lineage
+            .take()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
     }
     org
 }
@@ -199,5 +210,34 @@ pub(super) fn on_m8_detail_response(method: &str, result: Value, out: &mut LinkO
         _ => out.events.push(LinkEvent::M8CallDone {
             method: method.to_string(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_org;
+    use serde_json::json;
+
+    #[test]
+    fn decode_org_canonicalizes_join_and_lineage_ids() {
+        // Padding is not identity: a padded join key would
+        // never match the canonical thread id downstream,
+        // and blank lineage ids read as absent.
+        let org = decode_org(&json!({
+            "id": " t1 ",
+            "archived_with": " parent ",
+            "comparison_group_id": "  ",
+            "tags": ["urgent"],
+        }));
+        assert_eq!(org.id, "t1");
+        assert_eq!(org.archived_with, Some("parent".to_string()));
+        assert_eq!(org.comparison_group_id, None);
+        assert_eq!(org.tags, ["urgent"]);
+        // A blank org id falls back to the payload id,
+        // canonicalized the same way.
+        let org = decode_org(&json!({ "id": " t2 ", "older_at": "  " }));
+        assert_eq!(org.id, "t2");
+        assert_eq!(decode_org(&json!({})).id, "");
+        assert_eq!(decode_org(&json!({"id": "  "})).id, "");
     }
 }
