@@ -587,10 +587,14 @@ pub fn usage_row_caption(row: &UsageRow) -> String {
     // A non-finite cost is unmeasured, not "$NaN"; a negative
     // one is a credit ("-$1.50", never "$-1.50").
     if row.cost_usd.is_finite() && (row.cost_usd != 0.0 || !row.unpriced) {
-        let mut cost = if row.cost_usd < 0.0 {
-            format!("-${:.2}", row.cost_usd.abs())
+        // Sign follows the rounded amount: a sub-cent
+        // credit (or -0.0) rounds to zero and must not
+        // print "-$0.00"/"$-0.00".
+        let magnitude = format!("{:.2}", row.cost_usd.abs());
+        let mut cost = if row.cost_usd < 0.0 && magnitude != "0.00" {
+            format!("-${magnitude}")
         } else {
-            format!("${:.2}", row.cost_usd)
+            format!("${magnitude}")
         };
         if row.cost_estimated {
             cost.push_str(" est.");
@@ -996,6 +1000,10 @@ mod tests {
         );
         // A credit keeps its sign in front of the dollar.
         assert_eq!(usage_row_caption(&row(3, -1.5, false)), "3 turns · -$1.50");
+        // A sub-cent credit rounds to zero: no "-$0.00",
+        // and -0.0 is not "$-0.00" either.
+        assert_eq!(usage_row_caption(&row(1, -0.001, false)), "1 turn · $0.00");
+        assert_eq!(usage_row_caption(&row(1, -0.0, false)), "1 turn · $0.00");
         // Non-finite costs are unmeasured, never "$NaN"/"$inf".
         assert_eq!(usage_row_caption(&row(1, f64::NAN, false)), "1 turn");
         assert_eq!(

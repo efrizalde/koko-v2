@@ -862,7 +862,7 @@ fn open_thread_replaces_subscription_and_close_unsubscribes() {
     );
     assert!(matches!(
         &out.events[0],
-        LinkEvent::ThreadSubscribed { thread_id, subscription_id, .. }
+        LinkEvent::ThreadSubscribed { thread_id, subscription_id, head_seq: 5, .. }
             if thread_id == "t1" && subscription_id == "sub-t1"
     ));
     // The thread subscription's events.ready is not a second
@@ -887,6 +887,25 @@ fn open_thread_replaces_subscription_and_close_unsubscribes() {
     assert!(link.is_live());
     // Closing with no live thread subscription sends nothing.
     assert_eq!(link.close_thread().send.len(), 0);
+}
+
+#[test]
+fn thread_subscribe_negative_head_seq_clamps_to_zero() {
+    // Seqs start at 0 on the thread subscription too, as
+    // on the global one: a malformed negative head must
+    // not become a negative cursor for the shell.
+    let mut link = live_link();
+    link.open_thread("t1");
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"subscription_id": " sub-t1 ", "head_seq": -3,
+                                    "replay_ready": false}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::ThreadSubscribed { subscription_id, head_seq: 0, .. }
+            if subscription_id == "sub-t1"
+    ));
 }
 
 #[test]
@@ -1444,11 +1463,14 @@ fn blank_send_ack_and_terminal_notifications_name_nothing() {
     ));
     link.send_message("t1", &message, "m2");
     let out = link.on_frame(
-        &json!({"id": 6, "result": {"message_id": " m9 ", "turn_id": "turn-2"}}).to_string(),
+        &json!({"id": 6, "result": {"message_id": " m9 ", "turn_id": " turn-2 "}}).to_string(),
     );
+    // The padded turn echo folds too: it must match the
+    // transcript turn key, not carry its padding.
     assert!(matches!(
         &out.events[0],
-        LinkEvent::SendAccepted { message_id, .. } if message_id == "m9"
+        LinkEvent::SendAccepted { message_id, turn_id, .. }
+            if message_id == "m9" && turn_id == "turn-2"
     ));
     // Blank terminal ids drop for exited/activity too, not
     // just output: no phantom buffer events.

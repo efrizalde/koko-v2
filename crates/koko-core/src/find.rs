@@ -93,7 +93,10 @@ impl FindState {
         }
         self.hits = hits;
         self.truncated = result.truncated;
-        self.through_seq = result.through_seq;
+        // Seqs start at 0: a malformed negative watermark
+        // clamps there instead of becoming a negative
+        // paging cursor.
+        self.through_seq = result.through_seq.max(0);
         self.loading = false;
         self.error = None;
         self.index = self.first_index_from(reading);
@@ -144,7 +147,7 @@ impl FindState {
         // An empty page cannot advance the offset; paging
         // stops even if the daemon still claims truncation.
         self.truncated = result.truncated && raw > 0 && self.fetched < u32::MAX;
-        self.through_seq = result.through_seq;
+        self.through_seq = result.through_seq.max(0);
         if self.index.is_none() && !self.hits.is_empty() {
             self.index = Some(0);
         }
@@ -638,6 +641,23 @@ mod tests {
         assert_eq!(find.through_seq, 250);
         assert_eq!(find.hits.len(), 2);
         assert!(!find.truncated);
+    }
+
+    #[test]
+    fn negative_through_seq_clamps_to_zero() {
+        // Seqs start at 0: a malformed negative watermark
+        // from either the first page or an append clamps
+        // there instead of becoming a negative cursor.
+        let mut find = FindState::new();
+        find.begin_search("x");
+        let mut first = result(vec![hit(1, 0)], true);
+        first.through_seq = -7;
+        find.apply_result(first, None);
+        assert_eq!(find.through_seq, 0);
+        let mut page = result(vec![hit(5, 0)], false);
+        page.through_seq = -1;
+        assert!(find.append_result(page, 1));
+        assert_eq!(find.through_seq, 0);
     }
 
     #[test]

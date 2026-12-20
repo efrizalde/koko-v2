@@ -91,7 +91,11 @@ impl Link {
                         out.events.push(LinkEvent::ThreadSubscribed {
                             thread_id,
                             subscription_id,
-                            head_seq: sub.head_seq,
+                            // Seqs start at 0, as on the global
+                            // subscribe: a malformed negative
+                            // head clamps there instead of
+                            // becoming a negative cursor.
+                            head_seq: sub.head_seq.max(0),
                             snapshot: sub.snapshot,
                         });
                     } else {
@@ -202,7 +206,10 @@ impl Link {
                         } else {
                             sent.message_id.trim().to_string()
                         },
-                        turn_id: sent.turn_id,
+                        // Padding is not part of the turn id
+                        // either: a padded echo matches no
+                        // transcript turn key.
+                        turn_id: sent.turn_id.trim().to_string(),
                         queued: sent.queued,
                     });
                 }
@@ -314,7 +321,7 @@ impl Link {
                     out.events.push(LinkEvent::SendAccepted {
                         thread_id,
                         message_id: sent.message_id.trim().to_string(),
-                        turn_id: sent.turn_id,
+                        turn_id: sent.turn_id.trim().to_string(),
                         queued: sent.queued,
                     });
                 }
