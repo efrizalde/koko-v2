@@ -321,7 +321,7 @@ impl Koko {
                         });
                 let variant = if dark { "dark" } else { "light" };
                 let key = format!("{name}:{variant}");
-                self.settings_local(&key, "", value, SwitchState::Off);
+                self.settings_local(&key, "", value, None);
             }
             "prefsPermission" => {
                 // Only the picker's modes exist; a bogus value
