@@ -2837,3 +2837,84 @@ fn git_log_blank_thread_fetches_and_folds_nothing() {
     assert!(state.git_log_next_page().is_some(), "paging seeded");
     assert!(!state.fold_git_log_page("  ".to_string(), 1, GitLogResult::default()));
 }
+
+#[test]
+fn notes_and_tasks_fold_padded_blank_and_offset_edges() {
+    use koko_protocol::projects::NoteScope;
+    let note = |id: &str, extra: Value| -> NoteSummary {
+        let mut value = serde_json::json!({
+            "id": id, "scope": "project", "title": id, "preview": ""
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(value).unwrap()
+    };
+    let notes = vec![
+        // 12:00+09:00 is 03:00Z: earlier than 04:00Z even
+        // though the string sorts later.
+        note(
+            "n-offset",
+            serde_json::json!({ "project_id": " p1 ", "updated_at": "2026-12-19T12:00:00+09:00" }),
+        ),
+        note(
+            " n-new ",
+            serde_json::json!({ "project_id": "p1", "updated_at": " 2026-12-19T04:00:00Z " }),
+        ),
+        // Padded duplicate of n-new: one row.
+        note(
+            "n-new",
+            serde_json::json!({ "project_id": "p1", "updated_at": "2026-12-19T05:00:00Z" }),
+        ),
+        // Blank deleted stamp: still live.
+        note(
+            "n-live",
+            serde_json::json!({ "project_id": "p1", "deleted_at": "  ", "updated_at": "2026-12-19T06:00:00Z" }),
+        ),
+        note(
+            "n-orphan",
+            serde_json::json!({ "project_id": "  ", "updated_at": "2026-12-19T07:00:00Z" }),
+        ),
+    ];
+    // Scope folds padded project ids on both sides; a blank
+    // project argument matches only project-less notes.
+    let ids = |project| -> Vec<&str> {
+        notes_in_scope(&notes, NoteScope::Project, project)
+            .iter()
+            .map(|n| n.id.trim())
+            .collect()
+    };
+    assert_eq!(ids(Some(" p1 ")), ["n-offset", "n-new", "n-new", "n-live"]);
+    assert_eq!(ids(Some("  ")), ["n-orphan"]);
+    assert_eq!(ids(None), ["n-orphan"]);
+
+    let mut refs: Vec<&NoteSummary> = notes.iter().collect();
+    sort_notes(&mut refs, DeletedNotes::Exclude);
+    let sorted: Vec<&str> = refs.iter().map(|n| n.id.trim()).collect();
+    // Instant order (orphan 07:00, live 06:00, new 04:00,
+    // offset 03:00Z); the duplicate collapsed.
+    assert_eq!(sorted, ["n-orphan", "n-live", "n-new", "n-offset"]);
+
+    // Tasks: padded duplicate id is one card, equal ranks
+    // tie-break by trimmed key, id-less cards never collapse.
+    let task = |id: &str, key: &str| -> TaskItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "key": key, "scope": "global", "title": key,
+            "status": "todo", "rank": 1.0
+        }))
+        .unwrap()
+    };
+    let tasks = vec![
+        task(" k2 ", " ADE-2 "),
+        task("k1", "ADE-1"),
+        task("k2", "ADE-2"),
+        task(" ", "ADE-0"),
+        task("", "ADE-0"),
+    ];
+    let keys: Vec<&str> = tasks_in_column(&tasks, TaskStatus::Todo)
+        .iter()
+        .map(|t| t.key.trim())
+        .collect();
+    assert_eq!(keys, ["ADE-0", "ADE-0", "ADE-1", "ADE-2"]);
+}

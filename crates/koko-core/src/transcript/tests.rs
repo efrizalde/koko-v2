@@ -2321,3 +2321,61 @@ fn seed_dedupes_pending_requests_and_drops_blank_ids() {
     assert_eq!(state.pending_approvals.len(), 1);
     assert_eq!(state.pending_approvals[0].id, "a1");
 }
+
+#[test]
+fn user_message_parts_fold_blank_and_padded_edges() {
+    let message: koko_protocol::transcript::UserMessage = serde_json::from_value(json!({
+        "parts": [
+            {"type": "system_row", "kind": "schedule", "text": "  "},
+            {"type": "text", "text": "see "},
+            {"type": "file_mention", "path": "  "},
+            {"type": "file_mention", "path": " src/main.rs "},
+            {"type": "mention", "name": " alpha ", "display_name": "  "},
+            {"type": "mention", "name": "beta", "display_name": " Beta "},
+            {"type": "skill", "name": " "},
+            {"type": "skill", "name": " deploy "},
+            {"type": "attachment", "asset_id": "  ", "name": "ghost.txt",
+             "media_type": "text/plain"},
+            {"type": "attachment", "asset_id": " a1 ", "name": "  ",
+             "media_type": " text/plain "},
+            {"type": "attachment", "asset_id": "a1", "name": "log.txt",
+             "media_type": "text/plain"},
+            {"type": "image", "media_type": "  ", "data": "AAAA"},
+            {"type": "image", "media_type": "image/png", "data": "  "},
+            {"type": "image", "media_type": " image/png ", "data": " AAAA "},
+            {"type": "image", "media_type": "image/png", "data": "AAAA"},
+            {"type": "media", "media": {"hash": "  "}},
+            {"type": "media", "media": {"hash": " h1 "}},
+            {"type": "media", "media": {"hash": "h1"}},
+        ]
+    }))
+    .unwrap();
+    // A blank system row swallows nothing; blank mentions
+    // leave no stray sigil; padding is not part of a name.
+    assert_eq!(system_row_text(&message), None);
+    assert_eq!(user_text(&message), "see @src/main.rs@alpha@Beta$deploy");
+    // Blank asset ids drop, duplicates fold, blank names
+    // fall back to the asset id.
+    assert_eq!(
+        user_attachments(&message),
+        vec![("a1".to_string(), "text/plain".to_string(), "a1".to_string())]
+    );
+    // No broken data:/asset: sources; duplicates render once.
+    assert_eq!(
+        user_images(&message),
+        vec![
+            "data:image/png;base64,AAAA".to_string(),
+            "asset:h1".to_string()
+        ]
+    );
+    // A real system row still wins over the bubble.
+    let system: koko_protocol::transcript::UserMessage = serde_json::from_value(json!({
+        "parts": [
+            {"type": "system_row", "kind": "schedule", "text": "  "},
+            {"type": "system_row", "kind": "schedule", "text": "ran"},
+            {"type": "text", "text": "hi"},
+        ]
+    }))
+    .unwrap();
+    assert_eq!(system_row_text(&system), Some("ran".to_string()));
+}

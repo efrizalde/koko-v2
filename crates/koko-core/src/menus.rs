@@ -284,7 +284,10 @@ pub struct ThreadMenuInput {
     reason = "single surface builder, splitting scatters it"
 )]
 pub fn thread_menu(input: &ThreadMenuInput) -> MenuModel {
-    let id = &input.thread_id;
+    // Padding is not part of the id in test ids, and a blank
+    // id names no thread: its rows render disabled rather
+    // than acting on nothing (matching the child menu).
+    let id = input.thread_id.trim();
     let mut items = vec![
         MenuItem::new(
             "rename",
@@ -375,7 +378,13 @@ pub fn thread_menu(input: &ThreadMenuInput) -> MenuModel {
     below.disabled = !input.can_open_below;
     items.push(below);
     items.push(MenuItem::separator());
-    if let Some(branch) = &input.worktree_branch {
+    // A blank branch names no worktree to remove or show.
+    if let Some(branch) = input
+        .worktree_branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty())
+    {
         let mut remove = MenuItem::new(
             "worktree-cleanup",
             format!("thread-menu-worktree-cleanup-{id}"),
@@ -392,7 +401,7 @@ pub fn thread_menu(input: &ThreadMenuInput) -> MenuModel {
             "branch",
             MenuAction::None,
         );
-        branch_row.detail.clone_from(branch);
+        branch_row.detail = branch.to_string();
         branch_row.disabled = true;
         items.push(branch_row);
     }
@@ -405,6 +414,11 @@ pub fn thread_menu(input: &ThreadMenuInput) -> MenuModel {
     );
     archive.destructive = true;
     items.push(archive);
+    if id.is_empty() {
+        for item in &mut items {
+            item.disabled = true;
+        }
+    }
     MenuModel {
         test_id: "thread-menu",
         width: None,
@@ -636,7 +650,10 @@ pub struct ProjectMenuInput {
     reason = "single surface builder, splitting scatters it"
 )]
 pub fn project_menu(input: &ProjectMenuInput) -> MenuModel {
-    let id = &input.project_id;
+    // Padding is not part of the id in test ids, and a blank
+    // id names no project: its rows render disabled rather
+    // than acting on nothing (matching the child menu).
+    let id = input.project_id.trim();
     let mut items = vec![
         MenuItem::new(
             "new-thread",
@@ -695,20 +712,43 @@ pub fn project_menu(input: &ProjectMenuInput) -> MenuModel {
             "spaces",
             MenuAction::None,
         );
+        // Padding is not identity: a padded copy of the
+        // current space is still current, duplicates list
+        // once, and a blank id names no space to move to.
+        // A blank name falls back to the id so the row is
+        // never an unlabelled target.
+        // Current ids seed the seen set first: a stale
+        // non-current copy listed before the current copy
+        // must not offer moving to the space already held.
+        let mut seen: Vec<&str> = input
+            .spaces
+            .iter()
+            .filter(|s| s.current)
+            .map(|s| s.id.trim())
+            .collect();
         space.submenu = input
             .spaces
             .iter()
-            .filter(|s| !s.current)
-            .map(|s| {
-                MenuItem::new(
-                    &format!("move-to-space-{}", s.id),
-                    format!("move-to-space-{}", s.id),
-                    s.name.clone(),
+            .filter_map(|s| {
+                let space_id = s.id.trim();
+                if space_id.is_empty() || s.current || seen.contains(&space_id) {
+                    return None;
+                }
+                seen.push(space_id);
+                let name = s.name.trim();
+                Some(MenuItem::new(
+                    &format!("move-to-space-{space_id}"),
+                    format!("move-to-space-{space_id}"),
+                    if name.is_empty() {
+                        space_id.to_string()
+                    } else {
+                        name.to_string()
+                    },
                     "spaces",
                     MenuAction::MoveToSpace {
-                        space_id: Some(s.id.clone()),
+                        space_id: Some(space_id.to_string()),
                     },
-                )
+                ))
             })
             .collect();
         space.submenu.push(MenuItem::new(
@@ -739,6 +779,14 @@ pub fn project_menu(input: &ProjectMenuInput) -> MenuModel {
     remove.destructive = true;
     remove.requires_confirmation = false;
     items.push(remove);
+    if id.is_empty() {
+        for item in &mut items {
+            item.disabled = true;
+            for sub in &mut item.submenu {
+                sub.disabled = true;
+            }
+        }
+    }
     MenuModel {
         test_id: "project-menu",
         width: None,

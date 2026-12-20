@@ -702,3 +702,117 @@ fn machine_and_child_menus_refuse_blank_identities() {
     }
     assert!(!item(&menu, "parent").disabled);
 }
+
+#[test]
+fn thread_and_project_menus_fold_padded_and_blank_identities() {
+    // Padding is not part of the id in test ids, and a
+    // padded branch shows trimmed.
+    let menu = thread_menu(&ThreadMenuInput {
+        thread_id: " t1 ".to_string(),
+        worktree_branch: Some(" feat/x ".to_string()),
+        ..Default::default()
+    });
+    assert_eq!(item(&menu, "rename").test_id, "thread-menu-rename-t1");
+    assert_eq!(item(&menu, "worktree-branch").detail, "feat/x");
+    assert!(!item(&menu, "rename").disabled);
+
+    // A blank branch names no worktree: no remove/branch rows.
+    let menu = thread_menu(&ThreadMenuInput {
+        thread_id: "t1".to_string(),
+        worktree_branch: Some("  ".to_string()),
+        ..Default::default()
+    });
+    assert!(!labels(&menu).contains(&"Remove worktree…"));
+    assert!(!labels(&menu).contains(&"Branch"));
+
+    // A blank thread/project id disables every row rather
+    // than acting on nothing (matching the child menu).
+    let menu = thread_menu(&ThreadMenuInput {
+        thread_id: "  ".to_string(),
+        fork_targets: 1,
+        worktree_branch: Some("feat/x".to_string()),
+        ..Default::default()
+    });
+    assert!(menu.items.iter().all(|i| i.disabled));
+    let menu = project_menu(&ProjectMenuInput {
+        project_id: " ".to_string(),
+        spaces_supported: true,
+        spaces: vec![SpaceChoice {
+            id: "s1".to_string(),
+            name: "Work".to_string(),
+            current: false,
+        }],
+        ..Default::default()
+    });
+    assert!(menu.items.iter().all(|i| i.disabled));
+    assert!(item(&menu, "space").submenu.iter().all(|i| i.disabled));
+
+    // Spaces fold on trimmed identity: a padded duplicate
+    // lists once, a stale non-current copy of the current
+    // space is not offered, blank ids drop, and a blank
+    // name falls back to the id.
+    let menu = project_menu(&ProjectMenuInput {
+        project_id: " p1 ".to_string(),
+        spaces_supported: true,
+        spaces: vec![
+            SpaceChoice {
+                id: " s1 ".to_string(),
+                name: " Work ".to_string(),
+                current: false,
+            },
+            SpaceChoice {
+                id: "s1".to_string(),
+                name: "Work again".to_string(),
+                current: false,
+            },
+            SpaceChoice {
+                id: "s2".to_string(),
+                name: "Home".to_string(),
+                current: false,
+            },
+            SpaceChoice {
+                id: " s2 ".to_string(),
+                name: "Home".to_string(),
+                current: true,
+            },
+            SpaceChoice {
+                id: "  ".to_string(),
+                name: "Nowhere".to_string(),
+                current: false,
+            },
+            SpaceChoice {
+                id: "s3".to_string(),
+                name: "  ".to_string(),
+                current: false,
+            },
+        ],
+        ..Default::default()
+    });
+    assert_eq!(
+        item(&menu, "new-thread").test_id,
+        "project-menu-new-thread-p1"
+    );
+    let submenu = &item(&menu, "space").submenu;
+    let offered: Vec<(&str, &MenuAction)> = submenu
+        .iter()
+        .map(|i| (i.label.as_str(), &i.action))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            (
+                "Work",
+                &MenuAction::MoveToSpace {
+                    space_id: Some("s1".to_string())
+                }
+            ),
+            (
+                "s3",
+                &MenuAction::MoveToSpace {
+                    space_id: Some("s3".to_string())
+                }
+            ),
+            ("New space…", &MenuAction::MoveToSpace { space_id: None }),
+        ]
+    );
+}

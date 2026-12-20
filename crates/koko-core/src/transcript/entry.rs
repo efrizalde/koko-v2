@@ -350,19 +350,35 @@ pub fn user_text(message: &UserMessage) -> String {
     for part in &message.parts {
         match part {
             ContentPart::Text { text } => out.push_str(text),
+            // A blank mention names nothing: no stray `@`/`$`
+            // sigil, and padding is not part of the name. A
+            // blank display name falls back to the name.
             ContentPart::FileMention { path } => {
-                out.push('@');
-                out.push_str(path);
+                let path = path.trim();
+                if !path.is_empty() {
+                    out.push('@');
+                    out.push_str(path);
+                }
             }
             ContentPart::Mention {
                 name, display_name, ..
             } => {
-                out.push('@');
-                out.push_str(display_name.as_deref().unwrap_or(name));
+                let shown = display_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|shown| !shown.is_empty())
+                    .unwrap_or_else(|| name.trim());
+                if !shown.is_empty() {
+                    out.push('@');
+                    out.push_str(shown);
+                }
             }
             ContentPart::Skill { name, .. } => {
-                out.push('$');
-                out.push_str(name);
+                let name = name.trim();
+                if !name.is_empty() {
+                    out.push('$');
+                    out.push_str(name);
+                }
             }
             _ => {}
         }
@@ -371,48 +387,84 @@ pub fn user_text(message: &UserMessage) -> String {
 }
 
 /// Whether a user message is a system row (renders small, not a
-/// bubble).
+/// bubble). A blank system text is no row at all: it must not
+/// swallow the bubble (or the hand-off seed line) behind an
+/// empty small row.
 #[must_use]
 pub fn system_row_text(message: &UserMessage) -> Option<String> {
     message.parts.iter().find_map(|part| match part {
-        ContentPart::SystemRow { text, .. } => Some(text.clone()),
+        ContentPart::SystemRow { text, .. } if !text.trim().is_empty() => Some(text.clone()),
         _ => None,
     })
 }
 
 /// Attachment chips of a user message: (name, `media_type`, `asset_id`).
+/// A blank asset id names no attachment to open, padding is
+/// not identity (one asset listed twice is one chip), and a
+/// blank name falls back to the asset id so the chip is
+/// never an empty line.
 #[must_use]
 pub fn user_attachments(message: &UserMessage) -> Vec<(String, String, String)> {
-    message
-        .parts
-        .iter()
-        .filter_map(|part| match part {
-            ContentPart::Attachment {
-                asset_id,
-                name,
-                media_type,
-                ..
-            } => Some((name.clone(), media_type.clone(), asset_id.clone())),
-            _ => None,
-        })
-        .collect()
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    for part in &message.parts {
+        let ContentPart::Attachment {
+            asset_id,
+            name,
+            media_type,
+            ..
+        } = part
+        else {
+            continue;
+        };
+        let asset_id = asset_id.trim();
+        if asset_id.is_empty() || out.iter().any(|(_, _, kept)| kept == asset_id) {
+            continue;
+        }
+        let name = name.trim();
+        out.push((
+            if name.is_empty() {
+                asset_id.to_string()
+            } else {
+                name.to_string()
+            },
+            media_type.trim().to_string(),
+            asset_id.to_string(),
+        ));
+    }
+    out
 }
 
 /// Image sources in a user message (rendered as thumbnails
 /// above the bubble): inline data URLs and media assets.
+/// A blank payload, media type, or hash names no image —
+/// never a broken `data:;base64,` / `asset:` source — and
+/// the same source listed twice renders once.
 #[must_use]
 pub fn user_images(message: &UserMessage) -> Vec<String> {
-    message
-        .parts
-        .iter()
-        .filter_map(|part| match part {
+    let mut out: Vec<String> = Vec::new();
+    for part in &message.parts {
+        let source = match part {
             ContentPart::Image { media_type, data } => {
-                Some(format!("data:{media_type};base64,{data}"))
+                let (media_type, data) = (media_type.trim(), data.trim());
+                if media_type.is_empty() || data.is_empty() {
+                    continue;
+                }
+                format!("data:{media_type};base64,{data}")
             }
-            ContentPart::Media { media } => Some(format!("asset:{}", media.hash)),
-            _ => None,
-        })
-        .collect()
+            ContentPart::Media { media } => {
+                let hash = media.hash.trim();
+                if hash.is_empty() {
+                    continue;
+                }
+                format!("asset:{hash}")
+            }
+            _ => continue,
+        };
+        if !out.contains(&source) {
+            out.push(source);
+        }
+    }
+    out
 }
 
 /// Whether a block is root-origin assistant output (helper for
