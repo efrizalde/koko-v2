@@ -329,6 +329,13 @@ mod tests {
     }
 
     #[test]
+    fn prefs_padded_icon_set_restores_the_chosen_pack() {
+        let mut ui = SettingsUi::default();
+        ui.load_prefs(Some(r#"{"iconSet":" kawaii "}"#));
+        assert_eq!(ui.icons.selected(), "kawaii");
+    }
+
+    #[test]
     fn prefs_unreadable_file_fails_closed_with_masking_on() {
         let mut ui = SettingsUi::default();
         ui.load_prefs(Some("{not json"));
@@ -516,7 +523,10 @@ impl SettingsUi {
                         v.get("privacyMask").and_then(Value::as_bool),
                         PrefsReadability::Readable,
                     );
-                    let saved = v.get("iconSet").and_then(Value::as_str);
+                    // A padded saved pack names the pack it
+                    // pads; resolving it verbatim would fall
+                    // back to the default set every restart.
+                    let saved = v.get("iconSet").and_then(Value::as_str).map(str::trim);
                     self.icons = IconSelection::resolve(saved, BTreeSet::new());
                 }
                 _ => {

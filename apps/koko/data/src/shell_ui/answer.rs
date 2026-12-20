@@ -149,11 +149,24 @@ impl Koko {
                         else {
                             continue;
                         };
+                        // The open arm refuses a padded/blank
+                        // ref; a persisted one keys a junk twin
+                        // of the canonical tab (or, for chat, a
+                        // second chat beside the one load_thread
+                        // adds), and content actions would fetch
+                        // the padded/blank ref. A chat tab names
+                        // its own thread or it is that twin.
+                        let ref_id = json_str(tab, "ref_id");
+                        if !crate::is_canonical_id(&ref_id)
+                            || (kind == TabKind::Chat && ref_id != *thread_id)
+                        {
+                            continue;
+                        }
                         let tab = DockTab::new(
                             kind,
-                            json_str(tab, "title"),
+                            json_str(tab, "title").trim().to_string(),
                             thread_id.clone(),
-                            json_str(tab, "ref_id"),
+                            ref_id,
                         );
                         if !tabs.iter().any(|kept| kept.key == tab.key) {
                             tabs.push(tab);

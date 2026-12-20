@@ -370,19 +370,19 @@ fn load_composer_state_tolerates_malformed_fields() {
 
     koko.load_composer_state(
         r#"{
-            "drafts": {"k": {
+            "drafts": {"thread:t1": {
                 "text": 5,
                 "attachments": [
                     {"label": "file1", "assetId": "", "size": -3},
                     {"label": "image1", "assetId": "a1", "size": 10}
                 ],
-                "quotes": [{"id": "q", "sourceSeq": "x"}]
+                "quotes": [{"id": "q", "text": "hi", "sourceSeq": "x"}]
             }},
-            "favorites": ["a", 3, null],
+            "favorites": ["a:b", 3, null],
             "draftTarget": {"kind": "", "instance": "", "model": "", "effort": "", "mode": "bogus"}
         }"#,
     );
-    let restored = &koko.composer.drafts["k"];
+    let restored = &koko.composer.drafts["thread:t1"];
     assert_eq!(restored.text, "");
     // An empty asset id is no asset: stale, not ready.
     assert_eq!(restored.attachments[0].asset_id, None);
@@ -396,7 +396,7 @@ fn load_composer_state_tolerates_malformed_fields() {
         koko_core::composer::AttachmentState::Ready
     );
     assert_eq!(restored.quotes[0].source_seq, 0);
-    assert_eq!(koko.composer.favorites, ["a"]);
+    assert_eq!(koko.composer.favorites, ["a:b"]);
     assert_eq!(koko.composer.draft_target.provider.kind, "claude-code");
     assert_eq!(koko.composer.draft_target.provider.instance, "default");
     assert_eq!(koko.composer.draft_target.model, None);
