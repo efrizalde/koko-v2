@@ -4,8 +4,8 @@
 
 use super::{Effect, effect};
 use koko_protocol::projects::{
-    GitLogEntry, GitLogParams, GitLogResult, HistorySearchParams, ThreadFindHit, ThreadsFindParams,
-    ThreadsFindResult,
+    GitLogEntry, GitLogParams, GitLogResult, HistorySearchParams, ThreadFindHit, ThreadFindPart,
+    ThreadsFindParams, ThreadsFindResult,
 };
 use std::collections::HashSet;
 
@@ -79,6 +79,12 @@ impl HistorySearchState {
         let mut seen: HashSet<&str> = self.hit_ids.iter().map(String::as_str).collect();
         let mut added = Vec::new();
         for hit in &result.threads {
+            // A hit with no id cannot be opened and carries
+            // nothing but the id here, so it drops instead of
+            // collapsing every blank hit into one blank row.
+            if hit.thread.id.trim().is_empty() {
+                continue;
+            }
             // Insert as we go: duplicates inside one page drop too.
             if seen.insert(hit.thread.id.as_str()) {
                 added.push(hit.thread.id.clone());
@@ -180,16 +186,19 @@ impl FindState {
         if offset == 0 {
             self.hits.clear();
         }
-        let mut seen: HashSet<(i64, &str, u32)> = self
+        // The part is part of the identity: one tool call can
+        // match in its input and its output at the same
+        // offset, and those are two hits, not a repeat.
+        let mut seen: HashSet<(i64, ThreadFindPart, &str, u32)> = self
             .hits
             .iter()
-            .map(|h| (h.seq, h.item_id.as_str(), h.offset))
+            .map(|h| (h.seq, h.part, h.item_id.as_str(), h.offset))
             .collect();
         // Insert as we go: duplicates inside one page drop too.
         let fresh: Vec<ThreadFindHit> = result
             .hits
             .iter()
-            .filter(|h| seen.insert((h.seq, h.item_id.as_str(), h.offset)))
+            .filter(|h| seen.insert((h.seq, h.part, h.item_id.as_str(), h.offset)))
             .cloned()
             .collect();
         self.hits.extend(fresh);
@@ -320,12 +329,20 @@ impl GitLogState {
         if offset == 0 {
             self.commits.clear();
         }
-        let mut seen: HashSet<&str> = self.commits.iter().map(|c| c.hash.as_str()).collect();
-        // Insert as we go: duplicates inside one page drop too.
+        let mut seen: HashSet<&str> = self
+            .commits
+            .iter()
+            .map(|c| c.hash.as_str())
+            .filter(|hash| !hash.trim().is_empty())
+            .collect();
+        // Insert as we go: duplicates inside one page drop
+        // too. A commit with no hash has no identity to
+        // dedupe on, so it always lists rather than
+        // collapsing every hashless commit into one row.
         let fresh: Vec<GitLogEntry> = result
             .commits
             .iter()
-            .filter(|c| seen.insert(c.hash.as_str()))
+            .filter(|c| c.hash.trim().is_empty() || seen.insert(c.hash.as_str()))
             .cloned()
             .collect();
         self.commits.extend(fresh);

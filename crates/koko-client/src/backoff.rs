@@ -106,4 +106,21 @@ mod tests {
         b.reset();
         assert_eq!(b.ceiling(), Duration::from_millis(500));
     }
+
+    #[test]
+    fn capped_backoff_stays_capped_and_clones_are_independent() {
+        let mut b = Backoff::new();
+        for _ in 0..100 {
+            assert!(b.next_delay(1.0) <= Duration::from_secs(15));
+        }
+        assert_eq!(b.ceiling(), Duration::from_secs(15));
+        // A clone carries the attempt count but then diverges:
+        // resetting one must not reset the other.
+        let mut cloned = b.clone();
+        cloned.reset();
+        assert_eq!(cloned.ceiling(), Duration::from_millis(500));
+        assert_eq!(b.ceiling(), Duration::from_secs(15));
+        // Default is a fresh sequence, like `new`.
+        assert_eq!(Backoff::default().ceiling(), Duration::from_millis(500));
+    }
 }

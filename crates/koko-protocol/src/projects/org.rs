@@ -593,7 +593,7 @@ pub enum ThreadFindRole {
 }
 
 /// Which text of a transcript row a find hit is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadFindPart {
     /// Prompt or assistant message text.

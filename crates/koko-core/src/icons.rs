@@ -62,7 +62,8 @@ impl IconKind {
             "license" | "licence" | "copying" | "notice" | "authors" | "changelog" | "readme"
             | "contributing" => return Self::Doc,
             ".gitignore" | ".gitattributes" | ".gitmodules" | ".dockerignore" | ".editorconfig"
-            | ".npmrc" | ".nvmrc" | ".tool-versions" | ".envrc" => {
+            | ".npmrc" | ".nvmrc" | ".tool-versions" | ".envrc" | "go.mod" | "go.sum"
+            | "pipfile" => {
                 return Self::Config;
             }
             // Suffixed variants keep the family: Dockerfile.dev,
@@ -90,7 +91,7 @@ impl IconKind {
             | "swift" | "rb" | "sh" | "bash" | "zsh" | "fish" | "html" | "htm" | "css" | "scss"
             | "sass" | "less" | "sql" | "vue" | "svelte" | "php" | "cs" | "fs" | "ex" | "exs"
             | "erl" | "clj" | "cljs" | "scala" | "pl" | "pm" | "lua" | "r" | "dart" | "groovy"
-            | "ps1" | "bat" | "cmd" | "hs" | "ml" | "zig" | "nim" | "sol" => Self::Code,
+            | "ps1" | "bat" | "cmd" | "hs" | "ml" | "zig" | "nim" | "sol" | "nix" => Self::Code,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" | "tif"
             | "tiff" | "heic" | "heif" => Self::Image,
             "md" | "markdown" | "txt" | "pdf" | "doc" | "docx" | "rtf" | "odt" | "epub"
@@ -543,5 +544,18 @@ mod tests {
         assert_eq!(IconKind::for_file_name("backup.tar"), IconKind::Archive);
         assert_eq!(IconKind::for_file_name("résumé.PDF"), IconKind::Doc);
         assert_eq!(IconKind::for_file_name("photo.HEİC"), IconKind::File);
+    }
+
+    #[test]
+    fn module_and_lockfile_names_classify_as_config() {
+        // Manifests whose extension alone says nothing still
+        // read as config, in any case and under a path.
+        for name in ["go.mod", "go.sum", "Pipfile", "repo/GO.MOD"] {
+            assert_eq!(IconKind::for_file_name(name), IconKind::Config, "{name}");
+        }
+        // But a merely similar stem keeps its own extension.
+        assert_eq!(IconKind::for_file_name("go.mod.rs"), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("mygo.mod"), IconKind::File);
+        assert_eq!(IconKind::for_file_name("flake.nix"), IconKind::Code);
     }
 }
