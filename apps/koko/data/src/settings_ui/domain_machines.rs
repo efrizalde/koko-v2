@@ -3,8 +3,8 @@
 //! re-exported by the parent module.
 
 use super::{
-    Answer, ContractValue, DataError, Json, Koko, StoragePhase, Store, Value, arg_bool, arg_str,
-    arg_u64, json, json_bool, json_str, methods, shapes,
+    Answer, ContractValue, DataError, Json, Koko, StoragePhase, Store, Value, arg_bool,
+    arg_bool_opt, arg_str, arg_u64, json, json_bool, json_str, methods, shapes,
 };
 
 impl Koko {
@@ -40,7 +40,11 @@ impl Koko {
                 self.announce();
             }
             "pairingElevated" => {
-                self.settings_page.pairing.allow_elevated = arg_bool(args, 0);
+                // The elevated approval only moves on a real
+                // switch reading, never a bogus arg read as off.
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.settings_page.pairing.allow_elevated = on;
+                }
                 self.announce();
             }
             "pairingExpiry" => {
@@ -246,7 +250,9 @@ impl Koko {
                 self.announce();
             }
             "machineRemoveStolen" => {
-                self.settings_page.remove_stolen = arg_bool(args, 0);
+                if let Some(on) = arg_bool_opt(args, 0) {
+                    self.settings_page.remove_stolen = on;
+                }
                 self.announce();
             }
             "machineRemoveConfirm" => {

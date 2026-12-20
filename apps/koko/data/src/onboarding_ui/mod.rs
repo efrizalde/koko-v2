@@ -36,8 +36,8 @@ pub(crate) use koko_protocol::surfaces::{
 pub(crate) use serde_json::{Value as Json, json};
 
 pub(crate) use crate::settings_ui::{
-    SettingsToast, arg_bool, parse_permission_mode, theme_from_wire, theme_wire, window_from_wire,
-    window_wire,
+    SettingsToast, arg_bool, arg_bool_opt, parse_permission_mode, theme_from_wire, theme_wire,
+    window_from_wire, window_wire,
 };
 pub(crate) use crate::shapes::{self, ContractValue};
 pub(crate) use crate::{Koko, RowEntry, arg_f64, arg_str};

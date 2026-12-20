@@ -53,15 +53,29 @@ impl Koko {
                 self.announce();
             }
             "agentPick" => {
-                self.onboarding.popover_kind = arg_str(args, 0);
+                // An empty kind names no tile; keep the open
+                // popover instead of pointing it at nothing.
+                let kind = arg_str(args, 0);
+                if !kind.is_empty() {
+                    self.onboarding.popover_kind = kind;
+                }
                 self.announce();
             }
             "agentMakeDefault" => {
-                self.onboarding.picked_agent = Some(arg_str(args, 0));
+                // An empty kind is not a pick: Some("") would
+                // shadow the tile-derived default agent.
+                let kind = arg_str(args, 0);
+                if !kind.is_empty() {
+                    self.onboarding.picked_agent = Some(kind);
+                }
                 self.announce();
             }
             "agentSignInBrowser" => {
                 let kind = arg_str(args, 0);
+                if kind.is_empty() {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 self.onboarding
                     .transients
                     .entry(kind.clone())
@@ -141,8 +155,14 @@ impl Koko {
                 self.announce();
             }
             "agentEnabled" => {
+                // A missing/non-bool switch arg disables
+                // nothing; reading it as off would persist a
+                // disabled provider the user never touched.
                 let kind = arg_str(args, 0);
-                let enabled = arg_bool(args, 1);
+                let Some(enabled) = arg_bool_opt(args, 1).filter(|_| !kind.is_empty()) else {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                };
                 let params = self.settings_page.store.as_mut().and_then(|s| {
                     s.set_provider_disabled(
                         &kind,
@@ -190,11 +210,17 @@ impl Koko {
                 self.announce();
             }
             "projectsMode" => {
-                self.onboarding.projects.mode = match arg_str(args, 0).as_str() {
-                    "all" => ImportMode::AllChats,
-                    "none" => ImportMode::DontImport,
-                    _ => ImportMode::Latest50,
-                };
+                // Only the segmented row's modes exist; a
+                // bogus mode keeps the chosen import scope
+                // instead of resetting it to Latest50.
+                if let Some(mode) = match arg_str(args, 0).as_str() {
+                    "suggested" => Some(ImportMode::Latest50),
+                    "all" => Some(ImportMode::AllChats),
+                    "none" => Some(ImportMode::DontImport),
+                    _ => None,
+                } {
+                    self.onboarding.projects.mode = mode;
+                }
                 self.announce();
             }
             "projectToggle" => {
@@ -239,6 +265,13 @@ impl Koko {
                 self.announce();
             }
             "prefsTheme" => {
+                // Only the picker's themes exist; a bogus
+                // value keeps the chosen theme instead of
+                // resetting it to System and dirtying prefs.
+                if !matches!(arg_str(args, 0).as_str(), "system" | "light" | "dark") {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 let theme = theme_from_wire(&arg_str(args, 0));
                 self.onboarding.prefs.theme = theme;
                 self.settings_page.prefs.theme = theme;
@@ -246,6 +279,12 @@ impl Koko {
                 self.announce();
             }
             "prefsWindow" => {
+                // As prefsTheme: a bogus value must not reset
+                // the window choice and re-apply materials.
+                if !matches!(arg_str(args, 0).as_str(), "solid" | "sidebar" | "full") {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 let choice = window_from_wire(&arg_str(args, 0));
                 self.onboarding.prefs.window = choice;
                 let platform = self.settings_page.platform;
@@ -263,7 +302,9 @@ impl Koko {
                 self.announce();
             }
             "prefsAdjust" => {
-                self.onboarding.prefs_adjust_open = arg_bool(args, 0);
+                if let Some(open) = arg_bool_opt(args, 0) {
+                    self.onboarding.prefs_adjust_open = open;
+                }
                 self.announce();
             }
             "prefsSlider" => {
@@ -283,6 +324,17 @@ impl Koko {
                 self.settings_local(&key, "", value, SwitchState::Off);
             }
             "prefsPermission" => {
+                // Only the picker's modes exist; a bogus value
+                // parses as Supervised and would persist that
+                // over the chosen mode (and reset the retry
+                // attempt count).
+                if !matches!(
+                    arg_str(args, 0).as_str(),
+                    "supervised" | "accept-edits" | "auto" | "full-access"
+                ) {
+                    self.announce();
+                    return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
+                }
                 let mode = parse_permission_mode(&arg_str(args, 0));
                 self.onboarding.prefs.permission_mode = mode;
                 self.onboarding.permission_attempts = 0;
@@ -311,15 +363,21 @@ impl Koko {
             "addProjectGroup" => {
                 // Mode toggle on the browse step; switching
                 // drops any scan so stale members never apply.
+                // Re-picking the current mode (or a bogus arg,
+                // or the onboarding picker, which has no mode
+                // toggle) changes nothing and keeps the scan.
                 let state = &mut self.onboarding.add_project;
-                if state.purpose == AddProjectPurpose::Shell {
-                    state.group = arg_bool(args, 0);
+                if state.purpose == AddProjectPurpose::Shell
+                    && let Some(group) = arg_bool_opt(args, 0)
+                    && group != state.group
+                {
+                    state.group = group;
+                    state.step_scan = false;
+                    state.scan_loading = false;
+                    state.scan = None;
+                    state.scan_selected.clear();
+                    state.problem.clear();
                 }
-                state.step_scan = false;
-                state.scan_loading = false;
-                state.scan = None;
-                state.scan_selected.clear();
-                state.problem.clear();
                 self.announce();
             }
             "addProjectBack" => {
