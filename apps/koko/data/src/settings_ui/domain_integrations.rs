@@ -27,7 +27,7 @@ impl Koko {
                 self.announce();
             }
             "integrationsProject" => {
-                if let Some(project) = arg_str_opt(args, 0).filter(|project| !project.is_empty()) {
+                if let Some(project) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.integrations_project = project;
                     self.settings_fetch_tab(store);
                 }
@@ -80,7 +80,7 @@ impl Koko {
                 self.announce();
             }
             "integrationsLogin" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.integrations.changed",
@@ -113,7 +113,7 @@ impl Koko {
                 self.announce();
             }
             "skillsCopy" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.skills",
@@ -124,7 +124,7 @@ impl Koko {
                 self.announce();
             }
             "skillsCopyMissing" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.skills",
@@ -153,7 +153,7 @@ impl Koko {
                 self.announce();
             }
             "pluginsCopy" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.plugins",
@@ -166,7 +166,7 @@ impl Koko {
             "projectsSelect" => {
                 // A bogus pick cleared the chosen project
                 // and dropped the loaded worktrees.
-                if let Some(project) = arg_str_opt(args, 0).filter(|project| !project.is_empty()) {
+                if let Some(project) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.projects_selected = project;
                     self.settings_page.worktrees_loaded = false;
                     self.settings_fetch_tab(store);
@@ -306,7 +306,7 @@ impl Koko {
                 self.announce();
             }
             "computerAllowedRemove" => {
-                let Some(app) = arg_str_opt(args, 0).filter(|app| !app.is_empty()) else {
+                let Some(app) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };

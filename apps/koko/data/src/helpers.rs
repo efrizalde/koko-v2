@@ -483,6 +483,15 @@ pub(crate) fn arg_str_opt(args: &[Value], index: usize) -> Option<String> {
 /// non-number, negative, fractional, or non-finite. A plain
 /// `as usize` cast saturates -1/NaN to 0, which would choose
 /// (or remove, or drop) the first row for a bogus arg.
+/// Whether a text arg names an identity exactly: non-empty
+/// with no surrounding whitespace. A padded id (`" p1 "`)
+/// passes a trim-emptiness guard yet matches no row, so
+/// storing or sending it persists/sends a junk identity
+/// distinct from the real one.
+pub(crate) fn is_canonical_id(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value
+}
+
 pub(crate) fn arg_index(args: &[Value], index: usize) -> Option<usize> {
     match args.get(index) {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => (*n

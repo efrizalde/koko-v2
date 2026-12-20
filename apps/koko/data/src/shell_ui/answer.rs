@@ -253,7 +253,7 @@ impl Koko {
                 // as "" would open the dialog and refetch
                 // unscoped, wiping query and cursor.
                 if let Some(project) = arg_str_opt(args, 0)
-                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                    .filter(|project| project.is_empty() || crate::is_canonical_id(project))
                 {
                     frames.extend(self.shell_archived_open(if project.is_empty() {
                         None
@@ -349,11 +349,11 @@ impl Koko {
                     _ => None,
                 };
                 if let (Some(kind), Some(model), Some(effort), Some(mode)) = (
-                    arg_str_opt(args, 0).filter(|kind| !kind.trim().is_empty()),
+                    arg_str_opt(args, 0).filter(|kind| crate::is_canonical_id(kind)),
                     arg_str_opt(args, 1)
-                        .filter(|model| model.is_empty() || !model.trim().is_empty()),
+                        .filter(|model| model.is_empty() || crate::is_canonical_id(model)),
                     arg_str_opt(args, 2)
-                        .filter(|effort| effort.is_empty() || !effort.trim().is_empty()),
+                        .filter(|effort| effort.is_empty() || crate::is_canonical_id(effort)),
                     mode,
                 ) {
                     frames.extend(self.shell_coordinator_switch(
@@ -391,7 +391,7 @@ impl Koko {
                 // As archivedOpen: a bogus project arg opens
                 // no all-projects dialog and clears no filter.
                 if let Some(project) = arg_str_opt(args, 0)
-                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                    .filter(|project| project.is_empty() || crate::is_canonical_id(project))
                 {
                     frames.extend(self.shell_sessions_open(if project.is_empty() {
                         None
@@ -411,8 +411,8 @@ impl Koko {
             // non-string arg names no filter and must not
             // clear the chosen one (or refetch unfiltered).
             "sessionsAgent" => {
-                if let Some(kind) =
-                    arg_str_opt(args, 0).filter(|kind| kind.is_empty() || !kind.trim().is_empty())
+                if let Some(kind) = arg_str_opt(args, 0)
+                    .filter(|kind| kind.is_empty() || crate::is_canonical_id(kind))
                 {
                     self.shell.sessions.agent = if kind.is_empty() { None } else { Some(kind) };
                     frames.extend(self.shell_sessions_fetch());
@@ -420,7 +420,7 @@ impl Koko {
             }
             "sessionsProject" => {
                 if let Some(project) = arg_str_opt(args, 0)
-                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                    .filter(|project| project.is_empty() || crate::is_canonical_id(project))
                 {
                     self.shell.sessions.project = if project.is_empty() {
                         None
@@ -553,7 +553,7 @@ impl Koko {
                 if let (Some(kind), Some(title), Some(ref_id)) = (
                     TabKind::from_id(&arg_str(args, 0)),
                     arg_str_opt(args, 1),
-                    arg_str_opt(args, 2).filter(|r| !r.trim().is_empty()),
+                    arg_str_opt(args, 2).filter(|r| crate::is_canonical_id(r)),
                 ) {
                     frames.extend(self.shell_dock_open_tab(kind, title, ref_id));
                 }
@@ -619,7 +619,7 @@ impl Koko {
                 // Explicit "" picks no space; a bogus arg
                 // keeps the chosen one (and does not persist).
                 if let Some(id) = arg_str_opt(args, 0)
-                    && (id.is_empty() || !id.trim().is_empty())
+                    && (id.is_empty() || crate::is_canonical_id(&id))
                 {
                     self.shell.active_space = if id.is_empty() { None } else { Some(id) };
                     self.shell.persist_dirty = true;
@@ -656,7 +656,7 @@ impl Koko {
             "machineRow" => frames.extend(self.shell_machine_row_press(store)),
             "machinePick" => {
                 if let Some(id) = arg_str_opt(args, 0)
-                    && (id.is_empty() || !id.trim().is_empty())
+                    && (id.is_empty() || crate::is_canonical_id(&id))
                 {
                     self.shell.machine_filter = if id.is_empty() { None } else { Some(id) };
                     self.shell.menu = None;
@@ -668,7 +668,7 @@ impl Koko {
                 // No picker row names an empty harness kind.
                 if let (Some(fork), Some(kind)) = (
                     &mut self.shell.fork,
-                    arg_str_opt(args, 0).filter(|k| !k.trim().is_empty()),
+                    arg_str_opt(args, 0).filter(|k| crate::is_canonical_id(k)),
                 ) {
                     fork.provider_kind = kind;
                 }
@@ -746,7 +746,7 @@ impl Koko {
             "worktreeClose" => self.shell.worktree = None,
             "childToggle" => {
                 let parent = arg_str(args, 0);
-                if !parent.trim().is_empty() {
+                if crate::is_canonical_id(&parent) {
                     let open = self.children_expanded.get(&parent).copied().unwrap_or(true);
                     self.children_expanded.insert(parent, !open);
                     self.shell.persist_dirty = true;
@@ -754,7 +754,7 @@ impl Koko {
             }
             "childDismiss" => {
                 let child = arg_str(args, 0);
-                if !child.trim().is_empty() {
+                if crate::is_canonical_id(&child) {
                     self.dismissed_children.insert(child);
                     self.shell.persist_dirty = true;
                 }
@@ -790,7 +790,7 @@ impl Koko {
             "selectThreadShell" => {
                 // An empty/missing id names no thread; selecting
                 // "" would wipe the open transcript and draft.
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.trim().is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| crate::is_canonical_id(id)) {
                     frames.extend(self.shell_select_thread(&id));
                 }
             }

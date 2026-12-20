@@ -190,7 +190,7 @@ impl Koko {
             kind,
             "thread" | "titlebar" | "project" | "child" | "handoff"
         );
-        if (anchored && id.trim().is_empty())
+        if (anchored && !crate::is_canonical_id(id))
             || !matches!(
                 kind,
                 "thread"

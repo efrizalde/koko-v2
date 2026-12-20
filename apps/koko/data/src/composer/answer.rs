@@ -220,7 +220,9 @@ impl Koko {
                 let (Some(kind), Some(model)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
                     return ok();
                 };
-                if kind.trim().is_empty() || (!model.is_empty() && model.trim().is_empty()) {
+                if !crate::is_canonical_id(&kind)
+                    || (!model.is_empty() && !crate::is_canonical_id(&model))
+                {
                     return ok();
                 }
                 let frames = self.pick_model(&kind, &model);
@@ -231,7 +233,7 @@ impl Koko {
                 // An empty/missing kind names no agent: it
                 // would clear the chosen agent, reset the cap,
                 // and fetch a catalog for kind "".
-                let Some(kind) = arg_str_opt(args, 0).filter(|k| !k.trim().is_empty()) else {
+                let Some(kind) = arg_str_opt(args, 0).filter(|k| crate::is_canonical_id(k)) else {
                     return ok();
                 };
                 self.composer.model_agent = kind;
@@ -270,7 +272,7 @@ impl Koko {
                 let (Some(kind), Some(model)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
                     return ok();
                 };
-                if kind.trim().is_empty() || model.trim().is_empty() {
+                if !crate::is_canonical_id(&kind) || !crate::is_canonical_id(&model) {
                     return ok();
                 }
                 self.toggle_favorite(&kind, &model);
@@ -280,7 +282,7 @@ impl Koko {
                 // Missing/non-string keeps the chosen effort;
                 // explicit "" is the default row and clears.
                 let Some(level) = arg_str_opt(args, 0)
-                    .filter(|level| level.is_empty() || !level.trim().is_empty())
+                    .filter(|level| level.is_empty() || crate::is_canonical_id(level))
                 else {
                     return ok();
                 };
@@ -305,8 +307,8 @@ impl Koko {
             "pickBranch" => {
                 // Missing/non-string keeps the chosen branch;
                 // explicit "" is the default-branch row.
-                let Some(name) =
-                    arg_str_opt(args, 0).filter(|name| name.is_empty() || !name.trim().is_empty())
+                let Some(name) = arg_str_opt(args, 0)
+                    .filter(|name| name.is_empty() || crate::is_canonical_id(name))
                 else {
                     return ok();
                 };

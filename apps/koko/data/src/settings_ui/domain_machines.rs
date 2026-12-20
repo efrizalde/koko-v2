@@ -88,7 +88,7 @@ impl Koko {
                 self.announce();
             }
             "tokenRevoke" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.tokens.changed",
@@ -177,7 +177,7 @@ impl Koko {
                 self.announce();
             }
             "harnessUpdate" => {
-                let Some(kind) = arg_str_opt(args, 0).filter(|kind| !kind.is_empty()) else {
+                let Some(kind) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
@@ -272,7 +272,7 @@ impl Koko {
             "machineRename" => {
                 // Bogus text renamed the machine to "".
                 if let (Some(id), Some(name)) = (
-                    arg_str_opt(args, 0).filter(|id| !id.is_empty()),
+                    arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
                     arg_str_opt(args, 1),
                 ) {
                     self.surface_call(
@@ -287,7 +287,7 @@ impl Koko {
             "machineRemoveOpen" => {
                 // A bogus id cleared the pending target
                 // and the stolen checkbox with it.
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.remove_machine = id;
                     self.settings_page.remove_stolen = false;
                 }
@@ -365,7 +365,7 @@ impl Koko {
                 self.announce();
             }
             "machineAddFound" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.network.changed",
@@ -376,7 +376,7 @@ impl Koko {
                 self.announce();
             }
             "machineMergeFound" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.network.changed",
@@ -412,7 +412,7 @@ impl Koko {
                 self.announce();
             }
             "outboxRetry" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.network.changed",
@@ -423,7 +423,7 @@ impl Koko {
                 self.announce();
             }
             "outboxCancel" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.surface_call(
                         store,
                         "settings.network.changed",

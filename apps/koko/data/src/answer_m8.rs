@@ -16,7 +16,7 @@ impl Koko {
                 // An empty id names no row; toggling it would
                 // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     Self::toggle(&mut self.collapsed, &id);
                 }
                 Ok(self.persist_ui())
@@ -25,7 +25,7 @@ impl Koko {
                 // An empty id names no row; toggling it would
                 // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     Self::toggle(&mut self.show_all, &id);
                 }
                 Ok(self.persist_ui())
@@ -34,7 +34,7 @@ impl Koko {
                 // An empty id names no row; toggling it would
                 // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     Self::toggle(&mut self.older_open, &id);
                 }
                 Ok(self.persist_ui())
@@ -76,8 +76,7 @@ impl Koko {
                 };
                 if let (Some(kind), Some(agent)) = (
                     kind,
-                    arg_str_opt(args, 1)
-                        .filter(|agent| agent.is_empty() || !agent.trim().is_empty()),
+                    arg_str_opt(args, 1).filter(|agent| agent.is_empty() || is_canonical_id(agent)),
                 ) {
                     self.filter.threads = kind;
                     self.filter.agent = if agent.is_empty() { None } else { Some(agent) };
@@ -278,7 +277,7 @@ impl Koko {
                 // nobody chose to pause. An empty id names no
                 // schedule either.
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty()
+                if is_canonical_id(&id)
                     && let Some(Value::Bool(enabled)) = args.get(1)
                 {
                     let req = projects::schedules_set_enabled(
@@ -295,7 +294,7 @@ impl Koko {
             }
             "scheduleRun" => {
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     let req = projects::schedules_run(&id);
                     self.send_m8(store, req);
                 }
@@ -303,7 +302,7 @@ impl Koko {
             }
             "scheduleDelete" => {
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     let req = projects::schedules_delete(&id);
                     self.send_m8(store, req);
                 }
@@ -313,7 +312,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if self.m8_schedule_detail_id == id {
                     self.m8_schedule_detail_id.clear();
-                } else if !id.trim().is_empty() {
+                } else if is_canonical_id(&id) {
                     self.m8_schedule_detail_id = id.clone();
                     // A reopened panel re-asks; rows gate on the
                     // owner, so the old history never flashes.
@@ -343,7 +342,7 @@ impl Koko {
             }
             "tidyCheck" => {
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     self.m8_tidy_project = id.clone();
                     self.m8_tidy_offer = None;
                     self.m8_tidy_note.clear();
@@ -375,7 +374,7 @@ impl Koko {
                 // As scheduleSetEnabled: a non-bool arg names
                 // no pin state, and an empty id names no note.
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty()
+                if is_canonical_id(&id)
                     && let Some(Value::Bool(pinned)) = args.get(1)
                 {
                     let req = projects::notes_pin(
@@ -392,7 +391,7 @@ impl Koko {
             }
             "noteDelete" => {
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     let req = projects::notes_delete(&id);
                     self.send_m8(store, req);
                 }
@@ -400,7 +399,7 @@ impl Koko {
             }
             "taskDelete" => {
                 let id = arg_str(args, 0);
-                if !id.trim().is_empty() {
+                if is_canonical_id(&id) {
                     let req = projects::tasks_delete(&id);
                     self.send_m8(store, req);
                 }
