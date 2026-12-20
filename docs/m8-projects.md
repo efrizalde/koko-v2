@@ -81,10 +81,16 @@ notes, its project's and the Coordinator project's notes
 (brief labelled), and global notes via `notes_in_scope`,
 pinned first then most recently updated, with scope/preview
 detail and checklist/pinned badges; other projects'/threads',
-unknown-scope, and soft-deleted notes stay out, and an empty
-panel reads "No notes for this thread yet." Opening a row
+unknown-scope, and soft-deleted notes stay out. Loading is
+distinct from loaded-empty (`6057109`): before the first
+`notes.list` answer folds the panel shows an inert "Loading
+notes…" status row, a failed list shows "Couldn't load
+notes." with the failure detail until a list answers, and
+only a loaded-empty panel reads "No notes for this thread
+yet." (in-scope notes always win over the status row, so a
+re-list failure keeps folded notes visible). Opening a row
 (or the Project panel brief row, inert with "No brief saved
-yet." when no brief note exists) opens the note in the
+yet." only once loaded with no brief note) opens the note in the
 Notes-page editor and fetches `notes.get`; a bogus id opens
 nothing. The schedules page list is height-capped (352px,
 176px while the editor is open; `27defc7`) instead of

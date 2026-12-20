@@ -26,7 +26,8 @@ below is unreleased development, summarized from git history
   icon packs are not shipped — no catalogue/artwork/protocol in
   repo), dock (diff comments to
   composer, git history, terminal notifications, Notes panel
-  wired to daemon notes), and projects
+  wired to daemon notes with loading/failed states distinct
+  from loaded-empty), and projects
   (org controls, group scan/creation, schedule runs, note search,
   tidy offer, schedule/note/task editor). (M5–M8)
 - Transcript/composer polish: compact attachment chips, chip
@@ -73,7 +74,12 @@ below is unreleased development, summarized from git history
   plan, dll, and Geist fonts bundled, no terminal or
   environment variables, gated on `koko.exe --check-bundle`
   with the environment cleared, unbundled pieces kept for
-  debugging);
+  debugging; since `059780a` the host is built with the
+  `directwrite` feature so shipped `koko.exe` paints
+  DirectWrite Geist labels — before that fix it painted the
+  bitmap strike and never loaded the bundled Geist fonts —
+  and a headless boot-shell capture rides the MVP job as
+  scratch evidence, not a parity claim);
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
   Every MVP artifact passes `scripts/verify-mvp-artifact.sh`

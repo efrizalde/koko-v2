@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `86a5797` (2026-12-20): M1–M4 done;
+Status at integration HEAD `460e498` (2026-12-20): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -26,7 +26,7 @@ exe, no signed APK, and human decisions still open on the
 version line, installer shape, and signing
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50618261020 at `86a5797`, all passing). The Windows
+50621898751 at `460e498`, all passing). The Windows
 preview artifact is real and no-degrade (measured in
 MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set, and now also carrying the
@@ -39,7 +39,12 @@ form label clamp field on fork 09018564b8, and
 indeterminate progress paint on fork 3576fac7e3, and
 IME/mid-text editing on fork a6be2ba2be (all
 device-untested), and the five Geist TTFs +
-`OFL.txt` now staged in the artifact's `fonts/` folder.
+`OFL.txt` staged in the artifact's `fonts/` folder, with
+the host built with the `directwrite` feature since
+`059780a` so shipped `koko.exe` paints DirectWrite Geist
+labels instead of the bitmap strike (bundled fonts were
+never loaded before that fix; headless boot-shell capture
+in the MVP job is scratch evidence, not a parity claim).
 
 1. **M1 — App shell + window materials + theme system.** Done.
 2. **M2 — Thread list / sidebar.** Done.

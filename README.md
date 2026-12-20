@@ -53,8 +53,14 @@ indeterminate progress paint on fork `3576fac7e3`, and
 IME/mid-text editing on fork `a6be2ba2be`, all
 device-untested). The MVP
 artifact now also stages the five Geist TTFs + `OFL.txt` in
-`fonts/` beside the exes, which the host loads automatically
-(`EXACT_WINDOWS_FONTS` overrides).
+`fonts/` beside the exes. Since `059780a` the MVP job builds
+the host with the `directwrite` feature so the shipped
+`koko.exe` paints DirectWrite Geist labels; before that fix
+it painted the bitmap strike and the bundled Geist fonts
+were never loaded. A headless boot-shell capture (bitmap vs
+DirectWrite+Geist, no daemon) rides the MVP job as scratch
+evidence, not a parity claim; no DirectWrite artifact is
+measured yet and the build is still device-untested.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,

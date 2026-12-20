@@ -84,7 +84,21 @@ follows), and again at `86a5797` (round 55: data bogus
 shell text/filter args keep chosen state (`cc1c4ab`) and
 crates padded/cased wire-word fixes (`03698de`) only, fork
 pin unchanged at `a6be2ba2be`; nothing re-captured, no
-parity claim follows)
+parity claim follows), and again at `460e498` (rounds
+56–57: data/crates tests (`add6f7e`, `1b8fa8f`), gate-script
+silent-pass fixes (`3358a8b`), dock Notes loading vs
+loaded-empty (`6057109`), and the Windows host now built
+with the `directwrite` feature so shipped `koko.exe`
+paints DirectWrite Geist labels instead of the bitmap
+strike (`059780a`; before that fix the bundled Geist fonts
+were never loaded by the shipped exe). That slice also adds
+a headless boot-shell capture to the MVP job (bitmap vs
+DirectWrite+Geist scored against the light shell/sidebar/
+transcript/composer references, no daemon in CI) — scratch
+CI evidence, not a manifest capture, and its first MVP run
+(50619739256) was still in progress at this audit; fork pin
+unchanged at `a6be2ba2be`, nothing re-captured for the
+manifest, no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

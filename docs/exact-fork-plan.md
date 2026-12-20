@@ -113,8 +113,10 @@ paste/selection/pan/drop -> 8 end lists/insets/decorations
 (degrade removed) -> 9 drag-over dispatch -> 10 single-file
 double-click build -> 11 styled field paint -> 12 attachment
 upload body_from -> 13 line-clamp -> 14 indeterminate
-progress paint -> 15 IME/mid-text editing.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, and 15 have
+progress paint -> 15 IME/mid-text editing -> 16 DirectWrite
+Geist labels in the shipped host build (koko-v2 workflow
+fix `059780a`, no fork rev move).
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, and 16 have
 landed, including live daemon-event refresh via the
 announce transport (koko-data/koko-logic now build
 against fork rev `a6be2ba2be`, slice 15): staged daemon
@@ -294,3 +296,21 @@ fork diff minimal for rebase.
     the slice-5 caret-at-end/no-IME limits. Single-line
     field paint is unchanged in the docs' evidence.
     Device-untested; no parity claim follows.
+16. DirectWrite Geist labels in the shipped host: LANDED in
+    koko-v2 (`059780a`, no fork rev move; pin stays
+    a6be2ba2be). The MVP job built `exact-windows` without
+    the `directwrite` feature, so the shipped `koko.exe`
+    painted the bitmap strike at every font size and the
+    bundled Geist fonts were never loaded; only
+    `exact-windows-form` carried the feature. The job now
+    builds the host with `directwrite`, fails instead of
+    masking a failed build, and rotates the cache key so a
+    cached bitmap exe cannot survive. Headless boot-shell
+    capture rides the same windows-latest job (real
+    `app.plan` at 1280x820, bitmap vs DirectWrite+Geist
+    scored against the light shell/sidebar/transcript/
+    composer references; boot shell only, no daemon in CI,
+    not a parity claim), and the fork labels suite runs
+    there too. First MVP run (50619739256) was still in
+    progress at the 2026-12-20 audit: no DirectWrite
+    artifact measured yet, device-untested.
