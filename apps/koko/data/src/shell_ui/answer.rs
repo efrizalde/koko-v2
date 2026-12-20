@@ -190,8 +190,10 @@ impl Koko {
             "menuPick" => frames.extend(self.shell_menu_pick(store, &arg_str(args, 0))),
             "menuClose" => self.shell.menu = None,
             "renameEdit" => {
-                if let Some(rename) = &mut self.shell.rename {
-                    rename.text = arg_str(args, 0);
+                // A missing/non-string text arg names no edit:
+                // reading it as "" would wipe the rename draft.
+                if let (Some(rename), Some(text)) = (&mut self.shell.rename, arg_str_opt(args, 0)) {
+                    rename.text = text;
                 }
             }
             "renameCommit" => frames.extend(self.shell_rename_commit()),
@@ -244,9 +246,13 @@ impl Koko {
             }
             "archivedClose" => self.shell.archived.open = false,
             "archivedSearch" => {
-                self.shell.archived.query = arg_str(args, 0);
-                self.shell.archived.cursor = None;
-                frames.extend(self.shell_archived_fetch());
+                // As renameEdit: a bogus query keeps the live
+                // one, its cursor, and fetches nothing.
+                if let Some(query) = arg_str_opt(args, 0) {
+                    self.shell.archived.query = query;
+                    self.shell.archived.cursor = None;
+                    frames.extend(self.shell_archived_fetch());
+                }
             }
             // A bogus switch arg acts on nothing: reading it
             // as off would reset the chosen filter and refetch.
@@ -288,7 +294,11 @@ impl Koko {
             }
             "paletteOpen" => frames.extend(self.shell_palette_open()),
             "paletteClose" => self.shell.palette.open = false,
-            "paletteEdit" => frames.extend(self.shell_palette_edit(arg_str(args, 0))),
+            "paletteEdit" => {
+                if let Some(query) = arg_str_opt(args, 0) {
+                    frames.extend(self.shell_palette_edit(query));
+                }
+            }
             "paletteMove" => {
                 let rows = self.shell_palette_rows();
                 if !rows.is_empty() {
@@ -356,22 +366,29 @@ impl Koko {
             }
             "sessionsClose" => self.shell.sessions.open = false,
             "sessionsSearch" => {
-                self.shell.sessions.dialog.query = arg_str(args, 0);
-                frames.extend(self.shell_sessions_fetch());
+                if let Some(query) = arg_str_opt(args, 0) {
+                    self.shell.sessions.dialog.query = query;
+                    frames.extend(self.shell_sessions_fetch());
+                }
             }
+            // An explicit "" clears the filter; a missing or
+            // non-string arg names no filter and must not
+            // clear the chosen one (or refetch unfiltered).
             "sessionsAgent" => {
-                let kind = arg_str(args, 0);
-                self.shell.sessions.agent = if kind.is_empty() { None } else { Some(kind) };
-                frames.extend(self.shell_sessions_fetch());
+                if let Some(kind) = arg_str_opt(args, 0) {
+                    self.shell.sessions.agent = if kind.is_empty() { None } else { Some(kind) };
+                    frames.extend(self.shell_sessions_fetch());
+                }
             }
             "sessionsProject" => {
-                let project = arg_str(args, 0);
-                self.shell.sessions.project = if project.is_empty() {
-                    None
-                } else {
-                    Some(project)
-                };
-                frames.extend(self.shell_sessions_fetch());
+                if let Some(project) = arg_str_opt(args, 0) {
+                    self.shell.sessions.project = if project.is_empty() {
+                        None
+                    } else {
+                        Some(project)
+                    };
+                    frames.extend(self.shell_sessions_fetch());
+                }
             }
             "sessionsRefresh" => frames.extend(self.shell_sessions_fetch()),
             "sessionsEmptyAction" => match self.shell.sessions.dialog.empty_action() {
@@ -492,7 +509,11 @@ impl Koko {
                     ));
                 }
             }
-            "explorerSearch" => frames.extend(self.shell_explorer_search(arg_str(args, 0))),
+            "explorerSearch" => {
+                if let Some(query) = arg_str_opt(args, 0) {
+                    frames.extend(self.shell_explorer_search(query));
+                }
+            }
             "envToggle" => self.shell.dock.env_open = !self.shell.dock.env_open,
             "terminalCreate" => frames.extend(self.shell_terminal_create()),
             "terminalPick" => {
@@ -504,13 +525,14 @@ impl Koko {
             }
             "terminalInput" => {
                 let active = self.shell_terminal_active_id();
-                if let Some(terminal) = self
-                    .shell
-                    .terminals
-                    .iter_mut()
-                    .find(|terminal| terminal.id == active)
-                {
-                    terminal.input = arg_str(args, 0);
+                if let (Some(terminal), Some(text)) = (
+                    self.shell
+                        .terminals
+                        .iter_mut()
+                        .find(|terminal| terminal.id == active),
+                    arg_str_opt(args, 0),
+                ) {
+                    terminal.input = text;
                 }
             }
             "terminalSend" => frames.extend(self.shell_terminal_send()),
@@ -526,7 +548,11 @@ impl Koko {
             "usageRefresh" => frames.extend(self.shell_usage_fetch()),
             "findOpen" => frames.extend(self.shell_find_open()),
             "findClose" => self.shell.find.open = false,
-            "findEdit" => frames.extend(self.shell_find_edit(&arg_str(args, 0))),
+            "findEdit" => {
+                if let Some(query) = arg_str_opt(args, 0) {
+                    frames.extend(self.shell_find_edit(&query));
+                }
+            }
             "findNext" => frames.extend(self.shell_find_step(1)),
             "findPrev" => frames.extend(self.shell_find_step(-1)),
             "findLoadMore" => frames.extend(self.shell_find_load_more()),
@@ -541,9 +567,12 @@ impl Koko {
                 }
             }
             "spacePick" => {
-                let id = arg_str(args, 0);
-                self.shell.active_space = if id.is_empty() { None } else { Some(id) };
-                self.shell.persist_dirty = true;
+                // Explicit "" picks no space; a bogus arg
+                // keeps the chosen one (and does not persist).
+                if let Some(id) = arg_str_opt(args, 0) {
+                    self.shell.active_space = if id.is_empty() { None } else { Some(id) };
+                    self.shell.persist_dirty = true;
+                }
             }
             "spacePickIndex" => {
                 // A bogus index picks nothing; a fractional
@@ -566,28 +595,34 @@ impl Koko {
                 });
             }
             "newSpaceEdit" => {
-                if let Some(entry) = &mut self.shell.new_space {
-                    entry.name = arg_str(args, 0);
+                if let (Some(entry), Some(name)) = (&mut self.shell.new_space, arg_str_opt(args, 0))
+                {
+                    entry.name = name;
                 }
             }
             "newSpaceCommit" => frames.extend(self.shell_new_space_commit()),
             "newSpaceCancel" => self.shell.new_space = None,
             "machineRow" => frames.extend(self.shell_machine_row_press(store)),
             "machinePick" => {
-                let id = arg_str(args, 0);
-                self.shell.machine_filter = if id.is_empty() { None } else { Some(id) };
-                self.shell.menu = None;
-                self.shell.persist_dirty = true;
+                if let Some(id) = arg_str_opt(args, 0) {
+                    self.shell.machine_filter = if id.is_empty() { None } else { Some(id) };
+                    self.shell.menu = None;
+                    self.shell.persist_dirty = true;
+                }
             }
             "forkMachine" => frames.extend(self.shell_fork_pick_machine(&arg_str(args, 0))),
             "forkAgent" => {
-                if let Some(fork) = &mut self.shell.fork {
-                    fork.provider_kind = arg_str(args, 0);
+                // No picker row names an empty harness kind.
+                if let (Some(fork), Some(kind)) = (
+                    &mut self.shell.fork,
+                    arg_str_opt(args, 0).filter(|k| !k.is_empty()),
+                ) {
+                    fork.provider_kind = kind;
                 }
             }
             "forkNote" => {
-                if let Some(fork) = &mut self.shell.fork {
-                    fork.note = arg_str(args, 0);
+                if let (Some(fork), Some(note)) = (&mut self.shell.fork, arg_str_opt(args, 0)) {
+                    fork.note = note;
                 }
             }
             "forkPush" => {
@@ -700,7 +735,11 @@ impl Koko {
                 }
             }
             "selectThreadShell" => {
-                frames.extend(self.shell_select_thread(&arg_str(args, 0)));
+                // An empty/missing id names no thread; selecting
+                // "" would wipe the open transcript and draft.
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                    frames.extend(self.shell_select_thread(&id));
+                }
             }
             _ => return None,
         }

@@ -151,7 +151,11 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "selectThread" => {
-                let id = arg_str(args, 0);
+                // As selectThreadShell: an empty/missing id
+                // names no thread and selects nothing.
+                let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
                 let mut frames = self.shell_select_thread(&id);
                 self.dock_switch();
                 frames.extend(self.requests_refresh());
@@ -177,7 +181,13 @@ impl Koko {
                 if key.is_empty() {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
-                let expanded = matches!(args.get(1), Some(Value::Bool(true)));
+                // A missing/non-bool state names no toggle:
+                // reading it as collapsed would expand a row
+                // nobody chose to expand (and fetch its patch).
+                let Some(Value::Bool(expanded)) = args.get(1) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
+                let expanded = *expanded;
                 let mut fetch_patch: Option<(String, String)> = None;
                 let mut fetch_tool: Option<(String, String)> = None;
                 if let Some(state) = &mut self.transcript {
@@ -306,7 +316,8 @@ impl Koko {
                         }
                     }
                     "files-show-all" => {
-                        if let Some(turn_id) = key.strip_prefix("files:") {
+                        if let Some(turn_id) = key.strip_prefix("files:").filter(|t| !t.is_empty())
+                        {
                             let all_key = format!("files-all:{turn_id}");
                             if let Some(state) = &mut self.transcript {
                                 let current = state.disclosure(
@@ -468,7 +479,12 @@ impl Koko {
                 // Clamp to the real UTC-offset range: a bogus
                 // huge value casts to i64::MAX and the label
                 // math multiplies it by 60_000 (overflow).
-                let offset = (arg_f64(args, 0) as i64).clamp(-840, 840);
+                // A missing/non-number/NaN offset keeps the
+                // live one instead of snapping labels to UTC.
+                let offset = match args.first() {
+                    Some(Value::Number(n)) if n.is_finite() => (*n as i64).clamp(-840, 840),
+                    _ => self.utc_offset_min,
+                };
                 // Scroll metrics are finite and non-negative; a
                 // bogus NaN/negative reading would poison the
                 // find landing math until the next tick.
@@ -483,7 +499,9 @@ impl Koko {
                         *slot = value;
                     }
                 }
-                self.transcript_first_key = arg_str(args, 4);
+                if let Some(key) = arg_str_opt(args, 4) {
+                    self.transcript_first_key = key;
+                }
                 if offset != self.utc_offset_min {
                     self.utc_offset_min = offset;
                     self.transcript_dirty = true;

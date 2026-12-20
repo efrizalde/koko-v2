@@ -497,8 +497,10 @@ fn tick_clamps_utc_offset_to_real_range() {
     assert_eq!(koko.utc_offset_min, 840);
     tick(&mut koko, &mut store, -1e30);
     assert_eq!(koko.utc_offset_min, -840);
+    // A NaN offset names no offset: the live one stays
+    // instead of snapping row times to UTC.
     tick(&mut koko, &mut store, f64::NAN);
-    assert_eq!(koko.utc_offset_min, 0);
+    assert_eq!(koko.utc_offset_min, -840);
 }
 
 #[test]

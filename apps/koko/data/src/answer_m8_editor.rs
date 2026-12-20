@@ -318,8 +318,12 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "rootsScanPick" => {
+                // An empty/missing pick names no candidate;
+                // joining it would replace the typed path with
+                // the scan root plus a stray slash.
                 let rel = arg_str(args, 0);
                 if self.m8_editor.kind == "roots"
+                    && !rel.is_empty()
                     && let Some(scan) = &self.m8_scan
                 {
                     self.m8_editor.body = if rel == "." {
