@@ -224,7 +224,7 @@ impl Koko {
                 Ok(Answer::Now(self.expired_notice_value()))
             }
             "requestCancelTurn" => {
-                let frames = self.requests_key(store, "Escape");
+                let frames = self.requests_key(store, "escape");
                 self.send_frames(store, &frames);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))

@@ -6,9 +6,9 @@ use super::{
     Answer, ContractValue, DataError, Json, Koko, MaterialKind, MaterialPlatform, MaterialVariant,
     McpAccess, ProviderAccess, SettingsCtx, SettingsSection, SettingsTab, SettingsTabRow,
     SettingsToast, Store, SwitchState, ThemePreference, TranslucencyScope, Value, VariantMaterial,
-    ZOOM_STEPS, arg_bool_opt, arg_f64, arg_index, arg_str, arg_str_opt, density_from_wire, json,
-    methods, mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value,
-    preview_folders, search_enter_pick, shapes, theme_from_wire, window_from_wire,
+    ZOOM_STEPS, arg_bool_opt, arg_index, arg_str, arg_str_opt, density_from_wire, json, methods,
+    mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value, preview_folders,
+    search_enter_pick, shapes, theme_from_wire, window_from_wire,
 };
 
 impl Koko {
@@ -175,7 +175,12 @@ impl Koko {
                 // u64::MAX (infinity) instead of acting on
                 // nothing.
                 let path = arg_str(args, 0);
-                let number = arg_f64(args, 1).round();
+                // A missing/non-number arg is no reading:
+                // reading it as 0, a real value here.
+                let number = match args.get(1) {
+                    Some(Value::Number(n)) => n.round(),
+                    _ => f64::NAN,
+                };
                 if number.is_finite() && (0.0..=f64::from(u32::MAX)).contains(&number) {
                     self.settings_edit_typed(store, &path, json!(number as u64));
                 }
@@ -183,7 +188,14 @@ impl Koko {
             "settingsLocal" => {
                 let key = arg_str(args, 0);
                 let text = arg_str(args, 1);
-                let number = arg_f64(args, 2);
+                // A missing/non-number arg is no reading:
+                // reading it as 0, which the slider and
+                // zoom arms would persist; NaN keeps the
+                // chosen values through their finite guards.
+                let number = match args.get(2) {
+                    Some(Value::Number(n)) => *n,
+                    _ => f64::NAN,
+                };
                 // A missing/non-bool switch arg carries no
                 // reading; reading it as off would persist
                 // false over a chosen switch/scope.

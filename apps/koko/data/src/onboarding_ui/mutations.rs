@@ -329,7 +329,7 @@ impl Koko {
             "prefsSlider" => {
                 // Only the material sliders exist, and a
                 // missing/non-number value is no reading:
-                // arg_f64 would persist opacity/blur 0, and
+                // reading it as 0 would persist opacity/blur 0, and
                 // a name like zoomReset would act through
                 // settings_local as a different control.
                 let name = arg_str(args, 0);

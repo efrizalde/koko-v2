@@ -479,13 +479,6 @@ pub(crate) fn arg_str_opt(args: &[Value], index: usize) -> Option<String> {
     args.get(index).and_then(|v| v.as_str()).map(str::to_string)
 }
 
-pub(crate) fn arg_f64(args: &[Value], index: usize) -> f64 {
-    match args.get(index) {
-        Some(Value::Number(n)) => *n,
-        _ => 0.0,
-    }
-}
-
 /// A row/index arg, or `None` when it names no row: missing,
 /// non-number, negative, fractional, or non-finite. A plain
 /// `as usize` cast saturates -1/NaN to 0, which would choose
@@ -922,11 +915,6 @@ mod tests {
         assert_eq!(arg_str(&args, 0), "hello");
         assert_eq!(arg_str(&args, 3), "");
         assert_eq!(arg_str(&[], 0), "");
-        assert_eq!(arg_f64(&args, 1), 2.5);
-        // Non-numbers read as zero, never a parse of the text.
-        assert_eq!(arg_f64(&args, 0), 0.0);
-        assert_eq!(arg_f64(&args, 2), 0.0);
-        assert_eq!(arg_f64(&args, 99), 0.0);
     }
 
     #[test]
