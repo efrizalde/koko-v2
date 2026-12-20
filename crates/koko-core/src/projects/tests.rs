@@ -2565,3 +2565,90 @@ fn settle_waiting_on_child_and_blank_older_stamp() {
     t.older_at = Some("2026-12-01T00:00:00Z".to_string());
     assert_eq!(settle_refusal(&t, None), Err(SettleRefusal::AlreadySettled));
 }
+
+#[test]
+fn padded_identities_match_in_rows_activity_and_tags() {
+    let now = parse_rfc3339_ms("2026-12-19T12:00:00Z").unwrap();
+    // Padded project + thread ids, clean lookup maps: the
+    // thread still counts once (its padded duplicate does
+    // not), unread still rings, org tags still chip.
+    let projects = vec![project(" p1 ", "Alpha"), project("  ", "Blank")];
+    let waiting = thread(" t1 ", "p1", "2026-12-19T11:00:00Z");
+    let duplicate = thread("t1", " p1 ", "2026-12-19T11:00:00Z");
+    let blank = thread("  ", "p1", "2026-12-19T11:00:00Z");
+    let threads = vec![waiting.clone(), duplicate, blank];
+    let mut org = HashMap::new();
+    org.insert(
+        "t1".to_string(),
+        ThreadOrg {
+            id: "t1".to_string(),
+            tags: vec!["urgent".to_string()],
+            ..Default::default()
+        },
+    );
+    let unread = HashSet::from(["t1".to_string()]);
+    let rows = project_rows(&projects, &threads, &org, &HashMap::new(), &unread, now);
+    assert_eq!(rows.len(), 1, "blank project names no row");
+    assert_eq!((rows[0].thread_count, rows[0].attention_count), (1, 1));
+
+    let activity_rows = build_activity_rows(&ActivityInput {
+        projects: &projects,
+        threads: &threads,
+        org: &org,
+        activity: &HashMap::new(),
+        selected_id: Some(" t1 "),
+        unread: &unread,
+        tag: None,
+        now_ms: now,
+    });
+    assert!(matches!(
+        &activity_rows[..],
+        [
+            ActivityRow::Group {
+                group: ActivityGroup::NeedsAttention,
+                count: 1
+            },
+            ActivityRow::Thread {
+                id,
+                project_name,
+                tags,
+                selected: true,
+                ..
+            }
+        ] if id == "t1" && project_name == "Alpha" && tags == &["urgent".to_string()]
+    ));
+
+    // A padded duplicate org key is the same thread in tag
+    // counts; a blank key names none.
+    org.insert(
+        " t1 ".to_string(),
+        ThreadOrg {
+            tags: vec!["urgent".to_string()],
+            ..Default::default()
+        },
+    );
+    org.insert(
+        "  ".to_string(),
+        ThreadOrg {
+            tags: vec!["urgent".to_string()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(tag_counts(&org), vec![("urgent".to_string(), 1)]);
+
+    // Schedule/search project names resolve across padding.
+    let mut state = ProjectsState::default();
+    state.fold_projects(vec![project(" p1 ", "Alpha")]);
+    let mut sched = schedule("s1", "Active");
+    sched.project_id = "p1".to_string();
+    state.fold_schedules(vec![sched]);
+    assert_eq!(schedule_rows(&state)[0].project_name, "Alpha");
+    let hits = vec![ThreadSearchHit {
+        thread: waiting,
+        snippet: None,
+        matched_at: None,
+    }];
+    let qrows = search_rows(&hits, &projects, &org, 0);
+    assert_eq!(qrows[0].project_name, "Alpha");
+    assert_eq!(qrows[0].tags, vec!["urgent"]);
+}

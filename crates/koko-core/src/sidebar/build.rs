@@ -3,7 +3,9 @@
 //! verbatim; public paths are re-exported by the parent module.
 
 use super::classify::{child_value_str, order_project_refs};
-use super::sections::{apply_tree_facts, org_matches_search, project_rows, recents_rows};
+use super::sections::{
+    apply_tree_facts, by_id as by_id_map, org_matches_search, project_rows, recents_rows, set_has,
+};
 use super::{
     SUBAGENT_SIDEBAR_RECENT_MS, SidebarInput, SidebarRow, attention_items, filter_empty_text,
     is_child_working, parse_rfc3339_ms, thread_matches_filter, thread_matches_search,
@@ -30,7 +32,7 @@ pub fn build_rows(input: &SidebarInput) -> Vec<SidebarRow> {
                 input
                     .threads
                     .iter()
-                    .find(|t| t.id == item.thread_id)
+                    .find(|t| t.id.trim() == item.thread_id)
                     .map_or("", |t| t.id.as_str())
             })
             .collect()
@@ -42,31 +44,31 @@ pub fn build_rows(input: &SidebarInput) -> Vec<SidebarRow> {
             && attention_ids
                 .as_ref()
                 .is_none_or(|ids| ids.contains(t.id.as_str()))
-            && thread_matches_filter(t, input.filter, input.activity.get(&t.id))
+            && thread_matches_filter(t, input.filter, by_id_map(input.activity, &t.id))
             && (thread_matches_search(t, input.search)
-                || org_matches_search(input.org.get(&t.id), input.search))
+                || org_matches_search(by_id_map(input.org, &t.id), input.search))
     };
 
     let mut by_project: HashMap<&str, Vec<&ThreadSummary>> = HashMap::new();
     let mut free: Vec<&ThreadSummary> = Vec::new();
     for t in input.threads.iter().filter(|t| top_visible(t)) {
-        if is_free_chat_project(&t.project_id) {
+        if is_free_chat_project(t.project_id.trim()) {
             free.push(t);
         } else {
-            by_project.entry(t.project_id.as_str()).or_default().push(t);
+            by_project.entry(t.project_id.trim()).or_default().push(t);
         }
     }
 
     let projects: Vec<&ProjectSummary> = input
         .projects
         .iter()
-        .filter(|p| !is_free_chat_project(&p.id))
+        .filter(|p| !is_free_chat_project(p.id.trim()))
         .collect();
     let ordered = order_project_refs(&projects, input.project_order);
     let visible_projects: Vec<&ProjectSummary> = if narrowing {
         ordered
             .into_iter()
-            .filter(|p| by_project.get(p.id.as_str()).is_some_and(|v| !v.is_empty()))
+            .filter(|p| by_project.get(p.id.trim()).is_some_and(|v| !v.is_empty()))
             .collect()
     } else {
         ordered
@@ -106,13 +108,13 @@ pub fn build_rows(input: &SidebarInput) -> Vec<SidebarRow> {
         let total = visible_projects.len();
         for (index, project) in visible_projects.iter().enumerate() {
             let threads = by_project
-                .get(project.id.as_str())
+                .get(project.id.trim())
                 .cloned()
                 .unwrap_or_default();
             let children: Vec<&ThreadSummary> = shown_children
                 .iter()
                 .copied()
-                .filter(|c| c.project_id == project.id)
+                .filter(|c| c.project_id.trim() == project.id.trim())
                 .collect();
             project_rows(
                 &mut rows,
@@ -163,12 +165,17 @@ fn visible_child_threads<'a>(input: &SidebarInput<'a>) -> Vec<&'a ThreadSummary>
         .iter()
         .filter(|t| t.is_child() && t.status != ThreadStatus::Archived)
         .collect();
-    let by_id: HashMap<&str, &ThreadSummary> =
-        candidates.iter().map(|t| (t.id.as_str(), *t)).collect();
+    let mut by_id: HashMap<&str, &ThreadSummary> = HashMap::new();
+    for t in &candidates {
+        by_id.entry(t.id.trim()).or_insert(t);
+    }
+    let selected = |t: &ThreadSummary| {
+        input
+            .selected_id
+            .is_some_and(|id| !id.trim().is_empty() && id.trim() == t.id.trim())
+    };
     let dismissed = |t: &ThreadSummary| {
-        input.signals.dismissed_children.contains(&t.id)
-            && input.selected_id != Some(t.id.as_str())
-            && !is_child_working(t)
+        set_has(input.signals.dismissed_children, &t.id) && !selected(t) && !is_child_working(t)
     };
     let recent = |t: &ThreadSummary| {
         child_value_str(t, "completed_at")
@@ -182,8 +189,8 @@ fn visible_child_threads<'a>(input: &SidebarInput<'a>) -> Vec<&'a ThreadSummary>
         if dismissed(t) {
             continue;
         }
-        if is_child_working(t) || input.selected_id == Some(t.id.as_str()) || recent(t) {
-            keep.insert(t.id.as_str());
+        if is_child_working(t) || selected(t) || recent(t) {
+            keep.insert(t.id.trim());
         }
     }
     // Keep ancestors of kept children so the branch stays reachable.
@@ -194,10 +201,10 @@ fn visible_child_threads<'a>(input: &SidebarInput<'a>) -> Vec<&'a ThreadSummary>
             let Some(parent_id) = current.and_then(|t| t.parent_thread_id.as_deref()) else {
                 break;
             };
-            let Some(parent) = by_id.get(parent_id) else {
+            let Some(parent) = by_id.get(parent_id.trim()) else {
                 break;
             };
-            if dismissed(parent) || !keep.insert(parent.id.as_str()) {
+            if dismissed(parent) || !keep.insert(parent.id.trim()) {
                 break;
             }
             current = Some(parent);
@@ -205,7 +212,7 @@ fn visible_child_threads<'a>(input: &SidebarInput<'a>) -> Vec<&'a ThreadSummary>
     }
     let mut shown: Vec<&ThreadSummary> = candidates
         .into_iter()
-        .filter(|t| keep.contains(t.id.as_str()))
+        .filter(|t| keep.contains(t.id.trim()))
         .collect();
     shown.sort_by(|a, b| {
         let started = |t: &ThreadSummary| {
@@ -278,10 +285,10 @@ fn append_nested_row<'a>(
     depth: usize,
     visibility: RowVisibility,
 ) {
-    if !visited.insert(thread.id.as_str()) {
+    if !visited.insert(thread.id.trim()) {
         return;
     }
-    let kids: &[&ThreadSummary] = children.get(thread.id.as_str()).map_or(&[], Vec::as_slice);
+    let kids: &[&ThreadSummary] = children.get(thread.id.trim()).map_or(&[], Vec::as_slice);
     let open = open_of(thread);
     if visibility == RowVisibility::Visible {
         out.push(NestedRow {
@@ -317,46 +324,50 @@ pub(super) fn nested_thread_rows<'a>(
     selected_id: Option<&str>,
     default_open: &HashSet<&str>,
 ) -> Vec<NestedRow<'a>> {
+    // Keyed by trimmed id: a padded duplicate is the same
+    // thread, and a padded parent marker still nests.
     let mut by_id: HashMap<&str, &ThreadSummary> = HashMap::new();
     for t in threads {
-        by_id.entry(t.id.as_str()).or_insert(t);
+        if !t.id.trim().is_empty() {
+            by_id.entry(t.id.trim()).or_insert(t);
+        }
     }
     let mut children: HashMap<&str, Vec<&ThreadSummary>> = HashMap::new();
     for t in threads {
         if let Some(parent) = t.parent_thread_id.as_deref()
-            && parent != t.id
-            && by_id.contains_key(parent)
+            && parent.trim() != t.id.trim()
+            && by_id.contains_key(parent.trim())
         {
-            children.entry(parent).or_default().push(t);
+            children.entry(parent.trim()).or_default().push(t);
         }
     }
     let mut ancestors: HashSet<&str> = HashSet::new();
-    let mut current = selected_id.and_then(|id| by_id.get(id).copied());
+    let mut current = selected_id.and_then(|id| by_id.get(id.trim()).copied());
     for _ in 0..16 {
         let Some(parent_id) = current.and_then(|t| t.parent_thread_id.as_deref()) else {
             break;
         };
-        let Some(parent) = by_id.get(parent_id) else {
+        let Some(parent) = by_id.get(parent_id.trim()) else {
             break;
         };
-        if !ancestors.insert(parent.id.as_str()) {
+        if !ancestors.insert(parent.id.trim()) {
             break;
         }
         current = Some(parent);
     }
     let open_of = |t: &ThreadSummary| {
-        expanded.get(&t.id).copied().unwrap_or_else(|| {
-            ancestors.contains(t.id.as_str()) || default_open.contains(t.id.as_str())
+        by_id_map(expanded, &t.id).copied().unwrap_or_else(|| {
+            ancestors.contains(t.id.trim())
+                || default_open.iter().any(|id| id.trim() == t.id.trim())
         })
     };
 
     let mut out: Vec<NestedRow> = Vec::new();
     let mut visited: HashSet<&str> = HashSet::new();
     for t in threads {
-        let is_root = t
-            .parent_thread_id
-            .as_deref()
-            .is_none_or(|parent| parent == t.id || !by_id.contains_key(parent));
+        let is_root = t.parent_thread_id.as_deref().is_none_or(|parent| {
+            parent.trim() == t.id.trim() || !by_id.contains_key(parent.trim())
+        });
         if is_root {
             append_nested_row(
                 &mut out,
@@ -371,7 +382,7 @@ pub(super) fn nested_thread_rows<'a>(
     }
     // Cycles: anything unreachable from a root still shows.
     for t in threads {
-        if !visited.contains(t.id.as_str()) {
+        if !visited.contains(t.id.trim()) {
             append_nested_row(
                 &mut out,
                 &mut visited,
@@ -395,13 +406,13 @@ pub(super) fn child_root_in_older(
     let mut current = Some(child);
     for _ in 0..16 {
         let Some(t) = current else { break };
-        if older_ids.contains(t.id.as_str()) {
+        if older_ids.iter().any(|id| id.trim() == t.id.trim()) {
             return true;
         }
         current = t
             .parent_thread_id
             .as_deref()
-            .and_then(|id| by_id.get(id).copied());
+            .and_then(|id| by_id.get(id.trim()).copied());
     }
     false
 }

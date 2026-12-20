@@ -113,7 +113,7 @@ impl SettingsStore {
     /// flight (the mutation rides the next write).
     pub fn apply(&mut self, mutate: impl FnOnce(&mut Settings)) -> Option<SettingsUpdateParams> {
         mutate(&mut self.current);
-        self.revision += 1;
+        self.revision = self.revision.saturating_add(1);
         self.queue_write()
     }
 
@@ -137,7 +137,7 @@ impl SettingsStore {
         let next: Settings = serde_json::from_value(document)
             .map_err(|_| format!("settings path {path} could not be written"))?;
         self.current = next;
-        self.revision += 1;
+        self.revision = self.revision.saturating_add(1);
         Ok(self.queue_write())
     }
 
@@ -161,11 +161,11 @@ impl SettingsStore {
             self.dirty = false;
             let params = SettingsUpdateParams::from_typed(&self.current, Some(&self.confirmed));
             self.in_flight = Some(self.current.clone());
-            self.revision += 1;
+            self.revision = self.revision.saturating_add(1);
             Some(params)
         } else {
             self.current = self.confirmed.clone();
-            self.revision += 1;
+            self.revision = self.revision.saturating_add(1);
             None
         }
     }
@@ -177,7 +177,7 @@ impl SettingsStore {
         self.in_flight = None;
         self.dirty = false;
         self.toast_pending = true;
-        self.revision += 1;
+        self.revision = self.revision.saturating_add(1);
     }
 
     /// Takes the pending save-failed toast, if any.
@@ -201,7 +201,7 @@ impl SettingsStore {
             self.current = self.confirmed.clone();
         }
         self.read_problem = None;
-        self.revision += 1;
+        self.revision = self.revision.saturating_add(1);
     }
 
     /// Toggles agent notifications.
@@ -304,4 +304,19 @@ pub fn settings_value_at(settings: &Settings, path: &str) -> Option<Value> {
         cursor = cursor.get(segment)?;
     }
     Some(cursor.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revision_saturates_instead_of_wrapping() {
+        let mut store = SettingsStore::new(Settings::default());
+        store.revision = u64::MAX;
+        store.write_failed();
+        assert_eq!(store.revision(), u64::MAX);
+        store.settings_changed(Settings::default());
+        assert_eq!(store.revision(), u64::MAX);
+    }
 }

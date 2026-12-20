@@ -2539,3 +2539,47 @@ fn completion_duplicate_rows_collapse_to_one() {
     assert_eq!(items.iter().filter(|i| i.section == "Threads").count(), 3);
     assert_eq!(items.iter().filter(|i| i.section == "Files").count(), 3);
 }
+
+#[test]
+fn mention_items_padded_tokens_and_files_dedupe() {
+    // A padded thread ref toggles the trimmed token in the
+    // text, once, even listed twice.
+    let draft = ComposerDraft {
+        text: "see @\"Same\" now".to_string(),
+        ..Default::default()
+    };
+    let mut refs = DraftRefs::default();
+    for id in ["t1", "t1"] {
+        refs.thread_refs.push(ThreadRef {
+            token: " @\"Same\" ".to_string(),
+            thread_id: id.to_string(),
+            title: "Same".to_string(),
+            project_id: None,
+        });
+    }
+    let items = mention_items("", AtFilter::All, &[], &[], &[], &draft, &refs);
+    assert_eq!(items.len(), 1);
+    assert!(matches!(
+        &items[0].action,
+        CompletionAction::RemoveToken { token } if token == "@\"Same\""
+    ));
+
+    // A padded copy of a file path is the same Files row;
+    // the first spelling wins.
+    let files = vec![
+        "src/main.rs".to_string(),
+        " src/main.rs ".to_string(),
+        "src/lib.rs".to_string(),
+    ];
+    let items = mention_items(
+        "",
+        AtFilter::Files,
+        &files,
+        &[],
+        &[],
+        &ComposerDraft::default(),
+        &DraftRefs::default(),
+    );
+    let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    assert_eq!(titles, vec!["src/main.rs", "src/lib.rs"]);
+}

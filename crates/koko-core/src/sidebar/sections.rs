@@ -15,6 +15,27 @@ use koko_protocol::model::{ProjectSummary, ThreadActivitySummary, ThreadStatus, 
 use koko_protocol::projects::ThreadOrg;
 use std::collections::{HashMap, HashSet};
 
+/// Map lookup by id: padding is not identity, so the
+/// trimmed spelling is tried first, verbatim second
+/// (matching attention items).
+pub(super) fn by_id<'a, V>(map: &'a HashMap<String, V>, id: &str) -> Option<&'a V> {
+    map.get(id.trim()).or_else(|| map.get(id))
+}
+
+/// Whether an id set holds this id in either spelling.
+pub(super) fn set_has(set: &HashSet<String>, id: &str) -> bool {
+    set.contains(id.trim()) || set.contains(id)
+}
+
+/// Read state for a thread id in either spelling.
+fn read_state(unread: &HashSet<String>, id: &str) -> ReadState {
+    if set_has(unread, id) {
+        ReadState::Unread
+    } else {
+        ReadState::Read
+    }
+}
+
 /// Rows for one project: header, coordinator affordance, capped
 /// recent threads with nested children, Older group, empty and
 /// archived rows.
@@ -43,17 +64,22 @@ pub(super) fn project_rows(
         let coord = threads.remove(pos);
         threads.insert(0, coord);
     }
-    let open = scope.is_narrowing() || !input.collapsed.contains(&project.id);
+    let open = scope.is_narrowing() || !set_has(input.collapsed, &project.id);
     let (status, activity_state) = project_status(&threads, input.activity);
     rows.push(SidebarRow::Project {
         id: project.id.clone(),
         name: project.name.clone(),
         first: place == ProjectOrder::First,
         open,
-        active: input.selected_id.is_none() && input.draft_project_id == Some(project.id.as_str()),
+        active: input.selected_id.is_none()
+            && input
+                .draft_project_id
+                .is_some_and(|id| !id.trim().is_empty() && id.trim() == project.id.trim()),
         glyph: project_glyph(&threads, input.activity),
-        has_draft: input.signals.draft_projects.contains(&project.id)
-            || input.draft_project_id == Some(project.id.as_str()),
+        has_draft: set_has(input.signals.draft_projects, &project.id)
+            || input
+                .draft_project_id
+                .is_some_and(|id| !id.trim().is_empty() && id.trim() == project.id.trim()),
         can_move_up: index > 0,
         can_move_down: index + 1 < total,
         status,
@@ -77,25 +103,21 @@ pub(super) fn project_rows(
         threads.iter().copied().partition(|t| {
             !in_older(
                 t,
-                input.activity.get(&t.id),
-                if input.unread.contains(&t.id) {
-                    ReadState::Unread
-                } else {
-                    ReadState::Read
-                },
-                dismissals.get(&t.id).copied(),
+                by_id(input.activity, &t.id),
+                read_state(input.unread, &t.id),
+                by_id(dismissals, &t.id).copied(),
             )
         })
     };
-    let older_ids: HashSet<&str> = older.iter().map(|t| t.id.as_str()).collect();
+    let older_ids: HashSet<&str> = older.iter().map(|t| t.id.trim()).collect();
     let mut combined_by_id: HashMap<&str, &ThreadSummary> = HashMap::new();
     for t in threads.iter().chain(children.iter()) {
-        combined_by_id.entry(t.id.as_str()).or_insert(t);
+        combined_by_id.entry(t.id.trim()).or_insert(t);
     }
 
     // Children follow their root thread's group. While scope.is_narrowing(),
     // only descendants of shown threads appear.
-    let shown_top: HashSet<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+    let shown_top: HashSet<&str> = threads.iter().map(|t| t.id.trim()).collect();
     let mut allowed: HashSet<&str> = shown_top;
     if scope.is_narrowing() {
         loop {
@@ -104,9 +126,9 @@ pub(super) fn project_rows(
                 if child
                     .parent_thread_id
                     .as_deref()
-                    .is_some_and(|parent| allowed.contains(parent))
+                    .is_some_and(|parent| allowed.contains(parent.trim()))
                 {
-                    allowed.insert(child.id.as_str());
+                    allowed.insert(child.id.trim());
                 }
             }
             if allowed.len() == before {
@@ -117,16 +139,16 @@ pub(super) fn project_rows(
     let (recent_children, older_children): (Vec<&ThreadSummary>, Vec<&ThreadSummary>) = children
         .iter()
         .copied()
-        .filter(|c| !scope.is_narrowing() || allowed.contains(c.id.as_str()))
+        .filter(|c| !scope.is_narrowing() || allowed.contains(c.id.trim()))
         .partition(|c| !child_root_in_older(c, &combined_by_id, &older_ids));
 
     let default_open: HashSet<&str> = children
         .iter()
-        .filter_map(|c| c.parent_thread_id.as_deref())
+        .filter_map(|c| c.parent_thread_id.as_deref().map(str::trim))
         .collect();
 
-    let show_all = scope.is_narrowing() || input.show_all.contains(&project.id);
-    let omitted = input.omitted.get(&project.id).copied().unwrap_or(0);
+    let show_all = scope.is_narrowing() || set_has(input.show_all, &project.id);
+    let omitted = by_id(input.omitted, &project.id).copied().unwrap_or(0);
     let omitted_in_older = if older.is_empty() { 0 } else { omitted };
     let omitted_here = omitted - omitted_in_older;
 
@@ -162,8 +184,9 @@ pub(super) fn project_rows(
         let count = if show_all && omitted_here > 0 {
             omitted_here
         } else {
-            u32::try_from(top_rows - MAX_PROJECT_THREADS.min(top_rows)).unwrap_or(u32::MAX)
-                + omitted_here
+            u32::try_from(top_rows - MAX_PROJECT_THREADS.min(top_rows))
+                .unwrap_or(u32::MAX)
+                .saturating_add(omitted_here)
         };
         rows.push(SidebarRow::More {
             project_id: project.id.clone(),
@@ -173,7 +196,7 @@ pub(super) fn project_rows(
         });
     }
     if !older.is_empty() {
-        let older_open = input.older_open.contains(&project.id);
+        let older_open = set_has(input.older_open, &project.id);
         rows.push(SidebarRow::Older {
             project_id: project.id.clone(),
             open: older_open,
@@ -205,7 +228,12 @@ pub(super) fn project_rows(
             project_id: project.id.clone(),
         });
     }
-    if !scope.is_narrowing() && input.archived_counts.get(&project.id).copied().unwrap_or(0) > 0 {
+    if !scope.is_narrowing()
+        && by_id(input.archived_counts, &project.id)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    {
         rows.push(SidebarRow::Archived {
             project_id: project.id.clone(),
         });
@@ -266,19 +294,15 @@ fn thread_row(
     n: Option<&NestedRow>,
     nesting: RowNesting,
 ) -> SidebarRow {
-    let activity = input.activity.get(&t.id);
+    let activity = by_id(input.activity, &t.id);
     let attention = thread_attention(
         t,
         activity,
-        if input.unread.contains(&t.id) {
-            ReadState::Unread
-        } else {
-            ReadState::Read
-        },
-        input.signals.attention_dismissals.get(&t.id).copied(),
+        read_state(input.unread, &t.id),
+        by_id(input.signals.attention_dismissals, &t.id).copied(),
     );
     let depth = n.map_or(0, |n| n.depth);
-    let org = input.org.get(&t.id);
+    let org = by_id(input.org, &t.id);
     SidebarRow::Thread {
         id: t.id.clone(),
         project_id: t.project_id.clone(),
@@ -327,7 +351,7 @@ fn thread_row(
             } else {
                 ReadState::Read
             },
-            input.signals.attention_dismissals.get(&t.id).copied(),
+            by_id(input.signals.attention_dismissals, &t.id).copied(),
         ),
         keep_out_of_older: t.keep_out_of_older,
         worktree_branch: worktree_branch(t),
@@ -343,7 +367,7 @@ fn thread_row(
 
 fn child_row(n: &NestedRow, input: &SidebarInput) -> SidebarRow {
     let t = n.thread;
-    let activity = input.activity.get(&t.id);
+    let activity = by_id(input.activity, &t.id);
     let (phase, phase_word) = child_phase(t, activity);
     let badge = pending_badge(t, activity);
     let glyph = if badge.is_some() {
@@ -355,7 +379,9 @@ fn child_row(n: &NestedRow, input: &SidebarInput) -> SidebarRow {
             _ => GlyphState::None,
         }
     };
-    let selected = input.selected_id == Some(t.id.as_str());
+    let selected = input
+        .selected_id
+        .is_some_and(|id| !id.trim().is_empty() && id.trim() == t.id.trim());
     let leaving = !selected
         && !matches!(phase, ChildPhase::Working | ChildPhase::Waiting)
         && child_value_str(t, "completed_at")
@@ -367,16 +393,16 @@ fn child_row(n: &NestedRow, input: &SidebarInput) -> SidebarRow {
         id: t.id.clone(),
         project_id: t.project_id.clone(),
         parent_id: t.parent_thread_id.clone(),
-        title: if t.title.is_empty() {
+        title: if t.title.trim().is_empty() {
             if t.delegation.is_some() {
                 "Agent".to_string()
             } else {
                 "Subagent".to_string()
             }
         } else {
-            t.title.clone()
+            t.title.trim().to_string()
         },
-        provider_kind: t.provider.kind.clone(),
+        provider_kind: t.provider.kind.trim().to_string(),
         glyph,
         badge,
         selected,
@@ -400,7 +426,7 @@ fn project_glyph(
 ) -> GlyphState {
     let mut monitoring = false;
     for t in threads {
-        match glyph_state(t, activity.get(&t.id), ReadState::Read) {
+        match glyph_state(t, by_id(activity, &t.id), ReadState::Read) {
             GlyphState::Pending => return GlyphState::Pending,
             GlyphState::Working => return GlyphState::Working,
             GlyphState::Monitoring => monitoring = true,
@@ -425,7 +451,7 @@ fn project_status(
     for t in threads {
         waiting |= t.status == ThreadStatus::AwaitingApproval;
         running |= t.status == ThreadStatus::Running;
-        if let Some(a) = activity.get(&t.id) {
+        if let Some(a) = by_id(activity, &t.id) {
             waiting |= a.pending_child_request.is_some();
             working |= activity_state_is(Some(a), "working");
             monitoring |= activity_state_is(Some(a), "monitoring");

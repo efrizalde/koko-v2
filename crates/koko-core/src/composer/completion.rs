@@ -610,10 +610,13 @@ pub fn mention_items(
         if r.token.trim().is_empty() || r.thread_id.trim().is_empty() {
             continue;
         }
-        if !find_token(&draft.text, &r.token, CaseSensitivity::Sensitive).is_empty()
-            && !attached_tokens.contains(&r.token)
+        // Padding is not part of the token: a padded ref
+        // toggles the trimmed token in the text, once.
+        let token = r.token.trim().to_string();
+        if !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty()
+            && !attached_tokens.contains(&token)
         {
-            attached_tokens.push(r.token.clone());
+            attached_tokens.push(token.clone());
             out.push(CompletionItem {
                 section: "Attached".to_string(),
                 title: if r.title.trim().is_empty() {
@@ -624,9 +627,7 @@ pub fn mention_items(
                 detail: String::new(),
                 trailing: String::new(),
                 icon: "thread",
-                action: CompletionAction::RemoveToken {
-                    token: r.token.clone(),
-                },
+                action: CompletionAction::RemoveToken { token },
                 attached: true,
             });
         }
@@ -708,10 +709,13 @@ pub fn mention_items(
             .iter()
             .filter(|path| !path.trim().is_empty())
             .filter(|path| {
-                if seen_files.contains(&path.as_str()) {
+                // A padded copy of a path is the same file
+                // row; the first spelling wins.
+                let key = path.trim();
+                if seen_files.contains(&key) {
                     false
                 } else {
-                    seen_files.push(path.as_str());
+                    seen_files.push(key);
                     true
                 }
             })
