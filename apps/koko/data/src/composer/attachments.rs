@@ -149,12 +149,9 @@ impl Koko {
                         self.composer.uploads.push_front(job);
                         return None;
                     };
-                    let base = endpoint
-                        .ws_url
-                        .replacen("ws://", "http://", 1)
-                        .replacen("wss://", "https://", 1)
-                        .trim_end_matches("/ws")
-                        .to_string();
+                    // Exactly one trailing `/ws` segment drops,
+                    // as for the ticket/image HTTP bases.
+                    let base = crate::daemon_http_base(&endpoint.ws_url);
                     Request::post_json(&format!("{base}/assets"), "")
                         .header("Authorization", &format!("Bearer {}", endpoint.token))
                         .header("Content-Type", &media_type)

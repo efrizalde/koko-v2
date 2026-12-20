@@ -1144,3 +1144,30 @@ fn paste_large_threshold_and_budget_refusal() {
     assert_eq!(koko.composer.uploads[0].stage, 2);
     assert_eq!(koko.composer.feedback, "Pasted as a file attachment.");
 }
+
+#[test]
+fn upload_assets_url_keeps_ws_mount_prefix() {
+    // A daemon mounted under a `/ws` prefix serves assets
+    // under it too; stripping every trailing `/ws` posted
+    // uploads to the host root instead.
+    let mut koko = Koko {
+        endpoint: Some(crate::Endpoint {
+            ws_url: "ws://host.example/ws/ws".to_string(),
+            token: "tok".to_string(),
+        }),
+        ..Koko::default()
+    };
+    koko.composer.drafts.insert(
+        "project:free".to_string(),
+        draft("", vec![attachment("file1", None)]),
+    );
+    koko.composer
+        .uploads
+        .push_back(job("project:free", "file1", 1, ""));
+    let request = koko.next_upload_request().expect("upload starts");
+    assert_eq!(request.url, "http://host.example/ws/assets");
+    assert_eq!(
+        koko.composer.upload_in_flight.as_ref().unwrap().label,
+        "file1"
+    );
+}
