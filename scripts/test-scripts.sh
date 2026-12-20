@@ -71,13 +71,35 @@ make_file() {
   if [ $# -ge 3 ]; then
     printf '%s' "$3" | dd of="$1" bs=1 conv=notrunc 2>/dev/null
     # MZ/PK fixtures carry the container structure the scripts
-    # now require: a PE signature at e_lfanew=64, and a zip
-    # end-of-central-directory record as the last 22 bytes.
+    # now require: a PE signature at e_lfanew=64 with a COFF
+    # header (x86-64, one section), a PE32+ optional header and
+    # a .text section whose raw data lies inside the file, and
+    # a zip end-of-central-directory record as the last 22
+    # bytes. (Real zips with a central directory: make_zip.)
     if [ "$3" = MZ ] && [ "$2" -ge 68 ]; then
       printf '\100\000\000\000' |
         dd of="$1" bs=1 seek=60 conv=notrunc 2>/dev/null
       printf 'PE\000\000' |
         dd of="$1" bs=1 seek=64 conv=notrunc 2>/dev/null
+      if [ "$2" -ge 512 ]; then
+        # COFF at 68: machine 0x8664, 1 section, opt size 240.
+        printf '\144\206\001\000\000\000\000\000\000\000\000\000\000\000\000\000\360\000\042\000' |
+          dd of="$1" bs=1 seek=68 conv=notrunc 2>/dev/null
+        # Optional header magic PE32+ at 88.
+        printf '\013\002' |
+          dd of="$1" bs=1 seek=88 conv=notrunc 2>/dev/null
+        # Section header at 328: .text, raw size/ptr at +16/+20.
+        raw_size=$(($2 - 512))
+        printf '.text\000\000\000' |
+          dd of="$1" bs=1 seek=328 conv=notrunc 2>/dev/null
+        printf "$(printf '\\%03o\\%03o\\%03o\\%03o' \
+          $((raw_size % 256)) $(((raw_size / 256) % 256)) \
+          $(((raw_size / 65536) % 256)) \
+          $(((raw_size / 16777216) % 256)))" |
+          dd of="$1" bs=1 seek=344 conv=notrunc 2>/dev/null
+        printf '\000\002\000\000' |
+          dd of="$1" bs=1 seek=348 conv=notrunc 2>/dev/null
+      fi
     fi
     if [ "$3" = PK ] && [ "$2" -ge 22 ]; then
       printf 'PK\005\006' |
@@ -88,6 +110,20 @@ make_file() {
 make_text() { # <path> <text>
   mkdir -p "$(dirname "$1")"
   printf '%s\n' "$2" > "$1"
+}
+# make_zip <path> <min-bytes> <entry>: a real zip (local headers
+# + central directory) whose central directory lists <entry>,
+# padded with a stored pad entry to at least <min-bytes>. A
+# PK/EOCD fake with the entry name in stored data is not this.
+make_zip() {
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$2" "$3" <<'PYEOF'
+import sys, zipfile
+path, min_bytes, entry = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
+    z.writestr(entry, b"x" * 1024)
+    z.writestr("pad.bin", b"\0" * min_bytes)
+PYEOF
 }
 # make_win_fonts <dir>: the Geist faces a real windows-exact
 # artifact must ship in fonts/ beside the exes.
@@ -116,6 +152,7 @@ d=$TMP/win-real
 make_file "$d/app.plan" 200000
 make_file "$d/exact-windows-form.exe" 1100000 MZ
 make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/koko_logic.dll" 200000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/windows-plan.log" "built"
 make_text "$d/README.txt" "preview"
@@ -172,6 +209,7 @@ sums_verify "windows-exact refusal" "$d"
 make_file "$d/app.plan" 200000
 make_file "$d/exact-windows-form.exe" 1100000 MZ
 make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/koko_logic.dll" 200000 MZ
 make_file "$d/hello.plan" 257
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
@@ -245,9 +283,8 @@ expect_status "windows-exact empty dir invalid (no refusal log)" 1
 echo "== verify-mvp-artifact: macos / web / windows-tauri / attempt =="
 d=$TMP/mac-real
 make_text "$d/macos-build.log" "built"
-make_file "$d/Koko-macos-unsigned-abc.zip" 1100000 PK
-printf 'Koko.app/Contents/Info.plist' |
-  dd of="$d/Koko-macos-unsigned-abc.zip" bs=1 seek=100 conv=notrunc 2>/dev/null
+make_zip "$d/Koko-macos-unsigned-abc.zip" 1100000 \
+  "Koko.app/Contents/Info.plist"
 verify macos "$d"
 expect_status "macos real" 0
 expect_contains "macos real status" "status=real"
@@ -506,9 +543,8 @@ verify release-lib "$d"
 expect_status "release-lib uppercase dll stub invalid" 1
 d=$TMP/mac-upper-zip
 make_text "$d/macos-build.log" "built"
-make_file "$d/Koko-macos-unsigned-abc.ZIP" 1100000 PK
-printf 'Koko.app/Contents/Info.plist' |
-  dd of="$d/Koko-macos-unsigned-abc.ZIP" bs=1 seek=100 conv=notrunc 2>/dev/null
+make_zip "$d/Koko-macos-unsigned-abc.ZIP" 1100000 \
+  "Koko.app/Contents/Info.plist"
 verify macos "$d"
 expect_status "macos uppercase zip real" 0
 expect_contains "macos uppercase zip status" "status=real"
@@ -668,6 +704,56 @@ GITHUB_SHA= run bash "$ROOT/scripts/verify-mvp-artifact.sh" \
   macos "$TMP/mac-refusal"
 expect_status "empty GITHUB_SHA rejected" 2
 
+# A non-hex GITHUB_SHA labelled the artifact/manifest with a
+# commit that never existed (and dry-run rejects it there).
+GITHUB_SHA=banana run bash "$ROOT/scripts/verify-mvp-artifact.sh" \
+  macos "$TMP/mac-refusal"
+expect_status "non-hex GITHUB_SHA rejected" 2
+cp -R "$TMP/mac-refusal" "$TMP/mac-short-sha"
+GITHUB_SHA=abc1234 run bash "$ROOT/scripts/verify-mvp-artifact.sh" \
+  macos "$TMP/mac-short-sha"
+expect_status "short hex GITHUB_SHA accepted" 0
+# The preview is inert without koko_logic.dll (the README
+# points EXACT_WINDOWS_MODULE at it); a dll-less or stub-dll
+# tree labelled real was a silent pass.
+cp -R "$TMP/win-real" "$TMP/win-no-dll"
+rm "$TMP/win-no-dll/koko_logic.dll"
+verify windows-exact "$TMP/win-no-dll"
+expect_status "windows-exact without logic dll invalid" 1
+expect_contains "missing dll named" "missing:koko_logic.dll"
+cp -R "$TMP/win-real" "$TMP/win-stub-dll"
+make_text "$TMP/win-stub-dll/koko_logic.dll" "stub"
+verify windows-exact "$TMP/win-stub-dll"
+expect_status "windows-exact stub dll invalid" 1
+expect_contains "stub dll named" "trivial:koko_logic.dll"
+# MZ + PE signature padded to the floor, COFF header zeroed:
+# no machine, no sections, nothing a loader could map.
+cp -R "$TMP/win-real" "$TMP/win-coff-stub"
+printf '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' |
+  dd of="$TMP/win-coff-stub/exact-windows.exe" bs=1 seek=68 \
+    conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-coff-stub"
+expect_status "windows-exact COFF-less exe invalid" 1
+expect_contains "COFF-less exe named" "bad-pe:exact-windows.exe"
+# A stub payload beside the expected files rode checksummed
+# but unchecked under a real label.
+cp -R "$TMP/mac-real" "$TMP/mac-extra-stub"
+make_text "$TMP/mac-extra-stub/evil.exe" "stub"
+verify macos "$TMP/mac-extra-stub"
+expect_status "macos extra stub exe invalid" 1
+expect_contains "extra stub named" "trivial-payload:evil.exe"
+# The entry name in stored data is not an entry: only the
+# central directory listing it counts.
+d=$TMP/mac-entry-in-data
+make_text "$d/macos-build.log" "built"
+make_file "$d/Koko-macos-unsigned-abc.zip" 1100000 PK
+printf 'Koko.app/Contents/Info.plist' |
+  dd of="$d/Koko-macos-unsigned-abc.zip" bs=1 seek=100 \
+    conv=notrunc 2>/dev/null
+verify macos "$d"
+expect_status "macos zip entry-in-data invalid" 1
+expect_contains "entry-in-data named" "bad-zip:"
+
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
 run bash "$ROOT/scripts/release/check-version.sh"
@@ -815,6 +901,23 @@ expect_contains "check-version app.json directory named" \
 rmdir "$VFIX/apps/koko/app.json"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version fixture restored after json round" 0
+# Invalid JSON token forms beside a matching version: the
+# whitespace-stripped skeleton read +1 / 01 / [1 2] / .5 as
+# numbers and a semicolon as punctuation.
+for bad_json in '{"version": "0.1.0", "x": +1}' \
+  '{"version": "0.1.0", "x": 01}' \
+  '{"version": "0.1.0", "x": [1 2]}' \
+  '{"version": "0.1.0", "x": .5}' \
+  '{"version": "0.1.0";}'; do
+  printf '%s\n' "$bad_json" > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+  run bash "$VFIX/scripts/release/check-version.sh"
+  expect_status "check-version invalid json token: $bad_json" 1
+done
+printf '{"version": "0.1.0", "x": [1e+5, -0.5, true, null, {"a": []}]}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version valid json tokens pass" 0
+printf '{"version": "0.1.0"}\n' > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
 
 # Duplicate Tauri version keys, TOML junk around the value, a
 # top-level-array JSON carrier, trailing-comma JSON, and a
@@ -1103,7 +1206,7 @@ expect_contains "collect certutil hash recorded" "$real_hash" \
 # checksummed as complete ships without its runtime files.
 mkdir -p "$TMP/collect13/build/assets"
 make_file "$TMP/collect13/build/koko.exe" 5000 MZ
-make_file "$TMP/collect13/build/runtime.dll" 100 MZ
+make_file "$TMP/collect13/build/runtime.dll" 5000 MZ
 make_text "$TMP/collect13/build/assets/app.txt" "asset"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows build' _ "$TMP/collect13" "$ROOT"
 expect_status "collect search with sidecars" 0
@@ -1116,8 +1219,8 @@ expect_file "collect search sidecar assets" \
 mkdir -p "$TMP/collect14/a" "$TMP/collect14/b"
 make_file "$TMP/collect14/a/one.exe" 5000 MZ
 make_file "$TMP/collect14/b/two.exe" 5000 MZ
-make_file "$TMP/collect14/a/runtime.dll" 100 MZ
-make_file "$TMP/collect14/b/runtime.dll" 200 MZ
+make_file "$TMP/collect14/a/runtime.dll" 5000 MZ
+make_file "$TMP/collect14/b/runtime.dll" 6000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect14" "$ROOT"
 expect_status "collect duplicate sidecar name" 1
 expect_contains "collect duplicate sidecar named" "duplicate sidecar"
@@ -1159,8 +1262,8 @@ expect_file "collect uppercase assets sidecar" \
 # Case-only duplicate sidecars overwrite each other on Windows.
 mkdir -p "$TMP/collect17/build"
 make_file "$TMP/collect17/build/koko.exe" 5000 MZ
-make_file "$TMP/collect17/build/runtime.dll" 100 MZ
-make_file "$TMP/collect17/build/RUNTIME.DLL" 200 MZ
+make_file "$TMP/collect17/build/runtime.dll" 5000 MZ
+make_file "$TMP/collect17/build/RUNTIME.DLL" 6000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect17" "$ROOT"
 expect_status "collect case-only duplicate sidecar" 1
 expect_contains "collect case duplicate sidecar named" "duplicate sidecar"
@@ -1197,8 +1300,8 @@ sums_verify "collect nested sums" "$TMP/collect19/dist/windows"
 mkdir -p "$TMP/collect20/a" "$TMP/collect20/b"
 make_file "$TMP/collect20/a/one.exe" 5000 MZ
 make_file "$TMP/collect20/b/two.exe" 5000 MZ
-make_file "$TMP/collect20/a/.runtime.dll" 100 MZ
-make_file "$TMP/collect20/b/.runtime.dll" 200 MZ
+make_file "$TMP/collect20/a/.runtime.dll" 5000 MZ
+make_file "$TMP/collect20/b/.runtime.dll" 6000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect20" "$ROOT"
 expect_status "collect duplicate dotfile sidecar" 1
 expect_contains "collect duplicate dotfile named" "duplicate sidecar"
@@ -1261,8 +1364,14 @@ make_file "$TMP/collect25/build/koko.apk" 5000 PK
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
 expect_status "collect zip without manifest entry rejected" 1
 expect_contains "collect apk entry named" "AndroidManifest.xml"
+# The entry name in stored data (or a comment) is not an
+# entry: only the central directory listing it counts.
 printf 'AndroidManifest.xml' |
   dd of="$TMP/collect25/build/koko.apk" bs=1 seek=100 conv=notrunc 2>/dev/null
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
+expect_status "collect apk entry-in-data rejected" 1
+expect_contains "collect apk entry-in-data named" "central directory"
+make_zip "$TMP/collect25/build/koko.apk" 5000 "AndroidManifest.xml"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
 expect_status "collect apk with manifest entry" 0
 mkdir -p "$TMP/collect26/build/runtime.dll"
@@ -1281,6 +1390,24 @@ make_file "$TMP/collect27/build/CON.exe" 5000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/CON.exe' _ "$TMP/collect27" "$ROOT"
 expect_status "collect reserved artifact name rejected" 1
 expect_contains "collect reserved name named" "reserved device name"
+# A distributable named only by its extension matched the
+# extension pattern and checksummed as the app.
+mkdir -p "$TMP/collect28/build"
+make_file "$TMP/collect28/build/.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/.exe' _ "$TMP/collect28" "$ROOT"
+expect_status "collect extension-only artifact name rejected" 1
+expect_contains "collect extension-only named" "only an extension"
+# MZ + PE signature with no COFF header/sections behind it.
+mkdir -p "$TMP/collect29/build"
+head -c 5000 /dev/zero > "$TMP/collect29/build/koko.exe"
+printf 'MZ' | dd of="$TMP/collect29/build/koko.exe" bs=1 conv=notrunc 2>/dev/null
+printf '\100\000\000\000' |
+  dd of="$TMP/collect29/build/koko.exe" bs=1 seek=60 conv=notrunc 2>/dev/null
+printf 'PE\000\000' |
+  dd of="$TMP/collect29/build/koko.exe" bs=1 seek=64 conv=notrunc 2>/dev/null
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect29" "$ROOT"
+expect_status "collect COFF-less exe rejected" 1
+expect_contains "collect COFF-less named" "COFF"
 
 echo "== measure-idle =="
 sleep 5 &
@@ -1552,6 +1679,21 @@ expect_status "perf medians spliced PASS caught" 1
 { cat "$perf_log"; echo "perf gate: PASS"; } > "$TMP/perf-two-pass.log"
 run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-two-pass.log"
 expect_status "perf medians duplicate PASS caught" 1
+# A measurement in a drifted format (median=999ms) was skipped
+# silently, narrowing what a green gate means; a verdict line
+# in a drifted spelling likewise.
+{ cat "$perf_log"; } > "$TMP/perf-drift.log"
+sed -i 's/^perf gate: PASS/new_thing (all blocks): median=999.000ms PASS\nperf gate: PASS/' \
+  "$TMP/perf-drift.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-drift.log"
+expect_status "perf medians drifted measurement format caught" 1
+expect_contains "drifted measurement named" "unparseable median line"
+sed 's/^perf gate: PASS/perf gate: PASS (with warnings)/' \
+  "$perf_log" > "$TMP/perf-verdict-drift.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-verdict-drift.log"
+expect_status "perf medians drifted verdict caught" 1
+expect_contains "drifted verdict named" "unparseable verdict line"
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -1760,6 +1902,47 @@ expect_contains "reassigned ceilings named" "ceilings assigned 2 times"
 cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored after structural round" 0
+# YAML keys may be quoted, spaced before the colon, or a list
+# item's first key; the bare-key greps missed all three while
+# the gate was disabled.
+sed -i '/^    name: Perf gate/a\    "if" : false' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "quoted spaced if perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    continue-on-error : true' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "spaced continue-on-error caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's/^      - name: Perf gate$/      - if: false\n        name: Perf gate/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "list-item if perf step caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# A let shadow shrinks the fixture while the guarded const
+# still greps.
+printf '\nfn shadow() { let TURNS: i64 = 5; }\n' \
+  >> "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "let-shadowed fixture constant caught" 1
+expect_contains "let shadow named" "TURNS declared 2 times"
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+# Indented/append reassignments shrink the idle window while
+# the guarded default line still greps.
+printf '\nif true; then\n  seconds=5\nfi\n' \
+  >> "$covfix/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "indented idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+printf '\nceilings+=|x|99.00|50.000\n' \
+  >> "$covfix/scripts/release/check-perf-medians.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "append ceilings reassignment caught" 1
+cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after yaml round" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -1950,7 +2133,7 @@ rm "$TMP/dry-no-companion/README.txt" \
   "$TMP/dry-no-companion/windows-plan.log"
 (cd "$TMP/dry-no-companion" && sha256sum app.plan \
   exact-windows.exe exact-windows-form.exe hello.plan \
-  fonts/* > SHA256SUMS.txt)
+  koko_logic.dll fonts/* > SHA256SUMS.txt)
 sed -i '/README.txt/d; /windows-plan.log/d' \
   "$TMP/dry-no-companion/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-no-companion"
@@ -2016,9 +2199,11 @@ update_manifest_hash "$TMP/dry-font-garbage" fonts/Geist-Bold.ttf
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-font-garbage"
 expect_status "dry-run garbage font forged real" 1
 cp -R "$TMP/mac-real" "$TMP/dry-zip-truncated"
+zip_size=$(wc -c < "$TMP/dry-zip-truncated/Koko-macos-unsigned-abc.zip" |
+  tr -d ' ')
 printf '\000\000\000\000' |
   dd of="$TMP/dry-zip-truncated/Koko-macos-unsigned-abc.zip" \
-    bs=1 seek=1099978 conv=notrunc 2>/dev/null
+    bs=1 seek=$((zip_size - 22)) conv=notrunc 2>/dev/null
 regen_sums "$TMP/dry-zip-truncated"
 update_manifest_hash "$TMP/dry-zip-truncated" Koko-macos-unsigned-abc.zip
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-zip-truncated"
@@ -2043,6 +2228,25 @@ regen_sums "$TMP/dry-versioned-stub"
 add_manifest_entry "$TMP/dry-versioned-stub" libkoko_logic.so.1
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-versioned-stub"
 expect_status "dry-run versioned lib stub forged real" 1
+# A windows-exact tree without koko_logic.dll is inert (the
+# module the README points at); it must not count as real
+# here while the verifier calls the same tree invalid.
+cp -R "$TMP/win-real" "$TMP/dry-no-dll"
+rm "$TMP/dry-no-dll/koko_logic.dll"
+regen_sums "$TMP/dry-no-dll"
+sed -i '/koko_logic.dll/d' "$TMP/dry-no-dll/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-no-dll"
+expect_status "dry-run windows-exact without dll forged real" 1
+expect_contains "dry-run no-dll named" "kind payload is absent"
+# A stub payload beside the expected files rode checksummed
+# but unchecked in a forged real tree.
+cp -R "$TMP/mac-real" "$TMP/dry-extra-stub"
+make_text "$TMP/dry-extra-stub/evil.exe" "stub"
+regen_sums "$TMP/dry-extra-stub"
+add_manifest_entry "$TMP/dry-extra-stub" evil.exe
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-extra-stub"
+expect_status "dry-run extra stub payload forged real" 1
+expect_contains "dry-run extra stub named" "unchecked/trivial payload"
 
 # Changelog/tag states, on a fixture repo: dry-run + check-version
 # copied in (they cd relative to themselves), minimal files for

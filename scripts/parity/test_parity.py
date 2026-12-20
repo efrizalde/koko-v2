@@ -354,6 +354,30 @@ def main():
     check("duplicate manifest scene exits 2", code == 2
           and "duplicate" in out, out)
 
+    # Both captures at the same wrong geometry compare 100%
+    # identical; the manifest size is part of the scene, so
+    # the pair is a size mismatch, not a pass.
+    wrong_manifest = path("wrong-size.tsv")
+    with open(wrong_manifest, "w", encoding="utf-8") as fh:
+        fh.write("shell\tempty\tdark\t20x10\t\n")
+    encode_png(os.path.join(
+        root, "shell/reference/empty-dark-20x10.png"), base)
+    encode_png(os.path.join(
+        root, "shell/new/empty-dark-20x10.png"), base)
+    code, out = run_cli("tree", "--root", root,
+                        "--manifest", wrong_manifest)
+    check("tree wrong-geometry pair exits 1", code == 1
+          and "SIZE-MISMATCH" in out and "manifest 20x10" in out, out)
+    # A size that is not WxH can never be checked against the
+    # captures; it is a manifest error, not any-size scenes.
+    bad_size_manifest = path("bad-size.tsv")
+    with open(bad_size_manifest, "w", encoding="utf-8") as fh:
+        fh.write("shell\tempty\tdark\tbig\t\n")
+    code, out = run_cli("tree", "--root", root,
+                        "--manifest", bad_size_manifest)
+    check("tree malformed manifest size exits 2", code == 2
+          and "not WxH" in out, out)
+
     # Real manifest: loads, covers the owed surfaces, both themes.
     rows = compare.load_manifest(MANIFEST)
     surfaces = {r["surface"] for r in rows}
