@@ -142,6 +142,7 @@ hex_u32le() { # <hex> <byte-offset>
 zip_cd_has_entry() {
   local path=$1 needle=$2 size tail_len meta cd_offset cd_size
   local count match local_offset name_len name_hex local_hex
+  local comp_size uncomp_size nonempty local_extra
   size=$(wc -c < "$path" 2>/dev/null | tr -d ' ')
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   [ "$size" -ge 22 ] || return 1
@@ -261,6 +262,9 @@ zip_cd_has_entry() {
         extra_len = u16(pos + 30)
         comment_len = u16(pos + 32)
         local_offset = u32(pos + 42)
+        comp_size = u32(pos + 20)
+        uncomp_size = u32(pos + 24)
+        if (uncomp_size > 0) nonempty = 1
         if (pos + 46 + name_len + extra_len + comment_len \
             > cd_size) exit
         name = ""
@@ -275,17 +279,30 @@ zip_cd_has_entry() {
                    == needle)) {
           if (found == "")
             found = local_offset " " name_len " " \
-              substr(hex, (pos + 46) * 2 + 1, name_len * 2)
+              substr(hex, (pos + 46) * 2 + 1, name_len * 2) \
+              " " comp_size " " uncomp_size
         }
         pos += 46 + name_len + extra_len + comment_len
       }
       if (pos != cd_size) exit
-      if (found != "") print found
+      if (found != "") print found, nonempty + 0
     }')
   [ -n "$match" ] || return 1
-  [ -n "$needle" ] || return 0
   set -- $match
   local_offset=$1; name_len=$2; name_hex=$3
+  comp_size=$4; uncomp_size=$5; nonempty=$6
+  if [ -z "$needle" ]; then
+    # A directory of empty entries is a forged payload zip:
+    # every entry extracts to nothing.
+    [ "$nonempty" = 1 ]
+    return
+  fi
+  # The matched entry must carry bytes: an empty Info.plist /
+  # AndroidManifest.xml entry (or a directory entry wearing
+  # the name) is not the payload. Zip64-saturated sizes live
+  # in the extra field; the directory match is the evidence
+  # available there, as with the local offset below.
+  if [ "$uncomp_size" -eq 0 ]; then return 1; fi
   # A zip64 local offset lives in the extra field; the
   # directory match alone is the evidence available there.
   [ "$local_offset" -ne 4294967295 ] || return 0
@@ -295,7 +312,15 @@ zip_cd_has_entry() {
   [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
   [ "${local_hex:0:8}" = 504b0304 ] || return 1
   [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
-  [ "${local_hex:60}" = "$name_hex" ]
+  [ "${local_hex:60}" = "$name_hex" ] || return 1
+  # The entry data must lie before the central directory: a
+  # directory claiming compressed bytes past the directory (or
+  # past EOF) names data no unzip could extract.
+  if [ "$comp_size" -ne 4294967295 ]; then
+    local_extra=$(hex_u16le "$local_hex" 28)
+    [ $((local_offset + 30 + name_len + local_extra + comp_size)) \
+      -le "$cd_offset" ] || return 1
+  fi
 }
 
 # Extension is not content: a text file renamed .exe/.apk
@@ -406,11 +431,22 @@ check_magic() { # <path>
   esac
 }
 
-# check_windows_name <relative-path>: reserved device names and
-# trailing dot/space components cannot survive extraction on
-# Windows under the name the checksums describe.
+# check_windows_name <relative-path>: reserved device names,
+# trailing dot/space components, the Windows-invalid set
+# <>:"|?* (a colon is an alternate-data-stream separator, so
+# koko:evil.exe extracts as a stream of koko, not the app) and
+# control characters cannot survive extraction on Windows
+# under the name the checksums describe.
 check_windows_name() {
   local rel=$1 component comp_base old_ifs=$IFS
+  case "$rel" in
+    *[\<\>\:\"\|?*]*)
+      echo "error: name has Windows-invalid characters: $rel" >&2
+      exit 1 ;;
+    *[$'\x01'-$'\x08'$'\x0a'-$'\x1f'$'\x7f']*)
+      echo "error: name has control characters: $rel" >&2
+      exit 1 ;;
+  esac
   IFS=/; set -f
   for component in $rel; do
     case "$component" in
@@ -419,7 +455,13 @@ check_windows_name() {
         echo "error: name has trailing dot/space component: $rel" >&2
         exit 1 ;;
     esac
-    comp_base=$(printf '%s' "${component%%.*}" | tr 'a-z' 'A-Z')
+    comp_base=${component%%.*}
+    # "CON .txt": the trailing space in the stem is stripped on
+    # Windows and the reserved device name still resolves.
+    while case "$comp_base" in *' '|*.) true ;; *) false ;; esac; do
+      comp_base=${comp_base%?}
+    done
+    comp_base=$(printf '%s' "$comp_base" | tr 'a-z' 'A-Z')
     case "$comp_base" in
       CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])
         IFS=$old_ifs; set +f
@@ -428,6 +470,24 @@ check_windows_name() {
     esac
   done
   IFS=$old_ifs; set +f
+}
+
+# check_artifact_size <path>: non-empty + container structure
+# still counted a few-KB PE/zip stub as the distributable; the
+# verifier's payload floor for the logic library alone is
+# 100 KiB, and a distributable carrying the app cannot be
+# smaller than the library it embeds.
+check_artifact_size() {
+  local size
+  size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+  case "$size" in
+    ''|*[!0-9]*)
+      echo "error: cannot size artifact: $1" >&2; exit 1 ;;
+  esac
+  if [ "$size" -lt 102400 ]; then
+    echo "error: artifact is trivially small (${size}B < 102400B): $1" >&2
+    exit 1
+  fi
 }
 
 # check_stem <path>: a distributable named only by its
@@ -588,6 +648,7 @@ if [ -n "$artifact" ]; then
   check_windows_name "$(basename "$artifact")"
   check_stem "$artifact"
   check_magic "$artifact"
+  check_artifact_size "$artifact"
   cp "$artifact" "$out/"
   echo "collected: $artifact"
   found=$((found + 1))
@@ -653,6 +714,7 @@ if [ -z "$artifact" ]; then
         echo "error: artifact name has newline/CR/backslash: $file" >&2
         exit 1 ;;
     esac
+    check_artifact_size "$file"
     cp "$file" "$out/"
     echo "collected: $file"
     found=$((found + 1))

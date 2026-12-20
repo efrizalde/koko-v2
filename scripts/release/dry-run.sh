@@ -248,6 +248,156 @@ hex_u32le() { # <hex> <byte-offset>
   printf '%d' $((16#${h:o+6:2}${h:o+4:2}${h:o+2:2}${h:o:2}))
 }
 
+# Mirror the verifier's structural ELF/Mach-O checks: magic
+# padded to the floor is not a library a loader can map.
+hex_u16be() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o:2}${h:o+2:2}))
+}
+hex_u32be() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o:2}${h:o+2:2}${h:o+4:2}${h:o+6:2}))
+}
+
+# elf_ok <path>: ELF magic + class/data/version bytes padded to
+# the size floor is still a stub -- no loader maps it. A real
+# shared object/executable carries an ELF header of the class's
+# size, a known type (EXEC/DYN), a machine, and a program
+# header table inside the file. Sets $elf_reason on failure.
+elf_reason=""
+elf_ok() {
+  local path=$1 size hdr class data type machine version
+  local phoff phentsize phnum ehsize want_ehsize want_phentsize
+  elf_reason=""
+  size=$(file_size "$path")
+  case "$size" in ''|*[!0-9]*) elf_reason=unreadable; return 1 ;; esac
+  hdr=$(head -c 64 "$path" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  if [ "${#hdr}" -ne 128 ] || [ "${hdr:0:8}" != 7f454c46 ]; then
+    elf_reason=no-elf-header; return 1
+  fi
+  class=${hdr:8:2}; data=${hdr:10:2}
+  case "$class" in
+    01) want_ehsize=52; want_phentsize=32 ;;
+    02) want_ehsize=64; want_phentsize=56 ;;
+    *) elf_reason=bad-class; return 1 ;;
+  esac
+  case "$data" in 01|02) ;; *) elf_reason=bad-data-encoding; return 1 ;; esac
+  # Field offsets differ by class; u16/u32 readers by encoding.
+  # 64-bit phoff is a u64 at 32: a table beyond 4 GiB is not a
+  # dev library, and shell arithmetic must never wrap it.
+  if [ "$class" = 02 ]; then
+    if [ "$data" = 01 ]; then
+      type=$(hex_u16le "$hdr" 16); machine=$(hex_u16le "$hdr" 18)
+      version=$(hex_u32le "$hdr" 20)
+      [ "${hdr:72:8}" = 00000000 ] || { elf_reason=phoff-outside-file; return 1; }
+      phoff=$(hex_u32le "$hdr" 32)
+      ehsize=$(hex_u16le "$hdr" 52); phentsize=$(hex_u16le "$hdr" 54)
+      phnum=$(hex_u16le "$hdr" 56)
+    else
+      type=$(hex_u16be "$hdr" 16); machine=$(hex_u16be "$hdr" 18)
+      version=$(hex_u32be "$hdr" 20)
+      [ "${hdr:64:8}" = 00000000 ] || { elf_reason=phoff-outside-file; return 1; }
+      phoff=$(hex_u32be "$hdr" 36)
+      ehsize=$(hex_u16be "$hdr" 52); phentsize=$(hex_u16be "$hdr" 54)
+      phnum=$(hex_u16be "$hdr" 56)
+    fi
+  else
+    if [ "$data" = 01 ]; then
+      type=$(hex_u16le "$hdr" 16); machine=$(hex_u16le "$hdr" 18)
+      version=$(hex_u32le "$hdr" 20); phoff=$(hex_u32le "$hdr" 28)
+      ehsize=$(hex_u16le "$hdr" 40); phentsize=$(hex_u16le "$hdr" 42)
+      phnum=$(hex_u16le "$hdr" 44)
+    else
+      type=$(hex_u16be "$hdr" 16); machine=$(hex_u16be "$hdr" 18)
+      version=$(hex_u32be "$hdr" 20); phoff=$(hex_u32be "$hdr" 28)
+      ehsize=$(hex_u16be "$hdr" 40); phentsize=$(hex_u16be "$hdr" 42)
+      phnum=$(hex_u16be "$hdr" 44)
+    fi
+  fi
+  case "$type" in 2|3) ;; *) elf_reason=bad-type; return 1 ;; esac
+  [ "$machine" -ne 0 ] || { elf_reason=no-machine; return 1; }
+  [ "$version" -eq 1 ] || { elf_reason=bad-version; return 1; }
+  [ "$ehsize" -eq "$want_ehsize" ] ||
+    { elf_reason=bad-header-size; return 1; }
+  # PN_XNUM (0xffff) puts the real count in section header 0;
+  # no dev library has 64k program headers, and treating the
+  # sentinel as a count would demand a table outside the file.
+  if [ "$phnum" -lt 1 ] || [ "$phnum" -eq 65535 ] ||
+     [ "$phentsize" -ne "$want_phentsize" ] ||
+     [ "$phoff" -lt "$want_ehsize" ] ||
+     [ $((phoff + phnum * phentsize)) -gt "$size" ]; then
+    elf_reason=program-headers-outside-file; return 1
+  fi
+  return 0
+}
+
+
+# macho_ok <path>: Mach-O magic padded to the floor is the same
+# stub. A real 64-bit Mach-O carries a filetype, load commands
+# inside the file; a fat binary's arch slices lie inside it.
+# Sets $macho_reason on failure.
+macho_reason=""
+macho_ok() {
+  local path=$1 size hdr magic filetype ncmds sizeofcmds
+  local nfat i off sz
+  macho_reason=""
+  size=$(file_size "$path")
+  case "$size" in ''|*[!0-9]*) macho_reason=unreadable; return 1 ;; esac
+  hdr=$(head -c 512 "$path" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  magic=${hdr:0:8}
+  case "$magic" in
+    feedfacf|cffaedfe)
+      [ "${#hdr}" -ge 64 ] || { macho_reason=no-header; return 1; }
+      if [ "$magic" = feedfacf ]; then
+        filetype=$(hex_u32be "$hdr" 12); ncmds=$(hex_u32be "$hdr" 16)
+        sizeofcmds=$(hex_u32be "$hdr" 20)
+      else
+        filetype=$(hex_u32le "$hdr" 12); ncmds=$(hex_u32le "$hdr" 16)
+        sizeofcmds=$(hex_u32le "$hdr" 20)
+      fi
+      case "$filetype" in
+        2|6|8) ;; # EXECUTE / DYLIB / BUNDLE
+        *) macho_reason=bad-filetype; return 1 ;;
+      esac
+      if [ "$ncmds" -lt 1 ] || [ "$sizeofcmds" -lt $((ncmds * 8)) ] ||
+         [ $((32 + sizeofcmds)) -gt "$size" ]; then
+        macho_reason=load-commands-outside-file; return 1
+      fi
+      ;;
+    cafebabe|bebafeca)
+      [ "${#hdr}" -ge 16 ] || { macho_reason=no-header; return 1; }
+      if [ "$magic" = cafebabe ]; then
+        nfat=$(hex_u32be "$hdr" 4)
+      else
+        nfat=$(hex_u32le "$hdr" 4)
+      fi
+      if [ "$nfat" -lt 1 ] || [ "$nfat" -gt 16 ] ||
+         [ $((8 + nfat * 20)) -gt "$size" ]; then
+        macho_reason=bad-fat-header; return 1
+      fi
+      i=0
+      while [ "$i" -lt "$nfat" ]; do
+        if [ "$magic" = cafebabe ]; then
+          off=$(hex_u32be "$hdr" $((8 + i * 20 + 8)))
+          sz=$(hex_u32be "$hdr" $((8 + i * 20 + 12)))
+        else
+          off=$(hex_u32le "$hdr" $((8 + i * 20 + 8)))
+          sz=$(hex_u32le "$hdr" $((8 + i * 20 + 12)))
+        fi
+        if [ "$sz" -lt 32 ] || [ "$off" -lt $((8 + nfat * 20)) ] ||
+           [ $((off + sz)) -gt "$size" ]; then
+          macho_reason=fat-slice-outside-file; return 1
+        fi
+        i=$((i + 1))
+      done
+      ;;
+    *)
+      macho_reason=no-macho-header; return 1 ;;
+  esac
+  return 0
+}
+
+
 # bundle_ok <path>: mirror the verifier's bundle parse -- a bare
 # host exe renamed koko.exe (MZ/PE/size only) must not count as
 # the single-file build here while the verifier calls the same
@@ -284,6 +434,35 @@ bundle_ok() {
   if [ "$pos" -lt 1048576 ]; then
     bundle_reason=payload-outside-file; return 1
   fi
+  # Mirror the verifier's footer checksum: a bit-flipped or
+  # spliced payload under a copied footer is not the build.
+  local want="" got
+  i=35
+  while [ "$i" -ge 28 ]; do
+    want="$want${footer:$((i * 2)):2}"
+    i=$((i - 1))
+  done
+  got=$(tail -c +$((pos + 1)) "$path" 2>/dev/null |
+    head -c "$payload_len" | od -v -An -tu1 | awk '
+    BEGIN { hi = 3421674724; lo = 2216829733
+      for (a = 0; a < 256; a++) for (b = 0; b < 256; b++) {
+        x = 0; bit = 1
+        for (k = 0; k < 8; k++) {
+          if ((int(a / bit) % 2) != (int(b / bit) % 2)) x += bit
+          bit *= 2
+        }
+        xort[a * 256 + b] = x
+      } }
+    { for (i = 1; i <= NF; i++) {
+        lo = lo - (lo % 256) + xort[(lo % 256) * 256 + $i]
+        prod = lo * 435; carry = int(prod / 4294967296)
+        hi = (hi * 435 + lo * 256 + carry) % 4294967296
+        lo = prod - carry * 4294967296
+      } }
+    END { printf "%08x%08x", hi, lo }')
+  if [ "$got" != "$want" ]; then
+    bundle_reason=checksum-mismatch; return 1
+  fi
   i=0
   while [ "$i" -lt "$count" ]; do
     if [ $((pos + 2)) -gt "$end" ]; then
@@ -307,7 +486,9 @@ bundle_ok() {
         name = ""
         for (j = 1; j <= length(hex); j += 2) {
           b = hv(substr(hex, j, 1)) * 16 + hv(substr(hex, j + 1, 1))
-          if (b < 32 || b > 126 || b == 92) exit 1
+          if (b < 32 || b > 126 || b == 92 || b == 60 || b == 62 \
+              || b == 58 || b == 34 || b == 124 || b == 63 \
+              || b == 42) exit 1
           name = name sprintf("%c", b)
         }
         print name
@@ -399,6 +580,7 @@ bundle_ok() {
 zip_cd_has_entry() {
   local path=$1 needle=$2 size tail_len meta cd_offset cd_size
   local count match local_offset name_len name_hex local_hex
+  local comp_size uncomp_size nonempty local_extra
   size=$(file_size "$path")
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
   [ "$size" -ge 22 ] || return 1
@@ -518,6 +700,9 @@ zip_cd_has_entry() {
         extra_len = u16(pos + 30)
         comment_len = u16(pos + 32)
         local_offset = u32(pos + 42)
+        comp_size = u32(pos + 20)
+        uncomp_size = u32(pos + 24)
+        if (uncomp_size > 0) nonempty = 1
         if (pos + 46 + name_len + extra_len + comment_len \
             > cd_size) exit
         name = ""
@@ -532,17 +717,30 @@ zip_cd_has_entry() {
                    == needle)) {
           if (found == "")
             found = local_offset " " name_len " " \
-              substr(hex, (pos + 46) * 2 + 1, name_len * 2)
+              substr(hex, (pos + 46) * 2 + 1, name_len * 2) \
+              " " comp_size " " uncomp_size
         }
         pos += 46 + name_len + extra_len + comment_len
       }
       if (pos != cd_size) exit
-      if (found != "") print found
+      if (found != "") print found, nonempty + 0
     }')
   [ -n "$match" ] || return 1
-  [ -n "$needle" ] || return 0
   set -- $match
   local_offset=$1; name_len=$2; name_hex=$3
+  comp_size=$4; uncomp_size=$5; nonempty=$6
+  if [ -z "$needle" ]; then
+    # A directory of empty entries is a forged payload zip:
+    # every entry extracts to nothing.
+    [ "$nonempty" = 1 ]
+    return
+  fi
+  # The matched entry must carry bytes: an empty Info.plist /
+  # AndroidManifest.xml entry (or a directory entry wearing
+  # the name) is not the payload. Zip64-saturated sizes live
+  # in the extra field; the directory match is the evidence
+  # available there, as with the local offset below.
+  if [ "$uncomp_size" -eq 0 ]; then return 1; fi
   # A zip64 local offset lives in the extra field; the
   # directory match alone is the evidence available there.
   [ "$local_offset" -ne 4294967295 ] || return 0
@@ -552,7 +750,15 @@ zip_cd_has_entry() {
   [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
   [ "${local_hex:0:8}" = 504b0304 ] || return 1
   [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
-  [ "${local_hex:60}" = "$name_hex" ]
+  [ "${local_hex:60}" = "$name_hex" ] || return 1
+  # The entry data must lie before the central directory: a
+  # directory claiming compressed bytes past the directory (or
+  # past EOF) names data no unzip could extract.
+  if [ "$comp_size" -ne 4294967295 ]; then
+    local_extra=$(hex_u16le "$local_hex" 28)
+    [ $((local_offset + 30 + name_len + local_extra + comp_size)) \
+      -le "$cd_offset" ] || return 1
+  fi
 }
 
 zip_ok() { # <path> <entry-name>: central directory must list
@@ -586,18 +792,8 @@ payload_file_ok() {
     *.msi)
       [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" \
         = d0cf11e0 ] ;;
-    *.so|*.so.*)
-      case "$(head -c 7 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
-        7f454c46010101|7f454c46010201|7f454c46020101|7f454c46020201)
-          return 0 ;;
-      esac
-      return 1 ;;
-    *.dylib|*.dylib.*)
-      case " $(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n') " in
-        *" feedfacf "*|*" cffaedfe "*|*" cafebabe "*|*" bebafeca "*)
-          return 0 ;;
-      esac
-      return 1 ;;
+    *.so|*.so.*) elf_ok "$1" ;;
+    *.dylib|*.dylib.*) macho_ok "$1" ;;
     *) return 0 ;;
   esac
 }
@@ -657,22 +853,6 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
     bad "$dir contains case-duplicate path $case_dup"
     continue
   fi
-  # Reserved device names / trailing dot-or-space components
-  # cannot survive Windows extraction under the checksummed
-  # name; the verifier rejects them, a forged tree must too.
-  windows_bad=$(cd "$dir" && find . -mindepth 1 -print0 |
-    tr '\0' '\n' | sed 's|^\./||' | awk -F/ '
-      { for (i = 1; i <= NF; i++) {
-          if ($i ~ /\.$/ || $i ~ / $/) { print; exit }
-          base = $i; sub(/\..*/, "", base); base = toupper(base)
-          if (base ~ /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/) {
-            print; exit
-          }
-        } }')
-  if [ -n "$windows_bad" ]; then
-    bad "$dir contains windows-unsafe path $windows_bad"
-    continue
-  fi
   listed=$(awk '{ print substr($0, 67) }' "$dir/SHA256SUMS.txt" |
     LC_ALL=C sort)
   # Only the top-level pair is excluded: a nested MANIFEST.txt
@@ -721,6 +901,42 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
       seen_kinds="$seen_kinds"$'\n'"$kind"
       ;;
   esac
+  # Reserved device names / trailing dot-or-space components
+  # cannot survive Windows extraction under the checksummed
+  # name; the verifier rejects them, a forged tree must too.
+  # Same for control characters (all kinds: terminal escapes
+  # in the manifest/log) and the Windows-invalid set <>:"|?*
+  # (kinds extracted on Windows; a colon is an ADS separator).
+  windows_bad=$(cd "$dir" && find . -mindepth 1 -print0 |
+    tr '\0' '\n' | sed 's|^\./||' | awk -F/ -v kind="$kind" '
+      BEGIN {
+        ctrl = ""
+        for (c = 1; c < 32; c++) if (c != 9) ctrl = ctrl sprintf("%c", c)
+        ctrl = ctrl sprintf("%c", 127)
+        win_kind = (kind == "windows-exact" || \
+                    kind == "windows-tauri" || kind == "release-lib")
+      }
+      {
+        for (c = 1; c <= length(ctrl); c++)
+          if (index($0, substr(ctrl, c, 1))) { print; exit }
+        if (win_kind && $0 ~ /[<>:"|?*]/) { print; exit }
+        for (i = 1; i <= NF; i++) {
+          if ($i ~ /\.$/ || $i ~ / $/) { print; exit }
+          base = $i; sub(/\..*/, "", base); sub(/[ .]+$/, "", base)
+          base = toupper(base)
+          if (base ~ /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/) {
+            print; exit
+          }
+        }
+      }')
+  if [ -n "$windows_bad" ]; then
+    case "$windows_bad" in
+      *[$'\x01'-$'\x08'$'\x0a'-$'\x1f'$'\x7f']*)
+        windows_bad='(control-character in name)' ;;
+    esac
+    bad "$dir contains windows-unsafe path $windows_bad"
+    continue
+  fi
   # The manifest's own claims must agree with the tree: the
   # files: list names exactly the payload present, commit is a
   # sha (or local), detail is non-empty. A hand-written manifest
@@ -942,15 +1158,9 @@ EOF
           *.dll|*.exe)
             magic_is "$lib" MZ && pe_ok "$lib" && lib_magic_ok=1 ;;
           *.so|*.so.*)
-            case "$(head -c 7 "$lib" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
-              7f454c46010101|7f454c46010201|7f454c46020101|7f454c46020201)
-                lib_magic_ok=1 ;;
-            esac ;;
+            elf_ok "$lib" && lib_magic_ok=1 ;;
           *.dylib|*.dylib.*)
-            case " $(head -c 4 "$lib" 2>/dev/null | od -An -tx1 | tr -d ' \n') " in
-              *" feedfacf "*|*" cffaedfe "*|*" cafebabe "*|*" bebafeca "*)
-                lib_magic_ok=1 ;;
-            esac ;;
+            macho_ok "$lib" && lib_magic_ok=1 ;;
         esac
         if size_at_least "$lib" 102400 && [ "$lib_magic_ok" -eq 1 ]; then
           lib_ok=$((lib_ok + 1))

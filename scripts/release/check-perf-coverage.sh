@@ -106,6 +106,19 @@ need_count() { # <file> <fixed-string> <count> <what>
   fi
 }
 
+# The workflow must trigger on pull requests: dropping the
+# pull_request trigger keeps every job/step text below while
+# the gate never runs on the changes it exists to gate.
+# Block form ('  pull_request:') and inline form
+# ('on: [push, pull_request]') both count; a commented trigger
+# does not.
+if [ -f "$ci" ] &&
+   ! grep -vE '^[[:space:]]*#' "$ci" |
+     grep -qE '^[[:space:]]*["'\'']?pull_request["'\'']?[[:space:]]*:|^on:.*pull_request'; then
+  echo "perf coverage: ci.yml has no pull_request trigger; gate never runs on PRs" >&2
+  fail=1
+fi
+
 # CI must actually run the gate, in release mode (debug timings
 # would blow the half-frame budgets and mean nothing), inside
 # the perf job itself -- not in a comment or another job -- and
@@ -165,6 +178,15 @@ else
     echo "perf coverage: perf job/step has an if: condition; gate is conditional" >&2
     fail=1
   fi
+  # A strategy/matrix can shrink to zero jobs (empty include
+  # list) and an environment can hold the job for approval
+  # forever; both keep every step text while the gate does
+  # not run. The perf job is one unconditional job.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE "^[[:space:]]*[\"']?(strategy|matrix|environment)[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job has strategy/matrix/environment; gate may not run" >&2
+    fail=1
+  fi
   # Any false condition in the job (job- or step-level, any
   # spacing or ${{ }} wrapping) disables the gate while keeping
   # every step text this script greps for. GitHub's other falsy
@@ -214,8 +236,10 @@ need_code_re "$gate_rs" '^[[:space:]]*const REPS: usize = 51;[[:space:]]*$' "rep
 for decl in TURNS REPS; do
   decl_count=0
   if [ -f "$gate_rs" ]; then
+    # No type annotation needed to shadow: 'let TURNS = 5;'
+    # shrinks the fixture exactly like the typed spelling.
     decl_count=$(strip_comments "$gate_rs" |
-      grep -cE "(const|let|static)[[:space:]]+(mut[[:space:]]+)?$decl[[:space:]]*:" || true)
+      grep -cE "(const|let|static)[[:space:]]+(mut[[:space:]]+)?$decl[[:space:]]*(:|=)" || true)
   fi
   if [ "$decl_count" -ne 1 ]; then
     echo "perf coverage: $decl declared $decl_count times in perf_gate.rs, want 1" >&2
@@ -302,9 +326,11 @@ for guarded in "$idle:seconds" "$idle:budget" "$medians:ceilings"; do
   if [ -f "$gfile" ]; then
     # awk -v budget="$budget" passes the value, it does not
     # reassign the shell variable.
+    # declare/typeset and arithmetic assignment ((seconds=5))
+    # reassign just as completely as the plain spelling.
     gcount=$(strip_comments "$gfile" |
       grep -vE -- "-v[[:space:]]+$gvar\+?=" |
-      grep -cE "(^|[[:space:];])(export[[:space:]]+|readonly[[:space:]]+|local[[:space:]]+)?$gvar\+?=([^=]|$)" || true)
+      grep -cE "(^|[[:space:];(])(export[[:space:]]+|readonly[[:space:]]+|local[[:space:]]+|declare[[:space:]]+(-[A-Za-z]+[[:space:]]+)?|typeset[[:space:]]+(-[A-Za-z]+[[:space:]]+)?)?$gvar\+?=([^=]|$)" || true)
     if [ "$gcount" -ne 1 ]; then
       echo "perf coverage: $gvar assigned $gcount times in ${gfile#"$root"/}, want 1" >&2
       fail=1

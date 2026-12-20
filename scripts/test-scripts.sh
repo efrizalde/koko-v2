@@ -125,6 +125,39 @@ with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
     z.writestr("pad.bin", b"\0" * min_bytes)
 PYEOF
 }
+# make_elf <path> <bytes>: a structurally real ELF64 shared
+# object (header + one program header inside the file), not
+# magic padded to the floor.
+make_elf() {
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$2" <<'PYEOF'
+import struct, sys
+path, size = sys.argv[1], int(sys.argv[2])
+data = bytearray(size)
+data[0:16] = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+# e_type=DYN, e_machine=x86-64, e_version=1, e_entry=0,
+# e_phoff=64, e_shoff=0, e_flags=0, e_ehsize=64,
+# e_phentsize=56, e_phnum=1, rest 0.
+struct.pack_into("<HHIQQQIHHHHHH", data, 16,
+                 3, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+open(path, "wb").write(bytes(data))
+PYEOF
+}
+# make_macho <path> <bytes>: a structurally real Mach-O 64
+# dylib header (filetype=DYLIB, one load command inside).
+make_macho() {
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$2" <<'PYEOF'
+import struct, sys
+path, size = sys.argv[1], int(sys.argv[2])
+data = bytearray(size)
+# magic (LE 64), cputype x86_64, subtype, filetype=DYLIB,
+# ncmds=1, sizeofcmds=56, flags, reserved.
+struct.pack_into("<IIIIIIII", data, 0,
+                 0xFEEDFACF, 0x01000007, 3, 6, 1, 56, 0, 0)
+open(path, "wb").write(bytes(data))
+PYEOF
+}
 # make_win_fonts <dir>: the Geist faces a real windows-exact
 # artifact must ship in fonts/ beside the exes.
 make_win_fonts() {
@@ -369,7 +402,7 @@ expect_status "attempt without log invalid" 1
 echo "== verify-mvp-artifact: release-lib / usage =="
 d=$TMP/lib-real
 make_text "$d/README.txt" "dev libraries"
-make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
+make_elf "$d/libkoko_logic.so" 200000
 verify release-lib "$d"
 expect_status "release-lib .so real" 0
 sums_verify "release-lib real" "$d"
@@ -549,7 +582,7 @@ expect_status "web uppercase html real" 0
 # refusal (exit 0) by case-sensitive matching.
 d=$TMP/lib-upper-stub
 make_text "$d/README.txt" "dev libraries"
-make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
+make_elf "$d/libkoko_logic.so" 200000
 make_text "$d/evil.DLL" "stub"
 verify release-lib "$d"
 expect_status "release-lib uppercase dll stub invalid" 1
@@ -632,7 +665,7 @@ expect_contains "attempt output file named" "not-a-directory:output"
 # checksummed but never size/magic checked.
 d=$TMP/lib-nested-stub
 make_text "$d/README.txt" "dev libraries"
-make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
+make_elf "$d/libkoko_logic.so" 200000
 make_text "$d/sub/evil.dll" "stub"
 verify release-lib "$d"
 expect_status "release-lib nested stub invalid" 1
@@ -702,7 +735,7 @@ expect_contains "trailing dot named" "windows-unsafe-name:"
 # but never size/magic checked.
 d=$TMP/lib-versioned-stub
 make_text "$d/README.txt" "dev libraries"
-make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
+make_elf "$d/libkoko_logic.so" 200000
 make_text "$d/libkoko_logic.so.1" "stub"
 verify release-lib "$d"
 expect_status "release-lib versioned stub invalid" 1
@@ -765,6 +798,62 @@ printf 'Koko.app/Contents/Info.plist' |
 verify macos "$d"
 expect_status "macos zip entry-in-data invalid" 1
 expect_contains "entry-in-data named" "bad-zip:"
+
+
+# Magic padded to the floor is not a library: structural
+# ELF/Mach-O headers are the evidence, in release-lib and as
+# extra payload alike.
+d=$TMP/lib-elf-stub
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
+verify release-lib "$d"
+expect_status "release-lib magic-only .so invalid" 1
+expect_contains "magic-only .so named" "bad-elf:libkoko_logic.so"
+d=$TMP/lib-macho-real
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libkoko_logic.dylib" 200000
+verify release-lib "$d"
+expect_status "release-lib .dylib real" 0
+d=$TMP/lib-macho-stub
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.dylib" 200000 "$(printf '\317\372\355\376')"
+verify release-lib "$d"
+expect_status "release-lib magic-only .dylib invalid" 1
+expect_contains "magic-only .dylib named" "bad-macho:libkoko_logic.dylib"
+# Windows-invalid characters (colon = ADS separator) in a
+# windows-extracted artifact, control characters in any kind,
+# and a reserved stem hiding behind a trailing space.
+d=$TMP/lib-colon
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/a:b.so" 200000
+verify release-lib "$d"
+expect_status "release-lib colon filename invalid" 1
+expect_contains "colon filename named" "windows-invalid-name:a:b.so"
+d=$TMP/mac-control
+make_text "$d/macos-build.log" "refused"
+make_text "$d/$(printf 'evil\033name')" "x"
+verify macos "$d"
+expect_status "control-character filename invalid" 1
+expect_contains "control filename named" "bad-filename:(control-character)"
+d=$TMP/mac-con-space
+make_text "$d/macos-build.log" "refused"
+make_text "$d/CON .txt" "x"
+verify macos "$d"
+expect_status "reserved stem with trailing space invalid" 1
+expect_contains "reserved stem named" "windows-reserved-name:CON .txt"
+# A zip whose payload entry is empty is a forged container:
+# the entry name in the central directory is not the payload.
+d=$TMP/mac-empty-plist
+make_text "$d/macos-build.log" "built"
+python3 - "$d/Koko-macos-unsigned-abc.zip" <<'PYEOF2'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+    z.writestr("Koko.app/Contents/Info.plist", b"")
+    z.writestr("pad.bin", b"\0" * 1100000)
+PYEOF2
+verify macos "$d"
+expect_status "macos zip with empty Info.plist invalid" 1
+expect_contains "empty plist zip named" "bad-zip"
 
 echo "== bundle-windows-exe =="
 # The bundler validated nothing: empty plan, garbage dll, empty
@@ -1017,6 +1106,79 @@ verify windows-exact "$TMP/win-evil-font-bundle"
 expect_status "windows-exact exe under fonts/ invalid" 1
 expect_contains "exe under fonts/ named" "unexpected-entry"
 
+
+# A companion stem must not qualify an executable: license.exe
+# in fonts/ bundled and extracted beside the real module.
+mkdir -p "$bs/licence-exe-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/licence-exe-fonts/"
+cp "$bs/host.exe" "$bs/licence-exe-fonts/license.exe"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/licence-exe-fonts" "$bs/out.exe"
+expect_status "bundle license.exe in fonts dir rejected" 2
+expect_contains "license.exe named" "not a font face"
+# Windows-invalid entry names (colon = ADS separator) and a
+# reserved stem behind a trailing space do not extract under
+# the bundled name.
+mkdir -p "$bs/colon-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/colon-fonts/a:b.ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/colon-fonts" "$bs/out.exe"
+expect_status "bundle colon font name rejected" 2
+mkdir -p "$bs/con-space-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/con-space-fonts/CON .ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/con-space-fonts" "$bs/out.exe"
+expect_status "bundle reserved-stem font name rejected" 2
+# A dll built for another machine than the host bundles into
+# a koko.exe whose module cannot load.
+cp "$bs/koko_logic.dll" "$bs/arm64.dll"
+printf '\144\252' | dd of="$bs/arm64.dll" bs=1 seek=68 \
+  conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/arm64.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle machine-mismatched dll rejected" 2
+expect_contains "machine mismatch named" "does not match host exe machine"
+# A font filename that is not valid UTF-8 crashed with a
+# traceback (exit 1) instead of the documented exit 2.
+mkdir -p "$bs/badutf-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/badutf-fonts/"
+python3 - "$bs/badutf-fonts" <<'PYEOF2'
+import os, sys
+path = os.fsencode(sys.argv[1]) + b"/\xff.ttf"
+with open(path, "wb") as fh:
+    fh.write(b"\x00\x01\x00\x00" + b"\0" * 70000)
+PYEOF2
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/badutf-fonts" "$bs/out.exe"
+expect_status "bundle non-UTF8 font name rejected" 2
+case "$OUT" in
+  *Traceback*) bad "bundle non-UTF8 font name traceback" ;;
+  *) ok ;;
+esac
+# The footer checksum is the payload's integrity evidence: a
+# bit-flipped payload under a copied footer passed structure
+# checks as the single-file build.
+cp -R "$TMP/win-real" "$TMP/win-flipped-bundle"
+python3 - "$TMP/win-flipped-bundle/koko.exe" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+data[-37] ^= 0xFF
+open(path, "wb").write(bytes(data))
+PYEOF2
+verify windows-exact "$TMP/win-flipped-bundle"
+expect_status "windows-exact bit-flipped bundle invalid" 1
+expect_contains "bit-flipped bundle named" "checksum-mismatch"
+# A forged bundle entry with a colon name (checksum correct)
+# does not extract under the bundled name on Windows.
+cp -R "$TMP/win-real" "$TMP/win-colon-bundle"
+forge_bundle "$TMP/win-colon-bundle/koko.exe" \
+  "$TMP/win-colon-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 "fonts/a:b.ttf=130000"
+verify windows-exact "$TMP/win-colon-bundle"
+expect_status "windows-exact colon bundle entry invalid" 1
+expect_contains "colon bundle entry named" "unsafe-entry-name"
+
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
 run bash "$ROOT/scripts/release/check-version.sh"
@@ -1248,6 +1410,36 @@ printf '[package]\nversion.workspace = true\n' > "$VFIX/crates/x/Cargo.toml"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version fixture restored after key round" 0
 
+
+# Quoted TOML keys are the same key: an explicit "version"
+# beside the inheritance line hid from the bare-spelling grep.
+printf '[package]\nversion.workspace = true\n"version" = "9.9.9"\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version quoted explicit version beside inheritance" 1
+printf '[package]\nversion.workspace = true\n' > "$VFIX/crates/x/Cargo.toml"
+# A second [workspace.package] table without a version key is
+# invalid TOML whose first table stood in for the whole file.
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n[workspace.package]\nedition = "2024"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version duplicate workspace.package table" 1
+# Members must be one array of paths: a bare string naming one
+# crate, or a non-string element, is invalid TOML that passed
+# with the string members checked and the rest dropped.
+printf '[workspace]\nmembers = "crates/x"\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version members as bare string" 1
+printf '[workspace]\nmembers = ["crates/x", 123]\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version members with non-string element" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored after quoted-key round" 0
+
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
 printf 'warning[lower-row-lookup]: bounded\n' > "$TMP/log1"
@@ -1384,10 +1576,27 @@ run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-real-format-two"
 expect_status "real-format two warnings exceed ceiling" 1
 expect_contains "real-format two warning count" "warnings: 2"
 
+
+# CSI with colon parameters (truecolor SGR), private
+# parameters, and single-character Fe escapes prefix a
+# warning exactly like plain colour did; the surviving final
+# byte hid every such warning from the count.
+printf '\033[38:2::255:0:0mwarning: one\033[0m\n\033[38:2::255:0:0mwarning: two\033[0m\n' \
+  > "$TMP/log-csi-colon"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-csi-colon"
+expect_status "truecolor-CSI warnings counted" 1
+printf '\033[>4;2mwarning: one\n\033[?2026hwarning: two\n' \
+  > "$TMP/log-csi-private"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-csi-private"
+expect_status "private-CSI warnings counted" 1
+printf '\033Mwarning: one\n\033Mwarning: two\n' > "$TMP/log-fe"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-fe"
+expect_status "Fe-escape warnings counted" 1
+
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
-make_file "$TMP/collect/src/sub/koko.exe" 5000 MZ
-make_file "$TMP/collect/src/.exact/checkout/framework.exe" 5000 MZ
+make_file "$TMP/collect/src/sub/koko.exe" 200000 MZ
+make_file "$TMP/collect/src/.exact/checkout/framework.exe" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect" "$ROOT"
 expect_status "collect windows search" 0
 expect_file "collect copied exe" "$TMP/collect/dist/windows/koko.exe"
@@ -1395,14 +1604,14 @@ expect_no_file "collect excludes framework checkout" "$TMP/collect/dist/windows/
 run bash -c 'cd "$1/dist/windows" && sha256sum -c SHA256SUMS.txt' _ "$TMP/collect"
 expect_status "collect checksums verify" 0
 # Stale file from an earlier run must not ride along.
-make_file "$TMP/collect/dist/windows/stale.exe" 5000 MZ
+make_file "$TMP/collect/dist/windows/stale.exe" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect" "$ROOT"
 expect_status "collect re-run" 0
 expect_no_file "collect drops stale artifact" "$TMP/collect/dist/windows/stale.exe"
 
 mkdir -p "$TMP/collect2/build/assets"
-make_file "$TMP/collect2/build/koko.exe" 5000 MZ
-make_file "$TMP/collect2/build/runtime.dll" 5000 MZ
+make_file "$TMP/collect2/build/koko.exe" 200000 MZ
+make_file "$TMP/collect2/build/runtime.dll" 200000 MZ
 make_text "$TMP/collect2/build/assets/app.txt" "asset"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect2" "$ROOT"
 expect_status "collect explicit artifact" 0
@@ -1422,14 +1631,14 @@ expect_status "collect extra argument rejected" 2
 # Same artifact name in two directories: copying both would
 # silently overwrite one and checksum only the survivor.
 mkdir -p "$TMP/collect4/a" "$TMP/collect4/b"
-make_file "$TMP/collect4/a/koko.exe" 5000 MZ
-make_file "$TMP/collect4/b/koko.exe" 6000 MZ
+make_file "$TMP/collect4/a/koko.exe" 200000 MZ
+make_file "$TMP/collect4/b/koko.exe" 210000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect4" "$ROOT"
 expect_status "collect duplicate basename" 1
 expect_contains "collect duplicate named" "duplicate artifact name"
 # Explicit artifact must match the platform and be non-empty:
 # the extension search it bypasses would never have picked these.
-make_file "$TMP/collect4/koko.apk" 5000 PK
+make_file "$TMP/collect4/koko.apk" 200000 PK
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused koko.apk' _ "$TMP/collect4" "$ROOT"
 expect_status "collect apk as windows artifact" 1
 expect_contains "collect wrong extension named" "does not match windows"
@@ -1442,7 +1651,7 @@ expect_status "collect artifact inside staging dir" 2
 # Same staging dir, other spellings: ./ prefix, absolute path and
 # .. segments must not bypass the guard and delete the input.
 mkdir -p "$TMP/collect5/dist/windows"
-make_file "$TMP/collect5/dist/windows/koko.exe" 5000 MZ
+make_file "$TMP/collect5/dist/windows/koko.exe" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows ./dist/windows' _ "$TMP/collect5" "$ROOT"
 expect_status "collect ./staging search root rejected" 2
 expect_file "staging input survives ./ spelling" "$TMP/collect5/dist/windows/koko.exe"
@@ -1461,26 +1670,26 @@ expect_status "collect search-found empty artifact" 1
 expect_contains "collect empty search hit named" "artifact is empty"
 # Newline in a search-found name corrupts the checksum listing.
 mkdir -p "$TMP/collect7/src"
-make_file "$TMP/collect7/src/$(printf 'evil\nname.exe')" 5000 MZ
+make_file "$TMP/collect7/src/$(printf 'evil\nname.exe')" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect7" "$ROOT"
 expect_status "collect newline artifact name" 1
 # Uppercase extension: the explicit path accepts KOKO.EXE, the
 # search must not be blind to it.
 mkdir -p "$TMP/collect8/src"
-make_file "$TMP/collect8/src/KOKO.EXE" 5000 MZ
+make_file "$TMP/collect8/src/KOKO.EXE" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect8" "$ROOT"
 expect_status "collect uppercase extension search" 0
 expect_file "collect copied uppercase exe" "$TMP/collect8/dist/windows/KOKO.EXE"
 # Case-only duplicate names overwrite each other on Windows.
 mkdir -p "$TMP/collect9/a" "$TMP/collect9/b"
-make_file "$TMP/collect9/a/Koko.exe" 5000 MZ
-make_file "$TMP/collect9/b/koko.exe" 6000 MZ
+make_file "$TMP/collect9/a/Koko.exe" 200000 MZ
+make_file "$TMP/collect9/b/koko.exe" 210000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect9" "$ROOT"
 expect_status "collect case-only duplicate basename" 1
 # Broken-symlink / empty / bad-named sidecars used to be skipped
 # or checksummed corrupt while the artifact shipped incomplete.
 mkdir -p "$TMP/collect10/build"
-make_file "$TMP/collect10/build/koko.exe" 5000 MZ
+make_file "$TMP/collect10/build/koko.exe" 200000 MZ
 ln -s /nonexistent.dll "$TMP/collect10/build/runtime.dll"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect10" "$ROOT"
 expect_status "collect broken sidecar symlink" 1
@@ -1499,7 +1708,7 @@ expect_status "collect newline name inside sidecar" 1
 # Artifact symlink outside staging pointing into it: the wipe
 # must not delete the target before the copy.
 mkdir -p "$TMP/collect11/dist/windows"
-make_file "$TMP/collect11/dist/windows/koko.exe" 5000 MZ
+make_file "$TMP/collect11/dist/windows/koko.exe" 200000 MZ
 ln -s dist/windows/koko.exe "$TMP/collect11/link.exe"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused link.exe' _ "$TMP/collect11" "$ROOT"
 expect_status "collect artifact symlink into staging" 2
@@ -1508,7 +1717,7 @@ expect_file "staging target survives symlink spelling" \
 # Certutil fallback (no sha256sum on PATH): a garbage hash line
 # must fail, not ship a SHA256SUMS that verifies nothing.
 mkdir -p "$TMP/collect12/build" "$TMP/fakebin"
-make_file "$TMP/collect12/build/koko.exe" 5000 MZ
+make_file "$TMP/collect12/build/koko.exe" 200000 MZ
 for tool in /usr/bin/* /bin/*; do
   case "$(basename "$tool")" in
     sha256sum|certutil) ;;
@@ -1533,8 +1742,8 @@ expect_contains "collect certutil hash recorded" "$real_hash" \
 # Search-found artifacts collect their sidecars too: a lone exe
 # checksummed as complete ships without its runtime files.
 mkdir -p "$TMP/collect13/build/assets"
-make_file "$TMP/collect13/build/koko.exe" 5000 MZ
-make_file "$TMP/collect13/build/runtime.dll" 5000 MZ
+make_file "$TMP/collect13/build/koko.exe" 200000 MZ
+make_file "$TMP/collect13/build/runtime.dll" 200000 MZ
 make_text "$TMP/collect13/build/assets/app.txt" "asset"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows build' _ "$TMP/collect13" "$ROOT"
 expect_status "collect search with sidecars" 0
@@ -1545,17 +1754,17 @@ expect_file "collect search sidecar assets" \
 # Same-named sidecars beside two search hits in different dirs
 # must not silently overwrite/merge.
 mkdir -p "$TMP/collect14/a" "$TMP/collect14/b"
-make_file "$TMP/collect14/a/one.exe" 5000 MZ
-make_file "$TMP/collect14/b/two.exe" 5000 MZ
-make_file "$TMP/collect14/a/runtime.dll" 5000 MZ
-make_file "$TMP/collect14/b/runtime.dll" 6000 MZ
+make_file "$TMP/collect14/a/one.exe" 200000 MZ
+make_file "$TMP/collect14/b/two.exe" 200000 MZ
+make_file "$TMP/collect14/a/runtime.dll" 200000 MZ
+make_file "$TMP/collect14/b/runtime.dll" 210000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect14" "$ROOT"
 expect_status "collect duplicate sidecar name" 1
 expect_contains "collect duplicate sidecar named" "duplicate sidecar"
 # A symlink inside a sidecar tree is dereferenced and
 # checksummed, not copied as a link the sums omit.
 mkdir -p "$TMP/collect15/build/assets"
-make_file "$TMP/collect15/build/koko.exe" 5000 MZ
+make_file "$TMP/collect15/build/koko.exe" 200000 MZ
 make_text "$TMP/collect15/outside.txt" "outside payload"
 ln -s "$TMP/collect15/outside.txt" "$TMP/collect15/build/assets/link.txt"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect15" "$ROOT"
@@ -1578,8 +1787,8 @@ expect_contains "collect fifo sidecar named" "special file"
 # Uppercase sidecars: RUNTIME.DLL / Assets beside the exe must
 # be collected, not invisible to a case-sensitive glob.
 mkdir -p "$TMP/collect16/build/Assets"
-make_file "$TMP/collect16/build/KOKO.EXE" 5000 MZ
-make_file "$TMP/collect16/build/RUNTIME.DLL" 5000 MZ
+make_file "$TMP/collect16/build/KOKO.EXE" 200000 MZ
+make_file "$TMP/collect16/build/RUNTIME.DLL" 200000 MZ
 make_text "$TMP/collect16/build/Assets/app.txt" "asset"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/KOKO.EXE' _ "$TMP/collect16" "$ROOT"
 expect_status "collect uppercase sidecars" 0
@@ -1589,9 +1798,9 @@ expect_file "collect uppercase assets sidecar" \
   "$TMP/collect16/dist/windows/Assets/app.txt"
 # Case-only duplicate sidecars overwrite each other on Windows.
 mkdir -p "$TMP/collect17/build"
-make_file "$TMP/collect17/build/koko.exe" 5000 MZ
-make_file "$TMP/collect17/build/runtime.dll" 5000 MZ
-make_file "$TMP/collect17/build/RUNTIME.DLL" 6000 MZ
+make_file "$TMP/collect17/build/koko.exe" 200000 MZ
+make_file "$TMP/collect17/build/runtime.dll" 200000 MZ
+make_file "$TMP/collect17/build/RUNTIME.DLL" 210000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect17" "$ROOT"
 expect_status "collect case-only duplicate sidecar" 1
 expect_contains "collect case duplicate sidecar named" "duplicate sidecar"
@@ -1606,7 +1815,7 @@ expect_contains "collect garbage exe named" "wrong magic"
 make_text "$TMP/collect18/build/koko.apk" "not an apk, just text padding"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect18" "$ROOT"
 expect_status "collect garbage apk rejected" 1
-make_file "$TMP/collect18/build/koko.exe" 5000 MZ
+make_file "$TMP/collect18/build/koko.exe" 200000 MZ
 make_text "$TMP/collect18/build/runtime.dll" "not a dll, just text padding"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect18" "$ROOT"
 expect_status "collect garbage dll sidecar rejected" 1
@@ -1614,7 +1823,7 @@ expect_contains "collect garbage dll named" "wrong magic"
 # A nested assets/SHA256SUMS.txt is payload: excluding it by
 # basename shipped it unchecksummed.
 mkdir -p "$TMP/collect19/build/assets"
-make_file "$TMP/collect19/build/koko.exe" 5000 MZ
+make_file "$TMP/collect19/build/koko.exe" 200000 MZ
 make_text "$TMP/collect19/build/assets/SHA256SUMS.txt" "inner payload"
 make_text "$TMP/collect19/build/assets/app.txt" "asset"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect19" "$ROOT"
@@ -1626,17 +1835,17 @@ sums_verify "collect nested sums" "$TMP/collect19/dist/windows"
 # check's plain glob missed them and one silently overwrote
 # the other in staging.
 mkdir -p "$TMP/collect20/a" "$TMP/collect20/b"
-make_file "$TMP/collect20/a/one.exe" 5000 MZ
-make_file "$TMP/collect20/b/two.exe" 5000 MZ
-make_file "$TMP/collect20/a/.runtime.dll" 5000 MZ
-make_file "$TMP/collect20/b/.runtime.dll" 6000 MZ
+make_file "$TMP/collect20/a/one.exe" 200000 MZ
+make_file "$TMP/collect20/b/two.exe" 200000 MZ
+make_file "$TMP/collect20/a/.runtime.dll" 200000 MZ
+make_file "$TMP/collect20/b/.runtime.dll" 210000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .' _ "$TMP/collect20" "$ROOT"
 expect_status "collect duplicate dotfile sidecar" 1
 expect_contains "collect duplicate dotfile named" "duplicate sidecar"
 # Case-only duplicates inside a sidecar tree overwrite each
 # other on a Windows extraction.
 mkdir -p "$TMP/collect21/build/assets"
-make_file "$TMP/collect21/build/koko.exe" 5000 MZ
+make_file "$TMP/collect21/build/koko.exe" 200000 MZ
 make_text "$TMP/collect21/build/assets/App.txt" "one"
 make_text "$TMP/collect21/build/assets/app.txt" "two"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect21" "$ROOT"
@@ -1645,8 +1854,8 @@ expect_contains "collect case-duplicate inside named" "case-duplicate"
 # Sidecars live beside the real file, not beside a symlink
 # to it: collecting through a link shipped the exe alone.
 mkdir -p "$TMP/collect22/build" "$TMP/collect22/linkdir"
-make_file "$TMP/collect22/build/koko.exe" 5000 MZ
-make_file "$TMP/collect22/build/runtime.dll" 5000 MZ
+make_file "$TMP/collect22/build/koko.exe" 200000 MZ
+make_file "$TMP/collect22/build/runtime.dll" 200000 MZ
 ln -s ../build/koko.exe "$TMP/collect22/linkdir/koko.exe"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused linkdir/koko.exe' _ "$TMP/collect22" "$ROOT"
 expect_status "collect through artifact symlink" 0
@@ -1655,8 +1864,8 @@ expect_file "collect symlink target sidecar" \
 # A symlinked artifact in the search tree was invisible to
 # find -type f and silently skipped beside a real one.
 mkdir -p "$TMP/collect23/src"
-make_file "$TMP/collect23/src/real.exe" 5000 MZ
-make_file "$TMP/collect23/elsewhere.exe" 5000 MZ
+make_file "$TMP/collect23/src/real.exe" 200000 MZ
+make_file "$TMP/collect23/elsewhere.exe" 200000 MZ
 ln -s ../elsewhere.exe "$TMP/collect23/src/linked.exe"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect23" "$ROOT"
 expect_status "collect search-found symlink artifact" 1
@@ -1664,7 +1873,7 @@ expect_contains "collect search symlink named" "is a symlink"
 # The framework checkout as (or under) the search root, any
 # spelling: its own binaries are not the app.
 mkdir -p "$TMP/collect24/.exact/checkout"
-make_file "$TMP/collect24/.exact/checkout/framework.exe" 5000 MZ
+make_file "$TMP/collect24/.exact/checkout/framework.exe" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows .exact/checkout' _ "$TMP/collect24" "$ROOT"
 expect_status "collect checkout as search root" 2
 expect_contains "collect checkout root named" "framework checkout"
@@ -1688,7 +1897,7 @@ printf 'MZ' | dd of="$TMP/collect25/build/koko.exe" bs=1 conv=notrunc 2>/dev/nul
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect25" "$ROOT"
 expect_status "collect MZ-only stub exe rejected" 1
 expect_contains "collect stub exe named" "no PE signature"
-make_file "$TMP/collect25/build/koko.apk" 5000 PK
+make_file "$TMP/collect25/build/koko.apk" 200000 PK
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
 expect_status "collect zip without manifest entry rejected" 1
 expect_contains "collect apk entry named" "AndroidManifest.xml"
@@ -1699,11 +1908,11 @@ printf 'AndroidManifest.xml' |
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
 expect_status "collect apk entry-in-data rejected" 1
 expect_contains "collect apk entry-in-data named" "central directory"
-make_zip "$TMP/collect25/build/koko.apk" 5000 "AndroidManifest.xml"
+make_zip "$TMP/collect25/build/koko.apk" 200000 "AndroidManifest.xml"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
 expect_status "collect apk with manifest entry" 0
 mkdir -p "$TMP/collect26/build/runtime.dll"
-make_file "$TMP/collect26/build/koko.exe" 5000 MZ
+make_file "$TMP/collect26/build/koko.exe" 200000 MZ
 make_text "$TMP/collect26/build/runtime.dll/inner.txt" "x"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect26" "$ROOT"
 expect_status "collect dll directory rejected" 1
@@ -1714,14 +1923,14 @@ run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows u
 expect_status "collect assets file rejected" 1
 expect_contains "collect assets type named" "not a directory"
 mkdir -p "$TMP/collect27/build"
-make_file "$TMP/collect27/build/CON.exe" 5000 MZ
+make_file "$TMP/collect27/build/CON.exe" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/CON.exe' _ "$TMP/collect27" "$ROOT"
 expect_status "collect reserved artifact name rejected" 1
 expect_contains "collect reserved name named" "reserved device name"
 # A distributable named only by its extension matched the
 # extension pattern and checksummed as the app.
 mkdir -p "$TMP/collect28/build"
-make_file "$TMP/collect28/build/.exe" 5000 MZ
+make_file "$TMP/collect28/build/.exe" 200000 MZ
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/.exe' _ "$TMP/collect28" "$ROOT"
 expect_status "collect extension-only artifact name rejected" 1
 expect_contains "collect extension-only named" "only an extension"
@@ -1736,6 +1945,43 @@ printf 'PE\000\000' |
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect29" "$ROOT"
 expect_status "collect COFF-less exe rejected" 1
 expect_contains "collect COFF-less named" "COFF"
+
+
+# Non-empty + PE structure still counted a few-KB stub as the
+# distributable; the artifact floor is the logic-lib floor.
+mkdir -p "$TMP/collect30/build"
+make_file "$TMP/collect30/build/koko.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect30" "$ROOT"
+expect_status "collect trivial explicit artifact rejected" 1
+expect_contains "collect trivial artifact named" "trivially small"
+mkdir -p "$TMP/collect31/src"
+make_file "$TMP/collect31/src/koko.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src' _ "$TMP/collect31" "$ROOT"
+expect_status "collect trivial search artifact rejected" 1
+# Windows-invalid characters (colon = ADS separator) and a
+# reserved stem behind a trailing space do not extract under
+# the checksummed name.
+mkdir -p "$TMP/collect32/build"
+make_file "$TMP/collect32/build/a:b.exe" 200000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused "build/a:b.exe"' _ "$TMP/collect32" "$ROOT"
+expect_status "collect colon artifact name rejected" 1
+expect_contains "collect colon name named" "Windows-invalid"
+mkdir -p "$TMP/collect33/build"
+make_file "$TMP/collect33/build/CON .exe" 200000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused "build/CON .exe"' _ "$TMP/collect33" "$ROOT"
+expect_status "collect reserved-stem artifact name rejected" 1
+# An apk whose manifest entry is empty is a forged container,
+# however real the central directory looks.
+mkdir -p "$TMP/collect34/build"
+python3 - "$TMP/collect34/build/koko.apk" <<'PYEOF2'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_STORED) as z:
+    z.writestr("AndroidManifest.xml", b"")
+    z.writestr("pad.bin", b"\0" * 200000)
+PYEOF2
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android build' _ "$TMP/collect34" "$ROOT"
+expect_status "collect apk with empty manifest rejected" 1
+expect_contains "collect empty-manifest apk named" "AndroidManifest.xml"
 
 echo "== measure-idle =="
 sleep 5 &
@@ -2023,6 +2269,27 @@ run bash "$ROOT/scripts/release/check-perf-medians.sh" \
 expect_status "perf medians drifted verdict caught" 1
 expect_contains "drifted verdict named" "unparseable verdict line"
 
+
+# Case drift is still drift: an extra 'Median' measurement and
+# a 'PERF GATE: FAIL' line were ignored outright, so a spliced
+# log carrying both passed on the canonical lines.
+sed 's/^perf gate: PASS/new_thing: Median 99.000 ms, budget 8.333 ms, FAIL\nperf gate: PASS/' \
+  "$perf_log" > "$TMP/perf-capital-median.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-capital-median.log"
+expect_status "perf medians capital-Median measurement caught" 1
+sed 's/^perf gate: PASS/PERF GATE: FAIL\nperf gate: PASS/' \
+  "$perf_log" > "$TMP/perf-capital-verdict.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-capital-verdict.log"
+expect_status "perf medians capital verdict caught" 1
+# perf_gate prints exactly three decimals; a sub-precision
+# median slipped under the zero check claiming a resolution
+# the print never had.
+sed 's/median 0.258/median 0.0001/' "$perf_log" > "$TMP/perf-4dp.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-4dp.log"
+expect_status "perf medians 4-decimal median caught" 1
+
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
 # real repo passes, each single-sided removal fails.
@@ -2271,6 +2538,46 @@ expect_status "append ceilings reassignment caught" 1
 cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored after yaml round" 0
+
+
+# Dropping the pull_request trigger keeps every job/step text
+# while the gate never runs on the changes it gates.
+sed -i '/^  pull_request:/d' "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "dropped pull_request trigger caught" 1
+expect_contains "dropped trigger named" "pull_request trigger"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# A strategy/matrix can shrink to zero jobs and an environment
+# can hold the job for approval; both keep the step text.
+sed -i '/^    name: Perf gate/a\    strategy:\n      matrix:\n        include: []' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "empty-matrix perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    environment: production' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "environment-gated perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# A let shadow needs no type annotation to shrink the fixture.
+printf '\nfn shadow2() { let TURNS = 5; }\n' \
+  >> "$covfix/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "untyped let-shadowed fixture constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$covfix/crates/koko-core/examples/"
+# declare and arithmetic assignment reassign the idle window
+# exactly like the plain spelling.
+printf '\ndeclare seconds=5\n' >> "$covfix/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "declare idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+printf '\n((seconds=5))\n' >> "$covfix/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "arithmetic idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after trigger round" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -2770,6 +3077,37 @@ run bash "$TMP/dry-nogit/scripts/release/dry-run.sh"
 expect_status "dry-run without git checkout" 1
 expect_contains "dry-run unknown tag state named" \
   "cannot determine tag state"
+
+
+# Mirror checks: a bit-flipped bundle, a magic-only .so, and a
+# colon filename must not count as real here while the
+# verifier calls the same trees invalid.
+cp -R "$TMP/win-real" "$TMP/dry-flipped-bundle"
+python3 - "$TMP/dry-flipped-bundle/koko.exe" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+data[-37] ^= 0xFF
+open(path, "wb").write(bytes(data))
+PYEOF2
+regen_sums "$TMP/dry-flipped-bundle"
+update_manifest_hash "$TMP/dry-flipped-bundle" koko.exe
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-flipped-bundle"
+expect_status "dry-run bit-flipped bundle forged real" 1
+cp -R "$TMP/lib-real" "$TMP/dry-elf-stub"
+make_file "$TMP/dry-elf-stub/libkoko_logic.so" 200000 \
+  "$(printf '\177ELF\002\001\001')"
+regen_sums "$TMP/dry-elf-stub"
+update_manifest_hash "$TMP/dry-elf-stub" libkoko_logic.so
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-elf-stub"
+expect_status "dry-run magic-only .so forged real" 1
+cp -R "$TMP/win-real" "$TMP/dry-colon-name"
+make_text "$TMP/dry-colon-name/a:b.txt" "x"
+regen_sums "$TMP/dry-colon-name"
+add_manifest_entry "$TMP/dry-colon-name" "a:b.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-colon-name"
+expect_status "dry-run colon filename forged real" 1
+expect_contains "dry-run colon name named" "windows-unsafe"
 
 echo "== parity compare =="
 run python3 "$ROOT/scripts/parity/test_parity.py"

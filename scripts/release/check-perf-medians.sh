@@ -74,6 +74,37 @@ while IFS= read -r line || [ -n "$line" ]; do
   # A log saved on Windows arrives CRLF; the CR is not part of
   # the verdict and must not make every line unparseable.
   line=${line%$'\r'}
+  # Drift detection is case-insensitive: an extra measurement
+  # spelled 'Median' or a 'PERF GATE: FAIL' line was ignored
+  # outright, so a spliced log carrying both still passed on
+  # the five canonical lines. Exact spellings are matched on
+  # $line below; anything median/verdict-shaped in another case
+  # is unparseable drift, never silence.
+  lower=$(printf '%s' "$line" | tr 'A-Z' 'a-z')
+  case "$line" in
+    "perf gate: PASS"|"perf gate: FAIL") ;;
+    *)
+      case "$lower" in
+        "perf gate:"*)
+          echo "perf medians: unparseable verdict line: $line" >&2
+          fail=1
+          continue ;;
+      esac ;;
+  esac
+  case "$line" in
+    *": median "*" ms, budget "*" ms, "*) ;;
+    *)
+      case "$lower" in
+        *median*)
+          # A measurement line in a drifted format (median=1.0ms,
+          # Median: 1.0) is a measurement nobody calibrated;
+          # skipping it silently narrows what a green gate means,
+          # exactly like dropping the line.
+          echo "perf medians: unparseable median line: $line" >&2
+          fail=1
+          continue ;;
+      esac ;;
+  esac
   case "$line" in
     "perf gate: PASS")
       # Exactly one PASS, after the measurements: a spliced log
@@ -97,25 +128,21 @@ while IFS= read -r line || [ -n "$line" ]; do
       fail=1
       continue ;;
     *": median "*" ms, budget "*" ms, "*) ;;
-    *median*)
-      # A measurement line in a drifted format (median=1.0ms,
-      # median: 1.0) is a measurement nobody calibrated;
-      # skipping it silently narrows what a green gate means,
-      # exactly like dropping the line.
-      echo "perf medians: unparseable median line: $line" >&2
-      fail=1
-      continue ;;
     *) continue ;;
   esac
   if [ "$pass_line" -ne 0 ]; then
     echo "perf medians: measurement after 'perf gate: PASS' line" >&2
     fail=1
   fi
-  if [[ $line =~ ^(.+):\ median\ ([0-9]+(\.[0-9]+)?)\ ms,\ budget\ ([0-9]+(\.[0-9]+)?)\ ms,\ (PASS|FAIL)$ ]]; then
+  # perf_gate prints exactly three decimals ({:.3}); any other
+  # precision is format drift, and a sub-precision median like
+  # 0.0001 slipped under the zero check below while claiming a
+  # resolution the timer print never had.
+  if [[ $line =~ ^(.+):\ median\ ([0-9]+\.[0-9]{3})\ ms,\ budget\ ([0-9]+\.[0-9]{3})\ ms,\ (PASS|FAIL)$ ]]; then
     label="${BASH_REMATCH[1]}"
     median="${BASH_REMATCH[2]}"
-    budget="${BASH_REMATCH[4]}"
-    verdict="${BASH_REMATCH[6]}"
+    budget="${BASH_REMATCH[3]}"
+    verdict="${BASH_REMATCH[4]}"
   else
     echo "perf medians: unparseable median line: $line" >&2
     fail=1
@@ -143,8 +170,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   # measurement (1,000-message fold down to an 80-block derive)
   # is orders of magnitude above 0.5 us. Zeroes would pass every
   # ceiling by construction, so they are a broken run, not speed.
-  # Numeric, not spelling: 0.0000 is the same zero with one more
-  # decimal of print-precision drift.
+  # Numeric, not spelling: 0.000 is the zero at print precision.
   if LC_ALL=C awk -v m="$median" 'BEGIN { exit !(m == 0) }'; then
     echo "perf medians: '$label' median is zero (broken timer/fixture)" >&2
     fail=1
