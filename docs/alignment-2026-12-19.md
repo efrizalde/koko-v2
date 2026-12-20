@@ -1,13 +1,15 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `3a5ba72`; CI is 10 jobs including `cargo-deny`
-> (last verified green: run 50660839583, all 10 passing;
-> round 64 merged — docs36 `9681955`, tests48 `4690a51`
-> (data 661 tests), testscore38 `37241a0` (core 558 tests);
+> HEAD `f29d7bc`; CI is 10 jobs including `cargo-deny`
+> (last verified green: run 50665783280, all 10 passing;
+> round 65 merged — docs37 `ba69834`, tests49 `f45c879`
+> wire identities fold canonical with junk dropping
+> (data 673 tests), testscore39 `fc1941d` (core 564 tests);
 > quality40 scripts slice still in flight, not merged;
-> MVP run 50657218469 in progress, no artifact claimed
-> from it yet), and
+> MVP run 50657218469 succeeded; parity-seeded-geist MVP
+> run 50663825220 in progress, no artifact claimed from
+> it yet), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan

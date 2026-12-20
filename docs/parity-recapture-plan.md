@@ -174,7 +174,18 @@ ids fold by identity in core (core 558 tests); CI run
 flight, not merged; MVP run 50657218469 in progress,
 no artifact claimed from it yet; fork pin unchanged at
 `a6be2ba2be`; no new surfaces, nothing re-captured for
-the manifest, device-untested, not release-ready)
+the manifest, device-untested, not release-ready), and again at
+`f29d7bc` (round 65 merged — docs37 `ba69834`, tests49
+`f45c879` wire identities fold canonical with junk
+dropping (data 673 tests), testscore39 `fc1941d` padded
+timestamps and folder spellings fold in core (core 564
+tests); CI run 50665783280 10/10; quality40 scripts
+slice still in flight, not merged; MVP run 50657218469
+succeeded; parity-seeded-geist MVP run 50663825220 in
+progress, no artifact or seeded Geist numbers claimed
+from it yet; fork pin unchanged at `a6be2ba2be`; no new
+surfaces, nothing re-captured for the manifest,
+device-untested, not release-ready)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
