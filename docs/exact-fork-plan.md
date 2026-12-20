@@ -383,12 +383,35 @@ fork diff minimal for rebase.
     sidebar Alpha stays expanded with no Recents section
     where the reference collapses it, and the draft scene
     is a project draft vs the free-chat reference.
+    Seeded Geist numbers landed 2026-12-20: the fakedaemon
+    seed + clicks ported into the MVP windows job
+    (`scripts/parity/fakedaemon.py`, click/settle env on
+    `capture_test.rs`; run 50663825220, fork head
+    d68d5e229b, captures in
+    `koko-parity-seeded-captures-<sha>`) measures, light/dark
+    similarity (mean-delta): sidebar selected 94.68%
+    (2.93) / 94.61% (3.34), transcript rich-bottom 85.51%
+    (7.17) / 85.43% (8.61), composer draft 93.47% (3.38) /
+    93.60% (3.51), composer model-picker 90.45% (3.82) /
+    91.36% (4.12). Against the bitmap floor above, similarity
+    is flat-to-+0.21 (most pixels are flat ground) while
+    mean-delta improves on every surface (transcript
+    9.13→7.17 light, 10.06→8.61 dark — the 23px prose pitch
+    now paints); composer draft similarity dips 0.17/0.15
+    despite the better mean-delta. Top remaining deltas are
+    still seed/state, not text: transcript scroll ~one turn
+    below the reference, sidebar Alpha expanded with no
+    Recents, model-picker popover empty under the seed
+    catalog, inline-code chip unpainted in prose.
     (2) Baseline: single-line labels paint ~0–2px below the
     reference ink top depending on row geometry ("New chat"
     ink y 143–152 vs reference 141–150; "This computer"
     exact), consistent with DirectWrite's natural baseline
     inside a ceil(1.3em) measured box vs the reference
-    line box; re-measure after (1). (3) Weights/sizes check
+    line box; re-measured on the seeded captures above:
+    sidebar ink rows sit +1px vs the reference in both
+    themes and every scene, so the delta is real but small
+    and uniform. (3) Weights/sizes check
     out: sidebar title ink width matches Geist Regular 14px
     (reference "Fix the flaky checkout test" 168px ink,
     170.0px advance), brand 15px/700, prose pitch authored
@@ -424,10 +447,10 @@ fork diff minimal for rebase.
     pin bump: host/engine paint only, the module ABI is
     unchanged (pin stays a6be2ba2be; the host floats on
     koko-windows-host). Still named: baseline delta
-    (slice 16 item 2; the seeded bitmap-floor re-score is
-    merged — sidebar 94.68/94.62, transcript 85.30/85.23,
-    composer 93.64/93.75 — but seeded DirectWrite/Geist
-    numbers are still owed, so no parity claim follows),
+    (slice 16 item 2; seeded DirectWrite/Geist numbers now
+    measured in CI — sidebar 94.68/94.61, transcript
+    85.51/85.43, composer 93.47/93.60, sidebar ink +1px —
+    still no parity claim),
     editor field text bitmap/fixed pitch and the
     TSF editor's Segoe UI 16px/22px pitch (caret/selection
     metrics are coupled to the bitmap face; plan-font
