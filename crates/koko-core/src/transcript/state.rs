@@ -654,6 +654,11 @@ impl TranscriptState {
     ) {
         let mut remaining = text.to_string();
         let mut last_segment: Option<u32> = None;
+        // Final thinking lands exactly once, on the first
+        // segment, replacing streamed fragments: copying it
+        // onto every segment would multiply it when the
+        // segments join into the grouped answer.
+        let mut thinking_placed = false;
         for block in &mut self.blocks {
             if let Block::Assistant {
                 id,
@@ -680,16 +685,24 @@ impl TranscriptState {
                     // on the last segment below.
                     *seg_text = String::new();
                 }
-                if let Some(final_thinking) = thinking
-                    && seg_thinking.is_none()
-                {
-                    *seg_thinking = Some(final_thinking.to_string());
+                if let Some(final_thinking) = thinking {
+                    *seg_thinking = if thinking_placed {
+                        None
+                    } else {
+                        thinking_placed = true;
+                        Some(final_thinking.to_string())
+                    };
                 }
                 *thinking_complete = true;
                 *complete = true;
             }
         }
-        if !remaining.is_empty() {
+        // A thinking-only completion (no streamed segments, no
+        // text) still owns a segment, or the thinking is lost.
+        let thinking_only = remaining.is_empty()
+            && last_segment.is_none()
+            && thinking.is_some_and(|t| !t.is_empty());
+        if !remaining.is_empty() || thinking_only {
             let segment = last_segment.map_or(0, |s| s + 1);
             // If segments were rewritten empty above, put the whole
             // remaining text on a fresh trailing segment.
@@ -700,7 +713,11 @@ impl TranscriptState {
                 seq,
                 at: at.to_string(),
                 text: remaining,
-                thinking: thinking.map(str::to_string),
+                thinking: if thinking_placed {
+                    None
+                } else {
+                    thinking.map(str::to_string)
+                },
                 thinking_complete: true,
                 complete: true,
             });

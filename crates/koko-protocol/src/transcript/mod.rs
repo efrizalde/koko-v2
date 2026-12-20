@@ -297,7 +297,7 @@ pub struct MediaRef {
 }
 
 /// How a media value was written before content addressing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaEncoding {
     /// Plain base64 of the bytes.
@@ -305,6 +305,30 @@ pub enum MediaEncoding {
     Base64,
     /// `data:<mime>;base64,<base64>`.
     DataUrl,
+    /// An encoding this client predates. It must not fail the
+    /// whole `MediaRef` (and with it the transcript entry):
+    /// the hash/mime/size still describe the stored bytes.
+    #[serde(other)]
+    Unknown,
+}
+
+impl MediaEncoding {
+    /// Wire string. `Unknown` reads as the base64 default, so
+    /// it must never go back on the wire as the literal
+    /// `"unknown"` a derive would emit.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DataUrl => "data_url",
+            Self::Base64 | Self::Unknown => "base64",
+        }
+    }
+}
+
+impl Serialize for MediaEncoding {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 /// A tool invocation.
@@ -673,5 +697,30 @@ mod tests {
         .unwrap();
         assert_eq!(diff.total_additions(), u64::MAX);
         assert_eq!(diff.total_deletions(), u64::MAX);
+    }
+
+    #[test]
+    fn media_ref_unknown_encoding_still_decodes() {
+        // A future encoding must not sink the whole media ref:
+        // hash/mime/size remain usable, and re-serializing
+        // never emits the literal "unknown".
+        let media: MediaRef = serde_json::from_value(json!({
+            "hash": "abc", "mime": "image/png", "size": 42,
+            "encoding": "zstd_base64"
+        }))
+        .unwrap();
+        assert_eq!(media.encoding, MediaEncoding::Unknown);
+        assert_eq!(media.hash, "abc");
+        assert_eq!(media.size, 42);
+        assert_eq!(serde_json::to_value(&media).unwrap()["encoding"], "base64");
+        let known: MediaRef = serde_json::from_value(json!({"encoding": "data_url"})).unwrap();
+        assert_eq!(known.encoding, MediaEncoding::DataUrl);
+        assert_eq!(
+            serde_json::to_value(&known).unwrap()["encoding"],
+            "data_url"
+        );
+        // Absent encoding is the base64 default.
+        let absent: MediaRef = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.encoding, MediaEncoding::Base64);
     }
 }

@@ -8,7 +8,7 @@ use koko_protocol::transcript::ContentPart;
 
 use super::draft::{
     AttachmentState, ComposerDraft, DraftAttachment, DraftRefs, MentionRef, QuoteChip, ThreadRef,
-    next_attachment_label, thread_token,
+    mention_token, next_attachment_label, thread_token,
 };
 use super::{byte_to_utf16, utf16_len, utf16_to_byte};
 use crate::find::CaseSensitivity;
@@ -524,7 +524,13 @@ pub fn draft_from_parts(parts: &[ContentPart]) -> (ComposerDraft, DraftRefs) {
                 path,
                 display_name,
             } => {
-                let token = format!("@{}", display_name.as_deref().unwrap_or(name));
+                // Same quoted, disambiguated token the picker
+                // mints: two mentions sharing a display name
+                // (or colliding with a thread token) must not
+                // share a token, or ambiguity suppression drops
+                // both on resend.
+                let token = mention_token(display_name.as_deref().unwrap_or(name), &taken_tokens);
+                taken_tokens.insert(token.clone());
                 refs.mention_refs.push(MentionRef {
                     token: token.clone(),
                     name: name.clone(),

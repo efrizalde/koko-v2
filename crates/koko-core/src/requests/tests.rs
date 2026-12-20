@@ -215,6 +215,21 @@ fn computer_consent_card_rows_and_floor() {
     assert_eq!(answer_floor_remaining_ms(&consent, None, 1_000), 0);
     let bash = request("Bash", serde_json::json!({"command": "ls"}));
     assert_eq!(answer_floor_remaining_ms(&bash, Some(1_000), 1_000), 0);
+    // Extreme timestamps clamp to the floor window instead of
+    // overflowing or blocking the card for eons.
+    assert_eq!(
+        answer_floor_remaining_ms(&consent, Some(i64::MAX), 1_000),
+        750
+    );
+    assert_eq!(
+        answer_floor_remaining_ms(&consent, Some(i64::MIN), i64::MAX),
+        0
+    );
+    assert_eq!(
+        answer_floor_remaining_ms(&consent, Some(2_000), 1_000),
+        750,
+        "future-dated card waits at most the floor"
+    );
 }
 
 #[test]

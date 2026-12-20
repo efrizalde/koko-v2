@@ -288,6 +288,34 @@ fn draft_roundtrip_restores_refs() {
 }
 
 #[test]
+fn draft_from_parts_same_name_mentions_both_survive_resend() {
+    let mention = |path: &str| ContentPart::Mention {
+        name: "Docs".to_string(),
+        path: path.to_string(),
+        display_name: None,
+    };
+    let parts = vec![
+        mention("/a"),
+        ContentPart::Text {
+            text: " and ".to_string(),
+        },
+        mention("/b"),
+    ];
+    let (draft, refs) = draft_from_parts(&parts);
+    // Distinct tokens, or ambiguity suppression drops both.
+    assert_ne!(refs.mention_refs[0].token, refs.mention_refs[1].token);
+    let reassembled = assemble_parts(&draft, &refs, &[]);
+    let paths: Vec<&str> = reassembled
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Mention { path, .. } => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths, ["/a", "/b"]);
+}
+
+#[test]
 fn fuzzy_ranks_prefix_first() {
     let prefix = fuzzy_score("che", "checkout.rs").unwrap();
     let scattered = fuzzy_score("che", "src/cache.rs").unwrap();
@@ -411,6 +439,42 @@ fn secret_non_secrets_and_insert_scanning() {
     let replaced =
         in_text.replace_with_stored(&format!("use {anthropic} now"), "ANTHROPIC_API_KEY");
     assert_eq!(replaced, "use $ANTHROPIC_API_KEY now");
+}
+
+#[test]
+fn secret_scan_unicode_boundaries_and_url_authority() {
+    // Multibyte chars where fixed byte offsets used to slice
+    // inside them: no panic, no match.
+    for text in ["ghéx", "xoxéx", "ghé ghé ghé ghé ghé"] {
+        assert!(find_secret(text).is_none(), "{text}");
+    }
+    assert!(find_secret(&format!("AKIA{}é", "A".repeat(15))).is_none());
+    assert!(find_secret(&format!("AIza{}é", "A".repeat(34))).is_none());
+    assert!(scan_insert("", "ghé ghé ghé ghé").is_none());
+    // A port colon plus `@` in the path is not credentials.
+    assert!(find_secret("https://example.com:8080/@user").is_none());
+    assert!(find_secret("postgres://localhost:5432/@db").is_none());
+    assert!(find_secret("https://example.com/path?next=/@user").is_none());
+    // Real userinfo still catches.
+    let found = find_secret("https://user:s3cret-pw@example.com/x").expect("userinfo");
+    assert_eq!(found.provider, "a service URL");
+}
+
+#[test]
+fn secret_kept_value_does_not_mask_a_second_secret() {
+    use std::collections::BTreeSet;
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    let github = format!("ghp_{}", fake_key(36, 5));
+    let paste = format!("{anthropic} {github}");
+    // The kept Anthropic key comes first; the unkept GitHub
+    // token after it must still be caught.
+    let kept = BTreeSet::from([anthropic.clone()]);
+    let caught = SecretCatch::scan("", &paste, &kept).expect("github caught");
+    assert_eq!(caught.secret.value, github);
+    // Relocate likewise sees past another secret in front.
+    let caught = SecretCatch::scan("", &github, &BTreeSet::new()).expect("caught");
+    let moved = caught.relocate(&paste).expect("still present");
+    assert_eq!(moved.secret.value, github);
 }
 
 #[test]

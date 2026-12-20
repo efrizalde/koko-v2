@@ -54,12 +54,22 @@ pub enum Inbound {
 pub struct Response {
     /// Correlates with the request id.
     pub id: RequestId,
-    /// Success payload, when present.
-    #[serde(default)]
+    /// Success payload, when present. An explicit
+    /// `"result": null` is a success carrying `Value::Null`,
+    /// distinct from an absent result: plain `Option<Value>`
+    /// decoding would conflate the two and swallow the reply.
+    #[serde(default, deserialize_with = "present_result")]
     pub result: Option<Value>,
     /// Error payload, when present.
     #[serde(default)]
     pub error: Option<RpcError>,
+}
+
+fn present_result<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
 }
 
 /// A server-initiated notification (daemon event).
@@ -156,6 +166,23 @@ mod tests {
         assert!(matches!(
             err,
             Inbound::Response(r) if r.result.is_none() && r.error.is_some()
+        ));
+    }
+
+    #[test]
+    fn explicit_null_result_is_success_not_absent() {
+        // `"result": null` must decode as Some(Null): the
+        // absent-result frame below is the only None.
+        let null_result: Inbound =
+            serde_json::from_value(json!({"id": 5, "result": null})).unwrap();
+        assert!(matches!(
+            null_result,
+            Inbound::Response(r) if r.result == Some(Value::Null) && r.error.is_none()
+        ));
+        let absent: Inbound = serde_json::from_value(json!({"id": 5})).unwrap();
+        assert!(matches!(
+            absent,
+            Inbound::Response(r) if r.result.is_none() && r.error.is_none()
         ));
     }
 

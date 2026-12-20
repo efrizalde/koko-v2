@@ -89,9 +89,19 @@ impl Link {
                 {
                     out.events.push(LinkEvent::ProjectDetails(details.projects));
                 }
-                if let Ok(list) = serde_json::from_value::<ProjectsListResult>(result) {
-                    out.events.push(LinkEvent::Projects(list.projects));
-                    self.list_done(out);
+                // Session-critical: an undecodable list must
+                // fail the connect, not stall it forever with
+                // `list_done` never reaching the subscribe.
+                match serde_json::from_value::<ProjectsListResult>(result) {
+                    Ok(list) => {
+                        out.events.push(LinkEvent::Projects(list.projects));
+                        self.list_done(out);
+                    }
+                    Err(_) => self.fail(
+                        out,
+                        "The daemon sent an unexpected reply.".to_string(),
+                        FailureSeverity::Fatal,
+                    ),
                 }
             }
             Pending::ProjectsRefresh => {
@@ -106,14 +116,21 @@ impl Link {
             }
             Pending::Threads => {
                 let org = decode_org_list(&result);
-                if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
-                    self.head_seq = list.head_seq.unwrap_or(0);
-                    self.last_seq = self.head_seq;
-                    out.events.push(LinkEvent::Threads {
-                        list: Box::new(list),
-                        org,
-                    });
-                    self.list_done(out);
+                match serde_json::from_value::<ThreadsListResult>(result) {
+                    Ok(list) => {
+                        self.head_seq = list.head_seq.unwrap_or(0);
+                        self.last_seq = self.head_seq;
+                        out.events.push(LinkEvent::Threads {
+                            list: Box::new(list),
+                            org,
+                        });
+                        self.list_done(out);
+                    }
+                    Err(_) => self.fail(
+                        out,
+                        "The daemon sent an unexpected reply.".to_string(),
+                        FailureSeverity::Fatal,
+                    ),
                 }
             }
             Pending::ThreadsRefresh => {
@@ -136,11 +153,11 @@ impl Link {
                     out.events.push(LinkEvent::SearchResults(result.threads));
                 }
             }
-            Pending::Subscribe => {
-                if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result) {
+            Pending::Subscribe => match serde_json::from_value::<EventsSubscribeResult>(result) {
+                Ok(sub) => {
                     self.subscription_id = Some(sub.subscription_id.clone());
                     self.head_seq = sub.head_seq;
-                    if !sub.replay_ready {
+                    if !sub.replay_ready && self.stage != Stage::Live {
                         self.stage = Stage::Live;
                         out.events.push(LinkEvent::Live {
                             subscription_id: sub.subscription_id,
@@ -148,7 +165,12 @@ impl Link {
                         });
                     }
                 }
-            }
+                Err(_) => self.fail(
+                    out,
+                    "The daemon sent an unexpected reply.".to_string(),
+                    FailureSeverity::Fatal,
+                ),
+            },
             Pending::GetThread { .. }
             | Pending::ToolOutput { .. }
             | Pending::TurnDiff { .. }
