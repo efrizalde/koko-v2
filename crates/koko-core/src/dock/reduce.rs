@@ -219,24 +219,33 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::TerminalsLoaded(infos) => {
-            state.terminals = infos
-                .into_iter()
-                .map(|info| {
-                    let badge = state
-                        .terminals
-                        .iter()
-                        .find(|t| t.info.id == info.id)
-                        .and_then(|t| t.badge);
-                    TerminalTab { info, badge }
-                })
-                .collect();
+            // Padding is not part of a terminal id, and a
+            // blank id names no terminal (selection already
+            // refuses one): list each terminal once, carrying
+            // its badge across the reload.
+            let mut terminals: Vec<TerminalTab> = Vec::new();
+            for info in infos {
+                if info.id.trim().is_empty()
+                    || terminals.iter().any(|t| t.info.id.trim() == info.id.trim())
+                {
+                    continue;
+                }
+                let badge = state
+                    .terminals
+                    .iter()
+                    .find(|t| t.info.id.trim() == info.id.trim())
+                    .and_then(|t| t.badge);
+                terminals.push(TerminalTab { info, badge });
+            }
+            state.terminals = terminals;
             // An active terminal that left the list must not
             // dangle: fall back to the first remaining tab.
-            if state
-                .active_terminal
-                .as_ref()
-                .is_none_or(|id| !state.terminals.iter().any(|t| &t.info.id == id))
-            {
+            if state.active_terminal.as_ref().is_none_or(|id| {
+                !state
+                    .terminals
+                    .iter()
+                    .any(|t| t.info.id.trim() == id.trim() && !id.trim().is_empty())
+            }) {
                 state.active_terminal = state.terminals.first().map(|t| t.info.id.clone());
             }
             Vec::new()
@@ -268,15 +277,23 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
                 }),
                 _ => None,
             };
+            // A blank id names no terminal: no badge, and
+            // no notification for a tab that cannot open.
+            if note.terminal_id.trim().is_empty() {
+                return Vec::new();
+            }
             let focused = state.open
                 && state.tab == DockTab::Terminal
-                && state.active_terminal.as_deref() == Some(note.terminal_id.as_str());
+                && state
+                    .active_terminal
+                    .as_deref()
+                    .is_some_and(|id| id.trim() == note.terminal_id.trim());
             match badge {
                 Some(badge) if !focused => {
                     if let Some(tab) = state
                         .terminals
                         .iter_mut()
-                        .find(|t| t.info.id == note.terminal_id)
+                        .find(|t| t.info.id.trim() == note.terminal_id.trim())
                     {
                         tab.badge = Some(badge);
                     }

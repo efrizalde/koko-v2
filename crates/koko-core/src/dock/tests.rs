@@ -888,3 +888,70 @@ fn dock_blank_identities_and_zero_pr_number_do_nothing() {
     reduce(&mut s, DockIntent::SelectTerminal("  ".into()));
     assert_eq!(s.active_terminal.as_deref(), Some("term-1"));
 }
+
+#[test]
+fn terminals_loaded_dedupes_padded_and_drops_blank_ids() {
+    let info = |id: &str| TerminalInfo {
+        id: id.into(),
+        alive: true,
+        ..Default::default()
+    };
+    let mut s = DockState::default();
+    reduce(
+        &mut s,
+        DockIntent::TerminalsLoaded(vec![info("t1"), info(" t1 "), info("  "), info("t2")]),
+    );
+    let ids: Vec<&str> = s.terminals.iter().map(|t| t.info.id.as_str()).collect();
+    assert_eq!(ids, ["t1", "t2"], "one tab per terminal, no blank tab");
+    assert_eq!(s.active_terminal.as_deref(), Some("t1"));
+    // Badge survives a reload that spells the id with padding,
+    // and the active selection does not dangle.
+    s.terminals[0].badge = Some(TerminalBadge::Failed);
+    reduce(
+        &mut s,
+        DockIntent::TerminalsLoaded(vec![info(" t1"), info("t2 ")]),
+    );
+    assert_eq!(s.terminals[0].badge, Some(TerminalBadge::Failed));
+    assert_eq!(s.active_terminal.as_deref(), Some("t1"));
+}
+
+#[test]
+fn terminal_activity_padded_id_badges_and_blank_id_is_silent() {
+    let mut s = DockState::default();
+    reduce(
+        &mut s,
+        DockIntent::TerminalsLoaded(vec![TerminalInfo {
+            id: "t1".into(),
+            alive: true,
+            ..Default::default()
+        }]),
+    );
+    let note = |id: &str| TerminalActivityNotification {
+        terminal_id: id.into(),
+        title: "zsh".into(),
+        kind: TerminalActivityKind::CommandFinished,
+        exit_code: Some(1),
+        ..Default::default()
+    };
+    // Padded spelling still badges the tab it names.
+    assert_eq!(
+        reduce(&mut s, DockIntent::TerminalActivity(note(" t1 "))).len(),
+        1
+    );
+    assert_eq!(s.terminals[0].badge, Some(TerminalBadge::Failed));
+    // Focused under a padded spelling: no badge, no notify.
+    s.terminals[0].badge = None;
+    s.open = true;
+    s.tab = DockTab::Terminal;
+    assert_eq!(
+        reduce(&mut s, DockIntent::TerminalActivity(note("t1 "))),
+        Vec::<DockEffect>::new()
+    );
+    assert_eq!(s.terminals[0].badge, None);
+    // A blank id names no terminal: never notify for it.
+    s.open = false;
+    assert_eq!(
+        reduce(&mut s, DockIntent::TerminalActivity(note("  "))),
+        Vec::<DockEffect>::new()
+    );
+}

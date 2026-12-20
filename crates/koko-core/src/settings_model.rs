@@ -283,9 +283,11 @@ impl SettingsTab {
     /// Tab from its stable id.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
+        // A persisted id may carry padding; a blank id
+        // names no tab.
         SETTINGS_TABS
             .iter()
-            .find(|info| info.id == id)
+            .find(|info| info.id == id.trim())
             .map(|info| info.tab)
     }
 
