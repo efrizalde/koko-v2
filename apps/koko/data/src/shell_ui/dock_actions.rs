@@ -23,6 +23,15 @@ impl Koko {
             ShellPanel::Explorer => {
                 frames.extend(self.shell_explorer_search(String::new()));
             }
+            ShellPanel::Notes => {
+                // Re-list so the panel never shows a stale
+                // cache from before a reconnect/mutation.
+                frames.extend(
+                    self.link
+                        .call_m8(koko_protocol::projects::methods::NOTES_LIST, json!({}))
+                        .send,
+                );
+            }
             ShellPanel::Project => {
                 frames.extend(self.shell_refresh_spaces());
             }
