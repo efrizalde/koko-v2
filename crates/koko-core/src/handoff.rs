@@ -136,7 +136,8 @@ pub fn handoff_targets<'a>(
 ) -> Vec<&'a str> {
     let mut targets: Vec<&str> = Vec::new();
     for provider in available {
-        if provider != current && !targets.contains(&provider) {
+        // A blank provider names no agent to hand off to.
+        if !provider.trim().is_empty() && provider != current && !targets.contains(&provider) {
             targets.push(provider);
         }
     }
@@ -158,7 +159,9 @@ pub fn validate_handoff_target(
     if target == current {
         return Err(HandoffError::SameProvider);
     }
-    if !available.contains(&target) {
+    // A blank target is unavailable even if a malformed
+    // catalog lists it.
+    if target.trim().is_empty() || !available.contains(&target) {
         return Err(HandoffError::NotAvailable);
     }
     Ok(())
@@ -413,6 +416,24 @@ mod tests {
         assert_eq!(
             handoff_targets(["Codex", "codex", "Codex"], "codex"),
             vec!["Codex"]
+        );
+    }
+
+    #[test]
+    fn blank_providers_are_not_handoff_targets() {
+        // A blank catalog entry names no agent: it is never
+        // offered and never validates, even when listed.
+        assert_eq!(
+            handoff_targets(["", "  ", "codex"], "claude-code"),
+            vec!["codex"]
+        );
+        assert_eq!(
+            validate_handoff_target("", "claude-code", &["", "codex"]),
+            Err(HandoffError::NotAvailable)
+        );
+        assert_eq!(
+            validate_handoff_target("  ", "claude-code", &["  ", "codex"]),
+            Err(HandoffError::NotAvailable)
         );
     }
 }

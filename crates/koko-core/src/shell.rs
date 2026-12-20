@@ -71,11 +71,18 @@ pub const SPINNER_DELAY_MS: u64 = 400;
 
 /// Derives the content phase from connection + shell inputs.
 pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
+    // A blank selection names no thread: it must not open
+    // a nameless thread phase or suppress welcome-empty.
+    let selected = inputs
+        .selected_thread
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     match connection {
         ConnectionState::Ready => {
-            if let Some(id) = &inputs.selected_thread {
+            if let Some(id) = selected {
                 ShellPhase::ThreadOpen {
-                    thread_id: id.clone(),
+                    thread_id: id.to_string(),
                 }
             } else if inputs.lists_loaded
                 && inputs.project_count == 0
@@ -95,9 +102,9 @@ pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
             if inputs.ever_connected {
                 // We had a session; keep showing the last content phase
                 // under the banner rather than blanking the shell.
-                match &inputs.selected_thread {
+                match selected {
                     Some(id) => ShellPhase::ThreadOpen {
-                        thread_id: id.clone(),
+                        thread_id: id.to_string(),
                     },
                     None => ShellPhase::Draft,
                 }
@@ -353,6 +360,36 @@ mod tests {
             banner(&ConnectionState::Connecting, &ready_inputs(), Some("")),
             Banner::Failed {
                 message: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn blank_selected_thread_opens_nothing() {
+        // A blank selection is no selection: welcome-empty
+        // still shows when ready, draft while reconnecting,
+        // never a nameless ThreadOpen.
+        for blank in ["", "   "] {
+            let mut i = ready_inputs();
+            i.selected_thread = Some(blank.to_string());
+            assert_eq!(
+                phase(&ConnectionState::Ready, &i),
+                ShellPhase::WelcomeEmpty,
+                "{blank:?}"
+            );
+            assert_eq!(
+                phase(&ConnectionState::Backoff { delay_ms: 500 }, &i),
+                ShellPhase::Draft,
+                "{blank:?}"
+            );
+        }
+        // Padding is not part of a real selection.
+        let mut i = ready_inputs();
+        i.selected_thread = Some(" t1 ".to_string());
+        assert_eq!(
+            phase(&ConnectionState::Ready, &i),
+            ShellPhase::ThreadOpen {
+                thread_id: "t1".to_string()
             }
         );
     }
