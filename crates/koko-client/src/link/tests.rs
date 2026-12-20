@@ -1312,3 +1312,30 @@ fn m8_seq_wraps_and_lists_done_saturates() {
     assert_eq!(link.lists_done, u8::MAX);
     assert!(out.send.is_empty(), "already live: no resubscribe");
 }
+
+#[test]
+fn negative_head_seq_never_becomes_the_cursor() {
+    // A malformed negative head must not subscribe (or
+    // resubscribe) from a negative cursor: seqs start at 0,
+    // so the cursor clamps there and replay covers the gap.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    let out =
+        link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": -7}}).to_string());
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("\"after_seq\":0"), "{}", out.send[0]);
+    assert_eq!(link.last_seq(), 0);
+    // The subscribe reply and events.ready clamp the same way.
+    let out = link.on_frame(
+        &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": -3, "replay_ready": false}})
+            .to_string(),
+    );
+    assert!(matches!(out.events[0], LinkEvent::Live { head_seq: 0, .. }));
+    assert_eq!(link.last_seq(), 0);
+    // A refresh with a negative head keeps the cursor too.
+    link.refresh_threads(Some(0));
+    link.on_frame(&json!({"id": 5, "result": {"threads": [], "head_seq": -1}}).to_string());
+    assert_eq!(link.last_seq(), 0);
+}

@@ -120,7 +120,10 @@ impl Link {
                 let org = decode_org_list(&result);
                 match serde_json::from_value::<ThreadsListResult>(result) {
                     Ok(list) => {
-                        self.head_seq = list.head_seq.unwrap_or(0);
+                        // Seqs start at 0: a malformed negative
+                        // head clamps there instead of becoming
+                        // a negative subscribe cursor.
+                        self.head_seq = list.head_seq.unwrap_or(0).max(0);
                         self.last_seq = self.head_seq;
                         out.events.push(LinkEvent::Threads {
                             list: Box::new(list),
@@ -139,7 +142,8 @@ impl Link {
                 let org = decode_org_list(&result);
                 if let Ok(list) = serde_json::from_value::<ThreadsListResult>(result) {
                     if let Some(head) = list.head_seq {
-                        self.head_seq = head;
+                        let head = head.max(0);
+                        self.head_seq = self.head_seq.max(head);
                         self.last_seq = self.last_seq.max(head);
                     }
                     out.events.push(LinkEvent::ThreadsRefreshed {
@@ -158,12 +162,12 @@ impl Link {
             Pending::Subscribe => match serde_json::from_value::<EventsSubscribeResult>(result) {
                 Ok(sub) => {
                     self.subscription_id = Some(sub.subscription_id.clone());
-                    self.head_seq = sub.head_seq;
+                    self.head_seq = sub.head_seq.max(0);
                     if !sub.replay_ready && self.stage != Stage::Live {
                         self.stage = Stage::Live;
                         out.events.push(LinkEvent::Live {
                             subscription_id: sub.subscription_id,
-                            head_seq: sub.head_seq,
+                            head_seq: self.head_seq,
                         });
                     }
                 }

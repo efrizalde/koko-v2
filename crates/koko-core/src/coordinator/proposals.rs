@@ -68,6 +68,15 @@ pub fn checks_label(checks: ChecksSummary) -> Option<(String, ChecksTone)> {
     if checks.total == 0 {
         return None;
     }
+    // A malformed breakdown can exceed the total; never print
+    // more checks than exist.
+    let checks = ChecksSummary {
+        total: checks.total,
+        passed: checks.passed.min(checks.total),
+        failed: checks.failed.min(checks.total),
+        pending: checks.pending.min(checks.total),
+        skipped: checks.skipped.min(checks.total),
+    };
     let plural = |count: u32, word: &str| {
         format!(
             "{count} {} {word}",

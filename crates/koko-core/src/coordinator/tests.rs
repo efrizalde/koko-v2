@@ -1255,3 +1255,41 @@ fn open_params_and_decisions_clean_padded_ids() {
         }
     );
 }
+
+#[test]
+fn checks_label_clamps_breakdown_to_total() {
+    // A malformed summary whose breakdown exceeds its total
+    // must not print more checks than exist.
+    assert_eq!(
+        checks_label(ChecksSummary {
+            total: 2,
+            failed: 5,
+            ..ChecksSummary::default()
+        }),
+        Some(("2 checks failing".to_string(), ChecksTone::Bad))
+    );
+    assert_eq!(
+        checks_label(ChecksSummary {
+            total: 3,
+            passed: 9,
+            ..ChecksSummary::default()
+        }),
+        Some(("3 checks passed".to_string(), ChecksTone::Ok))
+    );
+    assert_eq!(
+        checks_label(ChecksSummary {
+            total: 1,
+            pending: 4,
+            ..ChecksSummary::default()
+        }),
+        Some(("1 check running".to_string(), ChecksTone::Pending))
+    );
+    assert_eq!(
+        checks_label(ChecksSummary {
+            total: 2,
+            skipped: 7,
+            ..ChecksSummary::default()
+        }),
+        Some(("2 checks skipped".to_string(), ChecksTone::Ok))
+    );
+}

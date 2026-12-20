@@ -517,3 +517,52 @@ fn pending_request_kind_unknown_never_reads_as_approval() {
     }
     assert_eq!(PendingRequestKind::default(), PendingRequestKind::Approval);
 }
+
+#[test]
+fn plan_approval_rejects_extra_or_mixed_answer_forms() {
+    let request = approval(
+        "AskUserQuestion",
+        serde_json::json!({
+            "questions": [{ "question": "Proceed?", "options": [{ "label": "Proceed" }, { "label": "Refine" }] }],
+            "koko_plan_exit": {
+                "approve_option_id": "proceed",
+                "options": [{ "id": "proceed", "label": "Proceed" }, { "id": "refine", "label": "Refine" }]
+            }
+        }),
+        "Proceed?",
+    );
+    // An approval beside an answer to some other question is
+    // not the approval option alone.
+    let extra = ApprovalDecision::Submit {
+        response: serde_json::json!({
+            "answers": { "Proceed?": "Proceed", "Also?": "yes" }
+        }),
+    };
+    assert!(!is_plan_approval(&request, &extra));
+    // Both answer spellings at once is malformed, whichever
+    // one carries the approval: never guess which the daemon
+    // would read.
+    let mixed = ApprovalDecision::Submit {
+        response: serde_json::json!({
+            "answers": { "Proceed?": "Refine" },
+            "koko_answers": [{ "id": "Proceed?", "answers": ["Proceed"] }]
+        }),
+    };
+    assert!(!is_plan_approval(&request, &mixed));
+    let mixed_reverse = ApprovalDecision::Submit {
+        response: serde_json::json!({
+            "answers": { "Proceed?": "Proceed" },
+            "koko_answers": [{ "id": "Proceed?", "answers": ["Refine"] }]
+        }),
+    };
+    assert!(!is_plan_approval(&request, &mixed_reverse));
+    // A non-object native answers value must not fall through
+    // to the normalized form either.
+    let malformed = ApprovalDecision::Submit {
+        response: serde_json::json!({
+            "answers": "Proceed",
+            "koko_answers": [{ "id": "Proceed?", "answers": ["Proceed"] }]
+        }),
+    };
+    assert!(!is_plan_approval(&request, &malformed));
+}
