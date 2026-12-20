@@ -1216,3 +1216,88 @@ fn form_questions_fallback_parses_malformed_native_input() {
     assert_eq!(questions.len(), 1);
     assert_eq!(questions[0].question, "Normalized?");
 }
+
+#[test]
+fn question_choose_past_custom_row_opens_nothing() {
+    // The custom row is exactly `options.len()` and only when
+    // the question allows it; a bogus index past it (digit 9
+    // on a two-option card) names no row and must not open
+    // the custom field or strand the cursor.
+    let koko_with = |allow_custom: bool| {
+        let mut koko = Koko::default();
+        let mut state = crate::TranscriptState::new("t1");
+        state.pending_approvals.push(ApprovalRequest {
+            id: "q1".to_string(),
+            thread_id: "t1".to_string(),
+            tool_name: "koko_ask_user".to_string(),
+            questions: vec![UserInputQuestion {
+                id: "layout".to_string(),
+                question: "Layout?".to_string(),
+                options: vec![
+                    UserInputOption {
+                        label: "Grid".to_string(),
+                        ..Default::default()
+                    },
+                    UserInputOption {
+                        label: "List".to_string(),
+                        ..Default::default()
+                    },
+                ],
+                allow_custom,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        koko.transcript = Some(state);
+        koko.requests_sync();
+        koko
+    };
+    let store = Store::default();
+
+    // No custom row: index == len is already bogus.
+    let mut koko = koko_with(false);
+    koko.requests_choose(&store, 2);
+    koko.requests_choose(&store, 8);
+    let state = koko.requests.question.as_ref().unwrap();
+    assert!(!state.custom_open);
+    assert_eq!(state.cursor, 0);
+    assert_eq!(koko.requests.cursor, 0);
+    // The single-select pre-pick is untouched by bogus rows.
+    assert_eq!(state.picked[0], ["Grid"]);
+
+    // Custom allowed: the custom row opens it, past it does not.
+    let mut koko = koko_with(true);
+    koko.requests_choose(&store, 8);
+    let state = koko.requests.question.as_ref().unwrap();
+    assert!(!state.custom_open, "past the custom row is bogus");
+    assert_eq!(state.cursor, 0);
+    koko.requests_choose(&store, 2);
+    let state = koko.requests.question.as_ref().unwrap();
+    assert!(state.custom_open);
+    assert_eq!(state.cursor, 2);
+}
+
+#[test]
+fn async_choose_past_custom_row_opens_nothing() {
+    let mut koko = Koko::default();
+    let mut state = crate::TranscriptState::new("t1");
+    state
+        .pending_questions
+        .push(koko_protocol::requests::AsyncQuestionRequest {
+            id: "a1".to_string(),
+            questions: vec![koko_protocol::requests::AsyncQuestion {
+                title: "Layout?".to_string(),
+                options: vec!["Grid".to_string(), "List".to_string()],
+            }],
+        });
+    koko.transcript = Some(state);
+    koko.requests_sync();
+    let store = Store::default();
+    koko.requests_choose(&store, 8);
+    assert!(!koko.requests.async_custom_open);
+    assert_eq!(koko.requests.cursor, 0);
+    // The custom row itself (options.len()) still opens.
+    koko.requests_choose(&store, 2);
+    assert!(koko.requests.async_custom_open);
+    assert_eq!(koko.requests.cursor, 2);
+}
