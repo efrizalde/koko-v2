@@ -51,10 +51,14 @@ impl IconKind {
     /// not an extension), and a trailing dot is no extension.
     #[must_use]
     pub fn for_file_name(name: &str) -> Self {
+        // Padding around a wire-reported name is not part of
+        // it: " main.rs " classifies like "main.rs".
         let base = name
+            .trim()
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or_default()
+            .trim()
             .to_ascii_lowercase();
         match base.as_str() {
             "dockerfile" | "containerfile" | "makefile" | "cmakelists.txt" | "justfile"
@@ -557,5 +561,16 @@ mod tests {
         assert_eq!(IconKind::for_file_name("go.mod.rs"), IconKind::Code);
         assert_eq!(IconKind::for_file_name("mygo.mod"), IconKind::File);
         assert_eq!(IconKind::for_file_name("flake.nix"), IconKind::Code);
+    }
+
+    #[test]
+    fn padded_names_classify_like_their_trimmed_spelling() {
+        // Padding from a wire report must not demote a known
+        // name or extension to a plain file.
+        assert_eq!(IconKind::for_file_name(" main.rs "), IconKind::Code);
+        assert_eq!(IconKind::for_file_name("src/ PHOTO.PNG"), IconKind::Image);
+        assert_eq!(IconKind::for_file_name(" Dockerfile "), IconKind::Code);
+        assert_eq!(IconKind::for_file_name(" .env.local "), IconKind::Config);
+        assert_eq!(IconKind::for_file_name("   "), IconKind::File);
     }
 }

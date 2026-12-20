@@ -50,6 +50,14 @@ impl ResizeTarget {
             Self::Dock => width - dx,
         };
         if next.is_nan() {
+            // An infinite pan against an infinite width (or a
+            // NaN width) still has a direction: it runs into
+            // the bound it drags toward, respecting the
+            // dock's inverted handle.
+            if dx.is_infinite() {
+                let widening = (dx > 0.0) == matches!(self, Self::Sidebar);
+                return if widening { max } else { min };
+            }
             // A NaN gesture delta (or width) must not poison
             // the layout width; keep the current width, itself
             // clamped (a NaN width falls back to the minimum).
@@ -422,6 +430,40 @@ mod tests {
         // A zero pan re-clamps a stale out-of-bounds width.
         assert_eq!(ResizeTarget::Dock.panned_width(100.0, 0.0), 416.0);
         assert_eq!(ResizeTarget::Sidebar.panned_width(999.0, 0.0), 480.0);
+    }
+
+    #[test]
+    fn panned_width_infinite_against_infinite_keeps_direction() {
+        // inf - inf is NaN, but the drag direction is not:
+        // an infinite pan runs into the bound it drags
+        // toward instead of sticking at the corrupt width's
+        // clamp (dock dragging right narrows to the minimum).
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(f64::INFINITY, f64::NEG_INFINITY),
+            208.0
+        );
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(f64::NEG_INFINITY, f64::INFINITY),
+            480.0
+        );
+        assert_eq!(
+            ResizeTarget::Dock.panned_width(f64::INFINITY, f64::INFINITY),
+            416.0
+        );
+        assert_eq!(
+            ResizeTarget::Dock.panned_width(f64::NEG_INFINITY, f64::NEG_INFINITY),
+            1600.0
+        );
+        // A NaN width with an infinite pan likewise follows
+        // the pan, not the minimum fallback.
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(f64::NAN, f64::INFINITY),
+            480.0
+        );
+        assert_eq!(
+            ResizeTarget::Dock.panned_width(f64::NAN, f64::INFINITY),
+            416.0
+        );
     }
 
     #[test]
