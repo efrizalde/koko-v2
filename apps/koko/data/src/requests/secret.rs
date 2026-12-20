@@ -129,9 +129,30 @@ impl Koko {
         self.secret_check_target()
     }
 
+    /// The canonical secret-store target, or `None` when it
+    /// names nothing: padding is not part of the env name or
+    /// the file, a blank name/file stores nowhere, and a name
+    /// with inner whitespace is no env name (the `$NAME`
+    /// replacement token would break). The drafts keep what
+    /// was typed; only the wire/feedback spelling folds.
+    fn secret_target(&self) -> Option<(String, String)> {
+        let name = self.requests.secret_name.trim();
+        let file = self.requests.secret_file.trim();
+        if name.is_empty() || file.is_empty() || name.chars().any(char::is_whitespace) {
+            return None;
+        }
+        Some((name.to_string(), file.to_string()))
+    }
+
     /// Asks the daemon whether the secret target file is safe.
     pub fn secret_check_target(&mut self) -> Vec<String> {
-        let Some(project) = self.composer_project() else {
+        let Some(project) = self
+            .composer_project()
+            .and_then(|project| crate::canonical_id(&project))
+        else {
+            return Vec::new();
+        };
+        let Some((name, file)) = self.secret_target() else {
             return Vec::new();
         };
         self.link
@@ -140,8 +161,8 @@ impl Koko {
                 "secrets.target",
                 serde_json::json!({
                     "project_id": project,
-                    "file": self.requests.secret_file,
-                    "name": self.requests.secret_name,
+                    "file": file,
+                    "name": name,
                 }),
             )
             .send
@@ -155,7 +176,15 @@ impl Koko {
         if self.requests.secret_check.is_some_and(|c| c.blocked()) {
             return Vec::new();
         }
-        let Some(project) = self.composer_project() else {
+        let Some(project) = self
+            .composer_project()
+            .and_then(|project| crate::canonical_id(&project))
+        else {
+            return Vec::new();
+        };
+        // A blank/junk target stores nowhere, whatever the
+        // strip's can-store gate said when it rendered.
+        let Some((name, file)) = self.secret_target() else {
             return Vec::new();
         };
         let value = if self.requests.manual_secret {
@@ -172,14 +201,19 @@ impl Koko {
             }
             catch.secret.value.clone()
         };
+        // Adopt the canonical spelling so the stored
+        // feedback and `$NAME` replacement name the same
+        // target the daemon was asked to write.
+        self.requests.secret_name = name.clone();
+        self.requests.secret_file = file.clone();
         self.link
             .surface_call(
                 "secrets.store",
                 "secrets.store",
                 serde_json::json!({
                     "project_id": project,
-                    "file": self.requests.secret_file,
-                    "name": self.requests.secret_name,
+                    "file": file,
+                    "name": name,
                     "value": value,
                 }),
             )

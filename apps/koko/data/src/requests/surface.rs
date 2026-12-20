@@ -282,8 +282,16 @@ impl Koko {
         self.requests
             .expired
             .retain(|draft| !crate::same_id(&draft.key, &approval_id));
+        // Only the settled card's own drafts drop: an answer
+        // for some other request (another thread, another
+        // client) must not wipe the live card's secret/code
+        // draft or unstick its sending state.
+        let own_card = self.requests_card_is(&approval_id);
         if crate::same_id(&self.requests.sending_id, &approval_id) {
             self.requests.sending_id.clear();
+        }
+        if !own_card {
+            return;
         }
         // A settled secret/askpass value must not linger in view
         // state (the daemon redacts stored/broadcast copies; the
@@ -351,11 +359,30 @@ impl Koko {
         self.announce();
     }
 
+    /// Whether the live card state belongs to `approval_id`:
+    /// it is the active card, the one sending, or the login
+    /// handoff's card. Anything else is some other request,
+    /// whose settle/failure must not touch this card.
+    fn requests_card_is(&self, approval_id: &str) -> bool {
+        crate::same_id(&self.requests.active_id, approval_id)
+            || crate::same_id(&self.requests.sending_id, approval_id)
+            || self
+                .requests
+                .login
+                .as_ref()
+                .is_some_and(|state| crate::same_id(&state.approval_id, approval_id))
+    }
+
     /// Folds `RequestFailed`: the card stays with failure copy.
     pub fn requests_on_failed(&mut self, approval_id: &str, message: &str) {
         let Some(approval_id) = crate::canonical_id(approval_id) else {
             return;
         };
+        // A failure for some other request neither banners
+        // the live card nor unsticks its sending state.
+        if !self.requests_card_is(&approval_id) {
+            return;
+        }
         if crate::same_id(&self.requests.sending_id, &approval_id) {
             self.requests.sending_id.clear();
         }

@@ -54,34 +54,62 @@ impl Koko {
             "settings.providers" => {
                 if let Ok(list) = koko_protocol::composer::ProvidersListResult::deserialize(result)
                 {
-                    self.settings_page.providers = list.providers;
+                    // A padded kind twins the canonical row
+                    // (and matches no harness/busy key); a
+                    // blank kind names no provider.
+                    self.settings_page.providers =
+                        crate::dedupe_by_id(list.providers, |provider| &mut provider.kind);
                     self.settings_page.providers_loaded = true;
                 }
                 if let Some(map) = result
                     .get("coordinator_mcp_servers")
                     .and_then(Json::as_object)
                 {
+                    // Kinds/servers key settings paths: a
+                    // padded spelling writes a junk twin of
+                    // the real `coordinator_mcp_servers` entry.
+                    let mut seen_kinds = std::collections::HashSet::new();
                     self.settings_page.coordinator_mcp = map
                         .iter()
-                        .map(|(kind, servers)| {
-                            (
-                                kind.clone(),
-                                servers
-                                    .as_array()
-                                    .map(|list| {
-                                        list.iter()
-                                            .filter_map(|s| s.as_str().map(str::to_string))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default(),
-                            )
+                        .filter_map(|(kind, servers)| {
+                            let kind = crate::canonical_id(kind)?;
+                            if !seen_kinds.insert(kind.clone()) {
+                                return None;
+                            }
+                            let mut seen_servers = std::collections::HashSet::new();
+                            let servers = servers
+                                .as_array()
+                                .map(|list| {
+                                    list.iter()
+                                        .filter_map(|s| s.as_str().and_then(crate::canonical_id))
+                                        .filter(|server| seen_servers.insert(server.clone()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            Some((kind, servers))
                         })
                         .collect();
                 }
             }
             "settings.accounts" => {
                 if let Ok(list) = koko_protocol::composer::AccountsListResult::deserialize(result) {
-                    self.settings_page.accounts = list.accounts;
+                    // `kind:instance` is the account identity
+                    // every action sends: padded halves twin
+                    // the real account, a blank half names
+                    // none, and a repeat lists once.
+                    let mut seen = std::collections::HashSet::new();
+                    self.settings_page.accounts = list
+                        .accounts
+                        .into_iter()
+                        .filter_map(|mut account| {
+                            account.provider.kind = crate::canonical_id(&account.provider.kind)?;
+                            account.provider.instance =
+                                crate::canonical_id(&account.provider.instance)?;
+                            let id =
+                                format!("{}:{}", account.provider.kind, account.provider.instance);
+                            seen.insert(id).then_some(account)
+                        })
+                        .collect();
                     self.settings_page.accounts_loaded = true;
                     self.settings_page.accounts_problem.clear();
                     if self.settings_page.selected_account.is_empty()
@@ -95,8 +123,9 @@ impl Koko {
             "settings.harness_updates" => {
                 if let Some(list) = result.get("updates").and_then(Json::as_array) {
                     for entry in list {
-                        let kind = json_str(entry, "kind");
-                        if !kind.is_empty() {
+                        // Keyed by provider kind: a padded
+                        // spelling matches no provider row.
+                        if let Some(kind) = crate::canonical_id(&json_str(entry, "kind")) {
                             self.settings_page
                                 .harness_updates
                                 .insert(kind, entry.clone());
@@ -105,8 +134,13 @@ impl Koko {
                 }
             }
             "settings.harness_run" => {
-                let kind = json_str(result, "kind");
-                self.settings_page.harness_busy.retain(|busy| busy != &kind);
+                // A padded kind still settles its busy row;
+                // a blank one settles nothing.
+                if let Some(kind) = crate::canonical_id(&json_str(result, "kind")) {
+                    self.settings_page
+                        .harness_busy
+                        .retain(|busy| busy.trim() != kind);
+                }
                 self.surface_call(
                     store,
                     "settings.harness_updates",
@@ -122,14 +156,16 @@ impl Koko {
             }
             "settings.acp.agents" => {
                 if let Ok(list) = AcpAgentsListResult::deserialize(result) {
-                    self.settings_page.acp_agents = list.agents;
+                    self.settings_page.acp_agents =
+                        crate::dedupe_by_id(list.agents, |agent| &mut agent.instance);
                     self.settings_page.acp_loaded = true;
                     self.settings_page.acp_problem.clear();
                 }
             }
             "settings.acp.registry" => {
                 if let Ok(list) = AcpRegistryResult::deserialize(result) {
-                    self.settings_page.acp_registry = list.agents;
+                    self.settings_page.acp_registry =
+                        crate::dedupe_by_id(list.agents, |agent| &mut agent.id);
                     self.settings_page.acp_registry_loaded = true;
                 }
                 if let Some(problem) = result.get("problem").and_then(Json::as_str) {
@@ -164,13 +200,17 @@ impl Koko {
                 );
             }
             "settings.account.usage" => {
-                let kind = json_str(result, "kind");
-                let instance = json_str(result, "instance");
                 let percent = result
                     .get("percent_left")
                     .and_then(Json::as_f64)
                     .unwrap_or(-1.0);
-                if !kind.is_empty() {
+                // Keyed `kind:instance` like the account
+                // rows: padded halves match no row, a blank
+                // half names no account.
+                if let (Some(kind), Some(instance)) = (
+                    crate::canonical_id(&json_str(result, "kind")),
+                    crate::canonical_id(&json_str(result, "instance")),
+                ) {
                     self.settings_page
                         .account_usage
                         .insert(format!("{kind}:{instance}"), percent);
@@ -180,9 +220,19 @@ impl Koko {
             "settings.pairing.create" => {
                 self.settings_page.pairing.creating = false;
                 if let Ok(created) = PairingCreateResult::deserialize(result) {
-                    self.settings_page.pairing.code = created.code;
-                    self.settings_page.pairing.expires_at = created.expires_at;
-                    self.settings_page.pairing.endpoints = created.endpoints;
+                    // The code/endpoints are typed/copied
+                    // verbatim on the other device: padding
+                    // is not part of either, blank endpoints
+                    // reach nothing.
+                    self.settings_page.pairing.code = created.code.trim().to_string();
+                    self.settings_page.pairing.expires_at = created.expires_at.trim().to_string();
+                    let mut seen = std::collections::HashSet::new();
+                    self.settings_page.pairing.endpoints = created
+                        .endpoints
+                        .iter()
+                        .filter_map(|endpoint| crate::canonical_id(endpoint))
+                        .filter(|endpoint| seen.insert(endpoint.clone()))
+                        .collect();
                     self.settings_page.pairing.problem.clear();
                     if self.settings_page.pairing.address.is_empty()
                         && let Some(first) = self.settings_page.pairing.endpoints.first()
@@ -193,7 +243,8 @@ impl Koko {
             }
             "settings.tokens" => {
                 if let Ok(list) = AccessTokensResult::deserialize(result) {
-                    self.settings_page.tokens = list.tokens;
+                    self.settings_page.tokens =
+                        crate::dedupe_by_id(list.tokens, |token| &mut token.id);
                     self.settings_page.tokens_loaded = true;
                 }
             }
@@ -260,13 +311,15 @@ impl Koko {
                 self.settings_page.machine_code.clear();
             }
             "settings.network.code" => {
-                self.settings_page.machine_code = json_str(result, "code");
+                self.settings_page.machine_code = json_str(result, "code").trim().to_string();
+                let mut seen = std::collections::HashSet::new();
                 self.settings_page.machine_code_endpoints = result
                     .get("endpoints")
                     .and_then(Json::as_array)
                     .map(|list| {
                         list.iter()
-                            .filter_map(|e| e.as_str().map(str::to_string))
+                            .filter_map(|e| e.as_str().and_then(crate::canonical_id))
+                            .filter(|endpoint| seen.insert(endpoint.clone()))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -310,16 +363,16 @@ impl Koko {
                 self.settings_page.worktrees_problem.clear();
             }
             "settings.worktree.usage" => {
-                let folder = json_str(result, "path");
-                let line = worktree_usage_line(result);
-                if !folder.is_empty() {
+                // Keyed by worktree path: a padded spelling
+                // matches no row's lookup.
+                if let Some(folder) = crate::canonical_id(&json_str(result, "path")) {
+                    let line = worktree_usage_line(result);
                     self.settings_page.worktree_usage.insert(folder, line);
                 }
             }
             "settings.worktree.clean" => {
-                let folder = json_str(result, "path");
-                let line = worktree_clean_line(result);
-                if !folder.is_empty() {
+                if let Some(folder) = crate::canonical_id(&json_str(result, "path")) {
+                    let line = worktree_clean_line(result);
                     self.settings_page.worktree_clean.insert(folder, line);
                 }
                 self.settings_fetch_tab(store);
@@ -434,29 +487,39 @@ impl Koko {
 
     /// Applies a `settings.network_view` result.
     pub(super) fn settings_apply_network_view(&mut self, result: &Json) {
+        // Machine ids key the field values below: a padded
+        // spelling twins the machine, a blank id names none,
+        // and a repeat lists once.
+        let mut seen_machines = std::collections::HashSet::new();
         let machines: Vec<(String, String, bool, String)> = result
             .get("machines")
             .and_then(Json::as_array)
             .map(|list| {
                 list.iter()
-                    .map(|machine| {
-                        (
-                            json_str(machine, "id"),
-                            json_str(machine, "name"),
+                    .filter_map(|machine| {
+                        let id = crate::canonical_id(&json_str(machine, "id"))?;
+                        if !seen_machines.insert(id.clone()) {
+                            return None;
+                        }
+                        Some((
+                            id,
+                            json_str(machine, "name").trim().to_string(),
                             json_bool(machine, "is_self"),
-                            json_str(machine, "state"),
-                        )
+                            json_str(machine, "state").trim().to_string(),
+                        ))
                     })
                     .collect()
             })
             .unwrap_or_default();
         let name_of = |id: &str| -> String {
+            let id = id.trim();
             machines
                 .iter()
                 .find(|(machine_id, _, _, _)| machine_id == id)
                 .map_or_else(|| id.to_string(), |(_, name, _, _)| name.clone())
         };
         let is_self = |id: &str| -> bool {
+            let id = id.trim();
             machines
                 .iter()
                 .find(|(machine_id, _, _, _)| machine_id == id)
@@ -467,36 +530,51 @@ impl Koko {
             .and_then(Json::as_array)
             .map(|list| {
                 list.iter()
-                    .map(|field| NetworkField {
-                        path: json_str(field, "path"),
-                        values: field
-                            .get("values")
-                            .and_then(Json::as_array)
-                            .map(|values| {
-                                values
-                                    .iter()
-                                    .map(|entry| {
-                                        let machine_id = json_str(entry, "machine_id");
-                                        NetworkFieldValue {
-                                            machine_name: name_of(&machine_id),
-                                            is_self: is_self(&machine_id),
-                                            machine_id,
-                                            value: entry.get("value").cloned(),
-                                        }
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                        pending_machines: field
-                            .get("pending")
-                            .and_then(Json::as_array)
-                            .map(|pending| {
-                                pending
-                                    .iter()
-                                    .filter_map(|p| p.as_str().map(name_of))
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
+                    .filter_map(|field| {
+                        // A padded segment matches no setting
+                        // the share write can name.
+                        let path = json_str(field, "path");
+                        if !crate::is_canonical_settings_path(path.trim()) {
+                            return None;
+                        }
+                        Some(NetworkField {
+                            path: path.trim().to_string(),
+                            values: field
+                                .get("values")
+                                .and_then(Json::as_array)
+                                .map(|values| {
+                                    values
+                                        .iter()
+                                        .filter_map(|entry| {
+                                            let machine_id = crate::canonical_id(&json_str(
+                                                entry,
+                                                "machine_id",
+                                            ))?;
+                                            Some(NetworkFieldValue {
+                                                machine_name: name_of(&machine_id),
+                                                is_self: is_self(&machine_id),
+                                                machine_id,
+                                                value: entry.get("value").cloned(),
+                                            })
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            pending_machines: field
+                                .get("pending")
+                                .and_then(Json::as_array)
+                                .map(|pending| {
+                                    pending
+                                        .iter()
+                                        .filter_map(|p| {
+                                            p.as_str()
+                                                .and_then(crate::canonical_id)
+                                                .map(|id| name_of(&id))
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                        })
                     })
                     .collect()
             })
@@ -516,17 +594,28 @@ impl Koko {
     /// Applies an account-login progress payload.
     pub(super) fn settings_apply_login(&mut self, store: &mut Store, result: &Json) {
         let add = &mut self.settings_page.add_account;
-        add.login_id = json_str(result, "id");
-        add.phase = json_str(result, "phase");
-        add.url = json_str(result, "url");
+        // A phase update without an id keeps the live login
+        // (poll/cancel/finish send it); a padded spelling
+        // folds to the canonical id they will send. The
+        // phase word and code compare/render verbatim, so
+        // their padding is not part of either.
+        if let Some(id) = crate::canonical_id(&json_str(result, "id")) {
+            add.login_id = id;
+        }
+        add.phase = json_str(result, "phase").trim().to_string();
+        add.url = json_str(result, "url").trim().to_string();
         add.handoff_port = result
             .get("handoff")
             .and_then(|handoff| handoff.get("port"))
             .and_then(Json::as_u64)
             .unwrap_or(0);
-        add.user_code = json_str(result, "user_code");
-        if let Some(instance) = result.get("instance").and_then(Json::as_str) {
-            add.instance = instance.to_string();
+        add.user_code = json_str(result, "user_code").trim().to_string();
+        if let Some(instance) = result
+            .get("instance")
+            .and_then(Json::as_str)
+            .and_then(crate::canonical_id)
+        {
+            add.instance = instance;
         }
         if let Some(error) = result
             .get("error")
@@ -536,8 +625,8 @@ impl Koko {
             add.problem = error.to_string();
         }
         if add.phase == "signed_in" {
-            if add.name.is_empty() {
-                add.name = json_str(result, "suggested_name");
+            if add.name.trim().is_empty() {
+                add.name = json_str(result, "suggested_name").trim().to_string();
             }
             self.surface_call(
                 store,
