@@ -175,16 +175,29 @@ fn patch_b_path(rest: &str) -> String {
                 _ => {}
             }
         }
-        if let Some(a_end) = a_end
-            && let Some(b) = quoted[a_end..].trim_start().strip_prefix('"')
-        {
-            return unquote_c_path(b);
+        // Git quotes each side independently, so a rename
+        // between a special-byte name and a plain one quotes
+        // only one of them; the b side may be either form.
+        if let Some(a_end) = a_end {
+            let b = quoted[a_end..].trim_start();
+            if let Some(quoted_b) = b.strip_prefix('"') {
+                return unquote_c_path(quoted_b);
+            }
+            if let Some(plain_b) = b.strip_prefix("b/") {
+                return plain_b.trim().to_string();
+            }
         }
         return String::new();
     }
     let Some(after_a) = rest.strip_prefix("a/") else {
         return String::new();
     };
+    // Unquoted a side, quoted b side: the a path holds no
+    // special bytes (a quote would have quoted it), so the
+    // first ` "` opens the b path.
+    if let Some((_, quoted_b)) = after_a.split_once(" \"") {
+        return unquote_c_path(quoted_b);
+    }
     let mut last = None;
     for (i, _) in after_a.match_indices(" b/") {
         let (a_path, b_path) = (&after_a[..i], &after_a[i + 3..]);
@@ -197,8 +210,9 @@ fn patch_b_path(rest: &str) -> String {
 }
 
 /// Unquotes a git C-quoted path body (the text after the
-/// opening quote): `\"`, `\\`, `\n`, `\t`, and `\NNN` octal
-/// bytes (UTF-8 sequences) decode; anything else stays literal.
+/// opening quote): the C escapes git emits (`\a`, `\b`, `\t`,
+/// `\n`, `\v`, `\f`, `\r`, `\"`, `\\`) and `\NNN` octal bytes
+/// (UTF-8 sequences) decode; anything else stays literal.
 fn unquote_c_path(body: &str) -> String {
     let bytes = body.as_bytes();
     let mut out: Vec<u8> = Vec::new();
@@ -220,8 +234,13 @@ fn unquote_c_path(body: &str) -> String {
                     i += 4;
                 } else {
                     out.push(match next {
-                        b'n' => b'\n',
+                        b'a' => 0x07,
+                        b'b' => 0x08,
                         b't' => b'\t',
+                        b'n' => b'\n',
+                        b'v' => 0x0b,
+                        b'f' => 0x0c,
+                        b'r' => b'\r',
                         other => other,
                     });
                     i += 2;

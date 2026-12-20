@@ -603,12 +603,16 @@ fn endpoint_is_loopback(ws_url: &str) -> bool {
     let host = if let Some(bracketed) = authority.strip_prefix('[') {
         bracketed.split(']').next().unwrap_or_default()
     } else {
-        authority.split(':').next().unwrap_or_default()
+        let host = authority.split(':').next().unwrap_or_default();
+        // One root dot is part of the spelling (`localhost.`,
+        // `127.0.0.1.`); a doubled dot is not a host at all and
+        // must not strip down to one.
+        host.strip_suffix('.').unwrap_or(host)
     };
-    // Hostnames are case-insensitive and may carry the root
-    // dot; an IP literal in any spelling (`::1` expanded,
-    // `127.0.0.1`) is loopback exactly when the address is.
-    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.") {
+    // Hostnames are case-insensitive; an IP literal in any
+    // spelling (`::1` expanded, `127.0.0.1`) is loopback
+    // exactly when the address is.
+    if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {

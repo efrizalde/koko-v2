@@ -637,3 +637,124 @@ fn callback_port_range_and_busy_word_boundary() {
         CallbackFallback::Busy
     );
 }
+
+#[test]
+fn info_root_dot_ip_hosts_read_as_local() {
+    // The root dot is part of the host spelling for IP literals
+    // too, not just `localhost.`: `127.0.0.1.` is this machine.
+    // A doubled dot is not a host spelling and stays remote.
+    let info = || {
+        LinkEvent::Info(Box::new(
+            serde_json::from_value(json!({
+                "version": "0.1.6",
+                "protocol_version": 1,
+                "environment_id": "env-1",
+                "hostname": "box",
+                "os": "linux",
+                "arch": "x86_64",
+                "data_dir": "/tmp/k",
+                "scopes": [],
+                "started_at": "2026-12-09T00:00:00Z",
+                "machine_id": "machine-1",
+                "features": [],
+            }))
+            .unwrap(),
+        ))
+    };
+    for (ws_url, remote) in [
+        ("ws://127.0.0.1.:4173/ws", false),
+        ("ws://127.0.0.2.:4173/ws", false),
+        ("ws://0.0.0.0.:4173/ws", false),
+        // IPv4-mapped loopback in hex groups is still loopback.
+        ("ws://[::ffff:7f00:1]:4173/ws", false),
+        ("ws://localhost..:4173/ws", true),
+        ("ws://127.0.0.1..:4173/ws", true),
+        ("ws://192.168.1.9.:4173/ws", true),
+    ] {
+        let mut koko = Koko {
+            endpoint: Some(endpoint(ws_url)),
+            ..Koko::default()
+        };
+        koko.fold(&mut Store::default(), vec![info()]);
+        assert_eq!(koko.daemon_remote, remote, "{ws_url}");
+    }
+}
+
+#[test]
+fn split_patch_files_mixed_quoted_rename_paths() {
+    // Git C-quotes each side independently: a rename between a
+    // special-byte name and a plain one quotes only one side.
+    let files = split_patch_files("diff --git \"a/caf\\303\\251.txt\" b/plain.txt\n+line\n");
+    assert_eq!(files[0].0, "plain.txt");
+    let files = split_patch_files("diff --git a/plain.txt \"b/caf\\303\\251.txt\"\n+line\n");
+    assert_eq!(files[0].0, "caf\u{e9}.txt");
+    // The full C escape set git emits decodes, not just \n/\t:
+    // a literal letter would key the section by a wrong path.
+    let files = split_patch_files(
+        "diff --git \"a/x\" \"b/a\\tb\\rc\\ad\\be\\vf\\fg\\\"h\\\\i.txt\"\n+line\n",
+    );
+    assert_eq!(files[0].0, "a\tb\rc\u{7}d\u{8}e\u{b}f\u{c}g\"h\\i.txt");
+}
+
+#[test]
+fn confirm_cursor_wraps_and_bogus_digit_keeps_cursor() {
+    let mut koko = Koko::default();
+    let mut state = TranscriptState::new("t1");
+    state
+        .pending_approvals
+        .push(koko_protocol::transcript::ApprovalRequest {
+            id: "c1".to_string(),
+            thread_id: "t1".to_string(),
+            tool_name: "ui_confirm".to_string(),
+            ..Default::default()
+        });
+    koko.transcript = Some(state);
+    koko.requests_sync();
+    let store = Store::default();
+    // Up from the first row wraps to Decline; down wraps back.
+    koko.requests_key(&store, "up");
+    assert_eq!(koko.requests.cursor, 2);
+    koko.requests_key(&store, "down");
+    assert_eq!(koko.requests.cursor, 0);
+    koko.requests_key(&store, "down");
+    assert_eq!(koko.requests.cursor, 1);
+    // A digit past the last row names no row: it must not
+    // strand the cursor there, or the next Enter answers
+    // nothing instead of the highlighted row.
+    let frames = koko.requests_key(&store, "9");
+    assert!(frames.is_empty());
+    assert_eq!(koko.requests.cursor, 1);
+    assert!(koko.requests.sending_id.is_empty());
+    // Digit 0 and non-digit keys are no-ops too.
+    assert!(koko.requests_digit(&store, 0).is_empty());
+    assert!(koko.requests_key(&store, "x").is_empty());
+    assert_eq!(koko.requests.cursor, 1);
+    // Enter answers the highlighted row.
+    koko.requests_key(&store, "enter");
+    assert_eq!(koko.requests.sending_id, "c1");
+}
+
+#[test]
+fn zoom_step_clamps_to_steps_and_syncs_prefs() {
+    let mut koko = Koko::default();
+    assert_eq!(koko.shell.zoom, 1.0);
+    koko.shell_zoom_step(1);
+    assert_eq!(koko.shell.zoom, 1.1);
+    assert_eq!(koko.settings_page.prefs.ui_zoom, 1.1);
+    assert!(koko.settings_page.dirty.app);
+    // A huge delta clamps to the top step, never past it.
+    koko.shell_zoom_step(1_000);
+    assert_eq!(koko.shell.zoom, 2.0);
+    koko.shell_zoom_step(-1_000);
+    assert_eq!(koko.shell.zoom, 0.8);
+    assert_eq!(koko.settings_page.prefs.ui_zoom, 0.8);
+    // Stepping at the floor stays put and does not re-dirty
+    // the prefs copy (the runtime rev still bumps so the
+    // parent re-applies).
+    koko.settings_page.dirty.app = false;
+    let rev = koko.shell.zoom_rev;
+    koko.shell_zoom_step(-1);
+    assert_eq!(koko.shell.zoom, 0.8);
+    assert!(!koko.settings_page.dirty.app);
+    assert_eq!(koko.shell.zoom_rev, rev + 1);
+}

@@ -441,7 +441,12 @@ impl Koko {
         if self.requests.sending(item.id()) {
             return Vec::new();
         }
-        self.set_cursor(&item, index);
+        // A bogus index past the last row names no row; moving
+        // the cursor there would strand it where Enter answers
+        // nothing instead of the highlighted row.
+        if index < self.option_count(&item) {
+            self.set_cursor(&item, index);
+        }
         match &item {
             StackItem::Async(request) => self.async_choose(request, index),
             StackItem::Approval(request) => self.approval_choose(store, request, index),
@@ -573,9 +578,14 @@ impl Koko {
         }
         let question = &questions[state.step];
         if index >= question.options.len() {
-            state.custom_open = true;
-            state.cursor = question.options.len();
-            self.announce();
+            // The custom row is exactly `options.len()`, and
+            // only exists when the question allows a custom
+            // (non-secret) answer; past it is a bogus index.
+            if index == question.options.len() && question.allow_custom && !question.secret {
+                state.custom_open = true;
+                state.cursor = question.options.len();
+                self.announce();
+            }
             return Vec::new();
         }
         let label = question.options[index].label.clone();
@@ -605,9 +615,13 @@ impl Koko {
             return Vec::new();
         };
         if index >= question.options.len() {
-            self.requests.async_custom_open = true;
-            self.requests.cursor = question.options.len();
-            self.announce();
+            // The custom row is exactly `options.len()`; past
+            // it is a bogus index and opens nothing.
+            if index == question.options.len() {
+                self.requests.async_custom_open = true;
+                self.requests.cursor = question.options.len();
+                self.announce();
+            }
             return Vec::new();
         }
         let label = question.options[index].clone();
