@@ -27,7 +27,7 @@ version line, installer shape, and signing
 preview artifact is real and no-degrade (MVP run
 50550362680, 17.9MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set) but still device-untested,
-with drag-over state and attachment `body_from` remaining.
+with drag-over dispatch landed on fork 82036c8df3 (device-untested) and attachment `body_from` remaining.
 
 1. **M1 — App shell + window materials + theme system.** Done.
 2. **M2 — Thread list / sidebar.** Done.

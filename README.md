@@ -37,7 +37,7 @@ fork `348a723a19` landed the last three constructs
 (MVP run 50550362680: windows-exact-preview 17.9MB real;
 `docs/packaging-status.md`, `docs/exact-fork-plan.md`).
 It is still not a usable build yet: untested by Grope on a
-real Windows machine, drag-over state does not light up, and
+real Windows machine (drag-over dispatch landed on fork 82036c8df3, device-untested), and
 attachment `body_from` cannot cross the module seam.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).

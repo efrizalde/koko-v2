@@ -10,7 +10,8 @@ plan fetches, and paste/selection/pan/drop handlers —
 gone (fork `348a723a19` landed end lists, percentage row
 insets, and decorations; MVP run 50550362680, 17.9MB
 real artifact), but it is still untested on a real Windows
-machine and drag-over/`body_from` remain, so a web build
+machine and attachment `body_from` remains (drag-over dispatch
+landed on fork 82036c8df3, device-untested), so a web build
 would still help. The refusal chain below is unchanged.)
 
 ## Restructure landed

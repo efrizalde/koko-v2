@@ -106,8 +106,9 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    degrade flag — but no run on a real Windows machine has
    confirmed the preview opens Koko's UI yet, so the preview
    claim is unverified on device. A usable Windows app needs
-   that device verification (drag-over state and attachment
-   `body_from` still remain, `docs/exact-fork-plan.md`)
+   that device verification (drag-over dispatch landed on fork
+   82036c8df3, device-untested; attachment `body_from` still
+   remains, `docs/exact-fork-plan.md`)
    or an upstream packager. The preview host is built from the fork's
    floating `koko-windows-host` branch: CI records its HEAD in
    the artifact (`FORK.txt`) and keys the host cache on it, but

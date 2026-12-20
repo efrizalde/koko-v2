@@ -138,7 +138,7 @@ fork diff minimal for rebase.
    (sidebar/dock resize); WM_DROPFILES delivers dropped paths to
    the topmost drop target as a DragEvent. dragenter/dragover/
    dragleave admit with the family but are not dispatched by the
-   shell drop path, so drag-over state does not light up yet.
+   shell drop path, so drag-over state did not light up yet (landed in slice 9 below).
    Proven by fetch_paste_tests (declared-fetch round-trip against
    a local server; paste + selectionchange + pan + drop in one
    plan, admitted without degrade), green on windows-latest in
@@ -171,6 +171,20 @@ fork diff minimal for rebase.
    inset, span pixels paint, growth is followed) and by the
    real koko plan admitting under --check-plan with only
    EXACT_WINDOWS_MODULE set. Still not usable-complete:
-   untested by Grope on a real Windows machine, drag-over
-   state does not light up, attachment body_from cannot cross
+   untested by Grope on a real Windows machine, attachment
+   body_from cannot cross
    the module seam, parity/installer/signing remain.
+
+9. Drag-over dispatch: SLICE LANDED on fork (82036c8df3, merge
+   8533ebe3d2). OLE IDropTarget supersedes WM_DROPFILES;
+   DragEnter/DragOver/DragLeave/Drop dispatch dragenter/
+   dragover/dragleave/drop DragEvents to the innermost painted
+   control declaring a drag/drop handler (a field inside the
+   composer no longer shadows it, for hover or drop). Only file
+   drags accepted (DROPEFFECT_COPY); non-file drags refused.
+   Proven by fetch_paste_tests::drag_over_lights_and_clears on
+   windows-latest in fork run 50557659456 (all six test steps
+   passed; run cancelled externally during logic-ABI step and
+   fork Actions later disabled repo-wide, so release build
+   proof rides koko-v2 MVP build). Device-untested: real
+   Explorer hover lighting the composer border unproven.

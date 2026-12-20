@@ -11,8 +11,9 @@
 > lists, percentage row insets, and decorations, and
 > `--check-plan` admission is required with only
 > `EXACT_WINDOWS_MODULE` set), and it is still
-> untested on a real Windows machine, drag-over state does
-> not light up, and attachment `body_from` cannot cross the
+> untested on a real Windows machine (drag-over dispatch
+> landed on fork `82036c8df3`, device-untested), and attachment
+> `body_from` cannot cross the
 > module seam — not a usable build):
 > this is the dated audit that produced the M5–M11
 > roadmap. The "what main added" sections are history and

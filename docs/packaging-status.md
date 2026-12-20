@@ -139,7 +139,7 @@ topic announce. No degrade flag is needed or exists (fork
 handlers, decorations, row insets, and window-policy all work.
 So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity
-unproven, drag-over state does not light up, and attachment
+unproven, drag-over dispatch landed on fork 82036c8df3 but is device-untested, and attachment
 `body_from` cannot cross the module seam.
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native
