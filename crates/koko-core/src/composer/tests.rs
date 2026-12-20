@@ -1880,3 +1880,78 @@ fn uuid_variant_bits_and_timestamp_truncation() {
     assert!(!is_nil_uuid(" 00000000-0000-0000-0000-000000000000"));
     assert!(!is_nil_uuid("00000000-0000-0000-0000-000000000001"));
 }
+
+#[test]
+fn stash_preview_skips_blank_attachment_names() {
+    let mut entry = StashEntry {
+        id: "e".to_string(),
+        at: String::new(),
+        text: "  ".to_string(),
+        attachments: vec![attachment("a", "asset-1"), attachment("b", "asset-2")],
+        quotes: Vec::new(),
+        refs: DraftRefs::default(),
+        thread_id: None,
+        machine: String::new(),
+    };
+    entry.attachments[0].name = "   ".to_string();
+    entry.attachments[1].name = " notes.txt ".to_string();
+    assert_eq!(entry.preview(), "notes.txt");
+    // No readable name at all: the quote/empty fallback,
+    // never a bare ", " row.
+    entry.attachments[1].name = String::new();
+    assert_eq!(entry.preview(), "Empty prompt");
+}
+
+#[test]
+fn stash_restore_over_cap_refuses_instead_of_dropping_current() {
+    // A persisted stash over the cap (load never prunes):
+    // restoring cannot auto-stash the current draft even
+    // after the entry leaves, so it refuses untouched
+    // rather than discarding the current draft.
+    let entry = |id: String| StashEntry {
+        id,
+        at: String::new(),
+        text: "stashed".to_string(),
+        attachments: Vec::new(),
+        quotes: Vec::new(),
+        refs: DraftRefs::default(),
+        thread_id: None,
+        machine: String::new(),
+    };
+    let mut stash = PromptStash::new((0..=STASH_LIMIT).map(|i| entry(format!("e{i}"))).collect());
+    let current = ComposerDraft {
+        text: "current work".to_string(),
+        ..ComposerDraft::default()
+    };
+    let context = || StashRestoreContext {
+        thread_id: None,
+        machine: String::new(),
+        auto_id: "auto".to_string(),
+        at: String::new(),
+    };
+    assert!(
+        stash
+            .restore("e0", &current, &DraftRefs::default(), context())
+            .is_none()
+    );
+    assert_eq!(stash.len(), STASH_LIMIT + 1);
+    // With an empty current draft nothing can be lost, so
+    // the same over-cap restore proceeds.
+    let (restored, _, auto) = stash
+        .restore(
+            "e0",
+            &ComposerDraft::default(),
+            &DraftRefs::default(),
+            context(),
+        )
+        .expect("restore");
+    assert_eq!(restored.text, "stashed");
+    assert!(auto.is_none());
+    // At exactly the cap the leaving entry frees the slot
+    // the auto-stash needs.
+    let (restored, _, auto) = stash
+        .restore("e1", &current, &DraftRefs::default(), context())
+        .expect("restore at cap");
+    assert_eq!(restored.text, "stashed");
+    assert_eq!(auto.as_deref(), Some("auto"));
+}

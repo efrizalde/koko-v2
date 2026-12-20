@@ -65,6 +65,14 @@ fn tool_label(subject: &str) -> String {
     }
 }
 
+/// A daemon-supplied copy field, trimmed; blank counts as
+/// absent so it cannot blank out the fallback copy.
+fn nonblank(value: Option<&String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
 /// Builds the failure card for a failed turn, mirroring the
 /// reference client's turn-failure copy. `provider_label` names
 /// the thread's agent ("Claude Code"); `machine` names the
@@ -77,7 +85,7 @@ pub fn failure_card(
     machine: Option<&str>,
 ) -> FailureCard {
     let detail = problem
-        .and_then(|p| p.detail.clone())
+        .and_then(|p| nonblank(p.detail.as_ref()))
         .unwrap_or_else(|| error.to_string());
     let Some(problem) = problem else {
         // No daemon problem: the reference sorts the agent's own
@@ -92,37 +100,46 @@ pub fn failure_card(
             tone: "danger",
         };
     };
-    let subject = problem.subject.as_deref().unwrap_or_default();
-    let daemon_primary = problem.action.as_ref().map(|a| FailureAction {
-        id: a.id.clone(),
-        label: a.label.clone(),
-        params: a.params.clone(),
-    });
-    let daemon_secondary = problem.secondary.as_ref().map(|a| FailureAction {
-        id: a.id.clone(),
-        label: a.label.clone(),
-        params: a.params.clone(),
-    });
+    // Padded wire words still name their kind/subject; a
+    // padded subject would otherwise label the card with a
+    // leading blank (" Claude is signed out").
+    let kind = problem.kind.trim();
+    let subject = problem.subject.as_deref().unwrap_or_default().trim();
+    // A daemon action with a blank id or label would replace
+    // a working button with a dead blank one; keep the
+    // built-in action instead.
+    let daemon_action = |a: &koko_protocol::model::ProblemAction| {
+        let id = a.id.trim();
+        let label = a.label.trim();
+        (!id.is_empty() && !label.is_empty()).then(|| FailureAction {
+            id: id.to_string(),
+            label: label.to_string(),
+            params: a.params.clone(),
+        })
+    };
+    let daemon_primary = problem.action.as_ref().and_then(daemon_action);
+    let daemon_secondary = problem.secondary.as_ref().and_then(daemon_action);
+    let machine = machine.map(str::trim).filter(|m| !m.is_empty());
     let where_ = machine.unwrap_or("this computer");
     let on_machine = machine.map_or_else(String::new, |m| format!(" on {m}"));
+    let provider_label = match provider_label.trim() {
+        "" => "Your agent",
+        trimmed => trimmed,
+    };
     // No subject: name the thread's provider instead of leaving a
     // blank label (" is signed out"). The other label users guard
     // the empty subject themselves, so this only fills that gap.
     let label = if subject.is_empty() {
-        if provider_label.is_empty() {
-            "Your agent".to_string()
-        } else {
-            provider_label.to_string()
-        }
+        provider_label.to_string()
     } else {
         tool_label(subject)
     };
-    let mut card = match problem.kind.as_str() {
+    let mut card = match kind {
         "tool_missing" => tool_missing_card(problem, subject, &label, where_, detail),
         "signed_out" | "permission" | "offline" | "update_needed" | "not_found" => {
             access_failure_card(
                 problem,
-                subject,
+                kind,
                 &label,
                 provider_label,
                 where_,
@@ -132,7 +149,7 @@ pub fn failure_card(
         }
         "invalid_input" => FailureCard {
             title: "Couldn't send your message".to_string(),
-            body: problem.hint.clone().unwrap_or_else(|| {
+            body: nonblank(problem.hint.as_ref()).unwrap_or_else(|| {
                 "Koko didn't accept that. Check what you entered, then try again.".to_string()
             }),
             primary: None,
@@ -141,11 +158,9 @@ pub fn failure_card(
             tone: "warning",
         },
         "conflict" => FailureCard {
-            title: problem
-                .title
-                .clone()
+            title: nonblank(problem.title.as_ref())
                 .unwrap_or_else(|| "Couldn't send your message".to_string()),
-            body: problem.hint.clone().unwrap_or_else(|| {
+            body: nonblank(problem.hint.as_ref()).unwrap_or_else(|| {
                 "Something changed at the same time. Refresh, then try again.".to_string()
             }),
             primary: action("retry", "Try again".to_string()),
@@ -154,11 +169,9 @@ pub fn failure_card(
             tone: "warning",
         },
         _ => FailureCard {
-            title: problem
-                .title
-                .clone()
+            title: nonblank(problem.title.as_ref())
                 .unwrap_or_else(|| format!("{provider_label} stopped before it could answer")),
-            body: problem.hint.clone().unwrap_or_else(|| {
+            body: nonblank(problem.hint.as_ref()).unwrap_or_else(|| {
                 "Send your message again. If it keeps happening, copy the details and report them."
                     .to_string()
             }),
@@ -187,11 +200,9 @@ fn tool_missing_card(
 ) -> FailureCard {
     if subject.is_empty() {
         FailureCard {
-            title: problem
-                .title
-                .clone()
+            title: nonblank(problem.title.as_ref())
                 .unwrap_or_else(|| "Couldn't send your message".to_string()),
-            body: problem.hint.clone().unwrap_or_else(|| {
+            body: nonblank(problem.hint.as_ref()).unwrap_or_else(|| {
                 format!(
                     "A program Koko needs isn't installed on {where_}. Install it, then try again."
                 )
@@ -216,14 +227,15 @@ fn tool_missing_card(
 /// Sign-in/limit/offline/update/model access failure cards.
 fn access_failure_card(
     problem: &Problem,
-    subject: &str,
+    kind: &str,
     label: &str,
     provider_label: &str,
     where_: &str,
     on_machine: &str,
     detail: String,
 ) -> FailureCard {
-    match problem.kind.as_str() {
+    let subject = problem.subject.as_deref().unwrap_or_default().trim();
+    match kind {
         "signed_out" => FailureCard {
             title: format!("{label} is signed out{on_machine}"),
             body: "Sign in, then send your message again.".to_string(),
@@ -253,9 +265,7 @@ fn access_failure_card(
         },
         "update_needed" => FailureCard {
             title: "Update Koko to send your message".to_string(),
-            body: problem
-                .hint
-                .clone()
+            body: nonblank(problem.hint.as_ref())
                 .unwrap_or_else(|| format!("This needs a newer Koko on {where_}.")),
             primary: action("update", "Update".to_string()),
             secondary: None,
@@ -276,9 +286,7 @@ fn access_failure_card(
         }
         "not_found" => FailureCard {
             title: "Couldn't send your message".to_string(),
-            body: problem
-                .hint
-                .clone()
+            body: nonblank(problem.hint.as_ref())
                 .unwrap_or_else(|| "Koko couldn't find that.".to_string()),
             primary: action("retry", "Refresh".to_string()),
             secondary: None,
@@ -287,7 +295,7 @@ fn access_failure_card(
         },
         _ => FailureCard {
             title: "Couldn't send your message".to_string(),
-            body: problem.hint.clone().unwrap_or_else(|| {
+            body: nonblank(problem.hint.as_ref()).unwrap_or_else(|| {
                 "Try again. If it keeps happening, copy the details and report them.".to_string()
             }),
             primary: action("retry", "Try again".to_string()),
@@ -310,6 +318,7 @@ fn permission_card(
             let reset = problem
                 .hint
                 .as_deref()
+                .map(str::trim)
                 .and_then(|hint| hint.split_inclusive('.').next())
                 .filter(|first| first.starts_with("Your limit resets"))
                 .map(|first| format!("{first} "));
@@ -327,7 +336,7 @@ fn permission_card(
         }
         _ => FailureCard {
             title: "Koko isn't allowed to send your message".to_string(),
-            body: problem.hint.clone().unwrap_or_else(|| {
+            body: nonblank(problem.hint.as_ref()).unwrap_or_else(|| {
                 "Access was refused. Check the permissions, then try again.".to_string()
             }),
             primary: action("retry", "Try again".to_string()),

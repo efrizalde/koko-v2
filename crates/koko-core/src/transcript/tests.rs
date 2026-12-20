@@ -1730,3 +1730,71 @@ fn pr_presentation_trims_padded_wire_words() {
     assert_eq!(p.review_label, "Needs review");
     assert_eq!(p.checks_label, "Checks pending");
 }
+
+#[test]
+fn failure_card_padded_wire_words_still_name_the_problem() {
+    // Padded kind/subject/provider/machine are the same
+    // words; untrimmed they fell to the generic card or
+    // labelled it with leading blanks.
+    let card = failure_card(
+        Some(&problem(" signed_out ", Some(" claude "))),
+        "err",
+        " Codex ",
+        Some(" box "),
+    );
+    assert_eq!(card.title, "Claude Code is signed out on box");
+    assert_eq!(card.primary.unwrap().id, "sign_in");
+    let offline = failure_card(Some(&problem("offline", None)), "err", "  ", Some("   "));
+    assert_eq!(offline.title, "Couldn't reach Your agent");
+    let rate = failure_card(
+        Some(&problem(" permission ", Some(" rate_limit "))),
+        "err",
+        "",
+        None,
+    );
+    assert_eq!(rate.title, "Your agent reached its usage limit");
+}
+
+#[test]
+fn failure_card_blank_copy_fields_keep_fallbacks() {
+    // Blank title/hint/detail from the daemon must not blank
+    // the card: each falls back like an absent field.
+    let mut p = problem("conflict", None);
+    p.title = Some("   ".to_string());
+    p.hint = Some(String::new());
+    p.detail = Some("  ".to_string());
+    let card = failure_card(Some(&p), "raw error", "Codex", None);
+    assert_eq!(card.title, "Couldn't send your message");
+    assert!(card.body.starts_with("Something changed"));
+    assert_eq!(card.detail, "raw error");
+    let mut p = problem("quantum", None);
+    p.title = Some("  Custom title  ".to_string());
+    p.hint = Some("  Custom hint.  ".to_string());
+    let card = failure_card(Some(&p), "err", "Codex", None);
+    assert_eq!(card.title, "Custom title");
+    assert_eq!(card.body, "Custom hint.");
+}
+
+#[test]
+fn failure_card_blank_daemon_action_keeps_builtin() {
+    // A daemon action with a blank id/label would replace a
+    // working button with a dead blank one.
+    for action in [
+        json!({"id": "", "label": "Reconnect"}),
+        json!({"id": "reconnect", "label": "  "}),
+        json!({}),
+    ] {
+        let p: Problem = serde_json::from_value(json!({
+            "kind": "offline", "action": action,
+            "secondary": {"id": " details ", "label": " Details "}
+        }))
+        .unwrap();
+        let card = failure_card(Some(&p), "err", "Codex", None);
+        assert_eq!(card.primary.unwrap().id, "retry", "{action}");
+        let secondary = card.secondary.unwrap();
+        assert_eq!(
+            (secondary.id.as_str(), secondary.label.as_str()),
+            ("details", "Details")
+        );
+    }
+}
