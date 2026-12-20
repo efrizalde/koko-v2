@@ -499,4 +499,178 @@ mod tests {
         assert!(file(true, true, false, false).can_unstage());
         assert!(!file(false, true, false, false).can_unstage());
     }
+
+    #[test]
+    fn push_params_omit_force_confirmation_until_forced() {
+        use serde_json::json;
+        // A plain push carries no force flag and no
+        // confirmation fields for the daemon to misread.
+        let plain = serde_json::to_value(GitPushParams {
+            thread_id: "t1".to_string(),
+            ..GitPushParams::default()
+        })
+        .unwrap();
+        assert_eq!(plain, json!({"thread_id": "t1"}));
+        // A forced push names its target in both confirm
+        // fields; they round-trip verbatim.
+        let forced = GitPushParams {
+            thread_id: "t1".to_string(),
+            root_id: Some("r1".to_string()),
+            force: true,
+            confirm_branch: Some("feat/x".to_string()),
+            confirm_remote: Some("origin".to_string()),
+        };
+        let wire = serde_json::to_value(&forced).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "thread_id": "t1", "root_id": "r1", "force": true,
+                "confirm_branch": "feat/x", "confirm_remote": "origin"
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<GitPushParams>(wire).unwrap(),
+            forced
+        );
+    }
+
+    #[test]
+    fn commit_params_distinguish_unset_from_explicit_false() {
+        use serde_json::json;
+        // `include_unstaged: false` (staged only) is a real
+        // choice and must reach the daemon; unset omits the
+        // field so the daemon default applies. Same for a
+        // generated (omitted) vs explicit empty message.
+        let staged_only = serde_json::to_value(GitCommitParams {
+            thread_id: "t1".to_string(),
+            include_unstaged: Some(false),
+            ..GitCommitParams::default()
+        })
+        .unwrap();
+        assert_eq!(
+            staged_only,
+            json!({"thread_id": "t1", "include_unstaged": false})
+        );
+        let generated = serde_json::to_value(GitCommitParams {
+            thread_id: "t1".to_string(),
+            ..GitCommitParams::default()
+        })
+        .unwrap();
+        assert_eq!(generated, json!({"thread_id": "t1"}));
+        let empty_message: GitCommitParams =
+            serde_json::from_value(json!({"thread_id": "t1", "message": ""})).unwrap();
+        assert_eq!(empty_message.message.as_deref(), Some(""));
+        assert_eq!(empty_message.include_unstaged, None);
+    }
+
+    #[test]
+    fn log_params_and_result_round_trip() {
+        use serde_json::json;
+        let params = GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: Some(50),
+            offset: Some(50),
+            all_branches: true,
+            query: Some("fix".to_string()),
+        };
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(
+            serde_json::from_value::<GitLogParams>(wire).unwrap(),
+            params
+        );
+        // Defaults omit every optional knob.
+        let bare = serde_json::to_value(GitLogParams {
+            thread_id: "t1".to_string(),
+            ..GitLogParams::default()
+        })
+        .unwrap();
+        assert_eq!(bare, json!({"thread_id": "t1"}));
+        // A merge entry keeps parents, lanes, and head flag;
+        // an empty page is not "has more".
+        let result: GitLogResult = serde_json::from_value(json!({
+            "branch": "main", "has_more": true,
+            "commits": [{
+                "hash": "abc", "author": "A", "date": "2026-12-20",
+                "subject": "merge", "parents": ["p1", "p2"],
+                "refs": ["HEAD -> main"], "lane": 1,
+                "incoming": [0, 1], "through": [2], "outgoing": [1],
+                "lane_count": 3, "is_head": true
+            }]
+        }))
+        .unwrap();
+        assert!(result.has_more);
+        assert_eq!(result.commits[0].parents, ["p1", "p2"]);
+        assert_eq!(result.commits[0].incoming, [0, 1]);
+        assert!(result.commits[0].is_head);
+        let empty: GitLogResult = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty.commits.len(), 0);
+        assert!(!empty.has_more);
+    }
+
+    #[test]
+    fn group_status_flattens_member_git_fields() {
+        use serde_json::json;
+        // Group members carry their git fields flat beside
+        // repo/name/included, not nested under a `git` key.
+        let status: GitStatus = serde_json::from_value(json!({
+            "is_git": true, "branch": "main", "dirty_files": 2,
+            "files": [{"path": "new.rs", "old_path": "old.rs",
+                       "staged": true}],
+            "repos": [{
+                "repo": "/work/a", "name": "a", "included": true,
+                "is_git": true, "branch": "feat/a", "ahead": 3,
+                "files": [{"path": "x.rs", "untracked": true}]
+            }]
+        }))
+        .unwrap();
+        assert_eq!(status.files[0].old_path.as_deref(), Some("old.rs"));
+        assert!(status.files[0].can_unstage());
+        let member = &status.repos[0];
+        assert_eq!(member.name, "a");
+        assert!(member.included);
+        assert_eq!(member.git.branch.as_deref(), Some("feat/a"));
+        assert_eq!(member.git.ahead, 3);
+        assert!(member.git.files[0].can_stage());
+        // Serializing puts the fields back flat.
+        let wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(wire["repos"][0]["branch"], "feat/a");
+        assert!(wire["repos"][0].get("git").is_none());
+        assert_eq!(serde_json::from_value::<GitStatus>(wire).unwrap(), status);
+    }
+
+    #[test]
+    fn status_decode_tolerates_unknown_and_rejects_bad_counts() {
+        use serde_json::json;
+        // Additive daemon fields are ignored; absent counts
+        // default to zero rather than failing the dock.
+        let status: GitStatus = serde_json::from_value(json!({
+            "is_git": true, "future_field": {"nested": [1]},
+            "files": [{"path": "a.rs", "future_flag": true}]
+        }))
+        .unwrap();
+        assert_eq!(status.dirty_files, 0);
+        assert_eq!(status.files.len(), 1);
+        assert!(!status.writes_paused());
+        // Negative or fractional counts are malformed, not
+        // silently truncated to a plausible status.
+        for bad in [
+            json!({"dirty_files": -1}),
+            json!({"ahead": 1.5}),
+            json!({"files": [{"path": "a.rs", "staged": "yes"}]}),
+            json!({"repos": [{"repo": "a", "ahead": -2}]}),
+        ] {
+            assert!(
+                serde_json::from_value::<GitStatus>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        // Stash entries keep their (possibly pre-epoch) times.
+        let stashes: GitStashListResult = serde_json::from_value(json!({
+            "stashes": [{"index": 0, "message": "wip", "created_at": -1}]
+        }))
+        .unwrap();
+        assert_eq!(stashes.stashes[0].created_at, -1);
+        let empty: GitStashListResult = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty.stashes.len(), 0);
+    }
 }

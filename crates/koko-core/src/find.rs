@@ -167,7 +167,13 @@ impl FindState {
                 "No results".to_string()
             }
         } else {
-            let current = self.index.unwrap_or(0) + 1;
+            // A stale index past the hit list must not print
+            // a count like "5 of 3"; fall back to the first.
+            let current = self
+                .index
+                .filter(|index| *index < self.hits.len())
+                .unwrap_or(0)
+                + 1;
             let plus = if self.truncated { "+" } else { "" };
             format!("{current} of {}{plus}", self.hits.len())
         }
@@ -563,5 +569,72 @@ mod tests {
         assert!(hit_is_loaded(&h, Some(1), None));
         assert!(!hit_is_loaded(&h, None, Some(9)));
         assert!(!hit_is_loaded(&h, Some(1), Some(4)));
+    }
+
+    #[test]
+    fn count_label_never_exceeds_the_hit_count() {
+        let mut find = FindState::new();
+        find.begin_search("x");
+        find.apply_result(result(vec![hit(1, 0), hit(5, 0)], true), None);
+        // A stale index (hits replaced under it) falls back to
+        // the first hit instead of printing "5 of 2+".
+        find.index = Some(4);
+        assert_eq!(find.count_label(), "1 of 2+");
+        assert!(find.current().is_none());
+        // Stepping recovers into range from the stale index.
+        assert!(find.step(1).is_some());
+        assert!(find.index.is_some_and(|i| i < find.hits.len()));
+        // No index at all also counts from the first hit.
+        find.index = None;
+        assert_eq!(find.count_label(), "1 of 2+");
+    }
+
+    #[test]
+    fn append_selects_first_hit_and_keeps_through_seq() {
+        let mut find = FindState::new();
+        find.begin_search("x");
+        find.apply_result(result(vec![hit(1, 0)], true), None);
+        find.index = None;
+        let mut page = result(vec![hit(5, 0)], false);
+        page.through_seq = 250;
+        assert!(find.append_result(page, 1));
+        assert_eq!(find.index, Some(0));
+        assert_eq!(find.through_seq, 250);
+        // A stale page leaves every field untouched.
+        let mut stale = result(vec![hit(9, 0)], true);
+        stale.through_seq = 999;
+        assert!(!find.append_result(stale, 1));
+        assert_eq!(find.through_seq, 250);
+        assert_eq!(find.hits.len(), 2);
+        assert!(!find.truncated);
+    }
+
+    #[test]
+    fn highlight_fold_is_per_character_not_expanding() {
+        // Case folding compares one char to one char: the
+        // Kelvin sign folds to k, but ß never expands to ss,
+        // so ranges stay in the text's character offsets.
+        assert_eq!(
+            highlight_ranges("\u{212a}elvin", "k", CaseSensitivity::Insensitive),
+            vec![(0, 1)]
+        );
+        assert_eq!(
+            highlight_ranges("straße", "strasse", CaseSensitivity::Insensitive),
+            Vec::new()
+        );
+        assert_eq!(
+            highlight_ranges("STRASSE", "straße", CaseSensitivity::Insensitive),
+            Vec::new()
+        );
+        // A query longer than the text matches nothing, and a
+        // partial match at the end is not a range.
+        assert_eq!(
+            highlight_ranges("ab", "abc", CaseSensitivity::Insensitive),
+            Vec::new()
+        );
+        assert_eq!(
+            highlight_ranges("abcab", "abc", CaseSensitivity::Sensitive),
+            vec![(0, 3)]
+        );
     }
 }

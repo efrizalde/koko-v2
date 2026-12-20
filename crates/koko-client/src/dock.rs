@@ -363,4 +363,144 @@ mod tests {
             }
         }
     }
+
+    type DockCase = (&'static str, Value, fn(&DockResult) -> bool);
+
+    fn check_dock_cases(cases: &[DockCase]) {
+        for (method, payload, check) in cases {
+            assert_eq!(dock_method(method), Some(*method), "{method}");
+            let result = decode_dock_result(method, payload.clone())
+                .unwrap_or_else(|e| panic!("{method}: {e}"));
+            assert!(check(&result), "{method} routed to {result:?}");
+        }
+    }
+
+    #[test]
+    fn remaining_dock_methods_route_to_their_result_types() {
+        // Every canonical method must decode through its own
+        // arm; a copy-paste slip routing e.g. git.push into
+        // GitStatus would silently swallow the real payload.
+        check_dock_cases(&[
+            (
+                git::LOG,
+                json!({"has_more": true}),
+                |r| matches!(r, DockResult::GitLog(l) if l.has_more),
+            ),
+            (
+                git::COMMIT_DRAFT,
+                json!({"message": "draft"}),
+                |r| matches!(r, DockResult::GitCommitDraft(d) if d.message == "draft"),
+            ),
+            (
+                git::PUSH,
+                json!({"branch": "main", "forced": true}),
+                |r| matches!(r, DockResult::GitPush(p) if p.forced),
+            ),
+            (
+                git::STASH_LIST,
+                json!({"stashes": [{"index": 1, "message": "wip"}]}),
+                |r| matches!(r, DockResult::GitStashes(s) if s.stashes[0].index == 1),
+            ),
+            (files::LIST, json!({"entries": []}), |r| {
+                matches!(r, DockResult::FilesList(_))
+            }),
+            (
+                files::READ,
+                json!({"content": "hi", "binary": true}),
+                |r| matches!(r, DockResult::FilesRead(f) if f.binary),
+            ),
+            (
+                files::SEND,
+                json!({"files": 2, "bytes": 10}),
+                |r| matches!(r, DockResult::FilesSend(f) if f.files == 2),
+            ),
+            (
+                terminals::LIST,
+                json!({"terminals": [{"id": "t1"}]}),
+                |r| matches!(r, DockResult::Terminals(t) if t.terminals[0].id == "t1"),
+            ),
+            (
+                terminals::VISIBILITY,
+                json!({"paused": true}),
+                |r| matches!(r, DockResult::TerminalVisibility(v) if v.paused),
+            ),
+            (terminals::HISTORY_LIST, json!({}), |r| {
+                matches!(r, DockResult::History(_))
+            }),
+            (terminals::HISTORY_CLEAR, json!({}), |r| {
+                matches!(r, DockResult::HistoryCleared(_))
+            }),
+        ]);
+    }
+
+    #[test]
+    fn preview_port_and_pr_methods_route_to_their_result_types() {
+        check_dock_cases(&[
+            (
+                previews::OPEN,
+                json!({"ticket": "tk"}),
+                |r| matches!(r, DockResult::PreviewOpened(p) if p.ticket.as_deref() == Some("tk")),
+            ),
+            (
+                previews::SERVER_OPEN,
+                json!({"path": "/x"}),
+                |r| matches!(r, DockResult::PreviewOpened(p) if p.path.as_deref() == Some("/x")),
+            ),
+            (
+                previews::PROBE,
+                json!({"reachable": true, "status": 200}),
+                |r| matches!(r, DockResult::PreviewProbe(p) if p.status == Some(200)),
+            ),
+            (previews::SERVERS_LIST, json!({"servers": []}), |r| {
+                matches!(r, DockResult::PreviewServers(_))
+            }),
+            (
+                ports::FORWARD,
+                json!({"id": "f1", "remote_port": 3000}),
+                |r| matches!(r, DockResult::PortForward(f) if f.remote_port == 3000),
+            ),
+            (ports::LIST, json!({"forwards": []}), |r| {
+                matches!(r, DockResult::Ports(_))
+            }),
+            (ports::STOP, json!({"forwards": []}), |r| {
+                matches!(r, DockResult::Ports(_))
+            }),
+            (
+                ports::KEEP,
+                json!({"kept": ["f1"]}),
+                |r| matches!(r, DockResult::PortsKept(k) if k.kept == ["f1"]),
+            ),
+            (
+                github_pr::CREATE,
+                json!({"number": 3}),
+                |r| matches!(r, DockResult::PrCreated(p) if p.number == 3),
+            ),
+            (
+                github_pr::CREATE_GROUP,
+                json!({"skipped": [1]}),
+                |r| matches!(r, DockResult::PrCreateGroup(g) if g.skipped.len() == 1),
+            ),
+            (
+                github_pr::DETAIL,
+                json!({"pull_request": {"number": 3}, "body": "text"}),
+                |r| matches!(r, DockResult::PrDetail(d) if d.body == "text"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn typed_dock_payload_wrong_shape_names_the_method() {
+        // A malformed typed payload is an inline dock error
+        // naming the method, never an Ack or a panic.
+        for (method, payload) in [
+            (git::LOG, json!({"commits": [{"lane": -1}]})),
+            (files::SEND, json!({"files": "two"})),
+            (ports::FORWARD, json!({"remote_port": 70_000})),
+            (github_pr::DETAIL, json!({"pull_request": {"number": "3"}})),
+        ] {
+            let err = decode_dock_result(method, payload).unwrap_err();
+            assert_eq!(err.method, method);
+            assert!(err.to_string().contains(method), "{err}");
+        }
+    }
 }

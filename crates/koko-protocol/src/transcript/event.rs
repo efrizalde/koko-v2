@@ -563,4 +563,223 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    #[test]
+    fn turn_started_and_steered_carry_message_parts() {
+        use crate::transcript::ContentPart;
+        let started = decode_event(&json!({
+            "kind": "turn_started", "message_id": "m1",
+            "message": {"parts": [
+                {"type": "text", "text": "fix it"},
+                {"type": "file_mention", "path": "src/main.rs"},
+                {"type": "future_part", "blob": 1}
+            ]}
+        }));
+        match started {
+            TranscriptEvent::TurnStarted {
+                message_id,
+                message,
+            } => {
+                assert_eq!(message_id, "m1");
+                assert_eq!(message.parts.len(), 3);
+                assert!(matches!(
+                    &message.parts[0],
+                    ContentPart::Text { text } if text == "fix it"
+                ));
+                // Unknown part types degrade in place, they do
+                // not drop the whole prompt.
+                assert!(matches!(message.parts[2], ContentPart::Unknown));
+            }
+            other => panic!("{other:?}"),
+        }
+        let steered = decode_event(&json!({
+            "kind": "message_steered", "message_id": "m2",
+            "message": {"parts": [{"type": "text", "text": "also tests"}]}
+        }));
+        assert!(matches!(
+            steered,
+            TranscriptEvent::MessageSteered { message_id, .. } if message_id == "m2"
+        ));
+        assert!(matches!(
+            decode_event(&json!({"kind": "turn_resumed"})),
+            TranscriptEvent::TurnResumed
+        ));
+        assert!(matches!(
+            decode_event(&json!({"kind": "session_cleared"})),
+            TranscriptEvent::SessionCleared
+        ));
+    }
+
+    #[test]
+    fn runtime_task_and_queue_events_decode() {
+        // All three lifecycle kinds fold into one variant.
+        for kind in [
+            "runtime_task_started",
+            "runtime_task_updated",
+            "runtime_task_completed",
+        ] {
+            match decode_event(&json!({
+                "kind": kind,
+                "task": {"id": "task1", "kind": "agent",
+                         "status": "running", "title": "Explore"}
+            })) {
+                TranscriptEvent::RuntimeTask { task } => {
+                    assert_eq!(task.id, "task1");
+                    assert!(task.is_active());
+                }
+                other => panic!("{kind}: {other:?}"),
+            }
+        }
+        match decode_event(&json!({
+            "kind": "message_queued",
+            "message": {"id": "q1", "thread_id": "t1",
+                        "message": {"parts": [{"type": "text", "text": "next"}]}}
+        })) {
+            TranscriptEvent::MessageQueued { message } => {
+                assert_eq!(message.id, "q1");
+                assert_eq!(message.thread_id, "t1");
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_event(&json!({
+            "kind": "message_queue_updated",
+            "message": {"id": "q1", "thread_id": "t1"}
+        })) {
+            TranscriptEvent::MessageQueueUpdated { message } => {
+                assert_eq!(message.id, "q1");
+                assert_eq!(message.message.parts.len(), 0);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            decode_event(&json!({"kind": "message_removed", "message_id": "q1"})),
+            TranscriptEvent::MessageRemoved { message_id } if message_id == "q1"
+        ));
+    }
+
+    #[test]
+    fn approval_resolution_and_marker_events_decode() {
+        use crate::transcript::ApprovalDecision;
+        match decode_event(&json!({
+            "kind": "approval_resolved", "approval_id": "a1",
+            "decision": {"decision": "deny", "reason": "too broad"},
+            "answered_by": {"thread_id": "t9", "title": "Coordinator"}
+        })) {
+            TranscriptEvent::ApprovalResolved {
+                approval_id,
+                decision,
+                answered_by,
+            } => {
+                assert_eq!(approval_id, "a1");
+                assert!(matches!(
+                    decision,
+                    Some(ApprovalDecision::Deny { reason })
+                        if reason.as_deref() == Some("too broad")
+                ));
+                assert_eq!(answered_by.map(|a| a.title).as_deref(), Some("Coordinator"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // A future decision kind decodes as Unknown, not as a
+        // missing decision the UI would re-prompt for.
+        match decode_event(&json!({
+            "kind": "approval_resolved", "approval_id": "a2",
+            "decision": {"decision": "allow_for_session"}
+        })) {
+            TranscriptEvent::ApprovalResolved { decision, .. } => {
+                assert!(matches!(decision, Some(ApprovalDecision::Unknown)));
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_event(&json!({
+            "kind": "workspace_reverted",
+            "commit": "abc123", "to_turn_id": "turn4"
+        })) {
+            TranscriptEvent::WorkspaceReverted { commit, to_turn_id } => {
+                assert_eq!(commit, "abc123");
+                assert_eq!(to_turn_id, "turn4");
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_event(&json!({
+            "kind": "pull_request_linked",
+            "link": {"owner": "efrizalde", "repo": "koko",
+                     "number": 11, "reason": "created"}
+        })) {
+            TranscriptEvent::PullRequestLinked { link } => {
+                assert_eq!(link.number, 11);
+                assert_eq!(link.reason, "created");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn provider_and_settings_events_decode() {
+        match decode_event(&json!({
+            "kind": "turn_settings_changed",
+            "provider": {"kind": "codex", "instance": "work"},
+            "model": "gpt-x", "effort": "high",
+            "previous_model": "gpt-w", "previous_effort": null
+        })) {
+            TranscriptEvent::TurnSettingsChanged {
+                provider,
+                model,
+                previous_effort,
+                ..
+            } => {
+                assert_eq!(provider.kind, "codex");
+                assert_eq!(model.as_deref(), Some("gpt-x"));
+                assert_eq!(previous_effort, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_event(&json!({
+            "kind": "session_transitioned",
+            "from": {"kind": "claude-code", "instance": "default"},
+            "to": {"kind": "codex", "instance": "default"}
+        })) {
+            TranscriptEvent::SessionTransitioned { from, to } => {
+                assert_eq!(from.kind, "claude-code");
+                assert_eq!(to.kind, "codex");
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_event(&json!({
+            "kind": "provider_commands_updated",
+            "commands": [{"name": "compact", "aliases": ["c"],
+                          "subcommands": [{"name": "now"}]}]
+        })) {
+            TranscriptEvent::ProviderCommandsUpdated { commands } => {
+                assert_eq!(commands[0].aliases, ["c"]);
+                assert_eq!(commands[0].subcommands[0].name, "now");
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_event(&json!({
+            "kind": "provider_usage_updated",
+            "usage": {"context": {"used_tokens": 10, "window_tokens": 100},
+                      "limits": [{"name": "5h", "used_percent": 42.5}]}
+        })) {
+            TranscriptEvent::ProviderUsageUpdated { usage } => {
+                assert_eq!(usage.context.map(|c| c.used_tokens), Some(10));
+                assert_eq!(usage.limits.as_ref().map(|l| l[0].used_percent), Some(42.5));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Image events keep the media reference beside the
+        // (empty) inline source.
+        match decode_event(&json!({
+            "kind": "image_received", "id": "img1", "source": "",
+            "media": {"hash": "abc", "mime": "image/png", "size": 99,
+                      "encoding": "future_encoding"}
+        })) {
+            TranscriptEvent::ImageReceived { media, .. } => {
+                let media = media.expect("media ref");
+                assert_eq!(media.hash, "abc");
+                assert_eq!(media.size, 99);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
