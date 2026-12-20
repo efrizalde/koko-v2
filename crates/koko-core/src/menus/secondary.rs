@@ -23,13 +23,19 @@ pub struct ChildMenuInput {
 /// The child-row context menu (`child-menu`).
 #[must_use]
 pub fn child_menu(input: &ChildMenuInput) -> MenuModel {
-    let mut items = vec![MenuItem::new(
+    // A blank child id names no thread: its rows render
+    // disabled rather than acting on nothing. Padding is
+    // not part of the id in test ids either.
+    let child_id = input.child_id.trim();
+    let mut open = MenuItem::new(
         "open",
-        format!("child-menu-open-{}", input.child_id),
+        format!("child-menu-open-{child_id}"),
         "Open".to_string(),
         "open",
         MenuAction::OpenChild,
-    )];
+    );
+    open.disabled = child_id.is_empty();
+    let mut items = vec![open];
     // A blank parent id names no thread to open.
     if input
         .parent_id
@@ -38,16 +44,16 @@ pub fn child_menu(input: &ChildMenuInput) -> MenuModel {
     {
         items.push(MenuItem::new(
             "parent",
-            format!("child-menu-parent-{}", input.child_id),
+            format!("child-menu-parent-{child_id}"),
             "Open parent".to_string(),
             "back-to-parent",
             MenuAction::OpenParent,
         ));
     }
     if input.can_stop && input.working {
-        items.push(MenuItem::new(
+        let mut stop = MenuItem::new(
             "stop",
-            format!("child-menu-stop-{}", input.child_id),
+            format!("child-menu-stop-{child_id}"),
             "Stop".to_string(),
             "stop",
             MenuAction::StopChild {
@@ -57,17 +63,20 @@ pub fn child_menu(input: &ChildMenuInput) -> MenuModel {
                     StopRoute::TasksStop
                 },
             },
-        ));
+        );
+        stop.disabled = child_id.is_empty();
+        items.push(stop);
     }
     if input.delegated {
         let mut archive = MenuItem::new(
             "archive",
-            format!("child-menu-archive-{}", input.child_id),
+            format!("child-menu-archive-{child_id}"),
             "Archive".to_string(),
             "archive",
             MenuAction::ArchiveThread,
         );
         archive.destructive = true;
+        archive.disabled = child_id.is_empty();
         items.push(archive);
     }
     MenuModel {
@@ -173,9 +182,28 @@ pub struct MachineMenuInput {
 /// Builds the machine row model.
 #[must_use]
 pub fn machine_row(input: &MachineMenuInput) -> MachineRowModel {
-    if input.machines.len() < 2 {
+    // One row per machine: blank ids name no machine and
+    // padded duplicates are the same machine listed twice.
+    let mut seen: Vec<String> = Vec::new();
+    let machines: Vec<&MachineChoice> = input
+        .machines
+        .iter()
+        .filter(|machine| {
+            let id = machine.id.trim();
+            !id.is_empty() && !seen.iter().any(|known| known == id) && {
+                seen.push(id.to_string());
+                true
+            }
+        })
+        .collect();
+    if machines.len() < 2 {
         return MachineRowModel::SettingsShortcut {
-            label: input.local_name.clone(),
+            label: match input.local_name.trim() {
+                "" => machines
+                    .first()
+                    .map_or_else(String::new, |m| m.name.trim().to_string()),
+                name => name.to_string(),
+            },
             connected: input.connected,
             action: MenuAction::OpenSettings {
                 section: "machines",
@@ -185,15 +213,26 @@ pub fn machine_row(input: &MachineMenuInput) -> MachineRowModel {
     // Status copy is not case-normalized; "OFFLINE" and
     // "Link down" warn too, while a word merely containing
     // "link" ("unlinked profile") does not.
-    let warn = input.machines.iter().any(|m| {
+    let warn = machines.iter().any(|m| {
         let detail = m.status_detail.to_lowercase();
         detail.contains("offline") || detail.contains("link down") || detail.contains("link-down")
     });
-    let label = input
+    // A blank selection is no selection (all machines),
+    // and padding is not part of the chosen id.
+    let selected = input
         .selected
-        .as_ref()
-        .and_then(|id| input.machines.iter().find(|m| &m.id == id))
-        .map_or_else(|| "All machines".to_string(), |m| m.name.clone());
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let label = selected
+        .and_then(|id| machines.iter().find(|m| m.id.trim() == id))
+        .map_or_else(
+            || "All machines".to_string(),
+            |m| match m.name.trim() {
+                "" => m.id.trim().to_string(),
+                name => name.to_string(),
+            },
+        );
     let mut items = vec![MenuItem::label("Machines")];
     let mut all = MenuItem::new(
         "all",
@@ -202,24 +241,29 @@ pub fn machine_row(input: &MachineMenuInput) -> MachineRowModel {
         "machines",
         MenuAction::FilterMachine { machine_id: None },
     );
-    all.checked = Some(input.selected.is_none());
+    all.checked = Some(selected.is_none());
     items.push(all);
-    for machine in &input.machines {
+    for machine in &machines {
+        let id = machine.id.trim();
+        let name = match machine.name.trim() {
+            "" => id,
+            name => name,
+        };
         let mut item = MenuItem::new(
-            &machine.id,
-            format!("machine-filter-{}", machine.id),
+            id,
+            format!("machine-filter-{id}"),
             if machine.local {
-                format!("{} (this computer)", machine.name)
+                format!("{name} (this computer)")
             } else {
-                machine.name.clone()
+                name.to_string()
             },
             "laptop",
             MenuAction::FilterMachine {
-                machine_id: Some(machine.id.clone()),
+                machine_id: Some(id.to_string()),
             },
         );
-        item.detail.clone_from(&machine.status_detail);
-        item.checked = Some(input.selected.as_deref() == Some(machine.id.as_str()));
+        item.detail = machine.status_detail.trim().to_string();
+        item.checked = Some(selected == Some(id));
         items.push(item);
     }
     MachineRowModel::FilterMenu {

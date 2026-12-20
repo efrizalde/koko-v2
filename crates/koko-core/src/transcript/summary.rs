@@ -28,27 +28,43 @@ pub(super) fn cut(text: &str, max: usize) -> String {
 
 /// Files a read/edit call acted on, for distinct counting.
 fn summary_file_keys(call: &ToolCall, detail: &str) -> Vec<String> {
+    // Distinct files: one call naming the same path twice
+    // (or padded) is still one file, in the phrase count
+    // and in the "and N more" tail alike.
+    fn distinct(paths: Vec<String>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for path in paths {
+            let path = path.trim().to_string();
+            if !path.is_empty() && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        out
+    }
     if let Some(changes) = call.input.get("changes").and_then(Value::as_array) {
         let paths: Vec<String> = changes
             .iter()
             .filter_map(|c| input_string(c, &["path", "file_path", "filePath"]))
             .collect();
+        let paths = distinct(paths);
         if !paths.is_empty() {
             return paths;
         }
     }
     if let Some(direct) = input_string(&call.input, &["file_path", "filePath", "path"]) {
-        return vec![direct];
+        return distinct(vec![direct]);
     }
     let detail = detail.trim();
     if detail.is_empty() || detail == "a file" {
         return Vec::new();
     }
-    detail
-        .split(", ")
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
+    distinct(
+        detail
+            .split(", ")
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
 }
 
 /// "Read reserve.ts", "Ran bun test", "Searched for chunkWork": a
@@ -384,5 +400,36 @@ mod tests {
         // Trailing space before the cut is trimmed, so the
         // ellipsis never dangles after a blank.
         assert_eq!(cut("ab cd", 4), "ab\u{2026}");
+    }
+
+    #[test]
+    fn summary_file_keys_count_each_file_once() {
+        // The same path named twice in one call (padded or
+        // not) is one distinct file; the detail fallback
+        // dedupes the same way.
+        let call = ToolCall {
+            id: "c1".to_string(),
+            name: "Edit".to_string(),
+            input: serde_json::json!({"changes": [
+                {"path": "src/a.rs"},
+                {"path": " src/a.rs "},
+                {"file_path": "src/b.rs"},
+                {"path": "src/b.rs"}
+            ]}),
+            parent_id: None,
+        };
+        assert_eq!(
+            summary_file_keys(&call, ""),
+            ["src/a.rs".to_string(), "src/b.rs".to_string()]
+        );
+        assert_eq!(summary_phrases(&[&call]), ["edited 2 files"]);
+        let bare = ToolCall {
+            input: serde_json::json!({}),
+            ..call
+        };
+        assert_eq!(
+            summary_file_keys(&bare, "a.rs, a.rs,  b.rs "),
+            ["a.rs".to_string(), "b.rs".to_string()]
+        );
     }
 }

@@ -2359,3 +2359,28 @@ fn padded_asset_and_blank_part_identities_do_not_duplicate() {
         ContentPart::Skill { name, path } if name == "review" && path == "/skills/review"
     ));
 }
+
+#[test]
+fn native_command_specs_dedupe_padded_and_cased_duplicates() {
+    let command = |name: &str, source: Option<&str>, description: &str| ProviderCommand {
+        name: name.to_string(),
+        source: source.map(str::to_string),
+        description: description.to_string(),
+        ..ProviderCommand::default()
+    };
+    // First listing wins; a hidden skill-source copy does
+    // not consume the name for the real command after it.
+    let specs = native_command_specs(
+        &[
+            command("review", Some("skill"), "hidden"),
+            command(" Review ", None, "  Review the diff  "),
+            command("review", None, "duplicate"),
+            command("REVIEW", None, "duplicate"),
+            command("ship", None, "Ship it"),
+        ],
+        "codex",
+    );
+    let names: Vec<&str> = specs.iter().map(|s| s.invocation.as_str()).collect();
+    assert_eq!(names, ["Review", "ship"]);
+    assert_eq!(specs[0].description, "Review the diff");
+}

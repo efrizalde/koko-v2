@@ -627,3 +627,78 @@ fn handoff_never_offers_current_blank_or_duplicate_kinds() {
     assert!(model.items.iter().all(|item| item.detail.is_empty()));
     assert_eq!(handoff_menu(&providers, " codex ").items.len(), 2);
 }
+
+#[test]
+fn machine_and_child_menus_refuse_blank_identities() {
+    let machine = |id: &str, name: &str| MachineChoice {
+        id: id.to_string(),
+        name: name.to_string(),
+        local: false,
+        status_detail: " Online ".to_string(),
+    };
+    // Blank/duplicate machines are one (or no) machine: a
+    // single real machine stays a settings shortcut.
+    let row = machine_row(&MachineMenuInput {
+        machines: vec![
+            machine(" m1 ", "Box"),
+            machine("m1", "Copy"),
+            machine(" ", "Blank"),
+        ],
+        local_name: "  ".to_string(),
+        ..Default::default()
+    });
+    assert!(matches!(
+        row,
+        MachineRowModel::SettingsShortcut { ref label, .. } if label == "Box"
+    ));
+    // Two real machines: padded selection checks its row,
+    // blank names fall back to the id.
+    let row = machine_row(&MachineMenuInput {
+        machines: vec![machine("m1", "Box"), machine(" m2 ", "  ")],
+        selected: Some(" m2 ".to_string()),
+        ..Default::default()
+    });
+    match row {
+        MachineRowModel::FilterMenu { label, menu, .. } => {
+            assert_eq!(label, "m2");
+            let checked: Vec<&str> = menu
+                .items
+                .iter()
+                .filter(|item| item.checked == Some(true))
+                .map(|item| item.id.as_str())
+                .collect();
+            assert_eq!(checked, ["m2"]);
+            assert!(
+                menu.items
+                    .iter()
+                    .all(|item| item.detail == "Online" || item.detail.is_empty())
+            );
+        }
+        other @ MachineRowModel::SettingsShortcut { .. } => {
+            panic!("expected filter menu, got {other:?}")
+        }
+    }
+    // A blank selection is all machines, checked as such.
+    let row = machine_row(&MachineMenuInput {
+        machines: vec![machine("m1", "Box"), machine("m2", "Desk")],
+        selected: Some("  ".to_string()),
+        ..Default::default()
+    });
+    assert!(matches!(
+        row,
+        MachineRowModel::FilterMenu { ref label, .. } if label == "All machines"
+    ));
+    // A blank child id disables its own rows; the parent
+    // row still opens the parent.
+    let menu = child_menu(&ChildMenuInput {
+        child_id: "  ".to_string(),
+        parent_id: Some("p1".to_string()),
+        delegated: true,
+        working: true,
+        can_stop: true,
+    });
+    for id in ["open", "stop", "archive"] {
+        assert!(item(&menu, id).disabled, "{id}");
+    }
+    assert!(!item(&menu, "parent").disabled);
+}

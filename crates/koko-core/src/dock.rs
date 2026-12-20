@@ -538,7 +538,7 @@ impl DockState {
         };
         self.checked
             .iter()
-            .filter(|p| git.files.iter().any(|f| &f.path == *p))
+            .filter(|p| !p.trim().is_empty() && git.files.iter().any(|f| &f.path == *p))
             .cloned()
             .collect()
     }

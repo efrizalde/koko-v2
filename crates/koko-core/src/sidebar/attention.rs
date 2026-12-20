@@ -141,7 +141,7 @@ pub fn attention_kind(
         .parent_thread_id
         .as_deref()
         .is_some_and(|id| !id.trim().is_empty())
-        || thread.subagent.is_some()
+        || thread.is_child()
         || thread.status == ThreadStatus::Archived
     {
         return None;
@@ -175,8 +175,16 @@ pub fn attention_items(
     unread: &HashSet<String>,
     dismissals: &HashMap<String, i64>,
 ) -> Vec<AttentionItem> {
+    // One item per thread: a duplicated row (or a padded
+    // copy) must not ring the bell twice, and a blank id
+    // names no thread to open.
+    let mut seen: HashSet<String> = HashSet::new();
     let mut items: Vec<AttentionItem> = threads
         .iter()
+        .filter(|thread| {
+            let id = thread.id.trim();
+            !id.is_empty() && seen.insert(id.to_string())
+        })
         .filter_map(|thread| {
             attention_kind(
                 thread,
@@ -189,8 +197,8 @@ pub fn attention_items(
                 dismissals.get(&thread.id).copied(),
             )
             .map(|kind| AttentionItem {
-                thread_id: thread.id.clone(),
-                project_id: thread.project_id.clone(),
+                thread_id: thread.id.trim().to_string(),
+                project_id: thread.project_id.trim().to_string(),
                 kind,
                 updated_at: thread.updated_at.clone(),
                 last_seq: thread.last_seq,
@@ -221,7 +229,10 @@ pub fn next_attention_thread_id<'a>(
     if items.is_empty() {
         return None;
     }
-    let at = current_id.and_then(|id| items.iter().position(|item| item.thread_id == id));
+    let at = current_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .and_then(|id| items.iter().position(|item| item.thread_id.trim() == id));
     let next = match at {
         Some(index) => (index + 1) % items.len(),
         None => 0,
@@ -239,9 +250,13 @@ pub fn mark_unread_signals(
     thread_id: &str,
 ) -> (HashSet<String>, HashMap<String, i64>) {
     let mut unread = unread.clone();
-    unread.insert(thread_id.to_string());
     let mut dismissals = dismissals.clone();
-    dismissals.remove(thread_id);
+    // A blank id marks nothing; padding is not identity.
+    let thread_id = thread_id.trim();
+    if !thread_id.is_empty() {
+        unread.insert(thread_id.to_string());
+        dismissals.remove(thread_id);
+    }
     (unread, dismissals)
 }
 

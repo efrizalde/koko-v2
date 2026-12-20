@@ -1919,3 +1919,56 @@ fn assistant_segment_counter_saturates_at_u32_max() {
         .collect();
     assert_eq!(segments, [u32::MAX, u32::MAX]);
 }
+
+#[test]
+fn pr_blank_check_words_and_unknown_mergeability_fail_closed() {
+    // A blank conclusion/state must not shadow the real
+    // status beside it and read as pending / no checks.
+    let label = |checks: Value| {
+        pull_request_presentation(&pr_detail(json!({"state": "open", "checks": checks})))
+            .checks_label
+    };
+    assert_eq!(
+        label(json!([{"conclusion": "  ", "status": "success"}])),
+        "1/1 checks passing"
+    );
+    assert_eq!(
+        label(json!([{"conclusion": "", "status": " ", "state": "failure"}])),
+        "1 failing"
+    );
+    assert_eq!(
+        label(json!({"state": " ", "status": "pending"})),
+        "Checks pending"
+    );
+    // UNKNOWN mergeability is still being computed: merge
+    // must not be offered on it. Blank/padded branches name
+    // no branch label.
+    let p = pull_request_presentation(&pr_detail(json!({
+        "state": "open", "merge_state_status": " UNKNOWN ",
+        "head": " feat ", "base": "  "
+    })));
+    assert!(!p.can_merge);
+    assert_eq!(p.merge_block_reason, "Mergeability unknown");
+    assert_eq!(p.head, "feat");
+    assert_eq!(p.base, "");
+    assert_eq!(p.branch_label, "");
+    let p = pull_request_presentation(&pr_detail(json!({
+        "state": "open", "head": " feat ", "base": " main "
+    })));
+    assert_eq!(p.branch_label, "feat \u{2192} main");
+    // A whitespace-only approval summary falls back to the
+    // tool detail instead of rendering "Allowed   ".
+    let approval = ApprovalRequest {
+        summary: "   ".to_string(),
+        tool_name: "Bash".to_string(),
+        input: json!({"command": "cargo test"}),
+        ..Default::default()
+    };
+    let text = approval_row_text(
+        &approval,
+        Some(&ApprovalDecision::AllowOnce),
+        ApprovalOrigin::Manual,
+    );
+    assert!(!text.trim_end().ends_with("Allowed"), "{text}");
+    assert!(text.contains("cargo test"), "{text}");
+}

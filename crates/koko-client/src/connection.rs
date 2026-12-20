@@ -73,7 +73,15 @@ impl Connection {
     /// Applies an event and returns the new state.
     pub fn apply(&mut self, event: ConnectionEvent, rand_unit: f64) -> &ConnectionState {
         self.state = match (&self.state, event) {
-            (_, ConnectionEvent::ConnectStarted) => ConnectionState::Connecting,
+            // A duplicate start must not demote a live or
+            // in-flight connection: only a disconnected,
+            // backing-off, or pairing-blocked link starts.
+            (
+                ConnectionState::Disconnected
+                | ConnectionState::Backoff { .. }
+                | ConnectionState::NeedsPairing,
+                ConnectionEvent::ConnectStarted,
+            ) => ConnectionState::Connecting,
             (ConnectionState::Connecting, ConnectionEvent::SocketOpened) => {
                 ConnectionState::Authenticating
             }
@@ -289,6 +297,36 @@ mod tests {
         assert_eq!(
             *c.apply(ConnectionEvent::SocketLost, -1.0),
             ConnectionState::Backoff { delay_ms: 0 }
+        );
+    }
+
+    #[test]
+    fn duplicate_connect_start_never_demotes_a_live_link() {
+        // A replayed/duplicate start while connecting,
+        // authenticating, or ready changes nothing; only a
+        // disconnected, backing-off, or pairing-blocked
+        // link actually starts.
+        let mut c = Connection::new();
+        c.apply(ConnectionEvent::ConnectStarted, 0.5);
+        assert_eq!(
+            *c.apply(ConnectionEvent::ConnectStarted, 0.5),
+            ConnectionState::Connecting
+        );
+        c.apply(ConnectionEvent::SocketOpened, 0.5);
+        assert_eq!(
+            *c.apply(ConnectionEvent::ConnectStarted, 0.5),
+            ConnectionState::Authenticating
+        );
+        c.apply(ConnectionEvent::AuthSucceeded, 0.5);
+        assert_eq!(
+            *c.apply(ConnectionEvent::ConnectStarted, 0.5),
+            ConnectionState::Ready
+        );
+        // After a real loss, a start out of backoff works.
+        c.apply(ConnectionEvent::SocketLost, 1.0);
+        assert_eq!(
+            *c.apply(ConnectionEvent::ConnectStarted, 0.5),
+            ConnectionState::Connecting
         );
     }
 }

@@ -86,6 +86,14 @@ pub fn org_effect(
     deadline_rfc3339: Option<&str>,
 ) -> Option<Effect> {
     use koko_protocol::projects::{ThreadsUpdateOrgParams, methods};
+    // A blank thread id names no thread: refuse rather
+    // than send an update the daemon cannot route (or
+    // worse, routes to a blank-id row). Padding is not
+    // part of the id.
+    let thread_id = thread_id.trim();
+    if thread_id.is_empty() {
+        return None;
+    }
     let mut params = ThreadsUpdateOrgParams::new(thread_id);
     match action {
         OrgAction::Settle => params.settle = true,
@@ -95,7 +103,7 @@ pub fn org_effect(
         OrgAction::SnoozeUntil => {
             // A blank deadline is no deadline: refuse rather
             // than send an instant the daemon cannot parse.
-            let deadline = deadline_rfc3339.filter(|d| !d.trim().is_empty())?;
+            let deadline = deadline_rfc3339.map(str::trim).filter(|d| !d.is_empty())?;
             params.snoozed_until = Some(Some(deadline.to_string()));
         }
         OrgAction::SnoozeIndefinitely => params.snooze_indefinitely = Some(true),
@@ -143,6 +151,12 @@ pub fn side_chats_of<'a, S: std::hash::BuildHasher>(
     threads: &'a [ThreadSummary],
     org: &HashMap<String, ThreadOrg, S>,
 ) -> Vec<&'a ThreadSummary> {
+    // A blank source names no thread: blank fork markers
+    // must not all nest under it. Padding is not identity.
+    let source_id = source_id.trim();
+    if source_id.is_empty() {
+        return Vec::new();
+    }
     let mut out: Vec<&ThreadSummary> = threads
         .iter()
         .filter(|t| {
@@ -150,7 +164,7 @@ pub fn side_chats_of<'a, S: std::hash::BuildHasher>(
                 o.is_side_chat()
                     && o.forked_from
                         .as_ref()
-                        .is_some_and(|f| f.thread_id == source_id)
+                        .is_some_and(|f| f.thread_id.trim() == source_id)
             })
         })
         .collect();
@@ -169,9 +183,18 @@ pub fn archived_with_children<'a, S: std::hash::BuildHasher>(
     parent_id: &str,
     org: &'a HashMap<String, ThreadOrg, S>,
 ) -> Vec<&'a str> {
+    let parent_id = parent_id.trim();
+    if parent_id.is_empty() {
+        return Vec::new();
+    }
     let mut out: Vec<&str> = org
         .iter()
-        .filter(|(_, o)| o.archived_with.as_deref() == Some(parent_id))
+        .filter(|(id, o)| {
+            !id.trim().is_empty()
+                && o.archived_with
+                    .as_deref()
+                    .is_some_and(|with| with.trim() == parent_id)
+        })
         .map(|(id, _)| id.as_str())
         .collect();
     out.sort_unstable();

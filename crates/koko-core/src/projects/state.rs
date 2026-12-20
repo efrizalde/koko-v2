@@ -100,7 +100,9 @@ impl ProjectsState {
         self.git_log_paging.fail();
     }
     /// Folds one thread payload's organization fields.
-    pub fn fold_thread_org(&mut self, org: ThreadOrg) {
+    pub fn fold_thread_org(&mut self, mut org: ThreadOrg) {
+        // A blank id keys no thread; padding is not identity.
+        org.id = org.id.trim().to_string();
         if !org.id.is_empty() {
             self.org.insert(org.id.clone(), org);
         }
@@ -111,17 +113,29 @@ impl ProjectsState {
     }
     /// Folds one `schedules.changed` notification (upsert/delete).
     pub fn fold_schedule_changed(&mut self, note: SchedulesChangedNotification) {
-        if let Some(id) = &note.deleted_id {
-            self.schedules.retain(|s| &s.id != id);
+        // Blank ids delete/upsert nothing; padded spellings
+        // are the same schedule, not a second row.
+        if let Some(id) = note.deleted_id.as_deref().map(str::trim)
+            && !id.is_empty()
+        {
+            self.schedules.retain(|s| s.id.trim() != id);
         }
-        if let Some(schedule) = note.schedule {
-            match self.schedules.iter_mut().find(|s| s.id == schedule.id) {
-                Some(slot) => *slot = schedule,
-                None => self.schedules.push(schedule),
+        if let Some(mut schedule) = note.schedule {
+            schedule.id = schedule.id.trim().to_string();
+            if !schedule.id.is_empty() {
+                match self
+                    .schedules
+                    .iter_mut()
+                    .find(|s| s.id.trim() == schedule.id)
+                {
+                    Some(slot) => *slot = schedule,
+                    None => self.schedules.push(schedule),
+                }
             }
         }
-        if note.attention.is_some() {
-            self.schedule_attention = note.attention;
+        if let Some(attention) = note.attention {
+            self.schedule_attention =
+                Some(attention.trim().to_string()).filter(|attention| !attention.is_empty());
         }
     }
     /// Folds `notes.list` (replace). An empty list is still an
@@ -138,16 +152,22 @@ impl ProjectsState {
     pub fn notes_list_failed(&mut self, message: String) {
         self.notes_loaded = true;
         self.notes_error = message;
+        self.notes_error = self.notes_error.trim().to_string();
     }
     /// Folds one `notes.changed` notification (upsert/purge).
     pub fn fold_note_changed(&mut self, note: NotesChangedNotification) {
-        if let Some(id) = &note.purged_id {
-            self.notes.retain(|n| &n.id != id);
+        if let Some(id) = note.purged_id.as_deref().map(str::trim)
+            && !id.is_empty()
+        {
+            self.notes.retain(|n| n.id.trim() != id);
         }
-        if let Some(summary) = note.note {
-            match self.notes.iter_mut().find(|n| n.id == summary.id) {
-                Some(slot) => *slot = summary,
-                None => self.notes.push(summary),
+        if let Some(mut summary) = note.note {
+            summary.id = summary.id.trim().to_string();
+            if !summary.id.is_empty() {
+                match self.notes.iter_mut().find(|n| n.id.trim() == summary.id) {
+                    Some(slot) => *slot = summary,
+                    None => self.notes.push(summary),
+                }
             }
         }
     }
@@ -157,13 +177,18 @@ impl ProjectsState {
     }
     /// Folds one `tasks.items.changed` notification.
     pub fn fold_task_changed(&mut self, note: TaskItemsChangedNotification) {
-        if let Some(id) = &note.deleted_id {
-            self.tasks.retain(|t| &t.id != id);
+        if let Some(id) = note.deleted_id.as_deref().map(str::trim)
+            && !id.is_empty()
+        {
+            self.tasks.retain(|t| t.id.trim() != id);
         }
-        if let Some(task) = note.task {
-            match self.tasks.iter_mut().find(|t| t.id == task.id) {
-                Some(slot) => *slot = task,
-                None => self.tasks.push(task),
+        if let Some(mut task) = note.task {
+            task.id = task.id.trim().to_string();
+            if !task.id.is_empty() {
+                match self.tasks.iter_mut().find(|t| t.id.trim() == task.id) {
+                    Some(slot) => *slot = task,
+                    None => self.tasks.push(task),
+                }
             }
         }
     }
