@@ -626,8 +626,11 @@ fn settlement_rows(
             rows.push(r);
         }
         // Edited files.
-        if let Some(diff_state) = state.diffs.get(&group.turn_id)
-            && let Some(diff) = &diff_state.diff
+        if let Some(diff_state) = state.diffs.get(group.turn_id.trim()).or_else(|| {
+            state.diffs.iter().find_map(|(turn_id, diff)| {
+                (turn_id.trim() == group.turn_id.trim()).then_some(diff)
+            })
+        }) && let Some(diff) = &diff_state.diff
             && !diff.files.is_empty()
         {
             files_row(state, group, diff, rows);

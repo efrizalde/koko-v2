@@ -2332,6 +2332,22 @@ fn org_effects_and_nesting_refuse_blank_identities() {
     assert_eq!(side_chats_of(" src ", &threads, &org).len(), 1);
     assert_eq!(archived_with_children("  ", &org), [] as [&str; 0]);
     assert_eq!(archived_with_children("parent", &org), ["side"]);
+    // A padded summary id still finds its canonical org
+    // overlay, and padded duplicate child keys restore
+    // once under the canonical spelling.
+    let threads = vec![thread(" side ", "p1", "2026-12-19T00:00:00Z")];
+    assert_eq!(side_chats_of("src", &threads, &org).len(), 1);
+    for id in [" kid", "kid "] {
+        org.insert(
+            id.to_string(),
+            ThreadOrg {
+                id: id.to_string(),
+                archived_with: Some("parent".to_string()),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(archived_with_children("parent", &org), ["kid", "side"]);
 }
 
 #[test]

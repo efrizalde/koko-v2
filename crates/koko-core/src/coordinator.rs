@@ -89,7 +89,15 @@ impl CoordinatorDraft {
     /// Draft storage key.
     #[must_use]
     pub fn draft_key(&self) -> String {
-        match (self.purpose, &self.project_id) {
+        // Padding is not identity, and a blank project id
+        // is no project: neither may split one draft's
+        // storage across spellings.
+        let id = self
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        match (self.purpose, id) {
             (DraftPurpose::Coordinator, Some(id)) => format!("coordinator:{id}"),
             (DraftPurpose::Coordinator, None) => "coordinator:none".to_string(),
             (DraftPurpose::Thread, Some(id)) => format!("project:{id}"),
@@ -120,7 +128,12 @@ impl CoordinatorDraft {
     pub fn placeholder(&self) -> String {
         match self.purpose {
             DraftPurpose::Coordinator => DRAFT_PLACEHOLDER.to_string(),
-            DraftPurpose::Thread => match &self.project_name {
+            DraftPurpose::Thread => match self
+                .project_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
                 Some(name) => format!("What should we work on in {name}?"),
                 None => "What should we work on?".to_string(),
             },

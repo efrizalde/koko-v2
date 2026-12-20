@@ -34,6 +34,27 @@ fn draft_keys_and_validation() {
     );
     draft.pick_project("p2".to_string(), "Beta".to_string());
     assert_eq!(draft.purpose, DraftPurpose::Coordinator);
+    // Padded ids key the same draft; blank ids are no
+    // project, and placeholder names trim or fall back.
+    let padded =
+        CoordinatorDraft::coordinator(Some(" p1 ".to_string()), Some(" Alpha ".to_string()));
+    assert_eq!(padded.draft_key(), "coordinator:p1");
+    let blank = CoordinatorDraft::coordinator(Some("  ".to_string()), None);
+    assert_eq!(blank.draft_key(), "coordinator:none");
+    let thread = CoordinatorDraft {
+        purpose: DraftPurpose::Thread,
+        project_id: Some(" ".to_string()),
+        project_name: Some("  ".to_string()),
+    };
+    assert_eq!(thread.draft_key(), "project:free");
+    assert_eq!(thread.placeholder(), "What should we work on?");
+    let named = CoordinatorDraft {
+        purpose: DraftPurpose::Thread,
+        project_id: Some(" p1 ".to_string()),
+        project_name: Some(" Alpha ".to_string()),
+    };
+    assert_eq!(named.draft_key(), "project:p1");
+    assert_eq!(named.placeholder(), "What should we work on in Alpha?");
     let no_project = CoordinatorDraft::coordinator(None, None);
     assert_eq!(
         no_project.validate_send("hi", DraftContent::Text),

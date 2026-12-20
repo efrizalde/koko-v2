@@ -36,7 +36,7 @@ pub(super) fn tool_rows(state: &TranscriptState, block: &Block, rows: &mut Vec<T
             ToolCompletion::Running
         },
     );
-    let key = format!("tool:{}", call.id);
+    let key = format!("tool:{}", call.id.trim());
     let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
     let expanded = state.disclosure(&key, DisclosureDefault::Closed);
     let mut r = row("tool", key.clone());
@@ -80,7 +80,7 @@ pub(super) fn tool_result_rows(
     flags: ToolResultFlags,
     rows: &mut Vec<TranscriptRow>,
 ) {
-    let mut r = row("result", format!("result:{}", call.id));
+    let mut r = row("result", format!("result:{}", call.id.trim()));
     r.error = flags.is_error;
     if flags.omitted && output.is_none() && stream.is_empty() {
         r.text = "Loading the saved result.".to_string();
@@ -97,7 +97,7 @@ pub(super) fn tool_result_rows(
         r.text.clone_from(&text);
         rows.push(r);
         for (j, run) in split_diff_runs(&text).into_iter().enumerate() {
-            let mut rr = row("diffrun", format!("result:{}r{j}", call.id));
+            let mut rr = row("diffrun", format!("result:{}r{j}", call.id.trim()));
             rr.extra = run.kind.to_string();
             rr.text = run.text;
             rows.push(rr);
@@ -270,7 +270,13 @@ pub(super) fn files_row(
     diff: &koko_protocol::transcript::ThreadsDiffResult,
     rows: &mut Vec<TranscriptRow>,
 ) {
-    if state.reverted_turns.contains(&group.turn_id) {
+    // Either spelling: groups carry the canonical turn id,
+    // but a restored set may hold the padded one.
+    if state
+        .reverted_turns
+        .iter()
+        .any(|turn_id| turn_id.trim() == group.turn_id.trim())
+    {
         return;
     }
     let key = format!("files:{}", group.turn_id);
@@ -288,10 +294,15 @@ pub(super) fn files_row(
     r.meta = format!("+{} -{}", diff.total_additions(), diff.total_deletions());
     r.toggle = key;
     r.expanded = expanded;
-    let is_last = state.blocks.iter().rev().find_map(|b| match b {
-        Block::TurnEnd { turn_id, .. } => Some(turn_id.as_str()),
-        _ => None,
-    }) == Some(group.turn_id.as_str());
+    let is_last = state
+        .blocks
+        .iter()
+        .rev()
+        .find_map(|b| match b {
+            Block::TurnEnd { turn_id, .. } => Some(turn_id.as_str()),
+            _ => None,
+        })
+        .is_some_and(|turn_id| turn_id.trim() == group.turn_id.trim());
     if is_last {
         r.action_id = "undo".to_string();
     }
@@ -327,7 +338,18 @@ pub(super) fn files_row(
 
 /// Inline patch text for one edited file (lazy per-file diff).
 fn patch_text(state: &TranscriptState, turn_id: &str, path: &str) -> String {
-    match state.patches.get(&format!("{turn_id}:{path}")) {
+    // The patch may be keyed under either turn spelling;
+    // the path itself stays exact.
+    let found = state
+        .patches
+        .get(&format!("{}:{path}", turn_id.trim()))
+        .or_else(|| {
+            state.patches.iter().find_map(|(key, found)| {
+                let (key_turn, key_path) = key.split_once(':')?;
+                (key_turn.trim() == turn_id.trim() && key_path == path).then_some(found)
+            })
+        });
+    match found {
         Some(PatchState::Loaded(text)) => text.clone(),
         Some(PatchState::Failed) => "Unable to load this file's changes.".to_string(),
         _ => "Loading changes…".to_string(),

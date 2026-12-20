@@ -736,6 +736,85 @@ fn group_turns_answer_segments_join_in_order() {
 }
 
 #[test]
+fn group_turns_padded_turn_and_answer_identities_fold() {
+    // Padded spellings of one turn are one group under the
+    // canonical id, and a padded terminal/segment id still
+    // joins the answer instead of leaving it as work.
+    let blocks = vec![
+        user_block(" t1 ", 1),
+        assistant_block("t1", 2, " a1 ", "Hello ", None),
+        assistant_block(" t1", 3, "a1", "world", None),
+        end_block("t1 ", 4, StopReason::Completed, Some(" a1 ")),
+    ];
+    let groups = group_turns(&blocks);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].turn_id, "t1");
+    let answer = groups[0].answer.as_ref().expect("answer");
+    assert_eq!(answer.message_id, "a1");
+    assert_eq!(answer.text, "Hello world");
+    assert_eq!(groups[0].work, [] as [usize; 0]);
+    // A blank terminal id names nothing: the completed
+    // fallback still picks the final message.
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "final", None),
+        end_block("t1", 3, StopReason::Completed, Some("  ")),
+    ];
+    let groups = group_turns(&blocks);
+    assert_eq!(
+        groups[0].answer.as_ref().expect("fallback").message_id,
+        "a1"
+    );
+}
+
+#[test]
+fn files_card_finds_padded_diff_patch_and_reverted_keys() {
+    let mut state = TranscriptState::new("t1");
+    state.blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "a1", "done", None),
+        end_block("t1", 3, StopReason::Completed, Some("a1")),
+    ];
+    // Diff/patch/reverted state keyed under padded turn
+    // spellings still belongs to the canonical group.
+    state.diffs.insert(
+        " t1 ".to_string(),
+        TurnDiffState {
+            requested: true,
+            diff: Some(koko_protocol::transcript::ThreadsDiffResult {
+                files: vec![koko_protocol::transcript::DiffFile {
+                    path: "a.rs".to_string(),
+                    additions: 1,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        },
+    );
+    state.patches.insert(
+        " t1 :a.rs".to_string(),
+        PatchState::Loaded("patch text".to_string()),
+    );
+    state.disclosures.insert("patch:t1:a.rs".to_string(), true);
+    let ctx = RowContext {
+        now_ms: 0,
+        utc_offset_min: 0,
+        provider_label: String::new(),
+        machine: None,
+        pending: Vec::new(),
+        thread_is_subagent: false,
+        selected_thread_id: "t1".to_string(),
+    };
+    let rows = build_rows(&state, &ctx);
+    let file = rows.iter().find(|r| r.kind == "file").expect("file row");
+    assert_eq!(file.detail_text, "patch text");
+    // A padded reverted entry hides the card.
+    state.reverted_turns.insert(" t1 ".to_string());
+    let rows = build_rows(&state, &ctx);
+    assert!(rows.iter().all(|r| r.kind != "files" && r.kind != "file"));
+}
+
+#[test]
 fn group_turns_images_gallery_only_once_settled() {
     let image = Block::Image {
         id: "img1".to_string(),

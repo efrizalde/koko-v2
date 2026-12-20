@@ -166,18 +166,21 @@ pub fn side_chats_of<'a, S: std::hash::BuildHasher>(
     let mut out: Vec<&ThreadSummary> = threads
         .iter()
         .filter(|t| {
-            org.get(&t.id).is_some_and(|o| {
-                o.is_side_chat()
-                    && o.forked_from
-                        .as_ref()
-                        .is_some_and(|f| f.thread_id.trim() == source_id)
-            })
+            org.get(t.id.trim())
+                .or_else(|| org.get(&t.id))
+                .is_some_and(|o| {
+                    o.is_side_chat()
+                        && o.forked_from
+                            .as_ref()
+                            .is_some_and(|f| f.thread_id.trim() == source_id)
+                })
         })
         .collect();
     out.sort_by(|a, b| {
         a.created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.id.cmp(&b.id))
+            .trim()
+            .cmp(b.created_at.trim())
+            .then_with(|| a.id.trim().cmp(b.id.trim()))
     });
     out
 }
@@ -201,8 +204,11 @@ pub fn archived_with_children<'a, S: std::hash::BuildHasher>(
                     .as_deref()
                     .is_some_and(|with| with.trim() == parent_id)
         })
-        .map(|(id, _)| id.as_str())
+        .map(|(id, _)| id.trim())
         .collect();
+    // A padded duplicate key is the same child, restored
+    // once under its canonical spelling.
     out.sort_unstable();
+    out.dedup();
     out
 }

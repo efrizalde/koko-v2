@@ -542,7 +542,12 @@ impl TranscriptState {
         let turn = turn.to_string();
         match event {
             TranscriptEvent::WorkspaceReverted { commit, to_turn_id } => {
-                self.reverted_turns.insert(to_turn_id.clone());
+                // Canonical spelling; a blank target names
+                // no turn and hides no files card.
+                let to_turn_id = to_turn_id.trim();
+                if !to_turn_id.is_empty() {
+                    self.reverted_turns.insert(to_turn_id.to_string());
+                }
                 self.blocks.push(Block::Marker {
                     turn_id: turn,
                     seq,

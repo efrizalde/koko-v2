@@ -441,7 +441,7 @@ fn launch_member_rows(
     {
         let has_result = output.is_some() || !stream.is_empty() || *output_omitted;
         if has_result {
-            let key = format!("tool:{}", call.id);
+            let key = format!("tool:{}", call.id.trim());
             let expanded = state.disclosure(&key, DisclosureDefault::Closed);
             r.toggle = key;
             r.expanded = expanded;

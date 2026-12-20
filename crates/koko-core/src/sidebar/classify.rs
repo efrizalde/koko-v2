@@ -262,21 +262,27 @@ pub(super) fn order_project_refs<'a>(
 ) -> Vec<&'a ProjectSummary> {
     // First mention wins: a duplicated id in a persisted order
     // must not demote the project to its last position.
+    // Padding is not identity: a padded persisted order
+    // still ranks its project; a blank entry ranks nothing.
     let mut rank: HashMap<&str, usize> = HashMap::new();
     for (i, id) in order.iter().enumerate() {
-        rank.entry(id.as_str()).or_insert(i);
+        let id = id.trim();
+        if !id.is_empty() {
+            rank.entry(id).or_insert(i);
+        }
     }
     let mut sorted: Vec<&ProjectSummary> = projects.to_vec();
     sorted.sort_by(
-        |a, b| match (rank.get(a.id.as_str()), rank.get(b.id.as_str())) {
-            (Some(ra), Some(rb)) => ra.cmp(rb).then_with(|| a.id.cmp(&b.id)),
+        |a, b| match (rank.get(a.id.trim()), rank.get(b.id.trim())) {
+            (Some(ra), Some(rb)) => ra.cmp(rb).then_with(|| a.id.trim().cmp(b.id.trim())),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => a
                 .name
+                .trim()
                 .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id)),
+                .cmp(&b.name.trim().to_lowercase())
+                .then_with(|| a.id.trim().cmp(b.id.trim())),
         },
     );
     sorted
@@ -290,9 +296,9 @@ pub fn sort_threads(threads: &mut [&ThreadSummary]) {
     threads.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.updated_at.trim().cmp(a.updated_at.trim()))
             .then_with(|| b.last_seq.cmp(&a.last_seq))
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.id.trim().cmp(b.id.trim()))
     });
 }
 
@@ -689,6 +695,13 @@ mod tests {
             .map(|p| p.id.as_str())
             .collect();
         assert_eq!(ids, ["a", "b", "c", "d"]);
+        // Padded order ranks; blank entry ranks nothing.
+        let order = vec!["  ".to_string(), " d ".to_string()];
+        let ids: Vec<&str> = order_projects(&projects, &order)
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect();
+        assert_eq!(ids, ["d", "a", "b", "c"]);
     }
 
     #[test]
@@ -709,6 +722,12 @@ mod tests {
         let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
         // Pinned c first despite age; b/d tie on time+seq, id breaks it.
         assert_eq!(ids, ["c", "b", "d", "a"]);
+        // A padded timestamp still sorts by its instant.
+        a.updated_at = " 2026-12-10T00:00:00Z ".to_string();
+        let mut threads = vec![&b, &a];
+        sort_threads(&mut threads);
+        let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
     }
 
     #[test]
