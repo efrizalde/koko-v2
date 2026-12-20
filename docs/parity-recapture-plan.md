@@ -12,7 +12,8 @@ slices, sampled design-token values/alpha hierarchy
 claim), and Geist fonts staged in the MVP artifact
 (`b80e2f3`; a capture host must keep `fonts/` beside the
 exes or text falls back to Segoe UI/Consolas), no new
-surfaces)
+surfaces), and again at `6b22278` (round 40:
+tests/scripts/docs, no new surfaces, nothing re-captured)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
