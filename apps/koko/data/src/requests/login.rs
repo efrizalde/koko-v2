@@ -91,14 +91,28 @@ pub fn callback_port(progress: &RequestProgress) -> Option<u64> {
         .as_ref()?
         .get("port")?
         .as_u64()
-        .filter(|port| *port > 0)
+        .filter(|port| (1..=65_535).contains(port))
 }
 
 /// Classifies a handoff failure: a taken port gets its own copy,
 /// everything else is the generic unreachable fallback.
 #[must_use]
 pub fn fallback_for_error(message: &str) -> CallbackFallback {
-    if message.to_lowercase().contains("in use") {
+    // Word-boundary match: "login used by another client"
+    // contains "in use" but says nothing about the port.
+    let lower = message.to_lowercase();
+    let busy = lower.match_indices("in use").any(|(i, _)| {
+        let before_ok = lower[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = lower[i + "in use".len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        before_ok && after_ok
+    });
+    if busy {
         CallbackFallback::Busy
     } else {
         CallbackFallback::Unreachable

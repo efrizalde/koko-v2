@@ -353,12 +353,7 @@ impl Koko {
     pub(crate) fn image_request(&mut self, source: &str) -> Option<Request> {
         let endpoint = self.endpoint().ok()?;
         let token = endpoint.token.clone();
-        let base = endpoint
-            .ws_url
-            .replacen("ws://", "http://", 1)
-            .replacen("wss://", "https://", 1)
-            .trim_end_matches("/ws")
-            .to_string();
+        let base = daemon_http_base(&endpoint.ws_url);
         let url = if let Some(asset) = source.strip_prefix("asset:") {
             format!("{base}/assets/{}", url_encode(asset).replace('/', "%2F"))
         } else {

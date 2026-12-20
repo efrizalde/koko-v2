@@ -30,7 +30,7 @@ use koko_protocol::transcript::{ContentPart, UserMessage};
 use serde_json::json;
 
 use crate::shapes::{self, ContractValue};
-use crate::{Koko, RowEntry, ThreadSource, arg_f64, arg_str};
+use crate::{Koko, RowEntry, ThreadSource, arg_f64, arg_index, arg_str};
 
 /// App-storage file holding persisted drafts + picker memory.
 pub const COMPOSER_STATE_PATH: &str = "app:/data/composer.json";

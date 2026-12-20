@@ -2,6 +2,21 @@
 
 use crate::*;
 
+/// Thread-org verb from the Contract; an unknown verb names
+/// no action (defaulting to settle would bury a thread for a
+/// verb nobody chose).
+pub(crate) fn org_action(verb: &str) -> Option<koko_core::projects::OrgAction> {
+    use koko_core::projects::OrgAction;
+    match verb {
+        "settle" => Some(OrgAction::Settle),
+        "reopen" => Some(OrgAction::Reopen),
+        "wake" => Some(OrgAction::Wake),
+        "promote" => Some(OrgAction::PromoteSideChat),
+        "snooze" => Some(OrgAction::SnoozeIndefinitely),
+        _ => None,
+    }
+}
+
 impl Koko {
     /// Answers the sources this module owns; `None` falls through
     /// to the next answer module (split from `lib.rs` `answer`).
@@ -378,14 +393,7 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "threadOrgAction" => {
-                use koko_core::projects::OrgAction;
-                let action = match arg_str(args, 1).as_str() {
-                    "reopen" => Some(OrgAction::Reopen),
-                    "wake" => Some(OrgAction::Wake),
-                    "promote" => Some(OrgAction::PromoteSideChat),
-                    "snooze" => Some(OrgAction::SnoozeIndefinitely),
-                    _ => Some(OrgAction::Settle),
-                };
+                let action = org_action(&arg_str(args, 1));
                 if let Some(effect) =
                     action.and_then(|a| koko_core::projects::org_effect(&arg_str(args, 0), a, None))
                 {

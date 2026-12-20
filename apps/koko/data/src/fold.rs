@@ -430,12 +430,7 @@ impl Koko {
                             koko_protocol::surfaces::VisualFrameResult::deserialize(&result)
                             && let Ok(endpoint) = self.endpoint()
                         {
-                            let base = endpoint
-                                .ws_url
-                                .replacen("ws://", "http://", 1)
-                                .replacen("wss://", "https://", 1)
-                                .trim_end_matches("/ws")
-                                .to_string();
+                            let base = daemon_http_base(&endpoint.ws_url);
                             let url = if frame.url.starts_with("http://")
                                 || frame.url.starts_with("https://")
                             {
@@ -613,19 +608,35 @@ fn endpoint_is_loopback(ws_url: &str) -> bool {
     // Hostnames are case-insensitive and may carry the root
     // dot; an IP literal in any spelling (`::1` expanded,
     // `127.0.0.1`) is loopback exactly when the address is.
-    if host.eq_ignore_ascii_case("localhost")
-        || host.eq_ignore_ascii_case("localhost.")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    {
+    if host.eq_ignore_ascii_case("localhost") || host.eq_ignore_ascii_case("localhost.") {
         return true;
     }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        // An IPv4-mapped IPv6 loopback (`::ffff:127.0.0.1`)
+        // reaches this machine exactly like 127.0.0.1, and
+        // the unspecified address connects locally too;
+        // `is_loopback` alone names neither.
+        let mapped = match ip {
+            std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped(),
+            std::net::IpAddr::V4(_) => None,
+        };
+        return ip.is_loopback()
+            || ip.is_unspecified()
+            || mapped.is_some_and(|v4| v4.is_loopback());
+    }
     // The whole 127/8 block is loopback, not just 127.0.0.1.
+    // Octets must be canonical decimal: `+1` and `01` are not
+    // host spellings a resolver reads as that address.
+    let canonical = |o: &str| {
+        !o.is_empty()
+            && o.bytes().all(|b| b.is_ascii_digit())
+            && (o.len() == 1 || !o.starts_with('0'))
+            && o.parse::<u8>().is_ok()
+    };
     let mut octets = host.split('.');
     matches!(
         (octets.next(), octets.next(), octets.next(), octets.next(), octets.next()),
         (Some("127"), Some(b), Some(c), Some(d), None)
-            if [b, c, d].iter().all(|o| o.parse::<u8>().is_ok())
+            if [b, c, d].iter().all(|o| canonical(o))
     )
 }

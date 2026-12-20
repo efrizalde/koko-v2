@@ -60,6 +60,10 @@ impl Koko {
             }
             "setSearch" => {
                 self.search_append = false;
+                // The old cursor pages the old query; keeping it
+                // would let load-more append that query's next
+                // page under the new one (and show has-more).
+                self.search_cursor = None;
                 self.search = arg_str(args, 0);
                 if self.search.trim().is_empty()
                     && self.search_tab == koko_core::projects::PaletteTab::Active
@@ -201,6 +205,10 @@ impl Koko {
                     _ => koko_core::projects::PaletteTab::Active,
                 };
                 self.search = arg_str(args, 1);
+                // A tab switch is a new search: the previous
+                // tab's cursor must not page into this one.
+                self.search_append = false;
+                self.search_cursor = None;
                 if self.link.is_live() {
                     let params = koko_core::projects::palette_params(self.search_tab, &self.search);
                     if let Ok(value) = serde_json::to_value(&params) {

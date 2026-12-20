@@ -2,6 +2,32 @@
 
 use crate::*;
 
+/// Stash verb from the Contract; an unknown verb names no
+/// action (defaulting to apply would mutate the worktree for
+/// a verb nobody chose).
+pub(crate) fn stash_action(verb: &str) -> Option<koko_core::dock::StashAction> {
+    use koko_core::dock::StashAction;
+    match verb {
+        "apply" => Some(StashAction::Apply),
+        "pop" => Some(StashAction::Pop),
+        "drop" => Some(StashAction::Drop),
+        _ => None,
+    }
+}
+
+/// Pull-request verb from the Contract; an unknown verb names
+/// no action (defaulting to merge would land a PR nobody
+/// chose to merge).
+pub(crate) fn pr_action(verb: &str) -> Option<koko_protocol::dock::PrActionKind> {
+    use koko_protocol::dock::PrActionKind;
+    match verb {
+        "merge" => Some(PrActionKind::Merge),
+        "approve" => Some(PrActionKind::Approve),
+        "enqueue" => Some(PrActionKind::Enqueue),
+        _ => None,
+    }
+}
+
 impl Koko {
     /// Answers the sources this module owns; `None` falls through
     /// to the next answer module (split from `lib.rs` `answer`).
@@ -41,7 +67,7 @@ impl Koko {
             | "dockM7CommentSend"
             | "dockM7GitLog"
             | "dockM7Draft" => {
-                use koko_core::dock::{DockIntent, DockTab, StashAction};
+                use koko_core::dock::{DockIntent, DockTab};
                 let path = arg_str(args, 0);
                 let some_path = (!path.is_empty()).then_some(path.clone());
                 match source {
@@ -55,8 +81,16 @@ impl Koko {
                     }
                     "dockM7CommentOpenLine" => {
                         self.comment_path = path;
-                        self.comment_line = arg_f64(args, 1) as u32;
-                        self.comment_side = arg_str(args, 2);
+                        self.comment_line = arg_index(args, 1)
+                            .and_then(|line| u32::try_from(line).ok())
+                            .unwrap_or(0);
+                        // Only the two diff sides exist; anything
+                        // else would ride to the daemon verbatim.
+                        self.comment_side = if arg_str(args, 2) == "LEFT" {
+                            "LEFT".to_string()
+                        } else {
+                            "RIGHT".to_string()
+                        };
                         self.comment_draft.clear();
                         self.announce();
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
@@ -84,10 +118,14 @@ impl Koko {
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
                     "dockM7CommentRemove" => {
-                        let frames = self.apply_dock_intent(
-                            store,
-                            DockIntent::RemoveDiffComment(arg_f64(args, 0) as usize),
-                        );
+                        // A bogus index removes nothing; cast to
+                        // usize it would saturate to the first
+                        // queued comment.
+                        let Some(index) = arg_index(args, 0) else {
+                            return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                        };
+                        let frames =
+                            self.apply_dock_intent(store, DockIntent::RemoveDiffComment(index));
                         self.send_frames(store, &frames);
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
@@ -126,14 +164,15 @@ impl Koko {
                     "dockM7Stash" => DockIntent::StashChecked {
                         include_untracked: matches!(args.first(), Some(Value::Bool(true))),
                     },
-                    "dockM7StashAction" => DockIntent::StashAction {
-                        index: arg_f64(args, 0) as u32,
-                        action: match arg_str(args, 1).as_str() {
-                            "pop" => StashAction::Pop,
-                            "drop" => StashAction::Drop,
-                            _ => StashAction::Apply,
-                        },
-                    },
+                    "dockM7StashAction" => {
+                        let (Some(index), Some(action)) = (
+                            arg_index(args, 0).and_then(|i| u32::try_from(i).ok()),
+                            stash_action(&arg_str(args, 1)),
+                        ) else {
+                            return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                        };
+                        DockIntent::StashAction { index, action }
+                    }
                     "dockM7CommitDraft" => DockIntent::EditCommitDraft(path),
                     "dockM7Commit" => DockIntent::Commit {
                         include_unstaged: matches!(args.first(), Some(Value::Bool(true))),
@@ -146,14 +185,17 @@ impl Koko {
                         query: path,
                         failures_only: matches!(args.get(1), Some(Value::Bool(true))),
                     },
-                    "dockM7PullAction" => DockIntent::PullAction {
-                        number: arg_f64(args, 0) as u64,
-                        action: match arg_str(args, 1).as_str() {
-                            "approve" => koko_protocol::dock::PrActionKind::Approve,
-                            "enqueue" => koko_protocol::dock::PrActionKind::Enqueue,
-                            _ => koko_protocol::dock::PrActionKind::Merge,
-                        },
-                    },
+                    "dockM7PullAction" => {
+                        let (Some(number), Some(action)) = (
+                            arg_index(args, 0)
+                                .and_then(|n| u64::try_from(n).ok())
+                                .filter(|n| *n > 0),
+                            pr_action(&arg_str(args, 1)),
+                        ) else {
+                            return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                        };
+                        DockIntent::PullAction { number, action }
+                    }
                     "dockM7MergeMethod" => DockIntent::SetMergeMethod(path),
                     "dockM7PreviewOpen" => DockIntent::PreviewOpened(path),
                     "dockM7Draft" => DockIntent::RequestCommitDraft,
