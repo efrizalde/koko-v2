@@ -2026,7 +2026,13 @@ component Koko
                             text "Cancel" font-size="12px"
                     if schedules.length == 0
                       text "No schedules yet." color="text.secondary" font-size="12px" testId="schedules-empty"
-                    list id="schedule-rows" listStyle="none" flex=1 min-height=0 testId="schedules-list"
+                    // No flex=1 here: the list sits above the runs
+                    // panel and Projects, so a growing list left a
+                    // dead-space gap and pinned Projects to the
+                    // bottom. Cap the height instead; the list
+                    // shrink-wraps short content and scrolls past
+                    // the cap (tighter while the editor is open).
+                    list id="schedule-rows" listStyle="none" max-height=(m8.editorKind == "schedule" ? "176px" : "352px") testId="schedules-list"
                       section
                         for sc in schedules key=sc.key
                           row display="flex" align-items="center" gap=8 height="44px" padding="0 8px" border-radius="8px" testId=`schedule-${sc.id}`
@@ -3366,7 +3372,11 @@ component Koko
                         text shellCoordinator.sendReason color="status.warning" font-size="12px" testId="coordinator-send-reason"
                       if shellCoordinator.error != ""
                         text shellCoordinator.error color="status.red" font-size="12px" testId="coordinator-error"
-                    column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin="31px 0 0 0" position="relative"
+                    // With a project, the 36px checkout bar (net
+                    // +26px after its -10px overlap) must not push
+                    // the composer below its free-chat anchor:
+                    // shrink the top margin by that net height.
+                    column width="736px" max-width="calc(100% - 48px)" display="flex" flex-direction="column" margin=(shell.draftProject ? "5px 0 0 0" : "31px 0 0 0") position="relative"
                       if shell.draftProject
                         row display="flex" align-items="center" gap=6 height="36px" margin="0 24px -10px 24px" padding="0 12px" background-color="surface.checkout" border-radius="12px 12px 0 0" testId="checkout-bar"
                           button press=toggleCheckout testId="checkout-toggle" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 6px"

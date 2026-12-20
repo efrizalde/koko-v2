@@ -229,6 +229,29 @@ fn account_rows_mask_email_when_privacy_on() {
 }
 
 #[test]
+fn signed_out_account_rows_do_not_repeat_sign_in_text() {
+    let ui = SettingsUi {
+        accounts_loaded: true,
+        selected_account: "claude-code:@agent".to_string(),
+        ..Default::default()
+    };
+    let sections = ui.accounts_sections(&ctx());
+    let rows: Vec<&SettingsRow> = sections.iter().flat_map(|s| &s.rows).collect();
+    let none = rows
+        .iter()
+        .find(|row| row.id == "account-none-claude-code")
+        .expect("signed-out row");
+    assert_eq!(none.title, "Not signed in");
+    assert_eq!(none.status, "");
+    let sign_in = rows
+        .iter()
+        .find(|row| row.id == "account-signin")
+        .expect("sign-in row");
+    assert_ne!(sign_in.title, sign_in.value);
+    assert_eq!(sign_in.value, "Sign in");
+}
+
+#[test]
 fn pairing_and_device_codes_mask_when_privacy_on() {
     let mut ui = loaded_ui();
     ui.pairing.open = true;
