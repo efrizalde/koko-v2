@@ -53,11 +53,10 @@ impl Koko {
         delay_ms: u64,
     ) -> Result<Request, DataError> {
         let ep = self.endpoint().map_err(DataError::Unavailable)?.clone();
-        let http_base = ep
-            .ws_url
-            .replacen("ws://", "http://", 1)
-            .replacen("wss://", "https://", 1);
-        let session_url = format!("{}/session", http_base.trim_end_matches("/ws"));
+        // Exactly one trailing `/ws` segment drops (a daemon
+        // mounted under a `/ws` prefix keeps it), matching
+        // every other HTTP base derived from the socket URL.
+        let session_url = format!("{}/session", daemon_http_base(&ep.ws_url));
         self.attempt_started_ms = crate::host::monotonic_ms(store);
         self.connection = ConnectionState::Connecting;
         // No request deadline: it cannot cross the Rust module

@@ -107,6 +107,8 @@ mod diff_comment_tests;
 #[cfg(test)]
 mod edge_tests;
 #[cfg(test)]
+mod fetch_guard_tests;
+#[cfg(test)]
 mod fold_source_tests;
 #[cfg(test)]
 mod link_state_tests;
