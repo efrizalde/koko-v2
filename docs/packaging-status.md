@@ -147,10 +147,12 @@ connecting-light, bitmap 97.74% similarity / mean-delta
 96.48% / 1.73 → 96.46% / 1.48 and vs empty-dark 89.03% /
 3.22 → 89.04% / 2.96, with ink extents matching the
 reference;
-the remaining fork delta is authored line-height/
-letter-spacing ignored by the DirectWrite label path
-(prose 23px pitch painting at 18.2px), fix shape in
-`docs/exact-fork-plan.md` slice 16. The build remains
+authored line-height/letter-spacing in the DirectWrite
+label path has since landed on fork `b97758dc9f` (prose
+14px/23px now measures and paints at 23px pitch, was
+Geist's natural 18.2px; `docs/exact-fork-plan.md` slice
+16), with a capture re-score after that slice still
+owed — the numbers above predate it. The build remains
 device-untested. To run it, double-click
 `koko-setup.exe` to install it, or double-click `koko.exe`
 to run portable with no install (first launch extracts the
@@ -219,8 +221,10 @@ unproven, drag-over dispatch landed on fork 82036c8df3 but is device-untested, a
 upload `body_from` plus styled field paint landed on fork
 8b8171150e, line-clamp on fork 02147f8d00, and the form
 label clamp field on fork 09018564b8, and indeterminate
-progress paint on fork 3576fac7e3, and IME/mid-text
-editing on fork a6be2ba2be, but are device-untested (a
+progress paint on fork 3576fac7e3, IME/mid-text
+editing on fork a6be2ba2be, and authored
+line-height/letter-spacing in DirectWrite labels on
+fork b97758dc9f, but are device-untested (a
 real pick/drop/paste
 upload against a live kokod is still owed).
 A separate forms
@@ -255,9 +259,11 @@ records current state only. No APK, signed or otherwise.
 
 ## How to get the MVP
 
-Actions > "MVP build (unsigned dev artifacts)" > latest run >
-Artifacts (job summary lists each artifact's status, sizes, and
-SHA-256). Currently every artifact except
+Actions > "MVP build (unsigned dev artifacts)" > a completed
+successful run > Artifacts (job summary lists each artifact's
+status, sizes, and SHA-256; run 50649782515 was cancelled,
+not a success, and no artifact is claimed from it).
+Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a
 `*-REFUSAL-NOT-A-BUILD-<sha>` artifact containing a build log
 proving the framework refusal, not an app — including macOS

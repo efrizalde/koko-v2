@@ -1,11 +1,10 @@
 # Alignment audit — 2026-12-19
 
-> Status note (re-audited 2026-12-20 against integration
-> HEAD `822eaf4`; CI is 10 jobs including `cargo-deny`
-> (last verified green: run 50639192443 at `9a71111`, all
-> 10 passing, round 60; round 61 has since merged and run
-> 50645475029 was red only on a stale test, fixed by
-> `822eaf4` — that fix's CI result is not claimed here), and
+> Status note (re-audited 2026-12-21 against integration
+> HEAD `8dd1345`; CI is 10 jobs including `cargo-deny`
+> (last verified green: run 50648969819, all 10 passing;
+> MVP run 50649782515 was cancelled, not a success, and
+> no artifact is claimed from it), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -21,7 +20,10 @@
 > form label clamp field on fork `09018564b8`, and
 > indeterminate progress paint on fork `3576fac7e3`, and
 > IME/mid-text editing on fork `a6be2ba2be` (current
-> data/logic pin), all device-untested), and the MVP
+> data/logic pin), and authored line-height/letter-spacing
+> in DirectWrite labels on fork `b97758dc9f` (host branch;
+> capture re-score still owed), all device-untested), and
+> the MVP
 > artifact now stages the five
 > Geist TTFs + `OFL.txt` in `fonts/`, and since `059780a`
 > the MVP job builds the host with the `directwrite`

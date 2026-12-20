@@ -142,7 +142,15 @@ DirectWrite label unit tests added to the MVP fork step
 (`ee0caa9`); CI run 50645475029 was red only on a stale
 test and the fix `822eaf4` is pushed, its CI result not
 claimed here; fork pin unchanged at `a6be2ba2be`, nothing
-re-captured for the manifest, no parity claim follows)
+re-captured for the manifest, no parity claim follows),
+and again at `8dd1345` (round 62 merged, CI run
+50648969819 10/10; authored line-height/letter-spacing
+in DirectWrite labels landed on fork `b97758dc9f`, host
+branch, data/logic pin unchanged at `a6be2ba2be`;
+capture re-score after that slice is still owed; MVP
+run 50649782515 was cancelled, not a success, and no
+artifact is claimed from it; nothing re-captured for
+the manifest, no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
