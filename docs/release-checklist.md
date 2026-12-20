@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `3421066`, Exact pin
+State at 2026-12-20, integration HEAD `452e884`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -112,7 +112,8 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    `OFL.txt` are staged in the artifact's `fonts/`, and the
    artifact now also carries the single-file `koko.exe`
    double-click build — plan, dll, and fonts bundled, gated
-   on `koko.exe --check-bundle`, latest MVP run 50566195978
+   on `koko.exe --check-bundle`, latest completed MVP run
+   50566195978
    at `436819b` — which is still unsigned, not an installer,
    and device-untested)
    or an upstream packager. The preview host is built from the fork's

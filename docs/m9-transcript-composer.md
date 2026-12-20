@@ -142,7 +142,7 @@ setting exists anywhere it could live:
   have no layout key, and the Appearance settings sections
   (theme/size/transcript/variants) have no layout row.
 - Contract: `ComposerState` has no layout field; both composer
-  copies render one fixed style (20px radius, 0.6px hairline
+  copies render one fixed style (20px radius, 1px hairline
   border, `12px 16px 13px` padding, 28px toolbar buttons).
 
 So there is no real setting to wire end-to-end. Inventing a

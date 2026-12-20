@@ -16,7 +16,15 @@ surfaces), again at `6b22278` (round 40:
 tests/scripts/docs, no new surfaces, nothing re-captured),
 and again at `3421066` (round 41: tests/scripts/docs plus
 the single-file `koko.exe` packaging slice, no new
-surfaces, nothing re-captured)
+surfaces, nothing re-captured), and again at `452e884`
+(rounds 42–43: tests/scripts/docs plus the parity slice
+`3fff56f` — sidebar thread-row indent, composer popover
+anchors, 1px hairlines, 15px symbol icons with inline svg
+chevrons, transcript prose line-height — measured against
+reference PNGs and fresh headless display-host captures;
+those captures are scratch (`parity-new/`, gitignored by
+`417000f`), not manifest captures, so nothing below is
+re-captured and no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
