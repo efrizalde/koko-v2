@@ -40,13 +40,48 @@ impl Request {
 
 /// An inbound JSON-RPC message: a response to one of our requests, or a
 /// server-initiated notification (event).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
 pub enum Inbound {
     /// A response correlated by `id`.
     Response(Response),
     /// A notification: has `method`, no `id`.
     Notification(Notification),
+}
+
+impl<'de> Deserialize<'de> for Inbound {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        // A frame carrying `method`/`params` but neither
+        // `result` nor `error` is a server-initiated
+        // request/notification, even when it also carries an
+        // `id`: decoding it as an empty response would
+        // falsely resolve whichever pending call shares that
+        // id with a null success. A frame with a result or
+        // error is a response (id wins, method ignored).
+        let server_initiated = value.as_object().is_some_and(|object| {
+            (object.contains_key("method") || object.contains_key("params"))
+                && !object.contains_key("result")
+                && !object.contains_key("error")
+        });
+        if server_initiated {
+            return Notification::deserialize(value)
+                .map(Self::Notification)
+                .map_err(serde::de::Error::custom);
+        }
+        // A result/error frame whose response shape is
+        // malformed (a non-object error, a missing id) but
+        // which names a method still reads as that
+        // notification instead of vanishing.
+        match Response::deserialize(value.clone()) {
+            Ok(response) => Ok(Self::Response(response)),
+            Err(response_err) => Notification::deserialize(value)
+                .map(Self::Notification)
+                .map_err(|_| serde::de::Error::custom(response_err)),
+        }
+    }
 }
 
 /// A JSON-RPC response (exactly one of `result` / `error` is present).
@@ -183,6 +218,34 @@ mod tests {
             err,
             Inbound::Response(r) if r.result.is_none() && r.error.is_some()
         ));
+    }
+
+    #[test]
+    fn server_request_with_id_is_not_an_empty_response() {
+        // A server-initiated frame carrying an id plus
+        // method/params (but no result/error) must not
+        // decode as an empty response: that would falsely
+        // resolve the pending call sharing the id.
+        let frame: Inbound =
+            serde_json::from_value(json!({"id": 1, "method": "event", "params": {"seq": 9}}))
+                .unwrap();
+        assert!(matches!(
+            frame,
+            Inbound::Notification(n) if n.method == "event" && n.params["seq"] == 9
+        ));
+        // Params without a method is malformed, not a
+        // response either: it fails to decode whole.
+        assert!(serde_json::from_value::<Inbound>(json!({"id": 1, "params": {}})).is_err());
+        // A non-string method likewise never becomes a
+        // response just because the id parses.
+        assert!(serde_json::from_value::<Inbound>(json!({"id": 1, "method": 7})).is_err());
+        // Result/error frames stay responses even with a
+        // stray method field.
+        let err: Inbound = serde_json::from_value(
+            json!({"id": 1, "method": "event", "error": {"code": -1, "message": "x"}}),
+        )
+        .unwrap();
+        assert!(matches!(err, Inbound::Response(r) if r.error.is_some()));
     }
 
     #[test]

@@ -23,8 +23,29 @@ pub struct Endpoint {
 
 /// The default data dir: `~/.koko` on every OS.
 pub fn default_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-    home.join(".koko")
+    home_dir(std::env::var_os("HOME"), std::env::var_os("USERPROFILE")).join(".koko")
+}
+
+/// The home directory from the environment spellings. A
+/// blank or padded `HOME` is no home (it would make the data
+/// dir cwd-relative or a literal-space path), and Windows
+/// shells commonly leave `HOME` unset entirely, naming the
+/// profile only in `USERPROFILE`.
+fn home_dir(home: Option<std::ffi::OsString>, userprofile: Option<std::ffi::OsString>) -> PathBuf {
+    fn usable(raw: Option<std::ffi::OsString>) -> Option<PathBuf> {
+        let raw = raw?;
+        match raw.to_str() {
+            Some(text) => {
+                let text = text.trim();
+                (!text.is_empty()).then(|| PathBuf::from(text))
+            }
+            // A non-UTF8 home is still a home.
+            None => Some(PathBuf::from(raw)),
+        }
+    }
+    usable(home)
+        .or_else(|| usable(userprofile))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -617,5 +638,31 @@ mod tests {
         // Bare IPv6 still brackets and dials.
         let ep = resolve_with(Some("::1".into()), Some("env-token".into()), Some(&dir.0)).unwrap();
         assert_eq!(ep.ws_url, "ws://[::1]:4173/ws");
+    }
+
+    #[test]
+    fn home_dir_blank_or_unset_home_falls_to_userprofile() {
+        use std::ffi::OsString;
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(
+            home_dir(os("/home/grope"), os("C:\\Users\\grope")),
+            PathBuf::from("/home/grope")
+        );
+        // Padding is not part of the path.
+        assert_eq!(
+            home_dir(os("  /home/grope  "), None),
+            PathBuf::from("/home/grope")
+        );
+        // Blank/unset HOME (the common Windows spelling)
+        // names the profile instead of a cwd-relative dir.
+        for home in [None, os(""), os("   ")] {
+            assert_eq!(
+                home_dir(home, os("C:\\Users\\grope")),
+                PathBuf::from("C:\\Users\\grope")
+            );
+        }
+        // Nothing usable anywhere: the cwd fallback stays.
+        assert_eq!(home_dir(None, None), PathBuf::from("."));
+        assert_eq!(home_dir(os(""), os("  ")), PathBuf::from("."));
     }
 }

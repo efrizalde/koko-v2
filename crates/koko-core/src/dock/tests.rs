@@ -675,6 +675,21 @@ fn pull_rows_sort_modes_and_readiness_order() {
     ranked.pull_sort = PullSort::Readiness;
     let order: Vec<u64> = ranked.pull_rows().iter().map(|p| p.number).collect();
     assert_eq!(order, vec![1, 2]);
+    // Blocked/behind pulls cannot merge: they sink with
+    // dirty, behind an unknown state, instead of ranking
+    // as unknown themselves.
+    let mut blocked = DockState {
+        pulls: vec![
+            pr(4, false, Some("BLOCKED"), "2026-12-03"),
+            pr(3, false, Some("behind"), "2026-12-03"),
+            pr(2, false, None, "2026-12-03"),
+            pr(1, false, Some("CLEAN"), "2026-12-03"),
+        ],
+        ..DockState::default()
+    };
+    blocked.pull_sort = PullSort::Readiness;
+    let order: Vec<u64> = blocked.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, vec![1, 2, 4, 3]);
 }
 
 #[test]

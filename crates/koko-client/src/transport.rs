@@ -148,19 +148,28 @@ impl Transport {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, ClientError> {
+        use serde::de::Error as _;
+        // Padding is not part of a method name, and a blank
+        // one names no call: refuse it here instead of a
+        // round trip the daemon can only reject.
+        let method = method.trim();
+        if method.is_empty() {
+            return Err(ClientError::Protocol(
+                koko_protocol::error::ProtocolError::Malformed(serde_json::Error::custom(
+                    "blank method",
+                )),
+            ));
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let request = Request::new(RequestId::Number(id), method, params);
+        let frame = serde_json::to_string(&request).map_err(|e| ClientError::Protocol(e.into()))?;
+        // The frame cap is symmetric: an oversized outbound
+        // frame would make the daemon drop the socket and
+        // fail every call in flight, so refuse it before it
+        // is queued (attachments travel over HTTP, not RPC).
+        check_frame_size(frame.as_bytes()).map_err(ClientError::Protocol)?;
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
-        let request = Request::new(RequestId::Number(id), method, params);
-        let frame = match serde_json::to_string(&request) {
-            Ok(frame) => frame,
-            Err(e) => {
-                // Never leave a pending entry for a call that
-                // was not sent; nothing will ever resolve it.
-                self.pending.lock().await.remove(&id);
-                return Err(ClientError::Protocol(e.into()));
-            }
-        };
         // One deadline covers queueing and the response
         // wait together: a full writer channel (wedged
         // socket, reader already gone) must not hang the
@@ -436,6 +445,62 @@ mod tests {
             "one 100ms deadline, not queue + response: {elapsed:?}"
         );
         assert_eq!(transport.pending.lock().await.len(), 0);
+    }
+
+    fn transport_with(out: tokio::sync::mpsc::Sender<String>) -> Transport {
+        let (notif_tx, _) = broadcast::channel::<Notification>(4);
+        Transport {
+            out,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(AtomicI64::new(1)),
+            notifications: notif_tx,
+        }
+    }
+
+    #[tokio::test]
+    async fn call_refuses_blank_method_and_folds_padding() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(4);
+        let transport = transport_with(out_tx);
+        // A blank method is refused locally: nothing queued,
+        // no pending entry, no id consumed.
+        for method in ["", "   "] {
+            let result = transport.call(method, json!({})).await;
+            assert!(
+                matches!(result, Err(ClientError::Protocol(_))),
+                "{method:?}"
+            );
+        }
+        assert_eq!(transport.pending.lock().await.len(), 0);
+        assert!(out_rx.try_recv().is_err());
+        // Padding folds: the wire method is the bare name.
+        let call = tokio::spawn({
+            let transport = transport.clone();
+            async move { transport.call(" daemon.info ", json!({})).await }
+        });
+        let frame = out_rx.recv().await.unwrap();
+        let frame: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(frame["method"], "daemon.info");
+        assert_eq!(frame["id"], 1, "blank calls consumed no id");
+        call.abort();
+    }
+
+    #[tokio::test]
+    async fn call_refuses_oversized_frame_before_queueing() {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(4);
+        let transport = transport_with(out_tx);
+        // One byte past the cap: refused locally instead of
+        // making the daemon drop the socket under every
+        // other call in flight.
+        let blob = "x".repeat(koko_protocol::error::MAX_FRAME_BYTES);
+        let result = transport.call("daemon.info", json!({ "blob": blob })).await;
+        assert!(matches!(
+            result,
+            Err(ClientError::Protocol(
+                koko_protocol::error::ProtocolError::FrameTooLarge { .. }
+            ))
+        ));
+        assert_eq!(transport.pending.lock().await.len(), 0);
+        assert!(out_rx.try_recv().is_err());
     }
 
     #[tokio::test]
