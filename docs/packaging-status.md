@@ -138,7 +138,7 @@ hard-requires them, so a green job means the bits exist. Whether
 the host opens Koko's UI is still the open question: the Windows
 preview is untested by Grope on a real Windows machine (the
 earlier degrade-mode zip is superseded; the latest
-completed artifact is the no-degrade single-file one from
+measured artifact is the no-degrade single-file one from
 MVP run 50566195978 at `436819b`, windows-exact-preview 28.8MB real, plan
 admitted with only `EXACT_WINDOWS_MODULE` set and
 `koko.exe --check-bundle` passing with the environment
