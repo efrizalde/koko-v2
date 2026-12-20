@@ -70,6 +70,19 @@ make_file() {
   head -c "$2" /dev/zero > "$1"
   if [ $# -ge 3 ]; then
     printf '%s' "$3" | dd of="$1" bs=1 conv=notrunc 2>/dev/null
+    # MZ/PK fixtures carry the container structure the scripts
+    # now require: a PE signature at e_lfanew=64, and a zip
+    # end-of-central-directory record as the last 22 bytes.
+    if [ "$3" = MZ ] && [ "$2" -ge 68 ]; then
+      printf '\100\000\000\000' |
+        dd of="$1" bs=1 seek=60 conv=notrunc 2>/dev/null
+      printf 'PE\000\000' |
+        dd of="$1" bs=1 seek=64 conv=notrunc 2>/dev/null
+    fi
+    if [ "$3" = PK ] && [ "$2" -ge 22 ]; then
+      printf 'PK\005\006' |
+        dd of="$1" bs=1 seek=$(($2 - 22)) conv=notrunc 2>/dev/null
+    fi
   fi
 }
 make_text() { # <path> <text>
@@ -83,6 +96,8 @@ make_win_fonts() {
               Geist-SemiBold.ttf Geist-Bold.ttf \
               GeistMono-Regular.ttf; do
     make_file "$1/fonts/$font" 130000
+    printf '\000\001\000\000' |
+      dd of="$1/fonts/$font" bs=1 conv=notrunc 2>/dev/null
   done
   make_text "$1/fonts/OFL.txt" "SIL Open Font License"
 }
@@ -231,6 +246,8 @@ echo "== verify-mvp-artifact: macos / web / windows-tauri / attempt =="
 d=$TMP/mac-real
 make_text "$d/macos-build.log" "built"
 make_file "$d/Koko-macos-unsigned-abc.zip" 1100000 PK
+printf 'Koko.app/Contents/Info.plist' |
+  dd of="$d/Koko-macos-unsigned-abc.zip" bs=1 seek=100 conv=notrunc 2>/dev/null
 verify macos "$d"
 expect_status "macos real" 0
 expect_contains "macos real status" "status=real"
@@ -303,7 +320,7 @@ expect_status "attempt without log invalid" 1
 echo "== verify-mvp-artifact: release-lib / usage =="
 d=$TMP/lib-real
 make_text "$d/README.txt" "dev libraries"
-make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF')"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
 verify release-lib "$d"
 expect_status "release-lib .so real" 0
 sums_verify "release-lib real" "$d"
@@ -483,13 +500,15 @@ expect_status "web uppercase html real" 0
 # refusal (exit 0) by case-sensitive matching.
 d=$TMP/lib-upper-stub
 make_text "$d/README.txt" "dev libraries"
-make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF')"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
 make_text "$d/evil.DLL" "stub"
 verify release-lib "$d"
 expect_status "release-lib uppercase dll stub invalid" 1
 d=$TMP/mac-upper-zip
 make_text "$d/macos-build.log" "built"
 make_file "$d/Koko-macos-unsigned-abc.ZIP" 1100000 PK
+printf 'Koko.app/Contents/Info.plist' |
+  dd of="$d/Koko-macos-unsigned-abc.ZIP" bs=1 seek=100 conv=notrunc 2>/dev/null
 verify macos "$d"
 expect_status "macos uppercase zip real" 0
 expect_contains "macos uppercase zip status" "status=real"
@@ -565,12 +584,89 @@ expect_contains "attempt output file named" "not-a-directory:output"
 # checksummed but never size/magic checked.
 d=$TMP/lib-nested-stub
 make_text "$d/README.txt" "dev libraries"
-make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF')"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
 make_text "$d/sub/evil.dll" "stub"
 verify release-lib "$d"
 expect_status "release-lib nested stub invalid" 1
 expect_contains "release-lib nested stub named" \
   "misplaced:payload-library"
+
+# Structural stubs: MZ/PK/size alone counted padded garbage as
+# a real exe/zip/font/page, and a whitespace log as evidence.
+d=$TMP/win-pe-stub
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+head -c 1100000 /dev/zero > "$d/exact-windows.exe"
+printf 'MZ' | dd of="$d/exact-windows.exe" bs=1 conv=notrunc 2>/dev/null
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+make_win_fonts "$d"
+verify windows-exact "$d"
+expect_status "windows-exact MZ-only exe invalid" 1
+expect_contains "MZ-only exe named" "bad-pe:exact-windows.exe"
+d=$TMP/win-font-garbage
+make_file "$d/app.plan" 200000
+make_file "$d/exact-windows-form.exe" 1100000 MZ
+make_file "$d/exact-windows.exe" 1100000 MZ
+make_file "$d/hello.plan" 257
+make_text "$d/windows-plan.log" "built"
+make_text "$d/README.txt" "preview"
+make_win_fonts "$d"
+head -c 130000 /dev/zero > "$d/fonts/Geist-Bold.ttf"
+verify windows-exact "$d"
+expect_status "windows-exact garbage font invalid" 1
+expect_contains "garbage font named" "bad-magic:fonts/Geist-Bold.ttf"
+d=$TMP/mac-zip-truncated
+make_text "$d/macos-build.log" "built"
+head -c 1100000 /dev/zero > "$d/Koko-macos-unsigned-abc.zip"
+printf 'PK' | dd of="$d/Koko-macos-unsigned-abc.zip" bs=1 conv=notrunc 2>/dev/null
+verify macos "$d"
+expect_status "macos truncated zip invalid" 1
+expect_contains "truncated zip named" "bad-zip:"
+d=$TMP/web-zero-html
+make_text "$d/web-build.log" "built"
+make_file "$d/site/index.html" 20000
+verify web "$d"
+expect_status "web zero-filled html invalid" 1
+expect_contains "zero html named" "trivial:site-html"
+d=$TMP/mac-blank-log
+mkdir -p "$d"
+printf '\n' > "$d/macos-build.log"
+verify macos "$d"
+expect_status "macos whitespace log invalid" 1
+expect_contains "whitespace log named" "blank:macos-build.log"
+# Reserved/trailing-dot names cannot survive Windows extraction
+# under the checksummed name.
+d=$TMP/mac-reserved
+make_text "$d/macos-build.log" "refused"
+make_text "$d/CON.txt" "x"
+verify macos "$d"
+expect_status "reserved device name invalid" 1
+expect_contains "reserved name named" "windows-reserved-name:CON.txt"
+d=$TMP/mac-trailing-dot
+make_text "$d/macos-build.log" "refused"
+make_text "$d/evil." "x"
+verify macos "$d"
+expect_status "trailing dot name invalid" 1
+expect_contains "trailing dot named" "windows-unsafe-name:"
+# A versioned library stub beside a real .so rode checksummed
+# but never size/magic checked.
+d=$TMP/lib-versioned-stub
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.so" 200000 "$(printf '\177ELF\002\001\001')"
+make_text "$d/libkoko_logic.so.1" "stub"
+verify release-lib "$d"
+expect_status "release-lib versioned stub invalid" 1
+expect_contains "versioned stub named" "trivial:libkoko_logic.so.1"
+# Set-but-empty CI env silently dropped the status output /
+# mislabelled the artifact local.
+GITHUB_OUTPUT= run bash "$ROOT/scripts/verify-mvp-artifact.sh" \
+  macos "$TMP/mac-refusal"
+expect_status "empty GITHUB_OUTPUT rejected" 2
+GITHUB_SHA= run bash "$ROOT/scripts/verify-mvp-artifact.sh" \
+  macos "$TMP/mac-refusal"
+expect_status "empty GITHUB_SHA rejected" 2
 
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
@@ -720,6 +816,36 @@ rmdir "$VFIX/apps/koko/app.json"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version fixture restored after json round" 0
 
+# Duplicate Tauri version keys, TOML junk around the value, a
+# top-level-array JSON carrier, trailing-comma JSON, and a
+# leading-zero prerelease all read as a matching version.
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\nversion = "9.9.9"\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version duplicate tauri version key" 1
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0" garbage\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version toml trailing junk" 1
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+printf '[{"version": "9.9.9"}]\n' > "$VFIX/apps/koko/package.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version array json carrier" 1
+printf '{"name": "koko",}\n' > "$VFIX/apps/koko/package.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version trailing comma json" 1
+printf '{"name": "koko" "version": "0.1.0"}\n' > "$VFIX/apps/koko/package.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version missing comma json" 1
+rm "$VFIX/apps/koko/package.json"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0-01"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version leading-zero prerelease" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored after structural round" 0
+
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
 printf 'warning[lower-row-lookup]: bounded\n' > "$TMP/log1"
@@ -817,6 +943,15 @@ expect_status "OSC-prefixed warning counted" 1
 # An explicitly empty ceiling is a caller bug, not the default.
 EXACT_WARNING_CEILING= run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log2"
 expect_status "empty ceiling rejected" 2
+
+# Tool-prefixed and parenthesized diagnostics are the same
+# warnings under format drift; counting zero passes any ceiling.
+printf 'app.contract: warning[a]: one\napp.contract: warning[b]: two\n' > "$TMP/log-prefixed"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-prefixed"
+expect_status "prefixed warnings counted" 1
+printf 'warning(a): one\nwarning(b): two\n' > "$TMP/log-paren"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-paren"
+expect_status "parenthesized warnings counted" 1
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
@@ -1111,6 +1246,42 @@ expect_no_file "framework exe not collected" \
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows ""' _ "$TMP/collect24" "$ROOT"
 expect_status "collect empty search root rejected" 2
 
+# An explicit empty artifact silently searched the root and
+# collected stale bits; MZ/PK stubs and sidecar type mismatches
+# checksummed as distributables.
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows src ""' _ "$TMP/collect24" "$ROOT"
+expect_status "collect empty artifact rejected" 2
+mkdir -p "$TMP/collect25/build"
+head -c 5000 /dev/zero > "$TMP/collect25/build/koko.exe"
+printf 'MZ' | dd of="$TMP/collect25/build/koko.exe" bs=1 conv=notrunc 2>/dev/null
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect25" "$ROOT"
+expect_status "collect MZ-only stub exe rejected" 1
+expect_contains "collect stub exe named" "no PE signature"
+make_file "$TMP/collect25/build/koko.apk" 5000 PK
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
+expect_status "collect zip without manifest entry rejected" 1
+expect_contains "collect apk entry named" "AndroidManifest.xml"
+printf 'AndroidManifest.xml' |
+  dd of="$TMP/collect25/build/koko.apk" bs=1 seek=100 conv=notrunc 2>/dev/null
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/collect25" "$ROOT"
+expect_status "collect apk with manifest entry" 0
+mkdir -p "$TMP/collect26/build/runtime.dll"
+make_file "$TMP/collect26/build/koko.exe" 5000 MZ
+make_text "$TMP/collect26/build/runtime.dll/inner.txt" "x"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect26" "$ROOT"
+expect_status "collect dll directory rejected" 1
+expect_contains "collect dll type named" "not a regular file"
+rm -rf "$TMP/collect26/build/runtime.dll"
+make_text "$TMP/collect26/build/assets" "not a directory"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect26" "$ROOT"
+expect_status "collect assets file rejected" 1
+expect_contains "collect assets type named" "not a directory"
+mkdir -p "$TMP/collect27/build"
+make_file "$TMP/collect27/build/CON.exe" 5000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/CON.exe' _ "$TMP/collect27" "$ROOT"
+expect_status "collect reserved artifact name rejected" 1
+expect_contains "collect reserved name named" "reserved device name"
+
 echo "== measure-idle =="
 sleep 5 &
 sleeper=$!
@@ -1289,6 +1460,10 @@ if [ "$hz" -ge 100 ]; then
   esac
 fi
 
+# Set-but-empty proc root silently measured the real /proc.
+run env KOKO_PROC_ROOT= bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 1
+expect_status "empty KOKO_PROC_ROOT rejected" 2
+
 echo "== perf medians =="
 # Calibrated ceilings over perf_gate stdout. Fixture medians
 # are the worst recorded CI run (50530644289), so this also
@@ -1368,6 +1543,15 @@ expect_contains "loosened budget column named" "!= canonical"
 # An explicit empty path is a caller bug, not a stdin request.
 run bash "$ROOT/scripts/release/check-perf-medians.sh" ""
 expect_status "empty perf log path rejected" 2
+
+# A spliced log (PASS first, medians after) or a second PASS
+# line is not one perf_gate run's evidence.
+{ echo "perf gate: PASS"; cat "$perf_log"; } > "$TMP/perf-spliced.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-spliced.log"
+expect_status "perf medians spliced PASS caught" 1
+{ cat "$perf_log"; echo "perf gate: PASS"; } > "$TMP/perf-two-pass.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/perf-two-pass.log"
+expect_status "perf medians duplicate PASS caught" 1
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -1551,6 +1735,31 @@ cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
   "$covfix/crates/koko-core/examples/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored after echo round" 0
+
+# An explicit empty root guarded the real repo; a literal-
+# comparison if: disables the job with no falsy literal; a
+# reassigned idle window / ceilings variable shrinks the gate
+# while the guarded default line still greps.
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" ""
+expect_status "perf coverage empty root rejected" 2
+sed -i '/^    name: Perf gate/a\    if: ${{ 1 == 2 }}' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "literal-comparison if perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+printf '\nseconds=5\n' >> "$covfix/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "reassigned idle window caught" 1
+expect_contains "reassigned idle named" "seconds assigned 2 times"
+cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+printf "\nceilings='snapshot fold (1000 messages)|99.00|50.000'\n" \
+  >> "$covfix/scripts/release/check-perf-medians.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "reassigned ceilings caught" 1
+expect_contains "reassigned ceilings named" "ceilings assigned 2 times"
+cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after structural round" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -1765,6 +1974,75 @@ sed -i 's/^detail: .*/detail:    /' "$TMP/dry-blank-detail/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-blank-detail"
 expect_status "dry-run whitespace manifest detail" 1
 expect_contains "dry-run blank detail named" "detail is empty"
+
+# Forged manifests over structural stubs must not count as real
+# here while the verifier calls the same trees invalid. Sums
+# and manifest hashes are regenerated so only the structural
+# check can fail.
+regen_sums() {
+  (cd "$1" && find . -type f ! -path ./MANIFEST.txt \
+     ! -path ./SHA256SUMS.txt -print0 | LC_ALL=C sort -z |
+     xargs -0 sha256sum -- | sed 's|  \./|  |' > SHA256SUMS.txt)
+}
+update_manifest_hash() { # <dir> <file>
+  # Rewrite only this file's line: identical fixture payloads
+  # share a hash, and a global sed would corrupt the sibling.
+  new_hash=$(sha256sum "$1/$2" | awk '{print $1}')
+  awk -v f="$2" -v h="$new_hash" '
+    index($0, "  " f "  ") == 1 {
+      sub(/sha256:[0-9a-f]+$/, "sha256:" h)
+    }
+    { print }
+  ' "$1/MANIFEST.txt" > "$1/MANIFEST.txt.new"
+  mv "$1/MANIFEST.txt.new" "$1/MANIFEST.txt"
+}
+add_manifest_entry() { # <dir> <file>
+  printf '  %s  %s bytes  sha256:%s\n' "$2" \
+    "$(wc -c < "$1/$2" | tr -d ' ')" \
+    "$(sha256sum "$1/$2" | awk '{print $1}')" >> "$1/MANIFEST.txt"
+}
+cp -R "$TMP/win-real" "$TMP/dry-pe-stub"
+printf '\000\000\000\000' |
+  dd of="$TMP/dry-pe-stub/exact-windows.exe" bs=1 seek=64 conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-pe-stub"
+update_manifest_hash "$TMP/dry-pe-stub" exact-windows.exe
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-pe-stub"
+expect_status "dry-run MZ-only exe forged real" 1
+expect_contains "dry-run PE stub named" "kind payload is absent"
+cp -R "$TMP/win-real" "$TMP/dry-font-garbage"
+head -c 130000 /dev/zero > "$TMP/dry-font-garbage/fonts/Geist-Bold.ttf"
+regen_sums "$TMP/dry-font-garbage"
+update_manifest_hash "$TMP/dry-font-garbage" fonts/Geist-Bold.ttf
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-font-garbage"
+expect_status "dry-run garbage font forged real" 1
+cp -R "$TMP/mac-real" "$TMP/dry-zip-truncated"
+printf '\000\000\000\000' |
+  dd of="$TMP/dry-zip-truncated/Koko-macos-unsigned-abc.zip" \
+    bs=1 seek=1099978 conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-zip-truncated"
+update_manifest_hash "$TMP/dry-zip-truncated" Koko-macos-unsigned-abc.zip
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-zip-truncated"
+expect_status "dry-run truncated zip forged real" 1
+cp -R "$TMP/win-real" "$TMP/dry-lowercase-marker"
+make_text "$TMP/dry-lowercase-marker/not-a-build.txt" "marker"
+regen_sums "$TMP/dry-lowercase-marker"
+add_manifest_entry "$TMP/dry-lowercase-marker" not-a-build.txt
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-lowercase-marker"
+expect_status "dry-run lowercase marker forged real" 1
+expect_contains "dry-run lowercase marker named" "NOT-A-BUILD.txt"
+cp -R "$TMP/mac-refusal" "$TMP/dry-reserved"
+make_text "$TMP/dry-reserved/CON.txt" "x"
+regen_sums "$TMP/dry-reserved"
+add_manifest_entry "$TMP/dry-reserved" CON.txt
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-reserved"
+expect_status "dry-run reserved name artifact" 1
+expect_contains "dry-run reserved named" "windows-unsafe"
+cp -R "$TMP/lib-real" "$TMP/dry-versioned-stub"
+make_text "$TMP/dry-versioned-stub/libkoko_logic.so.1" "stub"
+regen_sums "$TMP/dry-versioned-stub"
+add_manifest_entry "$TMP/dry-versioned-stub" libkoko_logic.so.1
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-versioned-stub"
+expect_status "dry-run versioned lib stub forged real" 1
 
 # Changelog/tag states, on a fixture repo: dry-run + check-version
 # copied in (they cd relative to themselves), minimal files for
@@ -1987,6 +2265,19 @@ open(root + "/cicp-a.png", "wb").write(
     png(chunk(b"cICP", bytes([9, 13, 0, 1]))))
 open(root + "/cicp-b.png", "wb").write(
     png(chunk(b"cICP", bytes([1, 13, 0, 1]))))
+# Invalid chunk type / malformed rendering chunk / PLTE on a
+# grayscale image: identical copies must not compare as clean.
+open(root + "/badchunk.png", "wb").write(png(chunk(b"ab\x00d", b"x")))
+for name in ("gamma-short-a.png", "gamma-short-b.png"):
+    open(root + "/" + name, "wb").write(png(chunk(b"gAMA", b"\x00\x01")))
+def gray_png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 0, 0, 0, 0)
+    raw = b"\x00\x10\x20\x00\x30\x40"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+for name in ("gray-plte-a.png", "gray-plte-b.png"):
+    open(root + "/" + name, "wb").write(
+        gray_png(chunk(b"PLTE", b"\x00\x00\x00")))
 PYEOF2
 run python3 "$TMP/make_png_fixtures.py" "$TMP"
 expect_status "parity png fixtures written" 0
@@ -2012,6 +2303,28 @@ run python3 "$ROOT/scripts/parity/compare.py" pair \
   "$TMP/cicp-a.png" "$TMP/cicp-b.png"
 expect_status "parity cicp difference rejected" 2
 expect_contains "parity cicp difference named" "rendering metadata differs"
+
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/plain.png" "$TMP/badchunk.png"
+expect_status "parity invalid chunk type rejected" 2
+expect_contains "parity invalid chunk named" "invalid chunk type"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/gamma-short-a.png" "$TMP/gamma-short-b.png"
+expect_status "parity malformed gamma rejected" 2
+expect_contains "parity malformed gamma named" "gAMA chunk is 2 bytes"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/gray-plte-a.png" "$TMP/gray-plte-b.png"
+expect_status "parity grayscale PLTE rejected" 2
+expect_contains "parity grayscale PLTE named" "PLTE with colour type"
+# Case-only duplicate manifest scenes name the same files on a
+# case-insensitive capture filesystem.
+printf 'composer\tmain\tDark\t1280x820\ncomposer\tmain\tdark\t1280x820\n' \
+  > "$TMP/parity-case-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-empty" --manifest "$TMP/parity-case-manifest.tsv" \
+  --allow-missing
+expect_status "parity case-duplicate scene rejected" 2
+expect_contains "parity case-duplicate named" "duplicate scene"
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot

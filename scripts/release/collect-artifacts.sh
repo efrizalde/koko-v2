@@ -23,6 +23,15 @@ platform=$1
 root="${2-apps/koko}"
 artifact="${3:-}"
 out="dist/$platform"
+# An explicit empty root/artifact is a caller bug, not a request
+# for the default tree / search mode: an empty artifact silently
+# searched the root and collected whatever stale bits it found.
+if [ $# -ge 2 ] && [ -z "$root" ]; then
+  echo "error: search root is empty" >&2; exit 2
+fi
+if [ $# -ge 3 ] && [ -z "$artifact" ]; then
+  echo "error: artifact path is empty" >&2; exit 2
+fi
 
 case "$platform" in
   windows) patterns=('*.exe' '*.msi' '*.msix') ;;
@@ -129,6 +138,67 @@ check_magic() { # <path>
       echo "error: file has wrong magic (want $want): $1" >&2
       exit 1 ;;
   esac
+  # Magic alone is a stub: MZ with no PE signature, or PK with
+  # no end-of-central-directory / payload entry, is a truncated
+  # or renamed container, not a distributable.
+  case "$lower" in
+    *.exe|*.dll)
+      local off_hex off sig size
+      off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
+        od -An -tx1 | tr -d ' \n')
+      size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+      case "$size" in ''|*[!0-9]*) size=0 ;; esac
+      if [ "${#off_hex}" -ne 8 ]; then
+        echo "error: PE file has no DOS header: $1" >&2; exit 1
+      fi
+      off=$((16#${off_hex:6:2}${off_hex:4:2}${off_hex:2:2}${off_hex:0:2}))
+      sig=$(dd if="$1" bs=1 skip="$off" count=4 2>/dev/null |
+        od -An -tx1 | tr -d ' \n')
+      if [ "$off" -lt 64 ] || [ $((off + 4)) -gt "$size" ] ||
+         [ "$sig" != 50450000 ]; then
+        echo "error: PE file has no PE signature: $1" >&2; exit 1
+      fi
+      ;;
+    *.msix|*.apk|*.aab)
+      if ! tail -c 65558 "$1" 2>/dev/null |
+           grep -aqF "$(printf 'PK\005\006')"; then
+        echo "error: zip artifact is truncated (no end of central directory): $1" >&2
+        exit 1
+      fi
+      case "$lower" in
+        *.msix) entry=AppxManifest.xml ;;
+        *) entry=AndroidManifest.xml ;;
+      esac
+      if ! grep -aqF "$entry" "$1" 2>/dev/null; then
+        echo "error: zip artifact has no $entry entry: $1" >&2
+        exit 1
+      fi
+      ;;
+  esac
+}
+
+# check_windows_name <relative-path>: reserved device names and
+# trailing dot/space components cannot survive extraction on
+# Windows under the name the checksums describe.
+check_windows_name() {
+  local rel=$1 component comp_base old_ifs=$IFS
+  IFS=/; set -f
+  for component in $rel; do
+    case "$component" in
+      *.|*' ')
+        IFS=$old_ifs; set +f
+        echo "error: name has trailing dot/space component: $rel" >&2
+        exit 1 ;;
+    esac
+    comp_base=$(printf '%s' "${component%%.*}" | tr 'a-z' 'A-Z')
+    case "$comp_base" in
+      CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])
+        IFS=$old_ifs; set +f
+        echo "error: name is a Windows reserved device name: $rel" >&2
+        exit 1 ;;
+    esac
+  done
+  IFS=$old_ifs; set +f
 }
 
 # Runtime files Exact ships beside the executable (assets/,
@@ -160,6 +230,21 @@ collect_sidecars() { # <artifact-dir>
       echo "error: sidecar is a broken symlink: $sidecar" >&2
       exit 1
     fi
+    # Type is part of the sidecar contract: a directory wearing
+    # runtime.dll (or a regular file named assets) copied as-is
+    # and checksummed, but no loader opens it as the runtime.
+    case "$lower" in
+      *.dll)
+        if [ ! -f "$sidecar" ]; then
+          echo "error: sidecar dll is not a regular file: $sidecar" >&2
+          exit 1
+        fi ;;
+      assets|deck|shaders)
+        if [ ! -d "$sidecar" ]; then
+          echo "error: sidecar $name is not a directory: $sidecar" >&2
+          exit 1
+        fi ;;
+    esac
     # Duplicate names compare case-insensitively: a.dll and
     # A.DLL are distinct here but overwrite each other on a
     # Windows extraction, exactly like duplicate artifacts.
@@ -210,6 +295,7 @@ collect_sidecars() { # <artifact-dir>
           echo "error: sidecar name has newline/CR/backslash: $sidecar" >&2
           exit 1 ;;
       esac
+      check_windows_name "${entry#"$dir"/}"
       # Case-only duplicates inside the tree (assets/A.txt
       # beside assets/a.txt) overwrite each other on a
       # Windows extraction, exactly like top-level duplicates.
@@ -257,6 +343,7 @@ if [ -n "$artifact" ]; then
     exit 1
   fi
   [ -s "$artifact" ] || { echo "error: artifact is empty: $artifact" >&2; exit 1; }
+  check_windows_name "$(basename "$artifact")"
   check_magic "$artifact"
   cp "$artifact" "$out/"
   echo "collected: $artifact"
@@ -315,6 +402,7 @@ if [ -z "$artifact" ]; then
       echo "pass the intended artifact path explicitly" >&2
       exit 1
     fi
+    check_windows_name "$(basename "$file")"
     check_magic "$file"
     case "$(basename "$file")" in
       *$'\n'*|*$'\r'*|*\\*)

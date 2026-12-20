@@ -28,6 +28,12 @@ if [ $# -gt 1 ]; then
   echo "usage: check-perf-coverage.sh [repo-root]" >&2
   exit 2
 fi
+# No :- default: an explicit empty root checked the real repo
+# and passed, whatever tree the caller meant to guard.
+if [ $# -eq 1 ] && [ -z "$1" ]; then
+  echo "error: repo root is empty" >&2
+  exit 2
+fi
 root="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 gate_rs="$root/crates/koko-core/examples/perf_gate.rs"
 doc="$root/docs/release-perf-gate.md"
@@ -147,6 +153,15 @@ else
     echo "perf coverage: perf job has continue-on-error; gate is advisory" >&2
     fail=1
   fi
+  # Any condition in the perf job makes the gate conditional:
+  # literal-comparison spellings (1 == 2, github.ref == 'never')
+  # disable it with no falsy literal to enumerate. A gate that
+  # only sometimes runs is not the gate the doc claims.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE '^[[:space:]]*if:'; then
+    echo "perf coverage: perf job/step has an if: condition; gate is conditional" >&2
+    fail=1
+  fi
   # Any false condition in the job (job- or step-level, any
   # spacing or ${{ }} wrapping) disables the gate while keeping
   # every step text this script greps for. GitHub's other falsy
@@ -259,6 +274,19 @@ forbid "$doc" "not yet wired" "doc still calls medians ceilings unwired"
 need_code_re "$idle" '^seconds="\$\{2-30\}"$' "measure-idle default window changed"
 need_code_re "$idle" '^budget="\$\{3-1\}"$' "measure-idle default budget changed"
 need "$doc" "measure-idle.sh <pid> 30 1" "idle procedure missing from doc"
+# A later reassignment (seconds=5 after the guarded default)
+# shrinks the window while the default line still greps; the
+# same for a second ceilings= assignment overriding the first.
+for guarded in "$idle:seconds" "$idle:budget" "$medians:ceilings"; do
+  gfile=${guarded%:*}; gvar=${guarded##*:}
+  if [ -f "$gfile" ]; then
+    gcount=$(grep -cE "^$gvar=" "$gfile" || true)
+    if [ "$gcount" -ne 1 ]; then
+      echo "perf coverage: $gvar assigned $gcount times in ${gfile#"$root"/}, want 1" >&2
+      fail=1
+    fi
+  fi
+done
 
 # Honesty markers: the doc must keep saying what the gate does
 # not prove. Losing these turns a CPU-side ceiling into an

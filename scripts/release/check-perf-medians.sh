@@ -75,7 +75,15 @@ while IFS= read -r line || [ -n "$line" ]; do
   # the verdict and must not make every line unparseable.
   line=${line%$'\r'}
   case "$line" in
-    "perf gate: PASS") pass_line=1; continue ;;
+    "perf gate: PASS")
+      # Exactly one PASS, after the measurements: a spliced log
+      # (PASS from one run, medians from another) or a second
+      # PASS line is not one perf_gate run's evidence.
+      if [ "$pass_line" -ne 0 ]; then
+        echo "perf medians: duplicate 'perf gate: PASS' line" >&2
+        fail=1
+      fi
+      pass_line=1; continue ;;
     "perf gate: FAIL")
       echo "perf medians: perf_gate reported FAIL" >&2
       fail=1
@@ -83,6 +91,10 @@ while IFS= read -r line || [ -n "$line" ]; do
     *": median "*" ms, budget "*" ms, "*) ;;
     *) continue ;;
   esac
+  if [ "$pass_line" -ne 0 ]; then
+    echo "perf medians: measurement after 'perf gate: PASS' line" >&2
+    fail=1
+  fi
   if [[ $line =~ ^(.+):\ median\ ([0-9]+(\.[0-9]+)?)\ ms,\ budget\ ([0-9]+(\.[0-9]+)?)\ ms,\ (PASS|FAIL)$ ]]; then
     label="${BASH_REMATCH[1]}"
     median="${BASH_REMATCH[2]}"

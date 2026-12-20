@@ -31,9 +31,19 @@ toml_version() {
     /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
              gsub(/[ \t]/, "", line); f = (line == table) }
     f && /^[ \t]*version[ \t]*=/ {
-      if (match($0, /"[^"]*"/) || match($0, /'\''[^'\'']*'\''/)) {
-        print substr($0, RSTART + 1, RLENGTH - 2); exit
+      # The quoted value must be the whole value: junk before it
+      # (version = foo "0.1.0") or after it (version = "0.1.0"
+      # garbage) is invalid TOML whose first quoted string used
+      # to stand in for a version no parser would read.
+      rest = $0; sub(/^[ \t]*version[ \t]*=[ \t]*/, "", rest)
+      if (match(rest, /^"[^"]*"/) || match(rest, /^'\''[^'\'']*'\''/)) {
+        tail = substr(rest, RLENGTH + 1)
+        if (tail ~ /^[ \t]*(#.*)?$/) {
+          print substr(rest, 2, RLENGTH - 2)
+        } else print "__BAD__"
+        exit
       }
+      print "__BAD__"; exit
     }
   ' "$1"
 }
@@ -45,7 +55,7 @@ ws=$(toml_version Cargo.toml workspace.package)
 # release version, so it must be semver-shaped X.Y.Z with an
 # optional prerelease/build suffix.
 if ! printf '%s' "$ws" | grep -qE \
-  '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
+  '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
   echo "error: workspace version '$ws' is not semver X.Y.Z" >&2
   exit 1
 fi
@@ -145,6 +155,20 @@ if [ "$tauri_version" != "$ws" ]; then
   echo "does not match workspace $ws" >&2
   bad=1
 fi
+# Duplicate [package] version keys (or a duplicate [package]
+# table) in the Tauri manifest: first-wins parsing hid whichever
+# value drifted, exactly as in [workspace.package] above.
+tauri_count=$(awk '
+  /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+          gsub(/[ \t]/, "", line); f = (line == "[package]")
+          if (f) tables++ }
+  f && /^[ \t]*version[ \t]*=/ { n++ }
+  END { print (n + 0) " " (tables + 0) }
+' "$tauri_cargo" 2>/dev/null)
+if [ "$tauri_count" != "1 1" ]; then
+  echo "error: $tauri_cargo has version/table count '$tauri_count', want '1 1'" >&2
+  bad=1
+fi
 # Top-level "version" value in a JSON file only. Matching the
 # first occurrence anywhere would pass on a nested build.version
 # (or a string mentioning the workspace version) while the app
@@ -193,9 +217,10 @@ json_top_version() {
     # truncated {"version": "0.1.0" (or trailing garbage after
     # the closing brace) is not a carrier any tool can read,
     # and matching its version proved nothing.
-    seen_top = 0; closed_top = 0
+    seen_top = 0; closed_top = 0; skeleton = ""; first_sig = ""
     while (i <= n) {
       c = substr(buf, i, 1)
+      if (first_sig == "" && c !~ /[ \t\r\n]/) first_sig = c
       if (closed_top && c !~ /[ \t\r\n]/) bad = 1
       if (c == "\"") {
         # Parse one string token.
@@ -226,14 +251,17 @@ json_top_version() {
                 } else { v = v substr(buf, m, 1); m++ }
               }
               if (m > n) bad = 1  # unterminated value string
-              count++; value = v; i = m + 1; continue
+              count++; value = v; skeleton = skeleton "\"S\":\"S\""
+              i = m + 1; continue
             }
             # Present but not a string: not a version at all.
             bad = 1
           }
         }
+        skeleton = skeleton "\"S\""
         i = j + 1; continue
       }
+      if (c !~ /[ \t\r\n]/) skeleton = skeleton c
       if (c == "{" || c == "[") {
         depth++
         if (depth == 1) seen_top = 1
@@ -245,6 +273,20 @@ json_top_version() {
       i++
     }
     if (!seen_top || depth != 0) bad = 1
+    # A top-level array/string is not a version carrier object:
+    # its nested/absent version read as __ABSENT__ and the
+    # optional carriers passed unchecked. Punctuation skeleton
+    # (strings collapsed to "S") catches trailing/double commas
+    # and empty slots a depth counter alone waves through.
+    if (first_sig != "{") bad = 1
+    if (skeleton ~ /(,,|,\}|,\]|\{,|\[,|:,|:\}|:\]|::)/) bad = 1
+    # Adjacent value tokens with no comma/colon between them.
+    if (skeleton ~ /("S""S"|"S"[0-9{\[]|[0-9}\]]"S"|[}\]][{\[])/) bad = 1
+    if (skeleton ~ /[A-Za-z]/) {
+      rest = skeleton
+      gsub(/"S"|true|false|null|-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?/, "", rest)
+      if (rest ~ /[A-Za-z]/) bad = 1
+    }
     if (bad || count > 1) print "__BAD__"
     else if (count == 1) print value
     else print "__ABSENT__"

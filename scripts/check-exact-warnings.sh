@@ -92,13 +92,13 @@ clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
 # too: they are the same diagnostic under format drift, and
 # counting zero of them passes any ceiling by construction.
 errors=$(printf '%s\n' "$clean" \
-  | grep -ciE '^[[:space:]]*(\[[[:space:]]*)?error[[:space:]]*(\]|\[|:)' || true)
+  | grep -ciE '(^|[^A-Za-z])(\[[[:space:]]*)?error[[:space:]]*(\]|\[|:|\(([A-Za-z0-9_-]{2,}|[A-Za-rt-z0-9_-])\):)' || true)
 if [ "$errors" -gt 0 ]; then
   echo "error: exact check reported $errors error(s)" >&2
   exit 1
 fi
 count=$(printf '%s\n' "$clean" \
-  | grep -ciE '^[[:space:]]*(\[[[:space:]]*)?warning[[:space:]]*(\]|\[|:)' || true)
+  | grep -ciE '(^|[^A-Za-z])(\[[[:space:]]*)?warning[[:space:]]*(\]|\[|:|\(([A-Za-z0-9_-]{2,}|[A-Za-rt-z0-9_-])\):)' || true)
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then
   echo "error: $count exact warnings exceed ceiling $ceiling;" >&2
