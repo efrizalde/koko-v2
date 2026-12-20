@@ -350,6 +350,9 @@ jobs:
           cargo test --locked --release -p exact-linux --test pixels a_styled_field_paints
           cargo test --locked --release -p exact-windows --features directwrite --test labels
           cargo test --locked --release -p exact-windows --features directwrite --lib labels::
+          cargo test --locked --release -p exact-linux --test pictures symbol
+          cargo test --locked --release -p exact-linux --test pictures current_color
+          cargo test --locked --release -p exact-windows --lib images::tests::an_http_image_fetches_then_caches
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
