@@ -280,11 +280,12 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-43 audit at
-integration `cc8272c` (round 70 merged — docs42
-`2611397`, tests54 `37456c7`, testscore44 `46ba029`),
-CI run 50680981043 10/10; no new MVP result claimed
-in this audit); the exe/installer remain
+fork-tests wired `5dfaffa`; round-44 audit at
+integration `f39f275` (round 71 merged — docs43
+`a63ce61`, tests55 `5a84807` (data 730 tests),
+testscore45 `835a3b7`), CI run 50683382111 10/10;
+MVP run 50681904107 queued, no result claimed from
+it in this audit); the exe/installer remain
 unsigned and device-untested).
 Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a

@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `cc8272c` (2026-12-21): M1–M4 done;
+Status at integration HEAD `f39f275` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,18 +29,18 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50680981043 on HEAD `cc8272c`, all 10 passing;
-round 70 merged — docs42 `2611397`, tests54 `37456c7`
-surface folds canonical, junk identities drop,
-testscore44 `46ba029` padded menu, note, and part
+50683382111 on HEAD `f39f275`, all 10 passing;
+round 71 merged — docs43 `a63ce61`, tests55 `5a84807`
+raw rows and nested fold fields canonical (data 730
+tests), testscore45 `835a3b7` padded outbound link
 identities fold; parity merge `0fb2172` landed the seeded Geist
 capture and numbers from MVP run 50663825220 on
 integration; fork slice 18 landed (editor authored
 fonts `db770b5e98`, inline Svg bound paint
 `51c85e30e5`, baseline verdict `0462d21671`, merged
 fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; no new MVP result claimed
-in this audit);
+fork-tests wired `5dfaffa`; MVP run 50681904107 queued,
+no result claimed from it in this audit);
 quality40 scripts slice still dirty/in flight; honest
 estimate ~89%, not 90%, device test still zero,
 unsigned exe/installer). The Windows preview

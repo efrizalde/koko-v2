@@ -263,7 +263,20 @@ unchanged — sidebar 94.68% / 94.61%, transcript 85.51% /
 scripts slice still dirty/in flight; fork pin unchanged
 at `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested, not
-release-ready; honest estimate ~89%, not 90%)
+release-ready; honest estimate ~89%, not 90%), and again at `f39f275` (round
+71 merged — docs43 `a63ce61`, tests55 `5a84807` raw
+rows and nested fold fields canonical (data 730 tests),
+testscore45 `835a3b7` padded outbound link identities
+fold; CI run 50683382111 10/10; fork slice 18 landed;
+seeded Geist numbers unchanged — sidebar 94.68% / 94.61%,
+transcript 85.51% / 85.43%, composer draft 93.47% /
+93.60%, model-picker 90.45% / 91.36% light/dark, no
+parity claim; quality40 scripts slice still dirty/in
+flight; MVP run 50681904107 queued, no result claimed
+from it; fork pin unchanged at `a6be2ba2be`; device test
+still zero, single-file `koko.exe` and unsigned installer
+device-untested, not release-ready; honest estimate
+~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
