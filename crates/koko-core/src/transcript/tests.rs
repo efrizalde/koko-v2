@@ -1847,6 +1847,142 @@ fn pr_marker_reason_padded_or_cased_still_labels() {
 }
 
 #[test]
+fn marker_rows_blank_padded_and_invalid_counts() {
+    let row = |kind: MarkerKind| {
+        let block = Block::Marker {
+            turn_id: "t1".into(),
+            seq: 1,
+            at: String::new(),
+            kind,
+        };
+        let Block::Marker { kind, .. } = &block else {
+            unreachable!()
+        };
+        super::detail_rows::marker_row(&block, kind)
+    };
+    // Settings divider: blank parts drop, padding trims, an
+    // all-blank change still names itself.
+    let settings = |provider: &str, model: Option<&str>, effort: Option<&str>| {
+        row(MarkerKind::SettingsChanged {
+            provider: provider.into(),
+            model: model.map(str::to_string),
+            effort: effort.map(str::to_string),
+        })
+        .text
+    };
+    assert_eq!(
+        settings(" Codex ", Some("  "), Some(" high ")),
+        "Codex · high"
+    );
+    assert_eq!(settings(" ", Some(""), None), "Settings changed");
+    // Rotation: zero window is no window; used past the
+    // window clamps; one token is singular.
+    let rotation = |used: u64, window: Option<u64>| {
+        row(MarkerKind::Rotation {
+            reason: String::new(),
+            pending: false,
+            used_tokens: used,
+            window_tokens: window,
+        })
+        .text
+    };
+    assert_eq!(rotation(5, Some(0)), "Context refreshed");
+    assert_eq!(rotation(9, Some(4)), "Context refreshed (4 of 4 tokens)");
+    assert_eq!(rotation(1, Some(1)), "Context refreshed (1 of 1 token)");
+    // History: blank machine, singular count, omitted adds.
+    let history = row(MarkerKind::History {
+        from_machine_name: "  ".into(),
+        from_title: String::new(),
+        items: vec![json!({})],
+        omitted: 0,
+    });
+    assert_eq!(history.text, "Earlier messages");
+    assert_eq!(history.meta, "1 message");
+    let history = row(MarkerKind::History {
+        from_machine_name: " studio ".into(),
+        from_title: String::new(),
+        items: vec![json!({})],
+        omitted: u32::MAX,
+    });
+    assert_eq!(history.text, "Earlier on studio");
+    assert_eq!(
+        history.meta,
+        format!("{} messages", u64::from(u32::MAX) + 1)
+    );
+    // Browser host: blank names a page, padding trims.
+    for (host, resolved, text) in [
+        (" ", true, "Opened a page"),
+        (" example.com ", true, "Opened example.com"),
+        ("", false, "Open a page?"),
+        ("example.com", false, "Open example.com?"),
+    ] {
+        assert_eq!(
+            row(MarkerKind::BrowserOpen {
+                host: host.into(),
+                resolved,
+            })
+            .text,
+            text
+        );
+    }
+    // Outside-repo names: blanks drop, duplicates collapse,
+    // an empty list carries no dangling colon.
+    assert_eq!(
+        row(MarkerKind::OutsideRepoChanged {
+            names: vec![" api ".into(), String::new(), "api".into(), "web".into()],
+        })
+        .text,
+        "Changed outside this repo: api, web"
+    );
+    assert_eq!(
+        row(MarkerKind::OutsideRepoChanged { names: vec![] }).text,
+        "Changed outside this repo"
+    );
+}
+
+#[test]
+fn pr_marker_blank_owner_repo_and_zero_number() {
+    let row = |kind: MarkerKind| {
+        let block = Block::Marker {
+            turn_id: "t1".into(),
+            seq: 1,
+            at: String::new(),
+            kind,
+        };
+        let Block::Marker { kind, .. } = &block else {
+            unreachable!()
+        };
+        super::detail_rows::marker_row(&block, kind)
+    };
+    // PR card: blank owner/repo and number 0 render no
+    // "/ #0" and carry no actions; padding trims.
+    let pr = |owner: &str, repo: &str, number: u64| {
+        row(MarkerKind::PullRequest {
+            link: PullRequestLink {
+                owner: owner.into(),
+                repo: repo.into(),
+                number,
+                url: " https://example.invalid/7 ".into(),
+                reason: "created".into(),
+            },
+        })
+    };
+    let blank = pr(" ", "", 0);
+    assert_eq!(blank.text, "Pull request");
+    assert_eq!(blank.detail, "");
+    assert_eq!(blank.action_id, "");
+    assert_eq!(blank.secondary_id, "");
+    assert_eq!(blank.action_params, "");
+    assert_eq!(pr("", "r", 7).text, "Pull request #7");
+    assert_eq!(pr("o", "r", 0).text, "o/r");
+    let named = pr(" o ", " r ", 7);
+    assert_eq!(named.text, "o/r #7");
+    assert_eq!(named.detail, "o/r");
+    assert_eq!(named.extra, "https://example.invalid/7");
+    assert_eq!(named.action_id, "open-pr");
+}
+
+#[test]
 fn prepend_page_keeps_blank_id_blocks_and_float_check_counts() {
     let page = |entries: &[Value]| {
         serde_json::from_value::<koko_protocol::transcript::ThreadsGetResult>(json!({

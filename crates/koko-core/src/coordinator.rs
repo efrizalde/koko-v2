@@ -183,11 +183,12 @@ pub fn validate_target(
 ) -> Result<CoordinatorTarget, &'static str> {
     // Kind is trimmed like model/effort below, and a blank
     // kind names no harness even if a malformed catalog row
-    // carries one.
+    // carries one. The catalog side trims too: padding on a
+    // catalog row is not a different harness.
     let kind = target.provider.kind.trim();
     let provider = statuses
         .iter()
-        .find(|candidate| !kind.is_empty() && candidate.kind == kind)
+        .find(|candidate| !kind.is_empty() && candidate.kind.trim() == kind)
         .filter(|candidate| candidate.available)
         .ok_or(NO_HARNESS_ERROR)?;
     let model = target

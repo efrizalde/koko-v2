@@ -190,7 +190,7 @@ pub fn schedule_draft_problems(draft: &ScheduleDraft) -> Vec<String> {
                 problems.push("Use a 24-hour time like 09:00.".to_string());
             }
         }
-        ScheduleTiming::Cron { expr } if expr.split_whitespace().count() != 5 => {
+        ScheduleTiming::Cron { expr } if !valid_cron(expr) => {
             problems.push("Cron needs five fields: minute hour day month weekday.".to_string());
         }
         ScheduleTiming::Unknown => {
@@ -213,6 +213,72 @@ fn valid_hhmm(time: &str) -> bool {
         && m.bytes().all(|b| b.is_ascii_digit())
         && h.parse::<u32>().is_ok_and(|h| h < 24)
         && m.parse::<u32>().is_ok_and(|m| m < 60)
+}
+
+/// Five-field cron with each field in range. Field count
+/// alone let "99 99 99 99 99" (and any five words) reach the
+/// daemon as a saveable draft. Lists, ranges, steps, `*`,
+/// month/weekday names, and `?` for day fields are the
+/// spellings cron parsers share; anything else is refused
+/// here rather than guessed at.
+fn valid_cron(expr: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    // (low, high, names, first named value, `?` allowed)
+    let fields: [(u32, u32, &[&str], u32, bool); 5] = [
+        (0, 59, &[], 0, false),
+        (0, 23, &[], 0, false),
+        (1, 31, &[], 0, true),
+        (1, 12, &MONTHS, 1, false),
+        (0, 7, &DAYS, 0, true),
+    ];
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    parts.len() == 5
+        && parts.iter().zip(fields).all(|(field, spec)| {
+            let (low, high, names, names_from, question) = spec;
+            if *field == "?" {
+                return question;
+            }
+            let value = |word: &str| -> Option<u32> {
+                if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) {
+                    return word.parse().ok();
+                }
+                names
+                    .iter()
+                    .position(|name| word.eq_ignore_ascii_case(name))
+                    .and_then(|index| u32::try_from(index).ok())
+                    .map(|index| index + names_from)
+            };
+            field.split(',').all(|item| {
+                let (base, step) = match item.split_once('/') {
+                    Some((base, step)) => (base, Some(step)),
+                    None => (item, None),
+                };
+                // A step of 0 (or a signed/huge one) never
+                // advances; it is not a schedule.
+                if step.is_some_and(|step| {
+                    step.is_empty()
+                        || !step.bytes().all(|b| b.is_ascii_digit())
+                        || step.parse::<u32>().map_or(true, |step| step == 0)
+                }) {
+                    return false;
+                }
+                if base == "*" {
+                    return true;
+                }
+                match base.split_once('-') {
+                    Some((from, to)) => match (value(from), value(to)) {
+                        (Some(from), Some(to)) => {
+                            (low..=high).contains(&from) && (low..=high).contains(&to) && from <= to
+                        }
+                        _ => false,
+                    },
+                    None => value(base).is_some_and(|value| (low..=high).contains(&value)),
+                }
+            })
+        })
 }
 
 /// A starter template the editor offers (0.2.5 #665). Applying
