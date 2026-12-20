@@ -5036,6 +5036,84 @@ for dup in 'env:
 done
 cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 
+echo "== silent-pass gates (round 59) =="
+# The warn abbreviation had per-diagnostic counting but no
+# summary floor, and non-decimal/repeat summary counts read
+# as one diagnostic: each passed a ceiling of 1.
+for summary59 in 'warns: 5' 'warn count: 5' '5 warns generated' \
+    'warnings: 0x5' 'warnings: +5' 'warnings: 1e1' \
+    'warning (x5) lower-row-lookup' 'warnings x5' \
+    'errors: 0x2'; do
+  printf '%s\nok\n' "$summary59" > "$TMP/log-summary59"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" \
+    "$TMP/log-summary59"
+  expect_status "exact summary counted: $summary59" 1
+done
+for summary59 in 'warnings: 0x1' 'warnings: 1e0' 'warns: 1'; do
+  printf '%s\nok\n' "$summary59" > "$TMP/log-summary59"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" \
+    "$TMP/log-summary59"
+  expect_status "exact summary at ceiling passes: $summary59" 0
+done
+# A canonical label with a timed value but no statistic word,
+# or a bare elapsed-time line, was ignored beside the
+# canonical medians.
+for extra59 in 'build_rows: 999.000 ms' 'took 999ms' \
+    'elapsed: 1.2 s' 'group_turns 999 us'; do
+  cp "$perf_log" "$TMP/perf-extra59.log"
+  printf '%s\n' "$extra59" >> "$TMP/perf-extra59.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/perf-extra59.log"
+  expect_status "perf timed line spliced rejected: $extra59" 1
+done
+# Elapsed far under the requested window (sleep that did not
+# sleep) reported 0.000% over 0.01s of a 1s window and passed.
+printf '1000.00 900.00\n' > "$procfix/uptime"
+write_stat 100 555 S
+( sleep 0.3; printf '1000.01 900.00\n' > "$procfix/uptime" ) &
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 1
+expect_status "idle undershoot window refused" 1
+expect_contains "idle undershoot named" "far under"
+wait
+rm -f "$procfix/uptime"
+# Toolchain/profile env hooks kept every guarded step text
+# while changing what the perf gate builds with.
+sed -i '/^    name: Perf gate/a\    env:\n      RUSTUP_TOOLCHAIN: nightly' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf job RUSTUP_TOOLCHAIN env caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^env:/a\  CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "workflow CARGO_PROFILE env caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    env:\n      CARGO_HOME: /tmp/evil' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf job CARGO_HOME env caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# A root [package] version is a carrier the member loop never
+# reads ("." is not a listed member); it must inherit.
+cp "$ROOT/scripts/release/check-version.sh" \
+  "$VFIX/scripts/release/"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n[package]\nname = "rootpkg"\nversion = "9.9.9"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version root package drift" 1
+expect_contains "check-version root package named" "root Cargo.toml"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n["package"]\nname = "rootpkg"\nversion = "9.9.9"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version quoted root package drift" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n[package]\nname = "rootpkg"\nversion.workspace = true\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version root package inherits" 0
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

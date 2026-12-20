@@ -280,6 +280,19 @@ if LC_ALL=C awk -v e="$elapsed" -v s="$seconds" \
        "${seconds}s window (suspend/clock step); not measurable" >&2
   exit 1
 fi
+# The mirror image: elapsed far UNDER the requested window
+# means the window was never observed -- the sampling loop
+# decrements requested slices whether or not sleep actually
+# slept (a shimmed/no-op sleep, or one interrupted by a
+# signal each slice), so a busy process reported 0.000% over
+# 0.01s of a requested 1s window and passed any budget. Real
+# sleep overshoots, never undershoots by half.
+if LC_ALL=C awk -v e="$elapsed" -v s="$seconds" \
+     'BEGIN { exit !(e < s * 0.5) }'; then
+  echo "error: elapsed ${elapsed}s far under the requested" \
+       "${seconds}s window (sleep did not sleep); not measurable" >&2
+  exit 1
+fi
 
 # LC_ALL=C: the report is parsed by humans and scripts alike;
 # a comma-decimal locale must not turn 0.033% into "0,033%".
