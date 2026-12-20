@@ -503,9 +503,14 @@ impl Koko {
                     (&mut self.transcript_scroll_height, 3),
                     (&mut self.transcript_first_offset, 5),
                 ] {
-                    let value = arg_f64(args, index);
-                    if value.is_finite() && value >= 0.0 {
-                        *slot = value;
+                    // A missing/non-number metric is no
+                    // reading: reading it as 0 and would
+                    // snap the recorded position to the top.
+                    if let Some(Value::Number(value)) = args.get(index)
+                        && value.is_finite()
+                        && *value >= 0.0
+                    {
+                        *slot = *value;
                     }
                 }
                 if let Some(key) = arg_str_opt(args, 4) {

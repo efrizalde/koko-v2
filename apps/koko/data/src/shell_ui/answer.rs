@@ -7,6 +7,17 @@ use super::*;
 /// Rail pages the Contract renders; anything else names no
 /// page (a bogus pick or corrupt saved page would strand the
 /// rail where no button highlights, and persist that).
+/// A move delta arg, or `None` when it names no move:
+/// missing, non-number, fractional, or non-finite. Reading
+/// it as 0 would still clamp a stale selection onto a real
+/// row nobody picked.
+fn move_delta(args: &[Value]) -> Option<i64> {
+    match args.first() {
+        Some(Value::Number(n)) if n.is_finite() && n.fract() == 0.0 => Some(f64_i64(*n)),
+        _ => None,
+    }
+}
+
 fn is_rail_page(page: &str) -> bool {
     matches!(
         page,
@@ -306,8 +317,9 @@ impl Koko {
             }
             "paletteMove" => {
                 let rows = self.shell_palette_rows();
-                if !rows.is_empty() {
-                    let delta = f64_i64(arg_f64(args, 0));
+                if !rows.is_empty()
+                    && let Some(delta) = move_delta(args)
+                {
                     let at = usize_i64(self.shell.palette.selected).saturating_add(delta);
                     self.shell.palette.selected =
                         usize::try_from(at.clamp(0, usize_i64(rows.len()) - 1)).unwrap_or(0);
@@ -421,10 +433,9 @@ impl Koko {
                 _ => {}
             },
             "sessionsMove" => {
-                self.shell
-                    .sessions
-                    .dialog
-                    .move_selection(f64_i64(arg_f64(args, 0)));
+                if let Some(delta) = move_delta(args) {
+                    self.shell.sessions.dialog.move_selection(delta);
+                }
             }
             "sessionsSelect" => {
                 // A bogus index selects nothing, not row zero.
@@ -490,8 +501,12 @@ impl Koko {
             "dockResize" => {
                 // NaN clamps to NaN: a NaN width renders and
                 // persists as null instead of keeping the width.
-                let width = arg_f64(args, 0);
-                if width.is_finite() {
+                // A missing/non-number arg is no reading either:
+                // reading it as 0, the minimum width.
+                if let Some(Value::Number(width)) = args.first()
+                    && width.is_finite()
+                {
+                    let width = *width;
                     self.shell.dock.width = width.clamp(DOCK_MIN_WIDTH, DOCK_MAX_WIDTH);
                     self.shell.persist_dirty = true;
                 }

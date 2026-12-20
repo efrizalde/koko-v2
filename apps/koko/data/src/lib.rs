@@ -96,8 +96,8 @@ mod source;
 mod transcript_rows;
 pub(crate) use composer::SendMode;
 pub(crate) use helpers::{
-    arg_f64, arg_index, arg_str, arg_str_opt, arg_u64, base64_decode, base64_encode,
-    daemon_http_base, find_result_surfaces, find_segments, glyph_name, image_media_type, row_shape,
+    arg_index, arg_str, arg_str_opt, arg_u64, base64_decode, base64_encode, daemon_http_base,
+    find_result_surfaces, find_segments, glyph_name, image_media_type, row_shape,
     row_shape_default, split_patch_files, url_encode,
 };
 pub(crate) use link_state::{ListUpdate, ThreadSource};
@@ -128,6 +128,8 @@ mod fold_source_tests;
 mod link_state_tests;
 #[cfg(test)]
 mod m8_detail_fold_tests;
+#[cfg(test)]
+mod missing_number_tests;
 #[cfg(test)]
 mod numeric_edge_tests;
 #[cfg(test)]
