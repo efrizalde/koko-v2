@@ -24,7 +24,7 @@ pub(crate) use koko_core::onboarding::{
     onboarding_gate, prefs_permission_warning,
 };
 pub(crate) use koko_core::settings_model::{
-    MaterialVariant, ProviderAccess, SwitchState, SystemTheme, WindowChoice,
+    MaterialVariant, ProviderAccess, SystemTheme, WindowChoice,
 };
 pub(crate) use koko_protocol::composer::{AccountSummary, ProviderStatus};
 pub(crate) use koko_protocol::methods;

@@ -6,9 +6,9 @@ use super::{
     Answer, ContractValue, DataError, Json, Koko, MaterialKind, MaterialPlatform, MaterialVariant,
     McpAccess, ProviderAccess, SettingsCtx, SettingsSection, SettingsTab, SettingsTabRow,
     SettingsToast, Store, SwitchState, ThemePreference, TranslucencyScope, Value, VariantMaterial,
-    ZOOM_STEPS, arg_bool, arg_bool_opt, arg_f64, arg_index, arg_str, density_from_wire, json,
-    methods, mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value,
-    preview_folders, search_enter_pick, shapes, theme_from_wire, window_from_wire,
+    ZOOM_STEPS, arg_bool_opt, arg_f64, arg_index, arg_str, density_from_wire, json, methods,
+    mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value, preview_folders,
+    search_enter_pick, shapes, theme_from_wire, window_from_wire,
 };
 
 impl Koko {
@@ -170,11 +170,16 @@ impl Koko {
                 let key = arg_str(args, 0);
                 let text = arg_str(args, 1);
                 let number = arg_f64(args, 2);
-                let state = if arg_bool(args, 3) {
-                    SwitchState::On
-                } else {
-                    SwitchState::Off
-                };
+                // A missing/non-bool switch arg carries no
+                // reading; reading it as off would persist
+                // false over a chosen switch/scope.
+                let state = arg_bool_opt(args, 3).map(|on| {
+                    if on {
+                        SwitchState::On
+                    } else {
+                        SwitchState::Off
+                    }
+                });
                 self.settings_local(&key, &text, number, state);
             }
             "settingsMixedUse" => {
@@ -208,13 +213,18 @@ impl Koko {
                 self.announce();
             }
             "settingsPlatform" => {
-                self.settings_page.platform = match arg_str(args, 0).as_str() {
-                    "macos" => MaterialPlatform::MacOs,
-                    "windows" => MaterialPlatform::Windows,
-                    "linux-blur" => MaterialPlatform::LinuxBlur,
-                    "none" => MaterialPlatform::None,
-                    _ => MaterialPlatform::LinuxSharp,
-                };
+                // An unknown platform word keeps the reported
+                // platform instead of resetting it to
+                // LinuxSharp (which also swaps the backdrop
+                // row for a blur slider).
+                match arg_str(args, 0).as_str() {
+                    "macos" => self.settings_page.platform = MaterialPlatform::MacOs,
+                    "windows" => self.settings_page.platform = MaterialPlatform::Windows,
+                    "linux-blur" => self.settings_page.platform = MaterialPlatform::LinuxBlur,
+                    "linux-sharp" => self.settings_page.platform = MaterialPlatform::LinuxSharp,
+                    "none" => self.settings_page.platform = MaterialPlatform::None,
+                    _ => {}
+                }
                 self.announce();
             }
             "settingsNotificationStatus" => {
@@ -257,8 +267,21 @@ impl Koko {
     /// Routes an edit, special-casing toggles that are not plain
     /// document paths (disabled providers, MCP allowlist, OMP).
     pub(super) fn settings_edit_typed(&mut self, store: &mut Store, path: &str, value: Json) {
+        // An empty path names no setting; applying it would
+        // persist a "" entry (or a "" row status).
+        if path.is_empty() {
+            return;
+        }
         if let Some(kind) = path.strip_prefix("disabled_providers.") {
-            let enabled = value.as_bool().unwrap_or(true);
+            // Only a bool reading enables/disables; a garbage
+            // typed value used to read as enabled and
+            // re-enable a provider the user turned off.
+            let Some(enabled) = value.as_bool() else {
+                return;
+            };
+            if kind.is_empty() {
+                return;
+            }
             let params = self.settings_page.store.as_mut().and_then(|s| {
                 s.set_provider_disabled(
                     kind,
@@ -276,7 +299,15 @@ impl Koko {
         if let Some(rest) = path.strip_prefix("coordinator_mcp_servers.")
             && let Some((kind, server)) = rest.split_once('.')
         {
-            let on = value.as_bool().unwrap_or(false);
+            // Only a bool reading allows/denies; a garbage
+            // typed value used to read as denied and drop
+            // the server from the allowlist.
+            let Some(on) = value.as_bool() else {
+                return;
+            };
+            if kind.is_empty() || server.is_empty() {
+                return;
+            }
             let params = self.settings_page.store.as_mut().and_then(|s| {
                 s.set_coordinator_mcp(
                     kind,
@@ -293,7 +324,11 @@ impl Koko {
             return;
         }
         if path == "providers.omp.env.OMP_PROFILE" {
-            let pick = value.as_str().unwrap_or_default().to_string();
+            // Only a text pick names a profile; a non-text
+            // value used to clear the stored profile.
+            let Some(pick) = value.as_str().map(str::to_string) else {
+                return;
+            };
             let current = self
                 .settings_page
                 .doc()
@@ -311,21 +346,33 @@ impl Koko {
             self.settings_edit(store, path, Json::String(next));
             return;
         }
-        if path.starts_with("compaction.auto_compact_tokens.") {
+        if let Some(provider) = path.strip_prefix("compaction.auto_compact_tokens.") {
+            if provider.is_empty() {
+                return;
+            }
+            // Only a real count sets the threshold and only
+            // the Default choice (or clearing the text row)
+            // clears it; garbage used to fall through to
+            // Null and silently clear a chosen threshold.
             let tokens = match &value {
-                Json::Number(number) => number.as_u64(),
-                Json::String(text) if text == "Default" || text.is_empty() => None,
-                Json::String(text) => text.parse::<u64>().ok(),
+                Json::Number(number) => number.as_u64().map(Some),
+                Json::String(text) if text == "Default" || text.is_empty() => Some(None),
+                Json::String(text) => text.parse::<u64>().ok().map(Some),
                 _ => None,
             };
             match tokens {
-                Some(tokens) => self.settings_edit(store, path, json!(tokens)),
-                None => self.settings_edit(store, path, Json::Null),
+                Some(Some(tokens)) => self.settings_edit(store, path, json!(tokens)),
+                Some(None) => self.settings_edit(store, path, Json::Null),
+                None => {}
             }
             return;
         }
         if path == "network.enabled" {
-            let enabled = value.as_bool().unwrap_or(false);
+            // Only a bool reading toggles the network; a
+            // garbage typed value used to send enabled=false.
+            let Some(enabled) = value.as_bool() else {
+                return;
+            };
             self.surface_call(
                 store,
                 "settings.network.changed",
@@ -366,20 +413,31 @@ impl Koko {
         self.announce();
     }
 
-    /// Applies a client-local preference edit.
-    pub fn settings_local(&mut self, key: &str, text: &str, number: f64, state: SwitchState) {
-        let flag = state.is_on();
+    /// Applies a client-local preference edit. `state` is
+    /// `None` when the switch arg carried no bool reading:
+    /// switch/scope keys then act on nothing instead of
+    /// reading it as off. Unknown enum words likewise keep
+    /// the chosen preference (the wire parsers default, so
+    /// each arm names its real values first).
+    pub fn settings_local(
+        &mut self,
+        key: &str,
+        text: &str,
+        number: f64,
+        state: Option<SwitchState>,
+    ) {
+        let flag = state.map(SwitchState::is_on);
         let (name, variant) = match key.split_once(':') {
             Some((name, variant)) => (name, variant),
             None => (key, ""),
         };
         let prefs = &mut self.settings_page.prefs;
         match name {
-            "theme" => {
+            "theme" if matches!(text, "light" | "dark" | "system") => {
                 prefs.theme = theme_from_wire(text);
                 self.settings_page.dirty.appearance = true;
             }
-            "useVariant" => {
+            "useVariant" if matches!(variant, "dark" | "light") => {
                 prefs.theme = if variant == "dark" {
                     ThemePreference::Dark
                 } else {
@@ -387,7 +445,9 @@ impl Koko {
                 };
                 self.settings_page.dirty.appearance = true;
             }
-            "zoom" => {
+            // A non-finite or non-positive zoom snaps to the
+            // smallest step instead of keeping the chosen one.
+            "zoom" if number.is_finite() && number > 0.0 => {
                 let index = nearest_zoom_index(number);
                 prefs.ui_zoom = ZOOM_STEPS[index];
                 self.settings_page.dirty.app = true;
@@ -401,17 +461,21 @@ impl Koko {
                 self.shell.zoom = 1.0;
                 self.shell.zoom_rev += 1;
             }
-            "density" => {
+            "density" if matches!(text, "all" | "hide-successful" | "hide-all" | "minimal") => {
                 prefs.transcript_density = density_from_wire(text);
                 self.settings_page.dirty.app = true;
             }
             "askBeforeClose" => {
-                prefs.ask_before_close = flag;
-                self.settings_page.dirty.gpuix = true;
+                if let Some(flag) = flag {
+                    prefs.ask_before_close = flag;
+                    self.settings_page.dirty.gpuix = true;
+                }
             }
             "fileWrap" => {
-                prefs.file_wrap = flag;
-                self.settings_page.dirty.gpuix = true;
+                if let Some(flag) = flag {
+                    prefs.file_wrap = flag;
+                    self.settings_page.dirty.gpuix = true;
+                }
             }
             "fileEditor" => {
                 prefs.file_editor = if text.is_empty() {
@@ -421,28 +485,34 @@ impl Koko {
                 };
                 self.settings_page.dirty.gpuix = true;
             }
-            "globalNotes" => {
+            "globalNotes" if matches!(text, "shared" | "separate") => {
                 prefs.global_notes_home = notes_home_from_wire(text);
                 self.settings_page.dirty.notes = true;
             }
+            // A bogus variant names neither variant; it used
+            // to fall through to editing the light one.
             "window" | "sidebarOnly" | "sidebarOpacity" | "contentOpacity" | "surfaceOpacity"
-            | "blur" | "blurAuto" | "backdrop" | "resetAdvanced" => {
+            | "blur" | "blurAuto" | "backdrop" | "resetAdvanced"
+                if matches!(variant, "dark" | "light") =>
+            {
                 self.settings_local_material(
                     name,
                     variant,
                     text,
                     number,
-                    if flag {
-                        TranslucencyScope::SidebarOnly
-                    } else {
-                        TranslucencyScope::WholeWindow
-                    },
+                    flag.map(|flag| {
+                        if flag {
+                            TranslucencyScope::SidebarOnly
+                        } else {
+                            TranslucencyScope::WholeWindow
+                        }
+                    }),
                 );
             }
             "ompOverrides" => {
                 self.settings_page.omp_overrides_open = !self.settings_page.omp_overrides_open;
             }
-            "advancedToggle" => {
+            "advancedToggle" if matches!(variant, "dark" | "light") => {
                 let material = if variant == "dark" {
                     self.settings_page.prefs.dark_material
                 } else {
@@ -465,7 +535,7 @@ impl Koko {
                     self.settings_page.advanced_light = Some(!open);
                 }
             }
-            "windowChoice" => {
+            "windowChoice" if matches!(text, "solid" | "sidebar" | "full") => {
                 let choice = window_from_wire(text);
                 let platform = self.settings_page.platform;
                 choice.apply(
@@ -491,7 +561,7 @@ impl Koko {
         variant: &str,
         text: &str,
         number: f64,
-        scope: TranslucencyScope,
+        scope: Option<TranslucencyScope>,
     ) {
         let platform = self.settings_page.platform;
         let dark = variant == "dark";
@@ -500,16 +570,21 @@ impl Koko {
         } else {
             &mut self.settings_page.prefs.light_material
         };
+        // Bogus readings act on nothing and stay clean; only
+        // an applied edit dirties the appearance file.
+        let mut applied = true;
         match name {
-            "window" => {
-                if text == "solid" {
-                    material.material = MaterialKind::Solid;
-                } else {
-                    material.material = MaterialKind::Translucent;
-                    material.content_opacity = material.last_content_opacity;
-                }
+            "window" if text == "solid" => {
+                material.material = MaterialKind::Solid;
             }
-            "sidebarOnly" => material.set_sidebar_only(scope),
+            "window" if text == "translucent" => {
+                material.material = MaterialKind::Translucent;
+                material.content_opacity = material.last_content_opacity;
+            }
+            "sidebarOnly" => match scope {
+                Some(scope) => material.set_sidebar_only(scope),
+                None => applied = false,
+            },
             // A non-finite slider value clamps to NaN and casts
             // to 0: fully transparent / unblurred instead of
             // keeping the current material.
@@ -527,7 +602,7 @@ impl Koko {
                 material.blur = Some(number.round().clamp(1.0, 64.0) as u8);
             }
             "blurAuto" => material.blur = None,
-            "backdrop" => {
+            "backdrop" if matches!(text, "mica" | "acrylic") => {
                 if variant == "dark" {
                     self.settings_page.backdrop_dark = text.to_string();
                 } else {
@@ -542,9 +617,11 @@ impl Koko {
                 },
                 platform,
             ),
-            _ => {}
+            _ => applied = false,
         }
-        self.settings_page.dirty.appearance = true;
+        if applied {
+            self.settings_page.dirty.appearance = true;
+        }
     }
 }
 

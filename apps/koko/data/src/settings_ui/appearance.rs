@@ -273,7 +273,11 @@ impl SettingsUi {
             .desc("Mica adds a subtle wallpaper tint. Acrylic gives you frosted glass that blurs what\u{2019}s behind Koko.")
             .fires("settingsLocal", "backdrop");
             backdrop.action_arg = format!("backdrop:{variant}");
-            backdrop.value = "mica".to_string();
+            backdrop.value = if variant == "dark" {
+                self.backdrop_dark.clone()
+            } else {
+                self.backdrop_light.clone()
+            };
             backdrop.options = vec![
                 SettingsOption::new("mica", "Mica"),
                 SettingsOption::new("acrylic", "Acrylic"),
