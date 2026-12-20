@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `83cd52c`, framework
+State as of 2026-12-20 at integration HEAD `04eb519`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -88,7 +88,9 @@ contract/platform plans, with the data/logic crates on the
   fetches, and paste/selection/pan/drop handlers; degrade
   mode is gone (fork `348a723a19` landed end lists,
   percentage row insets, and decorations, and removed
-  `EXACT_WINDOWS_DEGRADE`), and it is untested on a real Windows
-  machine — not a usable build.
+  `EXACT_WINDOWS_DEGRADE`), drag-over dispatch landed on fork
+  `82036c8df3` (OLE drop target, device-untested), attachment
+  `body_from` still cannot cross the module seam, and it is
+  untested on a real Windows machine — not a usable build.
 - Driver tests still need hostless format-7 constructs
   (paste/drop/decorations/file picker/selection).

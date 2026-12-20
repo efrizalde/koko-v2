@@ -87,7 +87,8 @@ preview from the `efrizalde/exact` fork (`koko-windows-host`
 branch: native-module + HTTP/source carrier +
 live-refresh + images + routed-text-fields + inline-Svg +
 host-commands + declared-fetches + paste/selection/pan/drop
-+ end-list/insets/decorations slices (degrade removed),
++ end-list/insets/decorations (degrade removed) +
+drag-over dispatch slices,
 `docs/exact-fork-plan.md`) on windows-latest and uploads
 `exact-windows-form.exe` + `exact-windows.exe` + `app.plan` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
