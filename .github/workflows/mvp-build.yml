@@ -329,11 +329,11 @@ jobs:
           pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
           echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
           echo "pin=$pin" >> "$GITHUB_OUTPUT"
-      - name: Clone exact fork (koko-windows-host carrier slice)
+      - name: Clone exact fork (feat/dwrite-baseline proof slice)
         id: fork
         shell: bash
         run: |
-          git clone --filter=blob:none --branch koko-windows-host https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
+          git clone --filter=blob:none --branch feat/dwrite-baseline https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
           sha=$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)
           echo "exact fork HEAD: $sha"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
