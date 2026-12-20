@@ -338,6 +338,9 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::SetMergeMethod(method) => {
+            // Store the canonical wire word: a padded/cased
+            // spelling must not go back to the daemon as-is.
+            let method = method.trim().to_lowercase();
             if matches!(method.as_str(), "squash" | "merge" | "rebase") {
                 state.merge_method = method;
             }
@@ -346,10 +349,14 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
         DockIntent::PullAction { number, action } => {
             let merge_method =
                 matches!(action, PrActionKind::Merge | PrActionKind::EnableAutoMerge).then(|| {
-                    if state.merge_method.is_empty() {
-                        "squash".to_string()
+                    // A restored/persisted method gets the same
+                    // canonicalization; anything unknown falls
+                    // back to squash instead of reaching the wire.
+                    let method = state.merge_method.trim().to_lowercase();
+                    if matches!(method.as_str(), "squash" | "merge" | "rebase") {
+                        method
                     } else {
-                        state.merge_method.clone()
+                        "squash".to_string()
                     }
                 });
             vec![DockEffect::PullAction {

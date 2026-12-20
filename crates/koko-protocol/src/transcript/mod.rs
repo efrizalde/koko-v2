@@ -521,6 +521,17 @@ impl RuntimeTask {
             "pending" | "running" | "waiting" | "stopping"
         )
     }
+
+    /// Whether the task ended in failure. Same normalization
+    /// as `is_active` and the work-row phase (`error` counts
+    /// as failed there), so every surface agrees.
+    #[must_use]
+    pub fn is_failed(&self) -> bool {
+        matches!(
+            self.status.trim().to_lowercase().as_str(),
+            "failed" | "error"
+        )
+    }
 }
 
 /// An agent-published HTML visual (rendered as a card in M3;
@@ -746,5 +757,24 @@ mod tests {
         // Absent encoding is the base64 default.
         let absent: MediaRef = serde_json::from_value(json!({})).unwrap();
         assert_eq!(absent.encoding, MediaEncoding::Base64);
+    }
+
+    #[test]
+    fn runtime_task_failed_statuses_normalize_like_active() {
+        for status in ["failed", " Failed ", "ERROR", "\terror\n"] {
+            let task = RuntimeTask {
+                status: status.to_string(),
+                ..RuntimeTask::default()
+            };
+            assert!(task.is_failed(), "{status:?}");
+            assert!(!task.is_active(), "{status:?}");
+        }
+        for status in ["running", "completed", "stopped", "", "future_state"] {
+            let task = RuntimeTask {
+                status: status.to_string(),
+                ..RuntimeTask::default()
+            };
+            assert!(!task.is_failed(), "{status:?}");
+        }
     }
 }

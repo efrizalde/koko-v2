@@ -1955,3 +1955,44 @@ fn stash_restore_over_cap_refuses_instead_of_dropping_current() {
     assert_eq!(restored.text, "stashed");
     assert_eq!(auto.as_deref(), Some("auto"));
 }
+
+#[test]
+fn padded_or_cased_provider_kind_and_commands_still_gate() {
+    assert_eq!(provider_label(" Claude-Code "), "Claude Code");
+    assert_eq!(provider_label(" some-harness "), "some-harness");
+    assert!(can_steer(" CODEX "));
+    assert!(can_compact(" Omp ", ProviderSession::Present));
+    assert!(!can_compact(" omp ", ProviderSession::Absent));
+    let command = |name: &str, source: Option<&str>| ProviderCommand {
+        name: name.to_string(),
+        source: source.map(str::to_string),
+        ..ProviderCommand::default()
+    };
+    // Blank/control/skill rows hide however padded; a real
+    // row lists under its trimmed invocation.
+    let specs = native_command_specs(
+        &[
+            command("  ", None),
+            command(" Model ", None),
+            command("review", Some(" Skill ")),
+            command(" stats ", None),
+            command(" review-code ", None),
+        ],
+        " OMP ",
+    );
+    assert_eq!(specs.len(), 1);
+    assert_eq!(specs[0].name, "review-code");
+    assert_eq!(specs[0].invocation, "review-code");
+    // ACP skills: padded kind/name, blank description is none.
+    let skills = agent_command_skills(
+        &[ProviderCommand {
+            name: " $deploy ".into(),
+            description: "  ".into(),
+            ..ProviderCommand::default()
+        }],
+        " ACP ",
+    );
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "deploy");
+    assert!(skills[0].description.is_none());
+}

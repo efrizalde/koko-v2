@@ -761,7 +761,7 @@ pub(super) fn work_block_rows(
             r.text.clone_from(&task.title);
             r.detail = task.detail.clone().unwrap_or_default();
             r.live = task.is_active();
-            r.error = task.status == "failed";
+            r.error = task.is_failed();
             r.icon = "task";
             rows.push(r);
         }

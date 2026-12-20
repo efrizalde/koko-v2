@@ -166,14 +166,16 @@ impl VariantMaterial {
         variant: MaterialVariant,
         platform: MaterialPlatform,
     ) -> u8 {
-        self.surface_opacity
-            .unwrap_or(if matches!(platform, MaterialPlatform::LinuxSharp) {
+        self.surface_opacity.map_or(
+            if matches!(platform, MaterialPlatform::LinuxSharp) {
                 95
             } else if variant == MaterialVariant::Dark {
                 55
             } else {
                 70
-            })
+            },
+            |opacity| opacity.min(100),
+        )
     }
 
     /// Whether only the sidebar is translucent.
@@ -200,8 +202,8 @@ impl VariantMaterial {
     pub fn summary(&self, variant: MaterialVariant, platform: MaterialPlatform) -> String {
         let mut out = format!(
             "Sidebar {}% \u{b7} Content {}% \u{b7} Surface {}%",
-            self.sidebar_opacity,
-            self.content_opacity,
+            self.sidebar_opacity.min(100),
+            self.content_opacity.min(100),
             self.effective_surface_opacity(variant, platform)
         );
         if let (Some(label), Some(blur)) = (platform.backdrop_label(), self.blur) {
@@ -308,6 +310,11 @@ pub const ZOOM_STEPS: [f64; 8] = [0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 /// `125%`-style label for a zoom step.
 #[must_use]
 pub fn zoom_label(step: f64) -> String {
+    // A corrupt persisted zoom labels as the step it snaps
+    // to (set_zoom's rule), never "NaN%" / "inf%".
+    if !step.is_finite() || step <= 0.0 {
+        return format!("{:.0}%", ZOOM_STEPS[nearest_zoom_index(step)] * 100.0);
+    }
     format!("{:.0}%", step * 100.0)
 }
 
@@ -336,7 +343,16 @@ pub fn nearest_zoom_index(zoom: f64) -> usize {
 /// window width must fit the display width.
 #[must_use]
 pub fn zoom_step_fits(step: f64, display_width_px: f64, min_window_width_px: f64) -> bool {
-    step * min_window_width_px <= display_width_px
+    // Corrupt dimensions fit nothing (max_fitting_zoom then
+    // falls back to the smallest step), instead of a
+    // negative minimum making every step "fit".
+    step.is_finite()
+        && step > 0.0
+        && display_width_px.is_finite()
+        && display_width_px > 0.0
+        && min_window_width_px.is_finite()
+        && min_window_width_px > 0.0
+        && step * min_window_width_px <= display_width_px
 }
 
 /// Largest step that fits the display.
@@ -485,7 +501,9 @@ impl LocalPrefs {
     /// Whether the Actual size button shows.
     #[must_use]
     pub fn show_actual_size(&self) -> bool {
-        (self.ui_zoom - 1.0).abs() > f64::EPSILON
+        // A corrupt zoom is not actual size; NaN comparisons
+        // alone would hide the button that fixes it.
+        !self.ui_zoom.is_finite() || (self.ui_zoom - 1.0).abs() > f64::EPSILON
     }
 }
 

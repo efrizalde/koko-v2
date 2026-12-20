@@ -769,3 +769,44 @@ fn patch_lines_zero_start_with_count_is_malformed() {
         vec![(1, "LEFT"), (2, "LEFT")]
     );
 }
+
+#[test]
+fn merge_method_is_canonicalized_before_the_wire() {
+    let mut s = DockState::default();
+    reduce(&mut s, DockIntent::SetMergeMethod(" Rebase ".into()));
+    assert_eq!(s.merge_method, "rebase");
+    // A restored bogus/padded method never reaches the wire:
+    // padded canonicalizes, unknown falls back to squash.
+    s.merge_method = " MERGE ".into();
+    let effects = reduce(
+        &mut s,
+        DockIntent::PullAction {
+            number: 1,
+            action: PrActionKind::Merge,
+        },
+    );
+    assert_eq!(
+        effects,
+        vec![DockEffect::PullAction {
+            number: 1,
+            action: PrActionKind::Merge,
+            merge_method: Some("merge".into())
+        }]
+    );
+    s.merge_method = "fast-forward".into();
+    let effects = reduce(
+        &mut s,
+        DockIntent::PullAction {
+            number: 1,
+            action: PrActionKind::EnableAutoMerge,
+        },
+    );
+    assert_eq!(
+        effects,
+        vec![DockEffect::PullAction {
+            number: 1,
+            action: PrActionKind::EnableAutoMerge,
+            merge_method: Some("squash".into())
+        }]
+    );
+}

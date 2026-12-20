@@ -2,6 +2,7 @@
 //! signals behind the sidebar bell. Split from `sidebar.rs`
 //! verbatim; public paths are re-exported by the parent module.
 
+use super::classify::activity_state_is;
 use koko_protocol::model::{ThreadActivitySummary, ThreadStatus, ThreadSummary};
 use std::collections::{HashMap, HashSet};
 
@@ -308,15 +309,14 @@ pub fn glyph_state(
     if pending {
         return GlyphState::Pending;
     }
-    let working = thread.status == ThreadStatus::Running
-        || activity.is_some_and(|a| a.state.as_deref() == Some("working"));
+    let working = thread.status == ThreadStatus::Running || activity_state_is(activity, "working");
     if working {
         return GlyphState::Working;
     }
     if thread.status == ThreadStatus::Failed {
         return GlyphState::Failed;
     }
-    if activity.is_some_and(|a| a.state.as_deref() == Some("monitoring")) {
+    if activity_state_is(activity, "monitoring") {
         return GlyphState::Monitoring;
     }
     if read.is_unread() {

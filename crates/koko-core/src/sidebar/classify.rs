@@ -56,8 +56,22 @@ fn child_value_bool(thread: &ThreadSummary, key: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn child_status(thread: &ThreadSummary) -> &str {
-    child_value_str(thread, "status").unwrap_or_default()
+fn child_status(thread: &ThreadSummary) -> String {
+    // Wire words are not case/padding-normalized by every
+    // daemon build; a padded " Running " is still running,
+    // or the child row reads idle and cannot be stopped.
+    child_value_str(thread, "status")
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+}
+
+/// Whether an activity summary reports `state`, with the
+/// same wire-word normalization as child statuses.
+pub(super) fn activity_state_is(activity: Option<&ThreadActivitySummary>, state: &str) -> bool {
+    activity
+        .and_then(|a| a.state.as_deref())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case(state))
 }
 
 /// Whether a child thread is still moving (working or waiting).
@@ -82,7 +96,7 @@ pub fn child_phase(
         _ => "Needs approval",
     };
     if thread.delegation.is_some() {
-        return match child_status(thread) {
+        return match child_status(thread).as_str() {
             "running" if thread.status == ThreadStatus::AwaitingApproval => {
                 (ChildPhase::Waiting, waiting_word)
             }
@@ -95,7 +109,7 @@ pub fn child_phase(
         };
     }
     if thread.subagent.is_some() {
-        return match child_status(thread) {
+        return match child_status(thread).as_str() {
             "pending" => (ChildPhase::Working, "Starting"),
             "completed" => (ChildPhase::Done, "Done"),
             "failed" => (ChildPhase::Failed, "Failed"),
@@ -143,7 +157,7 @@ pub fn thread_matches_filter(
     if filter
         .agent
         .as_ref()
-        .is_some_and(|agent| thread.provider.kind != *agent)
+        .is_some_and(|agent| thread.provider.kind.trim() != agent.trim())
     {
         return false;
     }
@@ -152,8 +166,8 @@ pub fn thread_matches_filter(
         ThreadFilterKind::Working => {
             thread.status == ThreadStatus::Running
                 || thread.status == ThreadStatus::AwaitingApproval
-                || activity
-                    .is_some_and(|a| matches!(a.state.as_deref(), Some("working" | "monitoring")))
+                || activity_state_is(activity, "working")
+                || activity_state_is(activity, "monitoring")
         }
         ThreadFilterKind::All => true,
     }

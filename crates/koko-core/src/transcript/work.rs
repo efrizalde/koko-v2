@@ -153,7 +153,9 @@ fn launch_kind(state: &TranscriptState, member: WorkMember) -> Option<LaunchKind
             }
             None
         }
-        Block::RuntimeTask { task, .. } if task.kind == "agent" => Some(LaunchKind::Subagents),
+        Block::RuntimeTask { task, .. } if task.kind.trim().eq_ignore_ascii_case("agent") => {
+            Some(LaunchKind::Subagents)
+        }
         _ => None,
     }
 }
