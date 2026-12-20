@@ -134,7 +134,9 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
         if pending > 0 {
             return format!("{pending} pending");
         }
-        format!("{passed}/{total} checks passing")
+        // A malformed summary can claim more passed than the
+        // total; never print "7/5 checks passing".
+        format!("{}/{total} checks passing", passed.min(total))
     }
     match &detail.checks {
         Value::String(text) => match text.to_lowercase().as_str() {
@@ -154,7 +156,10 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
             let failed = num(&["failed", "failure", "failures"]);
             let pending = num(&["pending", "running", "queued"]);
             let total = num(&["total"]).max(passed.saturating_add(failed).saturating_add(pending));
-            if total > 0 {
+            // A total with no breakdown says nothing about the
+            // outcome; fall through to the state word instead of
+            // printing "0/N checks passing".
+            if total > 0 && (passed > 0 || failed > 0 || pending > 0) {
                 return counts_label(passed, failed, pending, total);
             }
             match map
@@ -186,6 +191,9 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
                 match word.as_str() {
                     "success" | "passed" | "passing" => passed += 1,
                     "failure" | "failed" | "cancelled" | "canceled" | "timed_out" => failed += 1,
+                    // Settled without a verdict: not pending
+                    // forever, and not a pass either.
+                    "skipped" | "neutral" | "stale" => {}
                     _ => pending += 1,
                 }
             }

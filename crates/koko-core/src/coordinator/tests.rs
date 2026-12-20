@@ -1106,3 +1106,26 @@ fn blank_ids_do_not_count_as_existing_coordinator() {
     .expect("thread");
     assert!(!is_coordinator_thread(&thread));
 }
+
+#[test]
+fn checks_label_total_without_breakdown_is_none() {
+    // A total with every count zero (neutral/cancelled only,
+    // or a malformed summary) must not read as "0 checks
+    // passed" with an Ok tone.
+    assert_eq!(
+        checks_label(ChecksSummary {
+            total: 3,
+            ..ChecksSummary::default()
+        }),
+        None
+    );
+    // Skipped-only still names what happened.
+    assert_eq!(
+        checks_label(ChecksSummary {
+            total: 2,
+            skipped: 2,
+            ..ChecksSummary::default()
+        }),
+        Some(("2 checks skipped".to_string(), ChecksTone::Ok))
+    );
+}

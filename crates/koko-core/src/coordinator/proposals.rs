@@ -81,6 +81,10 @@ pub fn checks_label(checks: ChecksSummary) -> Option<(String, ChecksTone)> {
     } else if checks.passed == 0 && checks.skipped > 0 {
         // Nothing ran: "0 checks passed" would read as success.
         Some((plural(checks.skipped, "skipped"), ChecksTone::Ok))
+    } else if checks.passed == 0 {
+        // A total with no breakdown (neutral/cancelled only, or
+        // a malformed summary): no honest line to show.
+        None
     } else {
         Some((plural(checks.passed, "passed"), ChecksTone::Ok))
     }

@@ -886,4 +886,34 @@ mod tests {
         .expect("serializes");
         assert_eq!(leave, serde_json::json!({"project_id": "p1"}));
     }
+
+    #[test]
+    fn git_status_extra_round_trips_and_signed_counts() {
+        // Unknown fields survive a decode/encode cycle (group
+        // repo summaries ride in `extra`), and ahead/behind
+        // keep their sign.
+        let status: GitStatus = serde_json::from_value(serde_json::json!({
+            "is_git": true,
+            "ahead": -2,
+            "behind": 3,
+            "repos": [{"path": "/work/a", "dirty": true}],
+        }))
+        .expect("parses");
+        assert_eq!(status.ahead, -2);
+        assert_eq!(status.behind, 3);
+        let wire = serde_json::to_value(&status).expect("serializes");
+        assert_eq!(wire["repos"][0]["path"], "/work/a");
+        assert_eq!(wire["ahead"], -2);
+        // Absent optionals stay absent, not null.
+        assert!(wire.get("branch").is_none());
+        assert!(wire.get("pull_request").is_none());
+        // A named branch base round-trips through DiffSource.
+        let source: DiffSource =
+            serde_json::from_value(serde_json::json!({"kind": "branch", "base": "origin/main"}))
+                .expect("parses");
+        assert_eq!(
+            serde_json::to_value(&source).expect("serializes"),
+            serde_json::json!({"kind": "branch", "base": "origin/main"})
+        );
+    }
 }

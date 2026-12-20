@@ -110,7 +110,10 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             }
         }
         DockIntent::Push { force } => {
-            if state.git.as_ref().is_some_and(|g| g.is_git) {
+            // Push is a git write like stage/commit: it pauses
+            // while an operation runs or conflicts exist (a
+            // force-push mid-rebase must never slip through).
+            if state.git_writes_allowed() {
                 vec![DockEffect::Push { force }]
             } else {
                 Vec::new()
@@ -224,7 +227,13 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
                     TerminalTab { info, badge }
                 })
                 .collect();
-            if state.active_terminal.is_none() {
+            // An active terminal that left the list must not
+            // dangle: fall back to the first remaining tab.
+            if state
+                .active_terminal
+                .as_ref()
+                .is_none_or(|id| !state.terminals.iter().any(|t| &t.info.id == id))
+            {
                 state.active_terminal = state.terminals.first().map(|t| t.info.id.clone());
             }
             Vec::new()

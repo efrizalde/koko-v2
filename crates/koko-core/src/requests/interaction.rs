@@ -274,11 +274,14 @@ pub fn async_restore_lines(request: &AsyncQuestionRequest, state: &AsyncState) -
 /// existing text is never rewritten.
 #[must_use]
 pub fn merge_restore_text(existing: &str, lines: &[String]) -> String {
-    let fresh: Vec<&str> = lines
-        .iter()
-        .map(String::as_str)
-        .filter(|line| !line.is_empty() && !existing.contains(line))
-        .collect();
+    let mut fresh: Vec<&str> = Vec::new();
+    for line in lines.iter().map(String::as_str) {
+        // Skip lines already in the draft, and duplicates
+        // within the restore batch itself.
+        if !line.is_empty() && !existing.contains(line) && !fresh.contains(&line) {
+            fresh.push(line);
+        }
+    }
     if fresh.is_empty() {
         return existing.to_string();
     }

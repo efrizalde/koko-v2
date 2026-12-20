@@ -772,3 +772,54 @@ fn background_value_label_singular_units() {
     assert_eq!(BackgroundField::TerminalIdle.value_label(2), "2 minutes");
     assert_eq!(BackgroundField::DaemonIdleExit.value_label(1), "1 minute");
 }
+
+#[test]
+fn store_apply_patch_through_scalar_fails_without_mutating() {
+    let mut store = SettingsStore::new(Settings::default());
+    let before = store.current().clone();
+    let revision = store.revision();
+    // `notifications` is a bool; patching beneath it cannot
+    // land and must not clobber the document or queue a write.
+    assert!(
+        store
+            .apply_patch("notifications.deeper", json!(true))
+            .is_err()
+    );
+    assert!(store.apply_patch("", json!(true)).is_err());
+    assert!(store.apply_patch("a..b", json!(true)).is_err());
+    assert_eq!(store.current(), &before);
+    assert_eq!(store.revision(), revision);
+    assert!(!store.write_in_flight());
+    // An unknown nested path lands in preserved extras.
+    assert!(
+        store
+            .apply_patch("future.nested.flag", json!(true))
+            .expect("patch")
+            .is_some()
+    );
+    assert_eq!(
+        settings_value_at(store.current(), "future.nested.flag"),
+        Some(json!(true))
+    );
+}
+
+#[test]
+fn store_remote_change_mid_flight_survives_write_failure() {
+    let mut store = SettingsStore::new(Settings::default());
+    assert!(store.set_notifications(SwitchState::Off).is_some());
+    // Another client moves the document while our write flies:
+    // confirmed base moves, optimistic current does not.
+    let mut remote = Settings::default();
+    remote.worktrees_default = !remote.worktrees_default;
+    let remote_worktrees = remote.worktrees_default;
+    store.settings_changed(remote);
+    assert!(!store.current().notifications);
+    assert_eq!(store.confirmed().worktrees_default, remote_worktrees);
+    // Our write then fails: revert to the *remote* document,
+    // not the stale pre-flight one, and toast once.
+    store.write_failed();
+    assert!(store.current().notifications);
+    assert_eq!(store.current().worktrees_default, remote_worktrees);
+    assert!(store.take_toast().is_some());
+    assert!(store.take_toast().is_none());
+}

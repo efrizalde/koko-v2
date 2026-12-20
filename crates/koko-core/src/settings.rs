@@ -527,12 +527,22 @@ pub fn rail_usage(result: &UsageLimitsResult, untracked: &BTreeSet<String>) -> V
 /// unpriced/estimated cost are named, never folded into zero.
 #[must_use]
 pub fn usage_row_caption(row: &UsageRow) -> String {
-    let mut parts = vec![format!("{} turns", row.turns)];
+    let mut parts = vec![format!(
+        "{} {}",
+        row.turns,
+        if row.turns == 1 { "turn" } else { "turns" }
+    )];
     if row.unmeasured_turns > 0 {
         parts.push(format!("{} unmeasured", row.unmeasured_turns));
     }
-    if row.cost_usd > 0.0 || !row.unpriced {
-        let mut cost = format!("${:.2}", row.cost_usd);
+    // A non-finite cost is unmeasured, not "$NaN"; a negative
+    // one is a credit ("-$1.50", never "$-1.50").
+    if row.cost_usd.is_finite() && (row.cost_usd != 0.0 || !row.unpriced) {
+        let mut cost = if row.cost_usd < 0.0 {
+            format!("-${:.2}", row.cost_usd.abs())
+        } else {
+            format!("${:.2}", row.cost_usd)
+        };
         if row.cost_estimated {
             cost.push_str(" est.");
         }
@@ -852,6 +862,32 @@ mod tests {
         assert_eq!(
             stale_caption(Some(LimitsStale::Throttled)),
             Some("Usage reads are throttled")
+        );
+    }
+
+    #[test]
+    fn usage_caption_singular_and_cost_edges() {
+        let row = |turns: u64, cost_usd: f64, unpriced: bool| UsageRow {
+            turns,
+            cost_usd,
+            unpriced,
+            ..Default::default()
+        };
+        assert_eq!(usage_row_caption(&row(1, 0.5, false)), "1 turn · $0.50");
+        assert_eq!(usage_row_caption(&row(0, 0.0, false)), "0 turns · $0.00");
+        // Zero cost with unpriced usage: no "$0.00" pretending
+        // the unpriced part was free.
+        assert_eq!(
+            usage_row_caption(&row(2, 0.0, true)),
+            "2 turns · some usage unpriced"
+        );
+        // A credit keeps its sign in front of the dollar.
+        assert_eq!(usage_row_caption(&row(3, -1.5, false)), "3 turns · -$1.50");
+        // Non-finite costs are unmeasured, never "$NaN"/"$inf".
+        assert_eq!(usage_row_caption(&row(1, f64::NAN, false)), "1 turn");
+        assert_eq!(
+            usage_row_caption(&row(1, f64::INFINITY, true)),
+            "1 turn · some usage unpriced"
         );
     }
 }

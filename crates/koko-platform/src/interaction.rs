@@ -397,4 +397,30 @@ mod tests {
             Some(LinuxPlanBlocker::ModuleWithQueryWorker)
         );
     }
+
+    #[test]
+    fn panned_width_infinite_and_out_of_bounds_inputs_clamp() {
+        // Infinite deltas/widths clamp to the bounds, never
+        // poison the layout.
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(300.0, f64::INFINITY),
+            480.0
+        );
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(300.0, f64::NEG_INFINITY),
+            208.0
+        );
+        assert_eq!(ResizeTarget::Dock.panned_width(800.0, f64::INFINITY), 416.0);
+        assert_eq!(
+            ResizeTarget::Dock.panned_width(800.0, f64::NEG_INFINITY),
+            1600.0
+        );
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(f64::INFINITY, 0.0),
+            480.0
+        );
+        // A zero pan re-clamps a stale out-of-bounds width.
+        assert_eq!(ResizeTarget::Dock.panned_width(100.0, 0.0), 416.0);
+        assert_eq!(ResizeTarget::Sidebar.panned_width(999.0, 0.0), 480.0);
+    }
 }

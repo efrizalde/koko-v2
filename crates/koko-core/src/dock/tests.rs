@@ -649,3 +649,63 @@ fn pull_rows_sort_modes_and_readiness_order() {
         Some("Queued #12 (awaitingchecks)")
     );
 }
+
+#[test]
+fn push_pauses_with_other_git_writes() {
+    let mut s = DockState::default();
+    // No status loaded: nothing to push.
+    assert_eq!(
+        reduce(&mut s, DockIntent::Push { force: true }),
+        Vec::<DockEffect>::new()
+    );
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(status())));
+    assert_eq!(
+        reduce(&mut s, DockIntent::Push { force: false }),
+        vec![DockEffect::Push { force: false }]
+    );
+    // Mid-rebase (or conflicted) a force-push must not slip
+    // past the write pause that stops stage/commit.
+    let mut st = status();
+    st.operation = Some("rebase".into());
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(st)));
+    assert_eq!(
+        reduce(&mut s, DockIntent::Push { force: true }),
+        Vec::<DockEffect>::new()
+    );
+    let mut st = status();
+    st.conflicted_files = 1;
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(st)));
+    assert_eq!(
+        reduce(&mut s, DockIntent::Push { force: false }),
+        Vec::<DockEffect>::new()
+    );
+}
+
+#[test]
+fn terminals_loaded_active_falls_back_when_removed() {
+    let info = |id: &str| TerminalInfo {
+        id: id.into(),
+        alive: true,
+        ..Default::default()
+    };
+    let mut s = DockState::default();
+    reduce(
+        &mut s,
+        DockIntent::TerminalsLoaded(vec![info("t1"), info("t2")]),
+    );
+    assert_eq!(s.active_terminal.as_deref(), Some("t1"));
+    reduce(&mut s, DockIntent::SelectTerminal("t2".into()));
+    // The active terminal exits and leaves the list: fall back
+    // to the first remaining tab instead of dangling.
+    reduce(&mut s, DockIntent::TerminalsLoaded(vec![info("t1")]));
+    assert_eq!(s.active_terminal.as_deref(), Some("t1"));
+    // Still present: the selection survives a reload.
+    reduce(
+        &mut s,
+        DockIntent::TerminalsLoaded(vec![info("t3"), info("t1")]),
+    );
+    assert_eq!(s.active_terminal.as_deref(), Some("t1"));
+    // None left: no active terminal.
+    reduce(&mut s, DockIntent::TerminalsLoaded(vec![]));
+    assert_eq!(s.active_terminal, None);
+}

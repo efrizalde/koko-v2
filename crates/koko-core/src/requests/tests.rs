@@ -581,3 +581,24 @@ fn shell_quote_only_bare_safe_words() {
     assert_eq!(shell_quote("$(id)"), "'$(id)'");
     assert_eq!(shell_quote("a;b"), "'a;b'");
 }
+
+#[test]
+fn merge_restore_text_dedupes_within_the_batch() {
+    let lines = vec![
+        "For \u{201c}Q\u{201d}: a".to_string(),
+        "For \u{201c}Q\u{201d}: a".to_string(),
+        String::new(),
+        "For \u{201c}Q\u{201d}: b".to_string(),
+    ];
+    assert_eq!(
+        merge_restore_text("", &lines),
+        "For \u{201c}Q\u{201d}: a\n\nFor \u{201c}Q\u{201d}: b"
+    );
+    // A whitespace-only draft is replaced, not prefixed.
+    assert_eq!(
+        merge_restore_text("  \n ", &lines[..1]),
+        "For \u{201c}Q\u{201d}: a"
+    );
+    // Nothing fresh: the draft is returned byte-identical.
+    assert_eq!(merge_restore_text("draft  \n", &[]), "draft  \n");
+}
