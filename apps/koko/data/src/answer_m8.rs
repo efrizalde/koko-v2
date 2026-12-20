@@ -40,7 +40,11 @@ impl Koko {
                         .map(|p| p.id.clone())
                         .collect();
                 if let Some(pos) = order.iter().position(|p| p == &id) {
-                    let target = (pos as i64 + dir).clamp(0, order.len() as i64 - 1) as usize;
+                    // Saturating: a bogus huge direction casts to
+                    // i64::MIN/MAX and plain addition overflows.
+                    let target = (pos as i64)
+                        .saturating_add(dir)
+                        .clamp(0, order.len() as i64 - 1) as usize;
                     let moved = order.remove(pos);
                     order.insert(target, moved);
                     self.project_order = order;

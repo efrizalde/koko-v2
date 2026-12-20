@@ -175,9 +175,11 @@ impl Koko {
                 ok()
             }
             "removeQuote" => {
-                let index = arg_f64(args, 0) as usize;
+                // A bogus index removes nothing; cast to usize
+                // -1/NaN would remove the first quote.
                 let key = self.composer_key();
-                if let Some(draft) = self.composer.drafts.get_mut(&key)
+                if let Some(index) = arg_index(args, 0)
+                    && let Some(draft) = self.composer.drafts.get_mut(&key)
                     && index < draft.quotes.len()
                 {
                     draft.quotes.remove(index);

@@ -6,9 +6,9 @@ use super::{
     Answer, ContractValue, DataError, Json, Koko, MaterialKind, MaterialPlatform, MaterialVariant,
     McpAccess, ProviderAccess, SettingsCtx, SettingsSection, SettingsTab, SettingsTabRow,
     SettingsToast, Store, SwitchState, ThemePreference, TranslucencyScope, Value, VariantMaterial,
-    ZOOM_STEPS, arg_bool, arg_f64, arg_str, density_from_wire, json, methods, mixed_use_items,
-    nearest_zoom_index, notes_home_from_wire, parse_edit_value, preview_folders, search_enter_pick,
-    shapes, theme_from_wire, window_from_wire,
+    ZOOM_STEPS, arg_bool, arg_f64, arg_index, arg_str, density_from_wire, json, methods,
+    mixed_use_items, nearest_zoom_index, notes_home_from_wire, parse_edit_value, preview_folders,
+    search_enter_pick, shapes, theme_from_wire, window_from_wire,
 };
 
 impl Koko {
@@ -165,14 +165,20 @@ impl Koko {
                 self.settings_local(&key, &text, number, state);
             }
             "settingsMixedUse" => {
+                // A bogus index picks nothing; cast to usize
+                // -1/NaN would apply the first mixed value.
                 let path = arg_str(args, 0);
-                let index = arg_f64(args, 1) as usize;
-                self.settings_mixed_use(store, &path, index);
+                if let Some(index) = arg_index(args, 1) {
+                    self.settings_mixed_use(store, &path, index);
+                }
             }
             "settingsPreviewRemove" => {
-                let index = arg_f64(args, 0) as usize;
+                // A bogus index removes nothing; cast to usize
+                // -1/NaN would remove (and persist) folder zero.
                 let mut folders = preview_folders(&self.settings_page.doc());
-                if index < folders.len() {
+                if let Some(index) = arg_index(args, 0)
+                    && index < folders.len()
+                {
                     folders.remove(index);
                     self.settings_edit(store, "preview_allowed_folders", json!(folders));
                 }
