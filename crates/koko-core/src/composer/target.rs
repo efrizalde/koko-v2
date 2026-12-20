@@ -283,9 +283,12 @@ pub fn preserved_effort(
         .or_else(|| options.first().cloned())
 }
 
-/// Effort display label (`xhigh` → `X-High`).
+/// Effort display label (`xhigh` → `X-High`). Only the exact
+/// wire value gets the special label; padding is trimmed so
+/// it cannot leak into the label.
 #[must_use]
 pub fn effort_label(effort: &str) -> String {
+    let effort = effort.trim();
     if effort == "xhigh" {
         return "X-High".to_string();
     }
@@ -529,8 +532,12 @@ mod tests {
         assert_eq!(effort_label("low"), "Low");
         assert_eq!(effort_label(""), "");
         assert_eq!(effort_label("x"), "X");
-        // Only the exact wire value gets the special label.
+        // Only the exact wire value gets the special label;
+        // padding trims instead of leaking into the label.
         assert_eq!(effort_label("xHigh"), "XHigh");
+        assert_eq!(effort_label(" xhigh "), "X-High");
+        assert_eq!(effort_label(" high "), "High");
+        assert_eq!(effort_label("  "), "");
         assert_eq!(
             permission_mode_label(PermissionMode::Supervised),
             "Ask for approval"

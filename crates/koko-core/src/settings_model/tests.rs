@@ -212,6 +212,16 @@ fn describe_field_value_by_path() {
             label
         );
     }
+    // Padded/cased stored values still get their picker
+    // label — " Full-Access " must not read as Supervised.
+    assert_eq!(
+        describe_field_value(" default_permission_mode ", Some(&json!(" Full-Access "))),
+        "Full access"
+    );
+    assert_eq!(
+        describe_field_value("older_after", Some(&json!("THIRTY_DAYS"))),
+        "30 days"
+    );
     // Non-string values on typed paths fall back to raw JSON.
     assert_eq!(
         describe_field_value("default_permission_mode", Some(&json!(3))),
@@ -311,6 +321,11 @@ fn coordinator_enums_wire_round_trip() {
     assert_eq!(CoordinatorAutonomy::from_wire("propose_all"), None);
     assert_eq!(CoordinatorAutonomy::from_wire("ACT"), None);
     assert_eq!(CoordinatorAutonomy::from_wire(""), None);
+    // Padded wire values still parse.
+    assert_eq!(
+        CoordinatorAutonomy::from_wire(" propose_first "),
+        Some(CoordinatorAutonomy::ProposeAll)
+    );
 
     for workspace in [CoordinatorWorkspace::Shared, CoordinatorWorkspace::Worktree] {
         assert_eq!(
@@ -324,6 +339,10 @@ fn coordinator_enums_wire_round_trip() {
         CoordinatorWorkspace::Shared
     );
     assert_eq!(CoordinatorWorkspace::from_wire("clone"), None);
+    assert_eq!(
+        CoordinatorWorkspace::from_wire(" worktree "),
+        Some(CoordinatorWorkspace::Worktree)
+    );
 }
 
 #[test]

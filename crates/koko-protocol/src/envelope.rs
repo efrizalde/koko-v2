@@ -105,11 +105,27 @@ impl RpcError {
 
     /// `data.retry_after_ms`, present on capacity refusals (safe to retry:
     /// the call was never started).
+    #[allow(
+        clippy::cast_sign_loss,
+        clippy::cast_possible_truncation,
+        reason = "range and integrality checked before conversion, exact"
+    )]
     pub fn retry_after_ms(&self) -> Option<u64> {
-        self.data
-            .as_ref()
-            .and_then(|d| d.get("retry_after_ms"))
-            .and_then(Value::as_u64)
+        let value = self.data.as_ref()?.get("retry_after_ms")?;
+        // An integral float spelling (250.0, as JS-number
+        // encoders emit) is the same delay; fractional,
+        // negative, or out-of-range values stay malformed.
+        value.as_u64().or_else(|| {
+            value
+                .as_f64()
+                .filter(|n| {
+                    n.is_finite()
+                        && n.fract() == 0.0
+                        && *n >= 0.0
+                        && *n < 18_446_744_073_709_551_616.0
+                })
+                .map(|n| n as u64)
+        })
     }
 }
 
@@ -217,6 +233,20 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(fractional.retry_after_ms(), None);
+        // An integral float spelling is the same delay;
+        // negative and out-of-range floats stay malformed.
+        for (raw, expected) in [
+            (json!(250.0), Some(250)),
+            (json!(0.0), Some(0)),
+            (json!(-5.0), None),
+            (json!(18_446_744_073_709_551_616.0), None),
+        ] {
+            let err: RpcError = serde_json::from_value(json!({
+                "code": -1, "message": "x", "data": {"retry_after_ms": raw}
+            }))
+            .unwrap();
+            assert_eq!(err.retry_after_ms(), expected, "{raw}");
+        }
     }
 
     #[test]

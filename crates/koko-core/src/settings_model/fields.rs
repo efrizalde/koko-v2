@@ -157,7 +157,10 @@ pub fn describe_field_value(path: &str, value: Option<&Value>) -> String {
     let Some(value) = value else {
         return "Not set".to_string();
     };
-    match path {
+    // Paths and wire values compare trimmed + lowercased: a
+    // padded/cased stored value still gets its picker label
+    // instead of raw text or the unknown fallback.
+    match path.trim() {
         "default_permission_mode" => value.as_str().map_or_else(
             || value.to_string(),
             |raw| permission_mode_name(parse_permission_mode(raw)).to_string(),
@@ -176,7 +179,7 @@ pub fn describe_field_value(path: &str, value: Option<&Value>) -> String {
 }
 
 fn parse_permission_mode(raw: &str) -> PermissionMode {
-    match raw {
+    match raw.trim().to_lowercase().as_str() {
         "supervised" => PermissionMode::Supervised,
         "accept-edits" => PermissionMode::AcceptEdits,
         "auto" => PermissionMode::Auto,
@@ -186,7 +189,7 @@ fn parse_permission_mode(raw: &str) -> PermissionMode {
 }
 
 fn parse_older_after(raw: &str) -> OlderAfter {
-    match raw {
+    match raw.trim().to_lowercase().as_str() {
         "never" => OlderAfter::Never,
         "three_days" => OlderAfter::ThreeDays,
         "thirty_days" => OlderAfter::ThirtyDays,
@@ -393,7 +396,8 @@ impl CoordinatorAutonomy {
     /// From a wire value.
     #[must_use]
     pub fn from_wire(raw: &str) -> Option<Self> {
-        match raw {
+        // Padded values still parse; case stays significant.
+        match raw.trim() {
             "act" => Some(Self::Act),
             "propose_large" => Some(Self::ProposeLarge),
             "propose_first" => Some(Self::ProposeAll),
@@ -447,7 +451,8 @@ impl CoordinatorWorkspace {
     /// From a wire value.
     #[must_use]
     pub fn from_wire(raw: &str) -> Option<Self> {
-        match raw {
+        // Padded values still parse; case stays significant.
+        match raw.trim() {
             "shared" => Some(Self::Shared),
             "worktree" => Some(Self::Worktree),
             _ => None,

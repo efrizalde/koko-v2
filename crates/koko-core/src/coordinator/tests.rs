@@ -409,6 +409,11 @@ fn proposal_kind_for_tool_names() {
     assert_eq!(proposal_kind_for_tool("koko_git_push"), None);
     assert_eq!(proposal_kind_for_tool("KOKO_GIT"), None);
     assert_eq!(proposal_kind_for_tool(""), None);
+    // Padded names classify like card_kind's trim.
+    assert_eq!(
+        proposal_kind_for_tool(" koko_git "),
+        Some(ProposalKind::Git)
+    );
 }
 
 #[test]

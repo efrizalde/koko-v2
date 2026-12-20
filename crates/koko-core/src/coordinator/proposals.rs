@@ -468,7 +468,9 @@ fn role_default_from_json(value: &Value) -> Option<RoleDefault> {
 /// Card family for an approval tool name.
 #[must_use]
 pub fn proposal_kind_for_tool(tool_name: &str) -> Option<ProposalKind> {
-    match tool_name {
+    // Padded names still classify (card_kind trims too); case
+    // stays significant — tool names are identifiers.
+    match tool_name.trim() {
         "koko_coordinator_brief" => Some(ProposalKind::Brief),
         "koko_coordinator_settings" => Some(ProposalKind::Settings),
         "koko_coordinator_notes" => Some(ProposalKind::Notes),
