@@ -682,3 +682,44 @@ fn settings_value_at_reads_nested_paths_only() {
     assert_eq!(settings_value_at(&settings, ""), None);
     assert_eq!(settings_value_at(&settings, ".notifications"), None);
 }
+
+#[test]
+fn search_multi_token_case_and_ranking() {
+    // Whitespace-only behaves like the empty query: the whole
+    // catalog in rail order.
+    assert_eq!(search_settings("   "), search_settings(""));
+    assert_eq!(search_settings("")[0], SettingsTab::General);
+    // Case and surrounding whitespace fold away.
+    assert_eq!(
+        search_enter_pick("  APPEARANCE "),
+        Some(SettingsTab::Appearance)
+    );
+    // Every token must match somewhere (AND, not OR): one
+    // unmatched word empties the result.
+    assert_eq!(
+        search_enter_pick("paired devices"),
+        Some(SettingsTab::Devices)
+    );
+    assert_eq!(search_settings("devices zzzz"), Vec::<SettingsTab>::new());
+    assert_eq!(search_enter_pick("devices zzzz"), None);
+    // An exact title outranks tabs that only mention the word
+    // in keywords or subtitles.
+    let hits = search_settings("notifications");
+    assert_eq!(hits.first(), Some(&SettingsTab::Notifications));
+    // A group word matches its whole group, ranked below a
+    // title hit for the same query.
+    let hits = search_settings("system");
+    assert!(hits.contains(&SettingsTab::Machines), "{hits:?}");
+    assert!(hits.contains(&SettingsTab::Devices), "{hits:?}");
+    // no_match_text trims the echoed query.
+    assert_eq!(
+        no_match_text("  zzzz  "),
+        "No settings match \u{201c}zzzz\u{201d}."
+    );
+    // Unknown ids resolve to nothing; known ids round-trip.
+    assert_eq!(SettingsTab::from_id("nope"), None);
+    assert_eq!(SettingsTab::from_id(""), None);
+    for info in SETTINGS_TABS {
+        assert_eq!(SettingsTab::from_id(info.id), Some(info.tab));
+    }
+}

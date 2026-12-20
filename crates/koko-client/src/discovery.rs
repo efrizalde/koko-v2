@@ -57,9 +57,16 @@ fn resolve_with(
     // instead of producing an unauthenticated endpoint.
     if let (Some(url), Some(token)) = (env_url, env_token) {
         let (url, token) = (url.trim(), token.trim());
-        if !url.is_empty() && !token.is_empty() {
+        // A hostless spelling (`ws://`, `http:///path`) is as
+        // unusable as a blank one: fall through to the files
+        // instead of emitting an endpoint no socket accepts.
+        let ws_url = normalize_ws_url(url);
+        let host = ws_url
+            .split_once("://")
+            .map(|(_, rest)| rest.split('/').next().unwrap_or_default());
+        if !token.is_empty() && host.is_some_and(|host| !host.is_empty()) {
             return Ok(Endpoint {
-                ws_url: normalize_ws_url(url),
+                ws_url,
                 token: token.to_string(),
             });
         }
@@ -73,9 +80,23 @@ fn resolve_with(
     })?;
     let listen = read_trimmed(&dir.join("daemon.listen"));
     let port = read_trimmed(&dir.join("daemon.port"));
-    let authority = match (listen, port) {
-        (Some(listen), _) => listen,
-        (None, Some(port)) => format!("127.0.0.1:{port}"),
+    let ws_url = match (listen, port) {
+        // A listen value carrying its own scheme is a full
+        // address, not an authority: normalize it instead of
+        // nesting it inside another `ws://.../ws`.
+        (Some(listen), _) if listen.contains("://") => normalize_ws_url(&listen),
+        (Some(listen), _) => format!("ws://{listen}/ws"),
+        (None, Some(port)) => {
+            // A garbage port file is a discovery error here,
+            // not a confusing connect failure later.
+            let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or_else(|| {
+                ClientError::Discovery(format!(
+                    "invalid daemon.port in {} (is kokod running?)",
+                    dir.display()
+                ))
+            })?;
+            format!("ws://127.0.0.1:{port}/ws")
+        }
         (None, None) => {
             return Err(ClientError::Discovery(format!(
                 "no daemon.port in {} (is kokod running?)",
@@ -83,10 +104,7 @@ fn resolve_with(
             )));
         }
     };
-    Ok(Endpoint {
-        ws_url: format!("ws://{authority}/ws"),
-        token,
-    })
+    Ok(Endpoint { ws_url, token })
 }
 
 /// Normalizes a user-supplied daemon address to a `/ws` WebSocket URL:
@@ -333,5 +351,49 @@ mod tests {
             normalize_ws_url("EXAMPLE.Test:8443"),
             "ws://EXAMPLE.Test:8443/ws"
         );
+    }
+    #[test]
+    fn resolve_hostless_env_url_falls_through_to_files() {
+        let dir = ScratchDir::new("env-hostless");
+        dir.write("daemon.token", "file-token");
+        dir.write("daemon.port", "4321");
+        for url in ["ws://", "http:///path", "https://?token=abc"] {
+            let ep =
+                resolve_with(Some(url.into()), Some("env-token".into()), Some(&dir.0)).unwrap();
+            assert_eq!(ep.ws_url, "ws://127.0.0.1:4321/ws", "{url}");
+            assert_eq!(ep.token, "file-token", "{url}");
+        }
+    }
+
+    #[test]
+    fn resolve_listen_with_scheme_is_normalized() {
+        let dir = ScratchDir::new("listen-scheme");
+        dir.write("daemon.token", "tok");
+        dir.write("daemon.listen", "https://daemon.test");
+        let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
+        assert_eq!(ep.ws_url, "wss://daemon.test:4173/ws");
+        dir.write("daemon.listen", "ws://127.0.0.1:5000/ws");
+        let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
+        assert_eq!(ep.ws_url, "ws://127.0.0.1:5000/ws");
+    }
+
+    #[test]
+    fn resolve_garbage_port_file_errors() {
+        let dir = ScratchDir::new("port-garbage");
+        dir.write("daemon.token", "tok");
+        for port in ["abc", "0", "65536", "-1", "41.73", "4173x"] {
+            dir.write("daemon.port", port);
+            let err = resolve_with(None, None, Some(&dir.0)).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid daemon.port"),
+                "{port}: {err}"
+            );
+        }
+        // Boundary ports are accepted verbatim.
+        for port in ["1", "65535"] {
+            dir.write("daemon.port", port);
+            let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
+            assert_eq!(ep.ws_url, format!("ws://127.0.0.1:{port}/ws"));
+        }
     }
 }
