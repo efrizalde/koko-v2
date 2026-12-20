@@ -164,7 +164,8 @@ even with a daemon attached: device-untested, parity
 unproven, drag-over dispatch landed on fork 82036c8df3 but is device-untested, and attachment
 upload `body_from` plus styled field paint landed on fork
 8b8171150e, line-clamp on fork 02147f8d00, and the form
-label clamp field on fork 09018564b8 but are
+label clamp field on fork 09018564b8, and indeterminate
+progress paint on fork 3576fac7e3, but are
 device-untested (a real pick/drop/paste
 upload against a live kokod is still owed).
 A separate forms

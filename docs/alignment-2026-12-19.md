@@ -1,8 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `19a3ee8`; CI is 10 jobs including `cargo-deny`
-> (run 50597350547 at `19a3ee8`, all passing), and
+> HEAD `1ddccb1`; CI is 10 jobs including `cargo-deny`
+> (run 50603144644 at `1ddccb1`, all passing), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -15,8 +15,9 @@
 > landed on fork `82036c8df3`, device-untested; attachment
 > upload `body_from` and styled field paint landed on fork
 > `8b8171150e`, line-clamp on fork `02147f8d00`, and the
-> form label clamp field on fork `09018564b8` (current
-> data/logic pin), all device-untested), and the MVP
+> form label clamp field on fork `09018564b8`, and
+> indeterminate progress paint on fork `3576fac7e3`
+> (current data/logic pin), all device-untested), and the MVP
 > artifact now stages the five
 > Geist TTFs + `OFL.txt` in `fonts/` for the host to load
 > automatically, and the artifact now also carries the

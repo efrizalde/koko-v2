@@ -47,7 +47,8 @@ It is still not a usable build yet: untested by Grope on a
 real Windows machine (drag-over dispatch landed on fork 82036c8df3 and
 attachment upload `body_from` plus styled field paint on
 fork `8b8171150e`, line-clamp on fork `02147f8d00`, and
-the form label clamp field on fork `09018564b8`, all
+the form label clamp field on fork `09018564b8`, and
+indeterminate progress paint on fork `3576fac7e3`, all
 device-untested). The MVP
 artifact now also stages the five Geist TTFs + `OFL.txt` in
 `fonts/` beside the exes, which the host loads automatically

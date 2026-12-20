@@ -37,7 +37,8 @@ below is unreleased development, summarized from git history
   fork rev `59458e6a98` for live topic-announce refresh,
   then `8b8171150e` for styled field paint and attachment
   upload `body_from`, then `02147f8d00` for line-clamp,
-  then `09018564b8` for the form label clamp field
+  then `09018564b8` for the form label clamp field,
+  then `3576fac7e3` for indeterminate progress paint
   (`docs/framework-pin.md`,
   `docs/exact-fork-plan.md`).
 - Cross-machine login: request-card handoff
@@ -106,8 +107,9 @@ below is unreleased development, summarized from git history
   fork `82036c8df3`, device-untested) and attachment upload
   `body_from` plus styled field paint (fork `8b8171150e`,
   device-untested), line-clamp (fork `02147f8d00`,
-  device-untested), and the form label clamp field (fork
-  `09018564b8`, device-untested); http(s) image
+  device-untested), the form label clamp field (fork
+  `09018564b8`, device-untested), and indeterminate
+  progress paint (fork `3576fac7e3`, device-untested); http(s) image
   sources and symbol tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is
