@@ -1,5 +1,8 @@
 use super::m8::decode_org;
-use super::{FailureSeverity, Link, LinkEvent, LinkOutput, Pending, Stage, base64_decode};
+use super::{
+    FailureSeverity, Link, LinkEvent, LinkOutput, Pending, Stage, base64_decode, canonical_id,
+    canonical_owned,
+};
 use koko_protocol::methods::{self, notifications};
 use koko_protocol::model::{
     DaemonInfo, EventNotification, EventsReady, EventsSubscribeParams, EventsSubscribeResult,
@@ -368,7 +371,10 @@ impl Link {
         reason = "single surface builder, splitting scatters it"
     )] // one arm per notification, by design
     pub(super) fn on_notification(&mut self, method: &str, params: Value, out: &mut LinkOutput) {
-        match method {
+        // Padding is not part of a method name: a padded
+        // `events.ready` is still the ready that takes the
+        // link live, not an unknown notification to drop.
+        match method.trim() {
             notifications::EVENT => {
                 if let Ok(ev) = serde_json::from_value::<EventNotification>(params) {
                     if ev.event.seq > self.last_seq {
@@ -431,10 +437,14 @@ impl Link {
                     .to_string();
                 // A blank terminal id names no terminal;
                 // emitting it would collapse every such
-                // frame into one phantom buffer.
-                if !terminal_id.trim().is_empty() {
-                    out.events
-                        .push(LinkEvent::TerminalOutput { terminal_id, text });
+                // frame into one phantom buffer. Padding is
+                // not part of the id either: emit the
+                // canonical spelling the buffer is keyed by.
+                if let Some(terminal_id) = canonical_id(&terminal_id) {
+                    out.events.push(LinkEvent::TerminalOutput {
+                        terminal_id: terminal_id.to_string(),
+                        text,
+                    });
                 }
             }
             methods::usage::LIMITS_CHANGED => {
@@ -444,19 +454,31 @@ impl Link {
                 });
             }
             methods::requests::PROGRESS => {
-                if let Ok(progress) =
+                if let Ok(mut progress) =
                     serde_json::from_value::<koko_protocol::requests::RequestProgress>(params)
+                    && let Some(approval_id) = canonical_id(&progress.approval_id)
                 {
+                    // Progress for a blank approval names no
+                    // card; padded ids match no card either.
+                    progress.approval_id = approval_id.to_string();
+                    progress.thread_id = progress.thread_id.trim().to_string();
+                    canonical_owned(&mut progress.method);
                     out.events.push(LinkEvent::RequestProgress {
                         progress: Box::new(progress),
                     });
                 }
             }
             notifications::WORKSPACE_PROGRESS => {
-                if let Ok(progress) = serde_json::from_value::<
+                if let Ok(mut progress) = serde_json::from_value::<
                     koko_protocol::composer::ThreadsWorkspaceProgress,
                 >(params)
+                    && let Some(thread_id) = canonical_id(&progress.thread_id)
                 {
+                    // Progress for a blank thread prepares
+                    // nothing the shell can show.
+                    progress.thread_id = thread_id.to_string();
+                    canonical_owned(&mut progress.current);
+                    canonical_owned(&mut progress.step);
                     out.events.push(LinkEvent::WorkspaceProgress {
                         progress: Box::new(progress),
                     });
@@ -469,39 +491,51 @@ impl Link {
                 if let Ok(n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalOutputNotification,
                 >(params)
-                    && !n.terminal_id.trim().is_empty()
+                    && let Some(terminal_id) = canonical_id(&n.terminal_id)
                 {
                     let text = base64_decode(&n.data)
                         .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
                     out.events.push(LinkEvent::TerminalOutput {
-                        terminal_id: n.terminal_id,
+                        terminal_id: terminal_id.to_string(),
                         text,
                     });
                 }
             }
             notifications::TERMINAL_EXITED => {
-                if let Ok(n) = serde_json::from_value::<
+                if let Ok(mut n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalExitedNotification,
                 >(params)
-                    && !n.terminal_id.trim().is_empty()
+                    && let Some(terminal_id) = canonical_id(&n.terminal_id)
                 {
+                    n.terminal_id = terminal_id.to_string();
                     out.events.push(LinkEvent::TerminalExited(Box::new(n)));
                 }
             }
             notifications::TERMINAL_ACTIVITY => {
-                if let Ok(n) = serde_json::from_value::<
+                if let Ok(mut n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalActivityNotification,
                 >(params)
-                    && !n.terminal_id.trim().is_empty()
+                    && let Some(terminal_id) = canonical_id(&n.terminal_id)
                 {
+                    n.terminal_id = terminal_id.to_string();
+                    canonical_owned(&mut n.thread_id);
                     out.events.push(LinkEvent::TerminalActivity(Box::new(n)));
                 }
             }
             notifications::PREVIEW_OPEN_REQUESTED => {
-                if let Ok(n) = serde_json::from_value::<
+                if let Ok(mut n) = serde_json::from_value::<
                     koko_protocol::dock::PreviewOpenRequestedNotification,
                 >(params)
+                    && let Some(target) = canonical_id(&n.target)
                 {
+                    // A blank target opens a preview of
+                    // nothing; padding is not part of the
+                    // target, thread, or title either (a
+                    // blank title reads as absent, so the
+                    // shell's fallback title shows).
+                    n.target = target.to_string();
+                    n.thread_id = n.thread_id.trim().to_string();
+                    canonical_owned(&mut n.title);
                     out.events
                         .push(LinkEvent::PreviewOpenRequested(Box::new(n)));
                 }
@@ -515,26 +549,31 @@ impl Link {
                 }
             }
             koko_protocol::projects::notifications::SCHEDULES_CHANGED => {
-                if let Ok(note) = serde_json::from_value::<
+                if let Ok(mut note) = serde_json::from_value::<
                     koko_protocol::projects::SchedulesChangedNotification,
                 >(params)
                 {
+                    // A padded deleted id removes nothing;
+                    // a blank one deletes no schedule.
+                    canonical_owned(&mut note.deleted_id);
                     out.events.push(LinkEvent::SchedulesChanged(Box::new(note)));
                 }
             }
             koko_protocol::projects::notifications::NOTES_CHANGED => {
-                if let Ok(note) = serde_json::from_value::<
+                if let Ok(mut note) = serde_json::from_value::<
                     koko_protocol::projects::NotesChangedNotification,
                 >(params)
                 {
+                    canonical_owned(&mut note.purged_id);
                     out.events.push(LinkEvent::NotesChanged(Box::new(note)));
                 }
             }
             koko_protocol::projects::notifications::TASK_ITEMS_CHANGED => {
-                if let Ok(note) = serde_json::from_value::<
+                if let Ok(mut note) = serde_json::from_value::<
                     koko_protocol::projects::TaskItemsChangedNotification,
                 >(params)
                 {
+                    canonical_owned(&mut note.deleted_id);
                     out.events.push(LinkEvent::TasksChanged(Box::new(note)));
                 }
             }
