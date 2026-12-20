@@ -56,7 +56,7 @@ impl Koko {
                 // An empty kind names no tile; keep the open
                 // popover instead of pointing it at nothing.
                 let kind = arg_str(args, 0);
-                if !kind.is_empty() {
+                if !kind.trim().is_empty() {
                     self.onboarding.popover_kind = kind;
                 }
                 self.announce();
@@ -65,14 +65,14 @@ impl Koko {
                 // An empty kind is not a pick: Some("") would
                 // shadow the tile-derived default agent.
                 let kind = arg_str(args, 0);
-                if !kind.is_empty() {
+                if !kind.trim().is_empty() {
                     self.onboarding.picked_agent = Some(kind);
                 }
                 self.announce();
             }
             "agentSignInBrowser" => {
                 let kind = arg_str(args, 0);
-                if kind.is_empty() {
+                if kind.trim().is_empty() {
                     self.announce();
                     return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
                 }
@@ -94,7 +94,7 @@ impl Koko {
                 // no agent; the fallback would send a sign-in
                 // call for kind "".
                 let kind = arg_str(args, 0);
-                if kind.is_empty() {
+                if kind.trim().is_empty() {
                     self.announce();
                     return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
                 }
@@ -166,7 +166,8 @@ impl Koko {
                 // nothing; reading it as off would persist a
                 // disabled provider the user never touched.
                 let kind = arg_str(args, 0);
-                let Some(enabled) = arg_bool_opt(args, 1).filter(|_| !kind.is_empty()) else {
+                let Some(enabled) = arg_bool_opt(args, 1).filter(|_| !kind.trim().is_empty())
+                else {
                     self.announce();
                     return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
                 };

@@ -190,7 +190,7 @@ impl Koko {
             kind,
             "thread" | "titlebar" | "project" | "child" | "handoff"
         );
-        if (anchored && id.is_empty())
+        if (anchored && id.trim().is_empty())
             || !matches!(
                 kind,
                 "thread"

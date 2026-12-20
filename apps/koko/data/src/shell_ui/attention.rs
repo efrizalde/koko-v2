@@ -62,7 +62,7 @@ impl Koko {
         let mut frames = Vec::new();
         // An empty id names no thread; selecting it would
         // wipe the open transcript and draft selection.
-        if thread_id.is_empty() {
+        if thread_id.trim().is_empty() {
             return frames;
         }
         if let Some(previous) = self.selected_id.as_deref()
@@ -416,7 +416,7 @@ impl Koko {
     pub fn shell_mark_unread(&mut self, thread_id: &str) {
         // An empty id names no thread; marking it would
         // persist a junk "" unread entry.
-        if thread_id.is_empty() {
+        if thread_id.trim().is_empty() {
             return;
         }
         let (unread, dismissals) =
@@ -532,7 +532,7 @@ impl Koko {
     /// Un-archives a thread.
     pub fn shell_unarchive_thread(&mut self, thread_id: &str) -> Vec<String> {
         // An empty id names no thread to un-archive.
-        if thread_id.is_empty() {
+        if thread_id.trim().is_empty() {
             return Vec::new();
         }
         let frames = self
