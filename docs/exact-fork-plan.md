@@ -109,9 +109,11 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 -> 6 inline Svg + host commands -> 7 declared fetches +
 paste/selection/pan/drop -> 8 end lists/insets/decorations
 (degrade removed) -> 9 drag-over dispatch -> 10 single-file
-double-click build.
-1, 4, 3, 2, 5, 6, 7, 8, 9, and 10 have landed, including live
-daemon-event refresh via the announce transport (fork rev `59458e6a98`, which koko-data/koko-logic
+double-click build -> 11 styled field paint -> 12 attachment
+upload body_from.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, and 12 have landed,
+including live daemon-event refresh via the announce
+transport (fork rev `8b8171150e`, which koko-data/koko-logic
 now build against): staged daemon HTTP/WebSocket/storage work runs
 (needs kokod or KOKO_URL+KOKO_TOKEN) and announced topics re-ask
 watching resources with no input turn. Images landed after that
@@ -161,9 +163,9 @@ fork diff minimal for rebase.
    measured row height; a textarea's TextDecorations record
    crosses as its schema column (named JSON), resolves against
    the compiler's decoration style table, and paints its spans
-   (background, colour, underline/strike; light-dark() takes
-   its light side, matching the painter's white field ground)
-   in the composer. EXACT_WINDOWS_DEGRADE no longer exists:
+   (background, colour, underline/strike; light-dark() then
+   took its light side, matching the painter's white field
+   ground — scheme-aware since slice 11) in the composer. EXACT_WINDOWS_DEGRADE no longer exists:
    admission refuses plainly, the forms runner routes
    text-input plans to form admission as upstream does, and
    the display host (exact-windows.exe) is the app path.
@@ -172,9 +174,9 @@ fork diff minimal for rebase.
    inset, span pixels paint, growth is followed) and by the
    real koko plan admitting under --check-plan with only
    EXACT_WINDOWS_MODULE set. Still not usable-complete:
-   untested by Grope on a real Windows machine, attachment
-   body_from cannot cross
-   the module seam, parity/installer/signing remain.
+   untested by Grope on a real Windows machine,
+   parity/installer/signing remain (attachment body_from
+   landed in slice 12).
 
 9. Drag-over dispatch: SLICE LANDED on fork (82036c8df3, merge
    8533ebe3d2). OLE IDropTarget supersedes WM_DROPFILES;
@@ -204,3 +206,41 @@ fork diff minimal for rebase.
     `koko.exe --check-bundle` with env cleared (extract +
     admit + module handshake). kokod running (or
     KOKO_URL+KOKO_TOKEN) is still required for data.
+
+11. Styled field paint: SLICE LANDED on fork (a330e524df +
+    8b8171150e). The shared display painter painted a control's
+    authored box, then its face painted a white ground and black
+    frame over it, so the composer textarea showed as a white
+    box in dark mode. The face now keeps an authored ground,
+    frame, corners and text ink, and supplies the plain white
+    ground and frame only for what the author left unsaid;
+    unstyled fields are unchanged. Decoration spans carry both
+    sides of light-dark() and paint the side the authored
+    ground resolved in, so dark-scheme marks are light-on-dark
+    instead of dark-on-dark. Proven by
+    a_styled_field_paints_its_authored_ground_not_the_hosts_white
+    (authored/dark/framed/plain fields and the same marked draft
+    in both schemes), run on windows-latest in the koko-v2 MVP
+    job (fork Actions are disabled repo-wide; dispatch returns
+    422). Device-untested.
+
+12. Attachment upload body_from: SLICE LANDED on fork
+    (c5299ab818, head 8b8171150e). A staged upload's body_from
+    path and its 120 s timeout were both refused at the logic
+    ABI, so attachment upload could never run on Windows. They
+    now cross in an additive wrapper (tag 18) an older host
+    rejects before effects: app:/ path only, held/stream terms
+    refused by name. The carrier reads the staged app file
+    host-side (64 MiB cap; a missing file fails as NotFound
+    before any request) and runs the exchange under the
+    module's deadline instead of the agent's 15 s global one.
+    koko-data/koko-logic now pin fork rev 8b8171150e so the
+    shipped dll encodes the wrapper. Proven by
+    a_body_from_a_file_crosses_the_module_seam_by_path (codec
+    round-trip and refusals) and
+    later_upload_posts_the_staged_file_body (local server
+    receives the staged bytes with the filename header, a
+    slower server ends as Timeout, a missing file as NotFound),
+    run on windows-latest in the koko-v2 MVP job.
+    Device-untested: a real pick/drop/paste upload against a
+    live kokod is still owed.

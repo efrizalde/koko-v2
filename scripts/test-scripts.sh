@@ -215,8 +215,8 @@ expect_contains "windows-exact detail states degrade gone" \
   "no degrade flag needed or exists (fork 348a723a19)"
 expect_contains "windows-exact detail states drag-over landed" \
   "drag-over dispatch landed (fork 82036c8df3, device-untested)"
-expect_contains "windows-exact detail states body_from blocked" \
-  "attachment body_from cannot cross the module seam"
+expect_contains "windows-exact detail states body_from landed" \
+  "attachment upload body_from crosses the module seam"
 expect_contains "windows-exact detail states images/fields landed" \
   "data:/symbol: images render, routed text fields type"
 case "$OUT" in
@@ -2878,8 +2878,8 @@ expect_contains "dry-run Windows blocker states degrade gone" \
   "no degrade flag needed or exists (fork 348a723a19)"
 expect_contains "dry-run Windows blocker states drag-over landed" \
   "drag-over dispatch landed (fork 82036c8df3, device-untested)"
-expect_contains "dry-run Windows blocker states body_from blocked" \
-  "attachment body_from cannot cross the module seam"
+expect_contains "dry-run Windows detail states body_from landed" \
+  "attachment upload body_from crosses the module seam"
 expect_contains "dry-run Windows blocker states fields limits" \
   "routed text fields type (caret-at-end/single-line/no-IME)"
 case "$OUT" in

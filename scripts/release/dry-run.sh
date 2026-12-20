@@ -1344,7 +1344,7 @@ fi
 #    docs/release-checklist.md; delete a line only when its
 #    blocker genuinely clears.
 blockers=(
-  "Windows: no exact packager; preview host untested on a real device; data:/symbol: images render, routed text fields type (caret-at-end/single-line/no-IME), live refresh works; no degrade flag needed or exists (fork 348a723a19), only EXACT_WINDOWS_MODULE; declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam"
+  "Windows: no exact packager; preview host untested on a real device; data:/symbol: images render, routed text fields type (caret-at-end/single-line/no-IME), live refresh works; no degrade flag needed or exists (fork 348a723a19), only EXACT_WINDOWS_MODULE; declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 8b8171150e, device-untested)"
   "macOS: no .app, exact build refuses on host.macos.store binding"
   "Linux: no build, clipboard copyText forces Rust query worker beside module calls"
   "Web/Tauri: static emitter cannot carry the live daemon link, no site, no Tauri .exe"
