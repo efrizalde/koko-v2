@@ -54,9 +54,18 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
             if m.path == "." {
                 continue; // the group folder is the main row
             }
+            // Member paths are relative, but a malformed absolute
+            // one (or an empty project path) must not be glued
+            // into an invented nested path.
+            let member = m.path.trim_start_matches("./");
+            let path = if member.starts_with('/') || project.path.is_empty() {
+                member.to_string()
+            } else {
+                format!("{}/{member}", project.path.trim_end_matches('/'))
+            };
             out.push(ProjectFolder {
                 alias: m.name.clone(),
-                path: format!("{}/{}", project.path.trim_end_matches('/'), m.path),
+                path,
                 access: RootAccess::ReadWrite,
                 status: m.status,
                 kind: FolderKind::Member,
@@ -80,11 +89,18 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
 /// stale selections the scan did not list drop out.
 #[must_use]
 pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -> Vec<String> {
-    scan.candidates
-        .iter()
-        .filter(|c| c.submodule_of.is_none() && selected.contains(&c.path))
-        .map(|c| c.path.clone())
-        .collect()
+    // A scan listing one path twice still names one member;
+    // duplicates must not satisfy the two-member minimum.
+    let mut members: Vec<String> = Vec::new();
+    for candidate in &scan.candidates {
+        if candidate.submodule_of.is_none()
+            && selected.contains(&candidate.path)
+            && !members.contains(&candidate.path)
+        {
+            members.push(candidate.path.clone());
+        }
+    }
+    members
 }
 
 /// Whether a scan can become a new group project: the folder is
@@ -94,13 +110,13 @@ pub fn scan_group_members(scan: &ProjectsScanReposResult, selected: &[String]) -
 /// groups only, so there is no wire call for it.
 #[must_use]
 pub fn scan_can_create_group(scan: &ProjectsScanReposResult) -> bool {
-    scan.existing_project_id.is_none()
-        && scan
-            .candidates
-            .iter()
-            .filter(|c| c.submodule_of.is_none())
-            .count()
-            >= 2
+    let mut paths: Vec<&str> = Vec::new();
+    for candidate in &scan.candidates {
+        if candidate.submodule_of.is_none() && !paths.contains(&candidate.path.as_str()) {
+            paths.push(candidate.path.as_str());
+        }
+    }
+    scan.existing_project_id.is_none() && paths.len() >= 2
 }
 
 /// `projects.add {kind: group, members}` params for creating a
@@ -180,7 +196,13 @@ pub fn root_draft_problems(drafts: &[RootDraft]) -> Vec<(usize, RootProblem)> {
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && (bytes[2] == b'\\' || bytes[2] == b'/');
-        if !draft.path.starts_with('/') && !drive_root && !draft.path.starts_with("\\\\") {
+        // A UNC path needs both a server and a share:
+        // `\\server` alone names no folder.
+        let unc_share = draft.path.strip_prefix("\\\\").is_some_and(|rest| {
+            let mut parts = rest.split('\\');
+            matches!((parts.next(), parts.next()), (Some(server), Some(share)) if !server.is_empty() && !share.is_empty())
+        });
+        if !draft.path.starts_with('/') && !drive_root && !unc_share {
             problems.push((
                 i,
                 RootProblem {

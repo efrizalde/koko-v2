@@ -43,14 +43,15 @@ impl ThreadWithOrg {
     /// only when the summary itself does not decode (no id/title);
     /// a malformed org overlay never loses the row — it falls
     /// back to unorganized, keyed by the summary id. Pre-M8
-    /// payloads decode as unorganized.
+    /// payloads decode as unorganized. The org id is always the
+    /// summary id: both halves came from one object, so a
+    /// disagreeing overlay id is malformed and must never become
+    /// a target for org updates.
     #[must_use]
     pub fn decode(value: &Value) -> Option<Self> {
         let summary = ThreadSummary::deserialize(value).ok()?;
         let mut org = ThreadOrg::deserialize(value).unwrap_or_default();
-        if org.id.is_empty() {
-            org.id.clone_from(&summary.id);
-        }
+        org.id.clone_from(&summary.id);
         Some(Self { summary, org })
     }
 

@@ -1555,3 +1555,84 @@ fn schedule_templates_are_valid_draft_starters() {
     names.dedup();
     assert_eq!(names.len(), templates.len());
 }
+
+#[test]
+fn scan_duplicate_candidates_are_one_member() {
+    // A scan listing one path twice names one member: it must
+    // not satisfy the two-member group minimum by itself.
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": "/home/u/group", "name": "group", "is_git": false,
+        "candidates": [
+            {"path": "web", "name": "web"},
+            {"path": "web", "name": "web again"}
+        ]
+    }))
+    .unwrap();
+    assert!(!scan_can_create_group(&scan));
+    assert!(group_add_params(&scan, &["web".to_string()]).is_none());
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": "/home/u/group", "name": "group", "is_git": false,
+        "candidates": [
+            {"path": "web", "name": "web"},
+            {"path": "web", "name": "web again"},
+            {"path": "api", "name": "api"}
+        ]
+    }))
+    .unwrap();
+    assert!(scan_can_create_group(&scan));
+    let params = group_add_params(&scan, &["api".to_string(), "web".to_string()]).unwrap();
+    assert_eq!(params.members, Some(vec!["web".into(), "api".into()]));
+}
+
+#[test]
+fn project_folders_member_path_joining_edges() {
+    let mut p = project("p1", "Group");
+    p.kind = ProjectKind::Group;
+    p.path = "/group/".to_string();
+    p.members = vec![
+        ProjectMember {
+            path: "./api".to_string(),
+            name: "api".to_string(),
+            status: MemberStatus::Ok,
+        },
+        ProjectMember {
+            path: "/elsewhere/web".to_string(),
+            name: "web".to_string(),
+            status: MemberStatus::Missing,
+        },
+    ];
+    let folders = project_folders(&p);
+    assert_eq!(folders[1].path, "/group/api");
+    // An absolute member path is kept, not nested under the group.
+    assert_eq!(folders[2].path, "/elsewhere/web");
+    // An empty project path invents no root prefix.
+    p.path = String::new();
+    let folders = project_folders(&p);
+    assert_eq!(folders[1].path, "api");
+    // Members of a single (or unknown-kind) project are not
+    // group folders and never list.
+    p.kind = ProjectKind::Single;
+    assert_eq!(project_folders(&p).len(), 1);
+}
+
+#[test]
+fn root_draft_unc_needs_server_and_share() {
+    let draft = |path: &str| RootDraft {
+        id: None,
+        path: path.to_string(),
+        alias: Some("docs".to_string()),
+        access: RootAccess::ReadOnly,
+    };
+    let kinds = |path: &str| -> Vec<RootProblemKind> {
+        root_draft_problems(&[draft(path)])
+            .into_iter()
+            .map(|(_, p)| p.kind)
+            .collect()
+    };
+    assert_eq!(kinds("\\\\server"), [RootProblemKind::NotAbsolute]);
+    assert_eq!(kinds("\\\\"), [RootProblemKind::NotAbsolute]);
+    assert_eq!(kinds("\\\\server\\"), [RootProblemKind::NotAbsolute]);
+    assert_eq!(kinds("\\\\server\\share"), [] as [RootProblemKind; 0]);
+    assert_eq!(kinds(""), [RootProblemKind::NotAbsolute]);
+    assert_eq!(kinds("C:"), [RootProblemKind::NotAbsolute]);
+}

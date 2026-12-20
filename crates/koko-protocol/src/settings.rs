@@ -72,6 +72,11 @@ pub struct SettingsDocument {
     fields: Map<String, Value>,
 }
 
+/// Whether a dotted path names a field: every segment non-empty.
+fn valid_path(path: &str) -> bool {
+    !path.is_empty() && path.split('.').all(|part| !part.is_empty())
+}
+
 impl SettingsDocument {
     /// Wrap a decoded JSON object. Non-objects become an empty document
     /// rather than an error: a malformed reply must not wedge settings.
@@ -90,8 +95,13 @@ impl SettingsDocument {
     }
 
     /// Raw field access by dotted path (`"usage.untracked_providers"`).
+    /// An empty path or empty segment (`"a..b"`, `".a"`) names no
+    /// field: it must never read or write an empty-string key.
     #[must_use]
     pub fn get_path(&self, path: &str) -> Option<&Value> {
+        if !valid_path(path) {
+            return None;
+        }
         let mut parts = path.split('.').peekable();
         let mut map = &self.fields;
         while let Some(part) = parts.next() {
@@ -109,6 +119,9 @@ impl SettingsDocument {
     /// Set a dotted path, creating intermediate objects. Returns the
     /// previous value, if any.
     pub fn set_path(&mut self, path: &str, value: Value) -> Option<Value> {
+        if !valid_path(path) {
+            return None;
+        }
         let mut parts = path.split('.').peekable();
         let mut map = &mut self.fields;
         while let Some(part) = parts.next() {
@@ -130,6 +143,9 @@ impl SettingsDocument {
 
     /// Remove a dotted path. Returns the removed value, if any.
     pub fn remove_path(&mut self, path: &str) -> Option<Value> {
+        if !valid_path(path) {
+            return None;
+        }
         let (parent, leaf) = match path.rsplit_once('.') {
             Some((parent, leaf)) => (Some(parent), leaf),
             None => (None, path),
@@ -613,6 +629,54 @@ mod tests {
             SettingsDocument::from_value(json!("nope")).to_value(),
             json!({})
         );
+    }
+
+    #[test]
+    fn settings_document_empty_path_segments_name_no_field() {
+        let mut doc = SettingsDocument::from_value(json!({
+            "": {"nested": 1},
+            "usage": {"untracked_providers": ["pi"]}
+        }));
+        for path in ["", ".usage", "usage.", "usage..untracked_providers", "."] {
+            assert_eq!(doc.get_path(path), None, "{path}");
+            assert_eq!(doc.set_path(path, json!(true)), None, "{path}");
+            assert_eq!(doc.remove_path(path), None, "{path}");
+        }
+        // Nothing was written or removed under an empty-string key.
+        assert_eq!(
+            doc.get_path("usage.untracked_providers"),
+            Some(&json!(["pi"]))
+        );
+        assert_eq!(doc.to_value()[""]["nested"], 1);
+        assert_eq!(doc.bool_at("usage.untracked_providers"), None);
+        assert_eq!(doc.str_at("usage"), None);
+    }
+
+    #[test]
+    fn settings_document_scalar_intermediate_and_malformed_lists() {
+        let mut doc = SettingsDocument::from_value(json!({
+            "usage": "not-an-object",
+            "notifications": "yes"
+        }));
+        // Writing through a scalar replaces it with an object
+        // rather than failing the whole settings save.
+        assert_eq!(
+            doc.set_path("usage.untracked_providers", json!(["pi", 7, "pi", null])),
+            None
+        );
+        assert_eq!(
+            doc.untracked_providers(),
+            BTreeSet::from(["pi".to_string()]),
+            "non-strings drop, duplicates collapse"
+        );
+        assert_eq!(doc.bool_at("notifications"), None);
+        // Removing through a missing/scalar parent is a no-op.
+        assert_eq!(doc.remove_path("missing.deep.leaf"), None);
+        assert_eq!(doc.remove_path("notifications.deep"), None);
+        assert_eq!(doc.str_at("notifications"), Some("yes"));
+        // A non-array untracked list reads empty, not an error.
+        let doc = SettingsDocument::from_value(json!({"usage": {"untracked_providers": "pi"}}));
+        assert!(doc.untracked_providers().is_empty());
     }
 
     #[test]
