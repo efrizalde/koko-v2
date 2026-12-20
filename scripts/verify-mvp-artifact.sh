@@ -178,78 +178,82 @@ hex_u32le() { # <hex> <byte-offset>
   printf '%d' $((16#${h:o+6:2}${h:o+4:2}${h:o+2:2}${h:o:2}))
 }
 
-# require_pe <path> <label>: MZ alone is a 2-byte stub wearing an
-# .exe/.dll name, and MZ + a PE\0\0 signature padded to the size
+# pe_at_ok <path> <offset> <length>: structural PE check over a
+# byte range -- the whole file for loose exes/dlls, the entry
+# range for the dll inside a bundle (MZ alone there counted a
+# padded stub as the logic module while the loose dll beside it
+# was PE-checked). MZ + a PE\0\0 signature padded to the size
 # floor is the same stub with four more bytes. A real PE also
 # carries a COFF header (known machine, at least one section),
 # an optional header with PE32/PE32+ magic, a section table
-# inside the file, and section raw data inside the file.
-require_pe() {
-  [ -f "$1" ] || return 0
-  local off_hex off sig size coff machine sections opt_size
-  local opt_magic table_start table_end i sec raw_size raw_ptr
-  local have_raw=0
-  off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
+# inside the range, and section raw data inside the range.
+# Sets $pe_reason on failure.
+pe_reason=""
+pe_at_ok() {
+  local path=$1 base=$2 size=$3 off_hex off sig coff machine sections
+  local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
+  pe_reason=""
+  off_hex=$(dd if="$path" bs=1 skip=$((base + 60)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   if [ "${#off_hex}" -ne 8 ]; then
-    problems="$problems bad-pe:$2(no-dos-header)"
-    return
+    pe_reason=no-dos-header; return 1
   fi
   off=$((16#${off_hex:6:2}${off_hex:4:2}${off_hex:2:2}${off_hex:0:2}))
-  size=$(size_of "$1")
-  case "$size" in ''|*[!0-9]*) size=0 ;; esac
-  sig=$(dd if="$1" bs=1 skip="$off" count=4 2>/dev/null |
+  sig=$(dd if="$path" bs=1 skip=$((base + off)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   if [ "$off" -lt 64 ] || [ $((off + 24)) -gt "$size" ] ||
      [ "$sig" != 50450000 ]; then
-    problems="$problems bad-pe:$2(no-pe-signature)"
-    return
+    pe_reason=no-pe-signature; return 1
   fi
-  coff=$(dd if="$1" bs=1 skip=$((off + 4)) count=20 2>/dev/null |
+  coff=$(dd if="$path" bs=1 skip=$((base + off + 4)) count=20 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   if [ "${#coff}" -ne 40 ]; then
-    problems="$problems bad-pe:$2(no-coff-header)"
-    return
+    pe_reason=no-coff-header; return 1
   fi
   machine=$(hex_u16le "$coff" 0)
   sections=$(hex_u16le "$coff" 2)
   opt_size=$(hex_u16le "$coff" 16)
   if [ "$machine" -eq 0 ] || [ "$sections" -lt 1 ] ||
      [ "$sections" -gt 96 ] || [ "$opt_size" -lt 2 ]; then
-    problems="$problems bad-pe:$2(bad-coff-header)"
-    return
+    pe_reason=bad-coff-header; return 1
   fi
-  opt_magic=$(dd if="$1" bs=1 skip=$((off + 24)) count=2 2>/dev/null |
-    od -An -tx1 | tr -d ' \n')
+  opt_magic=$(dd if="$path" bs=1 skip=$((base + off + 24)) count=2 \
+    2>/dev/null | od -An -tx1 | tr -d ' \n')
   case "$opt_magic" in
     0b01|0b02|0701) ;; # PE32 / PE32+ / ROM, little-endian
-    *)
-      problems="$problems bad-pe:$2(bad-optional-header)"
-      return ;;
+    *) pe_reason=bad-optional-header; return 1 ;;
   esac
   table_start=$((off + 24 + opt_size))
   table_end=$((table_start + sections * 40))
   if [ "$table_end" -gt "$size" ]; then
-    problems="$problems bad-pe:$2(section-table-outside-file)"
-    return
+    pe_reason=section-table-outside-file; return 1
   fi
   i=0
   while [ "$i" -lt "$sections" ]; do
-    sec=$(dd if="$1" bs=1 skip=$((table_start + i * 40)) count=40 \
-      2>/dev/null | od -An -tx1 | tr -d ' \n')
+    sec=$(dd if="$path" bs=1 skip=$((base + table_start + i * 40)) \
+      count=40 2>/dev/null | od -An -tx1 | tr -d ' \n')
     if [ "${#sec}" -eq 80 ]; then
       raw_size=$(hex_u32le "$sec" 16)
       raw_ptr=$(hex_u32le "$sec" 20)
       if [ "$raw_size" -gt 0 ] && [ "$raw_ptr" -ge "$table_end" ] &&
          [ $((raw_ptr + raw_size)) -le "$size" ]; then
-        have_raw=1
+        return 0
       fi
     fi
     i=$((i + 1))
   done
-  if [ "$have_raw" -ne 1 ]; then
-    problems="$problems bad-pe:$2(no-section-data-in-file)"
-  fi
+  pe_reason=no-section-data-in-file
+  return 1
+}
+
+# require_pe <path> <label>
+require_pe() {
+  [ -f "$1" ] || return 0
+  local size
+  size=$(size_of "$1")
+  case "$size" in ''|*[!0-9]*) size=0 ;; esac
+  pe_at_ok "$1" 0 "$size" ||
+    problems="$problems bad-pe:$2($pe_reason)"
 }
 
 # bundle_check <path>: koko.exe is the single-file build only
@@ -352,9 +356,8 @@ bundle_check() {
         have_dll=1
         [ "$data_len" -ge "$MIN_LIB" ] ||
           { bundle_reason=trivial-koko_logic.dll; return 1; }
-        [ "$(dd if="$path" bs=1 skip="$data_start" count=2 \
-             2>/dev/null | tr -d '\0')" = MZ ] ||
-          { bundle_reason=bad-dll-magic; return 1; } ;;
+        pe_at_ok "$path" "$data_start" "$data_len" ||
+          { bundle_reason=bad-dll-pe; return 1; } ;;
       fonts/*.ttf|fonts/*.otf|fonts/*.ttc|fonts/*.TTF|fonts/*.OTF|fonts/*.TTC)
         case "${name#fonts/}" in
           */*|.*|*' '*|*.)
@@ -371,10 +374,16 @@ bundle_check() {
         esac ;;
       fonts/*)
         # Licence/readme companions the bundler copies verbatim;
-        # anything else under fonts/ is not a staged face.
+        # anything else under fonts/ is not a staged face -- an
+        # .exe/.dll entry here extracts beside the real module.
         case "${name#fonts/}" in
           */*|.*|*' '*|*.)
             bundle_reason=unsafe-entry-name; return 1 ;;
+        esac
+        case "$name_lower" in
+          *.txt|*.md|fonts/license|fonts/licence|fonts/notice|\
+          fonts/readme|fonts/ofl|fonts/copying) ;;
+          *) bundle_reason=unexpected-entry; return 1 ;;
         esac ;;
       *)
         bundle_reason=unexpected-entry; return 1 ;;

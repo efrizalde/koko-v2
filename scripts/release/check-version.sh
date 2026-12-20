@@ -125,12 +125,21 @@ for member in $members; do
   f="$member/Cargo.toml"
   # Inheritance counts only inside [package]: the same line under
   # [dependencies] or in a comment is not this crate inheriting.
-  if ! awk '
+  # Exactly one such key in exactly one [package] table: a second
+  # version.workspace (true beside false) or a duplicate table is
+  # invalid TOML whose first value used to stand in for the rest.
+  inherit=$(awk '
     /^\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
-            gsub(/[ \t]/, "", line); f = (line == "[package]") }
-    f && /^[ \t]*version\.workspace[ \t]*=[ \t]*true[ \t]*(#.*)?$/ { found = 1 }
-    END { exit !found }
-  ' "$f" 2>/dev/null; then
+            gsub(/[ \t]/, "", line); f = (line == "[package]")
+            if (f) tables++ }
+    f && /^[ \t]*version\.workspace[ \t]*=/ {
+      keys++
+      if ($0 ~ /^[ \t]*version\.workspace[ \t]*=[ \t]*true[ \t]*(#.*)?$/)
+        trues++
+    }
+    END { print (trues + 0) " " (keys + 0) " " (tables + 0) }
+  ' "$f" 2>/dev/null)
+  if [ "$inherit" != "1 1 1" ]; then
     echo "error: $f does not inherit the workspace version" >&2
     bad=1
   fi
@@ -200,6 +209,10 @@ json_top_version() {
     e = substr(buf, pos + 1, 1)
     if (e == "u") {
       code = hexval(substr(buf, pos + 2, 4))
+      # \u without four hex digits is not an escape any parser
+      # accepts; decoding it to a placeholder let invalid JSON
+      # with a matching version pass as a readable carrier.
+      if (code < 0) bad_escape = 1
       if (code >= 32 && code < 127) return sprintf("%c", code) "6"
       return "\001" "6"
     }
@@ -208,6 +221,9 @@ json_top_version() {
     if (e == "r") return "\r" "2"
     if (e == "b") return "\b" "2"
     if (e == "f") return "\f" "2"
+    if (e == "\"" || e == "\\" || e == "/") return e "2"
+    # \q and friends are not JSON escapes.
+    bad_escape = 1
     return e "2"
   }
   { buf = buf $0 "\n" }
@@ -226,6 +242,11 @@ json_top_version() {
     # spelling still exist. Invalid JSON whose version string
     # matches is not a carrier any tool can read.
     prev = ""
+    # stack holds the open containers ("{" / "[") so a value in
+    # key position -- {1: 2}, {[1]: 2}, {true: 2} -- is invalid
+    # JSON, not a carrier whose version happens to match; the
+    # prev-token machine alone had no notion of key position.
+    stack = ""
     while (i <= n) {
       c = substr(buf, i, 1)
       if (first_sig == "" && c !~ /[ \t\r\n]/) first_sig = c
@@ -237,6 +258,10 @@ json_top_version() {
         j = i + 1; token = ""
         while (j <= n) {
           d = substr(buf, j, 1)
+          # Raw control characters are not allowed in JSON
+          # strings (the buf line joins make a raw newline in a
+          # string visible here exactly as a parser sees it).
+          if (d ~ /[\001-\037]/) bad = 1
           if (d == "\\") { r = escape_at(j)
             token = token substr(r, 1, length(r) - 1)
             j += substr(r, length(r)); continue }
@@ -269,7 +294,12 @@ json_top_version() {
           }
         }
         skeleton = skeleton "\"S\""
-        prev = "value"; i = j + 1; continue
+        # A string right after { or , inside an object is a key;
+        # the colon after it must follow a key, nothing else.
+        if (substr(stack, length(stack), 1) == "{" &&
+            (prev == "open" || prev == "comma")) prev = "key"
+        else prev = "value"
+        i = j + 1; continue
       }
       if (c ~ /[A-Za-z0-9.+-]/) {
         # One number/literal token: JSON grammar exactly.
@@ -280,18 +310,29 @@ json_top_version() {
         run = substr(buf, i, j - i)
         if (run !~ /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$/)
           bad = 1
-        if (prev == "value") bad = 1
+        if (prev == "value" || prev == "key") bad = 1
+        if (substr(stack, length(stack), 1) == "{" &&
+            (prev == "open" || prev == "comma")) bad = 1
         skeleton = skeleton "0"
         prev = "value"; i = j; continue
       }
       skeleton = skeleton c
       if (c == "{" || c == "[") {
-        if (prev == "value") bad = 1
+        if (prev == "value" || prev == "key") bad = 1
+        if (substr(stack, length(stack), 1) == "{" &&
+            (prev == "open" || prev == "comma")) bad = 1
         prev = "open"
+        stack = stack c
         depth++
         if (depth == 1) seen_top = 1
       } else if (c == "}" || c == "]") {
-        if (prev == "comma" || prev == "colon") bad = 1
+        if (prev == "comma" || prev == "colon" || prev == "key")
+          bad = 1
+        # A mismatched close ({"a": [1}) is not nesting a depth
+        # counter can see.
+        if ((c == "}") != (substr(stack, length(stack), 1) == "{"))
+          bad = 1
+        stack = substr(stack, 1, length(stack) - 1)
         prev = "value"
         depth--
         if (depth < 0) bad = 1
@@ -300,7 +341,7 @@ json_top_version() {
         if (prev != "value") bad = 1
         prev = "comma"
       } else if (c == ":") {
-        if (prev != "value") bad = 1
+        if (prev != "key") bad = 1
         prev = "colon"
       } else {
         # Semicolons and friends are not JSON punctuation.
@@ -308,6 +349,7 @@ json_top_version() {
       }
       i++
     }
+    if (bad_escape) bad = 1
     if (!seen_top || depth != 0) bad = 1
     # A top-level array/string is not a version carrier object:
     # its nested/absent version read as __ABSENT__ and the

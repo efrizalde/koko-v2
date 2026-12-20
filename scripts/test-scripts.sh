@@ -867,6 +867,28 @@ expect_contains "existing output untouched on failure" "sentinel" \
   "$(cat "$bs/out.exe")"
 bundle "$bs/host.exe"
 expect_status "bundle usage rejected" 2
+# MZ alone is a DOS stub, not a PE: host and dll both bundled
+# exit 0 and only failed on the tester's machine.
+head -c 100000 /dev/zero > "$bs/mz-only.exe"
+printf 'MZ' | dd of="$bs/mz-only.exe" bs=1 conv=notrunc 2>/dev/null
+bundle "$bs/mz-only.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle MZ-only host rejected" 2
+expect_contains "MZ-only host named" "not a PE image"
+head -c 50000 /dev/zero > "$bs/mz-only.dll"
+printf 'MZ' | dd of="$bs/mz-only.dll" bs=1 conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/mz-only.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle MZ-only dll rejected" 2
+# A non-face, non-licence file in fonts/ would extract beside
+# the real module under LocalAppData.
+mkdir -p "$bs/evil-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/evil-fonts/"
+cp "$bs/host.exe" "$bs/evil-fonts/evil.exe"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/evil-fonts" "$bs/out.exe"
+expect_status "bundle exe in fonts dir rejected" 2
+expect_contains "exe in fonts dir named" "not a font face"
 
 # Verifier bundle parse: MZ/PE/size alone counted a bare host
 # copy renamed koko.exe as the single-file build.
@@ -892,9 +914,23 @@ out, host, specs = sys.argv[1], sys.argv[2], sys.argv[3:]
 entries = []
 for spec in specs:
     name, size = spec.rsplit("=", 1)
+    mz_only = size.endswith(":mz")
+    if mz_only:
+        size = size[:-3]
     data = bytearray(int(size))
     if name.endswith(".dll"):
         data[0:2] = b"MZ"
+        if not mz_only and len(data) >= 512:
+            # Same PE structure make_file writes: signature at
+            # e_lfanew=64, COFF, PE32+ optional header, .text
+            # section raw data inside the entry.
+            struct.pack_into("<I", data, 60, 64)
+            data[64:68] = b"PE\0\0"
+            struct.pack_into("<HHIIIHH", data, 68, 0x8664, 1,
+                             0, 0, 0, 240, 0x22)
+            struct.pack_into("<H", data, 88, 0x20B)
+            data[328:336] = b".text\0\0\0"
+            struct.pack_into("<II", data, 344, len(data) - 512, 512)
     if name.endswith((".ttf", ".otf", ".ttc")):
         data[0:4] = b"\x00\x01\x00\x00"
     entries.append((name, bytes(data)))
@@ -963,6 +999,23 @@ PYEOF
 verify windows-exact "$TMP/win-count-lie-bundle"
 expect_status "windows-exact bundle count lie invalid" 1
 expect_contains "bundle count lie named" "bad-bundle:koko.exe("
+
+cp -R "$TMP/win-real" "$TMP/win-mz-dll-bundle"
+forge_bundle "$TMP/win-mz-dll-bundle/koko.exe" \
+  "$TMP/win-mz-dll-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:mz \
+  fonts/Geist-Regular.ttf=130000
+verify windows-exact "$TMP/win-mz-dll-bundle"
+expect_status "windows-exact MZ-only bundled dll invalid" 1
+expect_contains "MZ-only bundled dll named" "bad-dll-pe"
+cp -R "$TMP/win-real" "$TMP/win-evil-font-bundle"
+forge_bundle "$TMP/win-evil-font-bundle/koko.exe" \
+  "$TMP/win-evil-font-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/evil.exe=200000
+verify windows-exact "$TMP/win-evil-font-bundle"
+expect_status "windows-exact exe under fonts/ invalid" 1
+expect_contains "exe under fonts/ named" "unexpected-entry"
 
 echo "== check-version =="
 ws=$(awk '/^\[workspace\.package\]/{f=1} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' "$ROOT/Cargo.toml")
@@ -1158,6 +1211,42 @@ expect_status "check-version leading-zero prerelease" 1
 printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version fixture restored after structural round" 0
+# Non-string keys, invalid escapes and raw control characters
+# are invalid JSON whose matching version proved nothing; the
+# prev-token machine had no key position and escape_at decoded
+# any \x to x.
+for bad_json in '{"version": "0.1.0", 1: 2}' \
+  '{"version": "0.1.0", [1]: 2}' \
+  '{"version": "0.1.0", true: 2}' \
+  '{"version": "0.1.0", "x": "\q"}' \
+  '{"version": "0.1.0", "x": "\u00zz"}' \
+  '{"version": "0.1.0", "a": [1}}'; do
+  printf '%s\n' "$bad_json" > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+  run bash "$VFIX/scripts/release/check-version.sh"
+  expect_status "check-version invalid json structure: $bad_json" 1
+done
+printf '{"version": "0.1.0", "x": "a\tb"}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version raw tab in json string" 1
+printf '{"version": "0.1.0", "a": {"b": [1, {"c": "d"}]}}\n' \
+  > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version nested valid json pass" 0
+printf '{"version": "0.1.0"}\n' > "$VFIX/mvp/tauri/src-tauri/tauri.conf.json"
+# Duplicate inheritance key / duplicate [package] table in a
+# member: first-wins parsing hid the drifting second value.
+printf '[package]\nversion.workspace = true\nversion.workspace = false\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version duplicate inheritance key" 1
+printf '[package]\nversion.workspace = true\n[package]\nname = "x"\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version duplicate member package table" 1
+printf '[package]\nversion.workspace = true\n' > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored after key round" 0
 
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"
@@ -1265,6 +1354,22 @@ expect_status "prefixed warnings counted" 1
 printf 'warning(a): one\nwarning(b): two\n' > "$TMP/log-paren"
 run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-paren"
 expect_status "parenthesized warnings counted" 1
+# Two diagnostics on one physical line counted once under
+# grep -c: a compacted/spliced log passed the ceiling.
+printf 'warning: a; warning: b\n' > "$TMP/log-same-line"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-same-line"
+expect_status "same-line warnings counted" 1
+expect_contains "same-line warning count" "warnings: 2"
+printf 'warning:warning:\n' > "$TMP/log-adjacent"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-adjacent"
+expect_status "adjacent warnings counted" 1
+printf '[warning] one [warning] two\n' > "$TMP/log-same-line-bracket"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-same-line-bracket"
+expect_status "same-line bracketed warnings counted" 1
+printf 'error: a; error: b\n' > "$TMP/log-same-line-error"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-same-line-error"
+expect_status "same-line errors counted" 1
+expect_contains "same-line error count" "reported 2 error"
 
 echo "== collect-artifacts =="
 mkdir -p "$TMP/collect/src/sub" "$TMP/collect/src/.exact/checkout"
