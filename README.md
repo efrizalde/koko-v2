@@ -26,7 +26,9 @@ real payload, the Windows Exact preview (native module, daemon
 HTTP/WebSocket carrier, and live refresh from the `efrizalde/exact`
 fork), is untested on a real Windows machine. `data:`/`symbol:`
 images render (fork `51c82860d2`; http(s) sources and symbol
-tint do not) and routed text fields type (fork `0c4f4db4cc`;
+tint landed on fork `d68d5e229b`, slice 17, with multi-run
+DirectWrite measure; redirecting image URLs still empty)
+and routed text fields type (fork `0c4f4db4cc`;
 single-line paint; IME/mid-text editing landed on fork
 `a6be2ba2be`, device-untested), inline Svg
 plus host commands render/run (fork `4515e5c130`), and declared
@@ -78,9 +80,12 @@ run 50627816742 are measured (bitmap vs DirectWrite deltas
 in `docs/exact-fork-plan.md` slice 16 — dark connecting
 mean-delta 1.73 → 1.48, empty-dark 3.22 → 2.96 — incl.
 authored line-height/letter-spacing in DirectWrite
-labels has since landed on fork `b97758dc9f`, with a
-capture re-score after that slice still owed);
-the build is still device-untested.
+labels has since landed on fork `b97758dc9f`; the
+seeded bitmap-harness re-score merged (sidebar 94.68% light / 94.62%
+dark, transcript 85.30% / 85.23%, composer 93.64% / 93.75% — bitmap
+floor only, no parity claim; seeded DirectWrite/Geist numbers still
+owed));
+the build is still device-untested, not release-ready.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,
