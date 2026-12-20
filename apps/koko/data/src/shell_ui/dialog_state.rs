@@ -333,8 +333,11 @@ impl WorktreeInspection {
     #[must_use]
     pub fn from_json(result: &Json) -> Self {
         Self {
-            path: json_str(result, "path"),
-            branch: json_str(result, "branch"),
+            // Path/branch render and compare verbatim; blank
+            // or repeated blockers would disable removal with
+            // reasons naming nothing, twice.
+            path: json_str(result, "path").trim().to_string(),
+            branch: json_str(result, "branch").trim().to_string(),
             exists: result
                 .get("exists")
                 .and_then(Json::as_bool)
@@ -352,9 +355,11 @@ impl WorktreeInspection {
                 .get("blockers")
                 .and_then(Json::as_array)
                 .map(|items| {
+                    let mut seen = std::collections::HashSet::new();
                     items
                         .iter()
-                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .filter_map(|item| item.as_str().and_then(crate::canonical_id))
+                        .filter(|blocker| seen.insert(blocker.clone()))
                         .collect()
                 })
                 .unwrap_or_default(),

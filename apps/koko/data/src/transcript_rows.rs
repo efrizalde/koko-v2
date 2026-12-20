@@ -48,7 +48,7 @@ impl Koko {
                 if let Some(raw) = event.body.get("thread")
                     && let Ok(org) = koko_protocol::projects::ThreadOrg::deserialize(raw)
                 {
-                    self.m8.fold_thread_org(org);
+                    self.m8.fold_thread_org(canonical_org(org));
                 }
                 if let Some(thread) = event.thread_payload() {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Event));

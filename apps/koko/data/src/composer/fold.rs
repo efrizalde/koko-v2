@@ -43,7 +43,7 @@ impl Koko {
         let mut frames = Vec::new();
         match event {
             LinkEvent::ThreadCreated { thread, org } => {
-                self.m8.fold_thread_org((**org).clone());
+                self.m8.fold_thread_org(canonical_org((**org).clone()));
                 frames.extend(self.upsert_thread((**thread).clone(), ThreadSource::Snapshot));
                 // Only the pending create's own thread consumes
                 // it: another thread landing first (a schedule
@@ -189,7 +189,7 @@ impl Koko {
                 }
             }
             LinkEvent::ThreadUpdated { thread, org } => {
-                self.m8.fold_thread_org((**org).clone());
+                self.m8.fold_thread_org(canonical_org((**org).clone()));
                 frames.extend(self.upsert_thread((**thread).clone(), ThreadSource::Snapshot));
                 if self
                     .selected_id

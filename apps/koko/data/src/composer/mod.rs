@@ -32,7 +32,7 @@ use serde_json::json;
 use crate::shapes::{self, ContractValue};
 use crate::{
     Koko, RowEntry, ThreadSource, arg_index, arg_str, arg_str_opt, arg_u64, canonical_id,
-    dedupe_by_id, same_id,
+    canonical_org, dedupe_by_id, same_id,
 };
 
 /// App-storage file holding persisted drafts + picker memory.

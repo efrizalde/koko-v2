@@ -172,9 +172,10 @@ impl Koko {
             let live: HashSet<&str> = self.threads.iter().map(|t| t.id.as_str()).collect();
             self.m8.org = std::mem::take(&mut self.m8.org)
                 .into_iter()
-                .filter_map(|(id, mut org)| {
+                .filter_map(|(id, org)| {
                     let id = canonical_id(&id)?;
                     live.contains(id.as_str()).then(|| {
+                        let mut org = canonical_org(org);
                         org.id = id.clone();
                         (id, org)
                     })
