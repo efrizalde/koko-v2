@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `fc2cd5f` (2026-12-20): M1–M4 done;
+Status at integration HEAD `1e64d51` (2026-12-20): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,7 +29,7 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50625150504 at `4fece3b`, all 10 passing; round 57
+50632331548 at `1e64d51`, all 10 passing; round 58
 merged). The Windows preview artifact is real and no-degrade (measured in
 MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set, and now also carrying the
@@ -49,7 +49,11 @@ labels instead of the bitmap strike (bundled fonts were
 never loaded before that fix; headless boot-shell capture
 in the MVP job, light plus dark since `7aa04a7`, is scratch
 evidence, not a parity claim — light DirectWrite deltas
-measured in MVP run 50619739256, `docs/exact-fork-plan.md`
+measured in MVP run 50619739256 and light+dark in run
+50627816742 (dark connecting mean-delta 1.73 bitmap →
+1.48 DirectWrite Geist, empty-dark 3.22 → 2.96; the dark
+scratch plan needed its Geist font assets staged beside
+`app.contract`, `582f266`), `docs/exact-fork-plan.md`
 slice 16).
 
 1. **M1 — App shell + window materials + theme system.** Done.

@@ -133,10 +133,16 @@ capture to the windows-latest MVP job (real `app.plan` at
 1280x820, bitmap vs DirectWrite+Geist scored against the
 light shell/sidebar/transcript/composer references, no
 daemon in CI; boot shell only, not a parity claim; dark
-boot shell added in `7aa04a7`). Its light MVP run
-50619739256 is measured: vs connecting-light, bitmap
-97.74% similarity / mean-delta 1.48, DirectWrite Geist
-97.72% / 1.13, with ink extents matching the reference;
+boot shell added in `7aa04a7`; the dark scratch plan
+needed its Geist font assets staged beside `app.contract`
+— `582f266`, after run 50624527682 failed at
+lower-font-unreadable). Its light MVP run 50619739256 and
+light+dark run 50627816742 are measured: vs
+connecting-light, bitmap 97.74% similarity / mean-delta
+1.48, DirectWrite Geist 97.72% / 1.13; vs connecting-dark
+96.48% / 1.73 → 96.46% / 1.48 and vs empty-dark 89.03% /
+3.22 → 89.04% / 2.96, with ink extents matching the
+reference;
 the remaining fork delta is authored line-height/
 letter-spacing ignored by the DirectWrite label path
 (prose 23px pitch painting at 18.2px), fix shape in
