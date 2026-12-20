@@ -187,6 +187,37 @@ else
     echo "perf coverage: perf job has strategy/matrix/environment; gate may not run" >&2
     fail=1
   fi
+  # A custom shell neutralizes the exact run: lines above:
+  # 'shell: echo {0}' prints the script path and exits 0, and
+  # defaults.run.shell does it for every step at once. The
+  # perf job needs no shell override; any shell: key (quoted,
+  # spaced, list-item, or nested under defaults) is suspect.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE "^[[:space:]]*(-[[:space:]]*)?[\"']?shell[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job/step has a shell: override; gate may not run" >&2
+    fail=1
+  fi
+  # Exactly one of each gate step, medians after perf_gate: a
+  # medians step spliced before the gate step checks whatever
+  # perf-gate.log was already in the tree, and a duplicate
+  # step is a second, unreviewed spelling of the gate.
+  gate_count=$(printf '%s\n' "$perf_job_code" | grep -cE \
+    '^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*cargo run --release -p koko-core --example perf_gate > perf-gate\.log[[:space:]]*$' || true)
+  medians_count=$(printf '%s\n' "$perf_job_code" | grep -cE \
+    '^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*bash scripts/release/check-perf-medians\.sh perf-gate\.log[[:space:]]*$' || true)
+  gate_line=$(printf '%s\n' "$perf_job_code" | grep -nE \
+    '^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*cargo run --release -p koko-core --example perf_gate > perf-gate\.log[[:space:]]*$' |
+    head -1 | cut -d: -f1)
+  medians_line=$(printf '%s\n' "$perf_job_code" | grep -nE \
+    '^[[:space:]]*(-[[:space:]]*)?run:[[:space:]]*bash scripts/release/check-perf-medians\.sh perf-gate\.log[[:space:]]*$' |
+    head -1 | cut -d: -f1)
+  if [ "$gate_count" -ne 1 ] || [ "$medians_count" -ne 1 ]; then
+    echo "perf coverage: perf_gate step x$gate_count, medians step x$medians_count, want x1 each" >&2
+    fail=1
+  elif [ "$medians_line" -lt "$gate_line" ]; then
+    echo "perf coverage: medians step runs before perf_gate; it checks a stale log" >&2
+    fail=1
+  fi
   # Any false condition in the job (job- or step-level, any
   # spacing or ${{ }} wrapping) disables the gate while keeping
   # every step text this script greps for. GitHub's other falsy

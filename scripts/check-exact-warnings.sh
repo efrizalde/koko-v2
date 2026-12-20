@@ -36,6 +36,13 @@ if [ "${#ceiling}" -gt 9 ]; then
   echo "error: EXACT_WARNING_CEILING '$ceiling' is not a count" >&2
   exit 2
 fi
+# Set-but-empty EXACT_BIN is a caller bug, not the default
+# binary: it used to surface as ': command not found' exit 127,
+# indistinguishable from a broken exact install.
+if [ -n "${EXACT_BIN+x}" ] && [ -z "$EXACT_BIN" ]; then
+  echo "error: EXACT_BIN is set but empty" >&2
+  exit 2
+fi
 
 # Read the logfile before cd so a relative path resolves against
 # the caller's cwd, not the repo root.

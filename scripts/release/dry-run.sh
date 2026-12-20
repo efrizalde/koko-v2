@@ -797,6 +797,28 @@ payload_file_ok() {
     *) return 0 ;;
   esac
 }
+# has_payload_ext <dir> [web]: mirror verify's refusal_payload --
+# a refusal carrying a payload-extension file under another name
+# (random.zip, other.exe, a stray index.html) is not log-only,
+# however the manifest labels it.
+has_payload_ext() {
+  if [ "${2:-}" = web ]; then
+    [ -n "$(find "$1" -type f \
+      \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.zip' \
+         -o -iname '*.msi' -o -iname '*.msix' -o -iname '*.apk' \
+         -o -iname '*.aab' -o -iname '*.so' -o -iname '*.so.*' \
+         -o -iname '*.dylib' -o -iname '*.dylib.*' \
+         -o -iname '*.html' -o -iname '*.htm' \) \
+      -print -quit 2>/dev/null)" ]
+  else
+    [ -n "$(find "$1" -type f \
+      \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.zip' \
+         -o -iname '*.msi' -o -iname '*.msix' -o -iname '*.apk' \
+         -o -iname '*.aab' -o -iname '*.so' -o -iname '*.so.*' \
+         -o -iname '*.dylib' -o -iname '*.dylib.*' \) \
+      -print -quit 2>/dev/null)" ]
+  fi
+}
 # ${dirs[@]+...} keeps empty-array expansion safe under set -u on
 # bash 3.2 (macOS system bash).
 for dir in ${dirs[@]+"${dirs[@]}"}; do
@@ -1054,8 +1076,29 @@ EOF
             font_ok "$dir/fonts/$font"; } || payload=0
         done
         nonblank "$dir/fonts/OFL.txt" || payload=0
+        # Extra faces beside the Geist set mirror verify: a
+        # garbage/stub font anywhere in the tree is payload the
+        # host loads, not a companion.
+        while IFS= read -r -d '' extra_font; do
+          { size_at_least "$extra_font" 65536 &&
+            font_ok "$extra_font"; } || payload=0
+        done < <(find "$dir" -type f \
+          \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) \
+          -print0 2>/dev/null)
       fi
-      [ -e "$dir/app.plan" ] && payload_partial=1 || payload_partial=0
+      # Refusal partial mirrors verify: app.plan, koko.exe, or
+      # any exe carrying a valid appended bundle (the bare host
+      # exes alone are a legitimate refusal companion).
+      payload_partial=0
+      [ -e "$dir/app.plan" ] && payload_partial=1
+      if [ "$payload_partial" -eq 0 ]; then
+        while IFS= read -r -d '' bundled_exe; do
+          if [ "$(basename "$bundled_exe" | tr 'A-Z' 'a-z')" = koko.exe ] ||
+             bundle_ok "$bundled_exe"; then
+            payload_partial=1
+          fi
+        done < <(find "$dir" -type f -iname '*.exe' -print0 2>/dev/null)
+      fi
       ;;
     macos)
       nonblank "$dir/macos-build.log" ||
@@ -1070,7 +1113,7 @@ EOF
       done < <(find "$dir" -maxdepth 2 \
         -iname 'Koko-macos-unsigned-*.zip' -type f -print0 2>/dev/null)
       [ "$zip_count" -eq 1 ] && [ "$zip_ok" -eq 1 ] && payload=1
-      [ "$zip_count" -gt 0 ] && payload_partial=1 || payload_partial=0
+      has_payload_ext "$dir" && payload_partial=1 || payload_partial=0
       # Payload deeper than the verifier looks, or wearing a
       # directory, reads as refusal here while bits ride along.
       if [ -n "$(find "$dir" -mindepth 3 \
@@ -1103,7 +1146,11 @@ EOF
         done < <(find "$dir/site" -iname '*.html' -type f -print0 2>/dev/null)
         [ "$site_total" -ge 10240 ] && [ "$html_ok" -eq 1 ] && payload=1
       fi
-      [ -d "$dir/site" ] && payload_partial=1 || payload_partial=0
+      if [ -d "$dir/site" ] || has_payload_ext "$dir" web; then
+        payload_partial=1
+      else
+        payload_partial=0
+      fi
       if [ -e "$dir/site" ] && [ ! -d "$dir/site" ]; then
         misplaced=1
       fi
@@ -1120,7 +1167,7 @@ EOF
       done < <(find "$dir" -maxdepth 2 \
         -iname 'Koko-MVP-windows-unsigned-*.exe' -type f -print0 2>/dev/null)
       [ "$exe_count" -eq 1 ] && [ "$exe_ok" -eq 1 ] && payload=1
-      [ "$exe_count" -gt 0 ] && payload_partial=1 || payload_partial=0
+      has_payload_ext "$dir" && payload_partial=1 || payload_partial=0
       if [ -n "$(find "$dir" -mindepth 3 \
              -iname 'Koko-MVP-windows-unsigned-*.exe' -type f \
              -print -quit 2>/dev/null)" ] ||

@@ -93,6 +93,61 @@ case "$dir" in
   *) dir=${dir%/} ;;
 esac
 
+# $GITHUB_OUTPUT/$GITHUB_STEP_SUMMARY are appended after the
+# manifest is written: pointing either inside the artifact dir
+# ships an unchecksummed file under a real/refusal label, and
+# pointing one at MANIFEST.txt appends status=/artifact_name=
+# lines to the manifest itself while the run still exits 0.
+# Compare canonical paths (relative spellings, .., symlinked
+# parents and leaf symlinks included), as collect-artifacts.sh
+# does for its staging dir.
+canon_path() { # <path> -> absolute, ./.. and symlinks resolved
+  local path=$1 parent base target hops=0
+  case "$path" in
+    /*) ;;
+    *) path="$PWD/$path" ;;
+  esac
+  while [ -L "$path" ] && [ "$hops" -lt 40 ]; do
+    target=$(readlink "$path") || break
+    case "$target" in
+      /*) path=$target ;;
+      *) path="$(dirname "$path")/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  if [ -d "$path" ]; then
+    (cd "$path" && pwd -P)
+    return
+  fi
+  parent=$(dirname "$path")
+  base=$(basename "$path")
+  if [ -d "$parent" ]; then
+    printf '%s/%s\n' "$(cd "$parent" && pwd -P)" "$base"
+    return
+  fi
+  printf '%s\n' "$path" | awk -F/ '{
+    n = 0
+    for (i = 1; i <= NF; i++) {
+      if ($i == "" || $i == ".") continue
+      if ($i == "..") { if (n > 0) n--; continue }
+      parts[++n] = $i
+    }
+    out = ""
+    for (i = 1; i <= n; i++) out = out "/" parts[i]
+    print (out == "" ? "/" : out)
+  }'
+}
+dir_canon=$(canon_path "$dir")
+case "$dir_canon" in /) dir_prefix="" ;; *) dir_prefix=$dir_canon ;; esac
+for ci_var in GITHUB_OUTPUT GITHUB_STEP_SUMMARY; do
+  [ -n "${!ci_var:-}" ] || continue
+  case "$(canon_path "${!ci_var}")" in
+    "$dir_canon"|"$dir_prefix"/*)
+      echo "error: $ci_var is inside the artifact directory: ${!ci_var}" >&2
+      exit 2 ;;
+  esac
+done
+
 # Without a SHA-256 tool every file would record 'unreadable'
 # in the manifest and ride along unchecksummed under a real or
 # refusal label; that is an I/O error, not an artifact verdict.
@@ -856,6 +911,56 @@ safe_label() {
   esac
 }
 
+# refusal_payload [<web>]: a refusal is log-only by definition.
+# A payload-extension file under any other name (random.zip in a
+# macos refusal, other.exe in a tauri refusal) cleared the
+# extra-payload scan below and shipped inside a NOT-A-BUILD
+# artifact -- the bits were real, only the label said refusal.
+# Web refusals also reject a stray page: index.html outside
+# site/ is the site payload with the directory dropped.
+refusal_payload() {
+  local payload rel
+  local pats=(-iname '*.exe' -o -iname '*.dll' -o -iname '*.zip'
+    -o -iname '*.msi' -o -iname '*.msix' -o -iname '*.apk'
+    -o -iname '*.aab' -o -iname '*.so' -o -iname '*.so.*'
+    -o -iname '*.dylib' -o -iname '*.dylib.*')
+  if [ "${1:-}" = web ]; then
+    pats+=(-o -iname '*.html' -o -iname '*.htm')
+  fi
+  while IFS= read -r -d '' payload; do
+    rel=${payload#"$dir"/}
+    case "$rel" in
+      *$'\n'*|*$'\r'*|*\\*) rel='(bad-filename)' ;;
+      *[$'\x01'-$'\x08'$'\x0a'-$'\x1f'$'\x7f']*) rel='(bad-filename)' ;;
+    esac
+    problems="$problems refusal-payload:$rel"
+  done < <(find "$dir" -type f \( "${pats[@]}" \) \
+    -print0 2>/dev/null)
+}
+
+# refusal_bundled_exe: the windows-exact refusal legitimately
+# carries the bare host exes + dll (README: host alone is not
+# Koko), but koko.exe -- or any exe carrying a valid appended
+# bundle under another name -- is the single-file build itself.
+# The workflow only bundles when app.plan staged, so one here
+# without app.plan is stale staging hiding a usable build
+# behind a NOT-A-BUILD label.
+refusal_bundled_exe() {
+  local exe rel lower
+  while IFS= read -r -d '' exe; do
+    lower=$(basename "$exe" | tr 'A-Z' 'a-z')
+    if [ "$lower" != koko.exe ] && ! bundle_check "$exe"; then
+      continue
+    fi
+    rel=${exe#"$dir"/}
+    case "$rel" in
+      *$'\n'*|*$'\r'*|*\\*) rel='(bad-filename)' ;;
+      *[$'\x01'-$'\x08'$'\x0a'-$'\x1f'$'\x7f']*) rel='(bad-filename)' ;;
+    esac
+    problems="$problems refusal-payload:$rel"
+  done < <(find "$dir" -type f -iname '*.exe' -print0 2>/dev/null)
+}
+
 # Whole-tree scan: symlinks and newline/backslash filenames would
 # be omitted from (or corrupt) MANIFEST/SHA256SUMS, letting
 # unchecksummed payload ride along in the uploaded artifact.
@@ -984,6 +1089,22 @@ case "$kind" in
           "00010000 74727565 4f54544f 74746366" "fonts/$font"
       done
       require_nonblank "$dir/fonts/OFL.txt" fonts/OFL.txt
+      # Extra faces beside the Geist set are payload too: the
+      # host loads the whole fonts/ directory, and a garbage or
+      # stub .ttf rode checksummed but unchecked because the
+      # extra-payload scan below has no font extensions.
+      while IFS= read -r -d '' extra_font; do
+        rel=${extra_font#"$dir"/}
+        case "$rel" in
+          *$'\n'*|*$'\r'*|*\\*) rel='(bad-filename)' ;;
+        esac
+        case " $problems " in *":$rel"*) continue ;; esac
+        require_file "$extra_font" "$MIN_FONT" "$rel"
+        require_magic_hex "$extra_font" \
+          "00010000 74727565 4f54544f 74746366" "$rel"
+      done < <(find "$dir" -type f \
+        \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) \
+        -print0 2>/dev/null)
       require_magic "$dir/exact-windows-form.exe" MZ exact-windows-form.exe
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
       require_pe "$dir/exact-windows-form.exe" exact-windows-form.exe
@@ -1009,6 +1130,7 @@ case "$kind" in
       detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam; untested on a real device, not a usable app claim yet)"
     else
       require_nonblank "$dir/windows-plan.log" windows-plan.log
+      refusal_bundled_exe
       status=refusal
       detail="no app.plan: contract build refused; log only, host exes alone are not Koko"
     fi
@@ -1028,6 +1150,7 @@ case "$kind" in
       status=real
       detail="unsigned macOS .app zip present"
     else
+      refusal_payload
       status=refusal
       detail="no .app zip: exact build macos refused; log only"
     fi
@@ -1079,6 +1202,7 @@ case "$kind" in
       status=real
       detail="static web site present"
     else
+      refusal_payload web
       status=refusal
       detail="no site/: static web build refused; log only"
     fi
@@ -1098,6 +1222,7 @@ case "$kind" in
       detail="unsigned Tauri shell exe present"
     else
       require_nonblank "$dir/README.txt" README.txt
+      refusal_payload
       status=refusal
       detail="no .exe: no web site to embed; refusal log only"
     fi
