@@ -51,8 +51,15 @@ fn handoff_user_text(message: &UserMessage) -> String {
     }
     let mut out = user_text(message);
     if out.trim().is_empty() {
+        // Whitespace-only text must not prefix the seeded body,
+        // and separate thread messages stay separate lines
+        // instead of running together.
+        out.clear();
         for part in &message.parts {
             if let ContentPart::ThreadMessage { body, .. } = part {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
                 out.push_str(body);
             }
         }
@@ -332,5 +339,80 @@ mod tests {
         };
         let seed = build_handoff_seed(&[block]);
         assert!(seed.contains("\nUser: results are in"));
+    }
+    fn thread_message_block(text: Option<&str>, bodies: &[&str]) -> Block {
+        let mut parts: Vec<ContentPart> = text
+            .map(|text| ContentPart::Text {
+                text: text.to_string(),
+            })
+            .into_iter()
+            .collect();
+        parts.extend(
+            bodies
+                .iter()
+                .enumerate()
+                .map(|(index, body)| ContentPart::ThreadMessage {
+                    message_id: format!("tm{index}"),
+                    from_thread_id: None,
+                    from_title: "Other".to_string(),
+                    purpose: String::new(),
+                    reply_to: None,
+                    body: (*body).to_string(),
+                }),
+        );
+        Block::User {
+            id: "m3".to_string(),
+            turn_id: "turn1".to_string(),
+            seq: 5,
+            at: String::new(),
+            message: UserMessage { parts },
+        }
+    }
+
+    #[test]
+    fn thread_message_bodies_stay_separate_lines() {
+        // Two relayed messages must not run together, and
+        // whitespace-only typed text must not prefix them.
+        let seed = build_handoff_seed(&[thread_message_block(
+            Some("   "),
+            &["first result", "second result"],
+        )]);
+        assert!(
+            seed.contains("\nUser: first result\nsecond result"),
+            "{seed}"
+        );
+        // Typed text wins: relayed bodies are not duplicated
+        // alongside it.
+        let seed = build_handoff_seed(&[thread_message_block(
+            Some("my own words"),
+            &["relayed body"],
+        )]);
+        assert!(seed.contains("\nUser: my own words"), "{seed}");
+        assert!(!seed.contains("relayed body"), "{seed}");
+    }
+
+    #[test]
+    fn error_display_and_empty_tool_input() {
+        assert_eq!(
+            HandoffError::SameProvider.to_string(),
+            "Choose a different agent to hand off to."
+        );
+        assert_eq!(
+            HandoffError::NotAvailable.to_string(),
+            "No other agent is installed in this environment."
+        );
+        // An empty-string input is a bare tool line, like null;
+        // booleans and arrays serialize compactly.
+        let seed = build_handoff_seed(&[tool_block(json!(""))]);
+        assert!(seed.ends_with("\nTool Bash:"), "{seed}");
+        let seed = build_handoff_seed(&[tool_block(json!(true))]);
+        assert!(seed.contains("\nTool Bash: true"), "{seed}");
+        let seed = build_handoff_seed(&[tool_block(json!(["a", 1]))]);
+        assert!(seed.contains("\nTool Bash: [\"a\",1]"), "{seed}");
+        // Targets keep first-seen order and case is exact.
+        assert_eq!(
+            handoff_targets(["Codex", "codex", "Codex"], "codex"),
+            vec!["Codex"]
+        );
     }
 }

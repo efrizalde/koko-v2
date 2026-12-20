@@ -854,3 +854,226 @@ fn role_chip_blank_kind_falls_back_to_inherited() {
     ));
     assert_eq!(project.to_json(), Value::Null);
 }
+
+fn target(kind: &str, instance: &str) -> CoordinatorTarget {
+    CoordinatorTarget {
+        provider: ProviderInstance {
+            kind: kind.to_string(),
+            instance: instance.to_string(),
+        },
+        model: None,
+        effort: None,
+        permission_mode: None,
+    }
+}
+
+#[test]
+fn validate_target_unavailable_and_blank_fields() {
+    // A catalog entry that is not available is no harness at
+    // all, even when the kind matches exactly.
+    let mut unavailable = status("codex", vec![PermissionMode::Supervised]);
+    unavailable.available = false;
+    assert_eq!(
+        validate_target(&target("codex", ""), &[unavailable]),
+        Err(NO_HARNESS_ERROR)
+    );
+    // Blank model/effort spellings clean to absent, and a
+    // whitespace-only instance counts as unpicked.
+    let statuses = vec![status("codex", vec![PermissionMode::Supervised])];
+    let blank = CoordinatorTarget {
+        model: Some("  ".to_string()),
+        effort: Some("\t".to_string()),
+        ..target("codex", " ")
+    };
+    let validated = validate_target(&blank, &statuses).expect("valid");
+    assert_eq!(validated.model, None);
+    assert_eq!(validated.effort, None);
+    assert_eq!(validated.provider.instance, "default");
+    // Surrounding whitespace on real values is trimmed.
+    let padded = CoordinatorTarget {
+        model: Some(" gpt-x ".to_string()),
+        effort: Some(" high ".to_string()),
+        ..target("codex", "work")
+    };
+    let validated = validate_target(&padded, &statuses).expect("valid");
+    assert_eq!(validated.model.as_deref(), Some("gpt-x"));
+    assert_eq!(validated.effort.as_deref(), Some("high"));
+    // An explicitly picked instance is kept verbatim.
+    assert_eq!(validated.provider.instance, "work");
+}
+
+#[test]
+fn validate_target_effort_uses_model_catalog() {
+    let mut catalog = status("codex", vec![PermissionMode::Supervised]);
+    catalog.models = vec![ProviderModel {
+        id: "fast".to_string(),
+        resolved_id: Some("fast-1".to_string()),
+        efforts: vec!["low".to_string()],
+        ..ProviderModel::default()
+    }];
+    // The model's own effort list wins over the provider's:
+    // "high" is provider-supported but not for this model.
+    let by_id = CoordinatorTarget {
+        model: Some("fast".to_string()),
+        effort: Some("high".to_string()),
+        ..target("codex", "")
+    };
+    assert_eq!(
+        validate_target(&by_id, std::slice::from_ref(&catalog)),
+        Err(BAD_EFFORT_ERROR)
+    );
+    // Lookup also matches the resolved id.
+    let by_resolved = CoordinatorTarget {
+        model: Some("fast-1".to_string()),
+        effort: Some("low".to_string()),
+        ..target("codex", "")
+    };
+    assert!(validate_target(&by_resolved, std::slice::from_ref(&catalog)).is_ok());
+    // An unknown model falls back to provider efforts.
+    let unknown = CoordinatorTarget {
+        model: Some("mystery".to_string()),
+        effort: Some("high".to_string()),
+        ..target("codex", "")
+    };
+    assert!(validate_target(&unknown, std::slice::from_ref(&catalog)).is_ok());
+    // No offered efforts anywhere: any effort passes through
+    // rather than being refused against an empty list.
+    let mut open = status("codex", vec![PermissionMode::Supervised]);
+    open.supported_efforts.clear();
+    let any = CoordinatorTarget {
+        effort: Some("max".to_string()),
+        ..target("codex", "")
+    };
+    let validated = validate_target(&any, &[open]).expect("valid");
+    assert_eq!(validated.effort.as_deref(), Some("max"));
+}
+
+#[test]
+fn validate_target_permission_and_instance_defaults() {
+    // Empty supported list: explicit mode passes, absent mode
+    // defaults to Supervised.
+    let open = vec![status("codex", Vec::new())];
+    let explicit = CoordinatorTarget {
+        permission_mode: Some(PermissionMode::FullAccess),
+        ..target("codex", "")
+    };
+    let validated = validate_target(&explicit, &open).expect("valid");
+    assert_eq!(validated.permission_mode, Some(PermissionMode::FullAccess));
+    let validated = validate_target(&target("codex", ""), &open).expect("valid");
+    assert_eq!(validated.permission_mode, Some(PermissionMode::Supervised));
+    // Supported list without Supervised: first mode is the
+    // default instead of an unsupported Supervised.
+    let auto_only = vec![status(
+        "codex",
+        vec![PermissionMode::Auto, PermissionMode::FullAccess],
+    )];
+    let validated = validate_target(&target("codex", ""), &auto_only).expect("valid");
+    assert_eq!(validated.permission_mode, Some(PermissionMode::Auto));
+    // Instance default: "default" wins wherever it sits, else
+    // the first instance, else "default" with no instances.
+    let mut named = status("codex", vec![PermissionMode::Supervised]);
+    named.instances = vec!["work".to_string(), "default".to_string()];
+    let validated =
+        validate_target(&target("codex", ""), std::slice::from_ref(&named)).expect("valid");
+    assert_eq!(validated.provider.instance, "default");
+    named.instances = vec!["work".to_string(), "play".to_string()];
+    let validated =
+        validate_target(&target("codex", ""), std::slice::from_ref(&named)).expect("valid");
+    assert_eq!(validated.provider.instance, "work");
+    named.instances.clear();
+    let validated = validate_target(&target("codex", ""), &[named]).expect("valid");
+    assert_eq!(validated.provider.instance, "default");
+}
+
+#[test]
+fn switch_block_precedence_and_refresh_gate() {
+    use BackgroundTasks::{Active, Inactive};
+    use ContextRefresh::{Idle as RefreshIdle, Rotating};
+    use TurnActivity::{Idle as TurnIdle, Running};
+    // Running outranks rotating, which outranks background.
+    assert_eq!(
+        harness_switch_block(Running, Rotating, Active),
+        Some(SwitchBlock::Running)
+    );
+    assert_eq!(
+        harness_switch_block(TurnIdle, Rotating, Active),
+        Some(SwitchBlock::Rotating)
+    );
+    assert_eq!(
+        harness_switch_block(TurnIdle, RefreshIdle, Active),
+        Some(SwitchBlock::BackgroundTasks)
+    );
+    assert_eq!(harness_switch_block(TurnIdle, RefreshIdle, Inactive), None);
+    assert_eq!(SwitchBlock::Running.message(), SWITCH_RUNNING_GUARD);
+    assert!(SwitchBlock::Rotating.message().contains("refreshing"));
+    assert!(
+        SwitchBlock::BackgroundTasks
+            .message()
+            .contains("background")
+    );
+    // Refresh needs both the turn and any rotation idle.
+    assert!(refresh_context_available(TurnIdle, RefreshIdle));
+    assert!(!refresh_context_available(Running, RefreshIdle));
+    assert!(!refresh_context_available(Running, Rotating));
+}
+
+#[test]
+fn edits_enforced_table_and_coordinator_thread() {
+    for kind in ["claude-code", "opencode", "pi", "omp"] {
+        assert!(edits_enforced(kind), "{kind}");
+        assert!(edits_not_blocked_chip(kind).is_none(), "{kind}");
+    }
+    for kind in ["codex", "cursor", "antigravity", "", "Claude-Code"] {
+        assert!(!edits_enforced(kind), "{kind}");
+        assert!(edits_not_blocked_chip(kind).is_some(), "{kind}");
+    }
+    assert_eq!(
+        edits_not_blocked_chip("cursor").as_deref(),
+        Some("Edits not blocked on Cursor")
+    );
+    let coordinator: ThreadSummary = serde_json::from_value(json!({
+        "id": "t1", "project_id": "p1", "title": "Alpha coordinator",
+        "coordinator_project_id": "p1"
+    }))
+    .expect("thread");
+    assert!(is_coordinator_thread(&coordinator));
+    let ordinary: ThreadSummary = serde_json::from_value(json!({
+        "id": "t2", "project_id": "p1", "title": "Fix bug"
+    }))
+    .expect("thread");
+    assert!(!is_coordinator_thread(&ordinary));
+}
+
+#[test]
+fn open_params_and_send_decisions() {
+    let picked = target("codex", "default");
+    // Blank opening messages clean to absent; ids pass through.
+    let params = build_open_params("p1", &picked, Some("  "), Some("mine"), None);
+    assert_eq!(params.opening_message, None);
+    assert_eq!(params.thread_id.as_deref(), Some("mine"));
+    assert_eq!(params.message_id, None);
+    let params = build_open_params("p1", &picked, Some(" go "), None, Some("m1"));
+    assert_eq!(params.opening_message.as_deref(), Some("go"));
+    // An existing coordinator short-circuits the open.
+    assert_eq!(
+        decide_before_send(Some("coord-1"), params),
+        CoordinatorSendDecision::SendNormal {
+            thread_id: "coord-1".to_string()
+        }
+    );
+    // Our own thread coming back is Opened, created or not.
+    for created in [true, false] {
+        let result: CoordinatorOpenResult = serde_json::from_value(json!({
+            "thread": { "id": "mine", "project_id": "p1", "title": "Alpha coordinator" },
+            "created": created
+        }))
+        .expect("result");
+        assert_eq!(
+            decide_after_open("mine", &result),
+            CoordinatorSendDecision::Opened {
+                thread_id: "mine".to_string(),
+                created
+            }
+        );
+    }
+}
