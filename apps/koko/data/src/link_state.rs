@@ -360,16 +360,16 @@ impl Koko {
                 self.m8_note_search_pending = false;
             }
             LinkEvent::NotesTidyOffer(offer) => {
-                self.m8_tidy_offer = Some((**offer).clone());
+                self.m8_tidy_offer = Some(canonical_tidy((**offer).clone()));
             }
             LinkEvent::RootsPreview(preview) => {
                 self.fold_roots_preview(preview);
             }
             LinkEvent::ProjectsBrowse(browse) => {
-                self.m8_browse = Some((**browse).clone());
+                self.m8_browse = Some(canonical_browse((**browse).clone()));
             }
             LinkEvent::ScanRepos(scan) => {
-                self.m8_scan = Some((**scan).clone());
+                self.m8_scan = Some(canonical_scan((**scan).clone()));
                 // Preselect current members when this scan can
                 // replace them; any other scan clears selection
                 // so stale relative paths never apply.
@@ -379,10 +379,10 @@ impl Koko {
                     .unwrap_or_default();
             }
             LinkEvent::MembersStatus(status) => {
-                self.m8_members = Some((**status).clone());
+                self.m8_members = Some(canonical_members((**status).clone()));
             }
             LinkEvent::ProjectMap(map) => {
-                self.m8_project_map = Some((**map).clone());
+                self.m8_project_map = Some(canonical_map((**map).clone()));
             }
             _ => return false,
         }

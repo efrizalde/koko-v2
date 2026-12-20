@@ -578,6 +578,29 @@ pub(crate) fn canonical_thread(mut thread: ThreadSummary) -> Option<ThreadSummar
         trim_json_field(worktree, "path");
         trim_json_field(worktree, "branch");
     }
+    // The raw child overlays carry the same identities/words
+    // one level down: status selects the phase/stop route,
+    // parent names the owning thread, and the timestamps
+    // order/hold the row. Padding stored verbatim reads
+    // back through every consumer that compares verbatim,
+    // and a blank parent names no thread. Presence itself
+    // is the child marker, so the object stays even when
+    // every known field was blank.
+    for overlay in [&mut thread.subagent, &mut thread.delegation]
+        .into_iter()
+        .flatten()
+    {
+        for field in [
+            "status",
+            "kind",
+            "parent",
+            "parent_thread_id",
+            "started_at",
+            "completed_at",
+        ] {
+            trim_or_drop_json_field(overlay, field);
+        }
+    }
     Some(thread)
 }
 
@@ -638,11 +661,16 @@ pub(crate) fn canonical_task(
 /// the path is opened/compared verbatim, the space groups
 /// the project, the task prefix mints keys, and members
 /// are addressed by relative path (a padded twin is
-/// unreachable, a repeat applies twice).
+/// unreachable, a repeat applies twice). Roots seed the
+/// folders editor draft, worktree-copy entries ride the
+/// picker, repo identities match across machines, and the
+/// raw coordinator overrides select role harnesses — the
+/// same padding/blank/repeat junk twins or matches
+/// nothing on each of those paths too.
 pub(crate) fn canonical_project_detail(
     mut project: koko_protocol::projects::ProjectDetail,
 ) -> koko_protocol::projects::ProjectDetail {
-    project.path = project.path.trim().to_string();
+    project.path = canonical_folder_path(&project.path);
     project.space_id = project.space_id.and_then(|id| canonical_id(&id));
     project.task_prefix = project.task_prefix.and_then(|prefix| canonical_id(&prefix));
     project.members = dedupe_by_id(
@@ -651,12 +679,366 @@ pub(crate) fn canonical_project_detail(
             .into_iter()
             .map(|mut member| {
                 member.name = member.name.trim().to_string();
+                member.path = canonical_member_path(&member.path).unwrap_or_default();
                 member
             })
             .collect(),
         |member| &mut member.path,
     );
+    project.roots = dedupe_by_id(
+        project
+            .roots
+            .into_iter()
+            .map(|mut root| {
+                root.id = root.id.trim().to_string();
+                root.alias = root.alias.trim().to_string();
+                root.path = canonical_folder_path(&root.path);
+                root.git_top_level = root
+                    .git_top_level
+                    .and_then(|path| canonical_id(&path))
+                    .map(|path| canonical_folder_path(&path));
+                root
+            })
+            .collect(),
+        |root| &mut root.path,
+    );
+    project.worktree_copy = dedupe_by_id(project.worktree_copy, |entry| entry);
+    project.repo = project.repo.map(canonical_repo_identity);
+    project.repos = project
+        .repos
+        .into_iter()
+        .map(canonical_repo_identity)
+        .collect();
+    if let Some(coordinator) = &mut project.coordinator {
+        canonical_coordinator_value(coordinator);
+    }
     project
+}
+
+/// A repo identity with its hashes/remote canonical: they
+/// match the same repository across machines verbatim, so
+/// padding matches nothing and a blank/repeated root
+/// commit is junk.
+fn canonical_repo_identity(
+    mut repo: koko_protocol::projects::RepoIdentity,
+) -> koko_protocol::projects::RepoIdentity {
+    repo.root_commit = repo.root_commit.and_then(|hash| canonical_id(&hash));
+    repo.root_commits = dedupe_by_id(repo.root_commits, |hash| hash);
+    repo.remote = repo.remote.and_then(|remote| canonical_id(&remote));
+    repo
+}
+
+/// The raw coordinator-overrides object with its known
+/// identity/word fields canonical: autonomy/workspace
+/// words compare verbatim, role keys address the role
+/// rows, and a role's provider kind/instance and
+/// model/effort select harness rows. Unknown fields are
+/// the daemon's to keep and stay untouched.
+fn canonical_coordinator_value(coordinator: &mut serde_json::Value) {
+    trim_or_drop_json_field(coordinator, "lead_autonomy");
+    trim_or_drop_json_field(coordinator, "lead_workspace");
+    let Some(roles) = coordinator
+        .get_mut("role_defaults")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut canonical = serde_json::Map::new();
+    for (role, mut value) in std::mem::take(roles) {
+        let Some(role) = canonical_id(&role) else {
+            continue;
+        };
+        if !seen.insert(role.clone()) {
+            continue;
+        }
+        if let Some(provider) = value.get_mut("provider") {
+            trim_or_drop_json_field(provider, "kind");
+            trim_or_drop_json_field(provider, "instance");
+        }
+        trim_or_drop_json_field(&mut value, "model");
+        trim_or_drop_json_field(&mut value, "effort");
+        canonical.insert(role, value);
+    }
+    *roles = canonical;
+}
+
+/// An absolute folder path canonical: padding and a
+/// trailing slash are not part of the folder (`/` itself
+/// stays). A blank path stays blank and names nothing.
+pub(crate) fn canonical_folder_path(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// A group-member relative path canonical, or `None` when
+/// it names no member: `./api`, `api/`, and ` api ` are
+/// the one member `api` (the scan/member selection
+/// compares verbatim), and `.` is the group folder itself.
+pub(crate) fn canonical_member_path(value: &str) -> Option<String> {
+    let mut member = value.trim();
+    if member.starts_with('/') {
+        let folder = canonical_folder_path(member);
+        return (!folder.is_empty()).then_some(folder);
+    }
+    while let Some(rest) = member.strip_prefix("./") {
+        member = rest.trim_start_matches('/');
+    }
+    loop {
+        let stripped = member.trim_end_matches('/');
+        if let Some(rest) = stripped.strip_suffix("/.") {
+            member = rest;
+        } else {
+            member = stripped;
+            break;
+        }
+    }
+    (!member.is_empty()).then(|| member.to_string())
+}
+
+/// Dedupes rows by a composite identity key, first mention
+/// wins; a row whose key names nothing (`None`) drops.
+fn dedupe_by_key<T>(items: Vec<T>, key: impl Fn(&T) -> Option<String>) -> Vec<T> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    items
+        .into_iter()
+        .filter(|item| key(item).is_some_and(|key| seen.insert(key)))
+        .collect()
+}
+
+/// A `projects.browse` answer canonical: the listed path
+/// and parent ride the next browse verbatim, and directory
+/// rows are picked by path — a padded/blank/repeated path
+/// picks a folder nobody listed or twins the real row.
+pub(crate) fn canonical_browse(
+    mut browse: koko_protocol::projects::ProjectsBrowseResult,
+) -> koko_protocol::projects::ProjectsBrowseResult {
+    browse.path = canonical_folder_path(&browse.path);
+    browse.parent = browse
+        .parent
+        .and_then(|parent| canonical_id(&parent))
+        .map(|parent| canonical_folder_path(&parent));
+    browse.directories = dedupe_by_id(
+        browse
+            .directories
+            .into_iter()
+            .map(|mut directory| {
+                directory.name = directory.name.trim().to_string();
+                directory.path = canonical_folder_path(&directory.path);
+                directory
+            })
+            .collect(),
+        |directory| &mut directory.path,
+    );
+    browse
+}
+
+/// A `projects.scan_repos` answer canonical: candidate
+/// paths are the member selection keys (preselected
+/// members, toggles, and picks all compare verbatim), a
+/// blank `submodule_of`/`project_id`/`existing_project_id`
+/// names no parent/project yet read as one (unpickable
+/// row, "already a project" badge, group creation
+/// refused), and rejected rows twin by path.
+pub(crate) fn canonical_scan(
+    mut scan: koko_protocol::projects::ProjectsScanReposResult,
+) -> koko_protocol::projects::ProjectsScanReposResult {
+    scan.path = canonical_folder_path(&scan.path);
+    scan.name = scan.name.trim().to_string();
+    scan.existing_project_id = scan.existing_project_id.and_then(|id| canonical_id(&id));
+    scan.candidates = dedupe_by_id(
+        scan.candidates
+            .into_iter()
+            .map(|mut candidate| {
+                candidate.path = canonical_member_path(&candidate.path).unwrap_or_default();
+                candidate.name = candidate.name.trim().to_string();
+                candidate.branch = candidate.branch.and_then(|branch| canonical_id(&branch));
+                candidate.submodule_of = candidate
+                    .submodule_of
+                    .and_then(|parent| canonical_member_path(&parent));
+                candidate.project_id = candidate.project_id.and_then(|id| canonical_id(&id));
+                candidate
+            })
+            .collect(),
+        |candidate| &mut candidate.path,
+    );
+    scan.rejected = dedupe_by_id(
+        scan.rejected
+            .into_iter()
+            .map(|mut rejected| {
+                rejected.path = canonical_member_path(&rejected.path).unwrap_or_default();
+                rejected.reason = rejected.reason.trim().to_string();
+                rejected
+            })
+            .collect(),
+        |rejected| &mut rejected.path,
+    );
+    scan
+}
+
+/// A `projects.members.status` answer canonical: member
+/// and pending rows are addressed by relative path, copy
+/// candidates by entry name, and the pending problem is a
+/// raw object whose message renders verbatim. Blank
+/// branch/remote/instructions name nothing yet rendered
+/// as empty detail parts.
+pub(crate) fn canonical_members(
+    mut status: koko_protocol::projects::ProjectsMembersStatusResult,
+) -> koko_protocol::projects::ProjectsMembersStatusResult {
+    status.members = dedupe_by_id(
+        status
+            .members
+            .into_iter()
+            .map(|mut member| {
+                member.path = canonical_member_path(&member.path).unwrap_or_default();
+                member.name = member.name.trim().to_string();
+                member.branch = member.branch.and_then(|branch| canonical_id(&branch));
+                member.remote_url = member.remote_url.and_then(|url| canonical_id(&url));
+                member.instructions = member.instructions.and_then(|path| canonical_id(&path));
+                member
+            })
+            .collect(),
+        |member| &mut member.path,
+    );
+    status.copy_candidates = dedupe_by_id(
+        status
+            .copy_candidates
+            .into_iter()
+            .map(|mut candidate| {
+                candidate.name = candidate.name.trim().to_string();
+                candidate
+            })
+            .collect(),
+        |candidate| &mut candidate.name,
+    );
+    status.pending = dedupe_by_id(
+        status
+            .pending
+            .into_iter()
+            .map(|mut pending| {
+                pending.path = canonical_member_path(&pending.path).unwrap_or_default();
+                pending.name = pending.name.trim().to_string();
+                pending.remote_url = pending.remote_url.and_then(|url| canonical_id(&url));
+                if let Some(problem) = &mut pending.problem {
+                    trim_or_drop_json_field(problem, "code");
+                    trim_or_drop_json_field(problem, "message");
+                }
+                pending
+            })
+            .collect(),
+        |pending| &mut pending.path,
+    );
+    status
+}
+
+/// A `projects.map` answer canonical: the project id is
+/// matched verbatim against the open detail (a padded
+/// spelling never mounts and the panel loads forever),
+/// and each section's rows twin by their repo/path (or
+/// repo/source/name) identity. Blank identities name no
+/// row.
+pub(crate) fn canonical_map(
+    mut result: koko_protocol::projects::ProjectsMapResult,
+) -> koko_protocol::projects::ProjectsMapResult {
+    result.project_id = result.project_id.trim().to_string();
+    let map = &mut result.map;
+    map.built_at = map.built_at.trim().to_string();
+    map.repos = dedupe_by_id(
+        std::mem::take(&mut map.repos)
+            .into_iter()
+            .map(|mut repo| {
+                repo.path = canonical_member_path(&repo.path).unwrap_or_default();
+                repo.name = repo.name.trim().to_string();
+                repo.default_branch = repo.default_branch.and_then(|branch| canonical_id(&branch));
+                repo.branch = repo.branch.and_then(|branch| canonical_id(&branch));
+                repo.head = repo.head.trim().to_string();
+                repo
+            })
+            .collect(),
+        |repo| &mut repo.path,
+    );
+    map.layout = dedupe_by_key(
+        std::mem::take(&mut map.layout)
+            .into_iter()
+            .map(|mut area| {
+                area.repo = canonical_member_path(&area.repo).unwrap_or_default();
+                area.path = canonical_member_path(&area.path).unwrap_or_default();
+                area.name = area.name.and_then(|name| canonical_id(&name));
+                area.manifest = area.manifest.and_then(|kind| canonical_id(&kind));
+                area
+            })
+            .collect(),
+        |area| {
+            (!area.repo.is_empty() && !area.path.is_empty())
+                .then(|| format!("{}\0{}", area.repo, area.path))
+        },
+    );
+    map.commands = dedupe_by_key(
+        std::mem::take(&mut map.commands)
+            .into_iter()
+            .map(|mut command| {
+                command.repo = canonical_member_path(&command.repo).unwrap_or_default();
+                command.source = command.source.trim().to_string();
+                command.name = command.name.trim().to_string();
+                command.run = command.run.trim().to_string();
+                command
+            })
+            .collect(),
+        |command| {
+            (!command.repo.is_empty() && !command.source.is_empty() && !command.name.is_empty())
+                .then(|| format!("{}\0{}\0{}", command.repo, command.source, command.name))
+        },
+    );
+    map.busy = dedupe_by_key(
+        std::mem::take(&mut map.busy)
+            .into_iter()
+            .map(|mut busy| {
+                busy.repo = canonical_member_path(&busy.repo).unwrap_or_default();
+                busy.path = canonical_member_path(&busy.path).unwrap_or_default();
+                busy
+            })
+            .collect(),
+        |busy| {
+            (!busy.repo.is_empty() && !busy.path.is_empty())
+                .then(|| format!("{}\0{}", busy.repo, busy.path))
+        },
+    );
+    map.removed = dedupe_by_key(
+        std::mem::take(&mut map.removed)
+            .into_iter()
+            .map(|mut change| {
+                change.repo = canonical_member_path(&change.repo).unwrap_or_default();
+                change.kind = change.kind.trim().to_string();
+                change.path = canonical_member_path(&change.path).unwrap_or_default();
+                change.from = change.from.and_then(|path| canonical_member_path(&path));
+                change.commit = change.commit.trim().to_string();
+                change.date = change.date.trim().to_string();
+                change.subject = change.subject.trim().to_string();
+                change
+            })
+            .collect(),
+        |change| {
+            (!change.repo.is_empty() && !change.path.is_empty() && !change.commit.is_empty())
+                .then(|| format!("{}\0{}\0{}", change.repo, change.path, change.commit))
+        },
+    );
+    result
+}
+
+/// A notes tidy offer canonical: the stale ids are counted
+/// for the banner, so blank/repeated ids inflate it, and
+/// a blank snooze time renders as a deadline naming
+/// nothing.
+pub(crate) fn canonical_tidy(
+    mut offer: koko_protocol::projects::TidyOffer,
+) -> koko_protocol::projects::TidyOffer {
+    offer.stale = dedupe_by_id(offer.stale, |id| id);
+    offer.snoozed_until = offer.snoozed_until.and_then(|until| canonical_id(&until));
+    offer
 }
 
 /// Canonicalizes raw-JSON rows by identity field: the field
@@ -708,6 +1090,26 @@ pub(crate) fn trim_json_field(payload: &mut serde_json::Value, field: &str) {
         && let Some(serde_json::Value::String(text)) = object.get_mut(field)
     {
         *text = text.trim().to_string();
+    }
+}
+
+/// Trims a raw payload's string field, dropping it when it
+/// names nothing: a blank identity/word field present in
+/// the object still reads as set (`is_some` checks, empty
+/// detail parts), so blank means absent.
+pub(crate) fn trim_or_drop_json_field(payload: &mut serde_json::Value, field: &str) {
+    let Some(object) = payload.as_object_mut() else {
+        return;
+    };
+    if let Some(serde_json::Value::String(text)) = object.get(field) {
+        match canonical_id(text) {
+            Some(canonical) => {
+                object.insert(field.to_string(), serde_json::Value::String(canonical));
+            }
+            None => {
+                object.remove(field);
+            }
+        }
     }
 }
 
