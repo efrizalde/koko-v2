@@ -264,7 +264,12 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "requestDeclineNote" => {
-                self.requests_decline_note(arg_str(args, 0));
+                // A missing/non-string text arg names no
+                // edit: reading it as "" would wipe the
+                // draft the user never cleared.
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.requests_decline_note(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -295,7 +300,10 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "questionCustom" => {
-                self.question_custom(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.question_custom(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -324,7 +332,10 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "asyncCustom" => {
-                self.async_custom(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.async_custom(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -340,7 +351,10 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "secretValue" => {
-                self.secret_value(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.secret_value(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -371,7 +385,10 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "secretManualValue" => {
-                self.secret_manual_value_set(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.secret_manual_value_set(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -381,12 +398,21 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "secretName" => {
-                self.secret_name(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.secret_name(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "secretFile" => {
-                let frames = self.secret_file(store, arg_str(args, 0));
+                // As the text drafts above, plus the daemon
+                // re-check: a bogus file arg must not replace
+                // the chosen target or check "" with it.
+                let frames = match arg_str_opt(args, 0) {
+                    Some(text) => self.secret_file(store, text),
+                    None => Vec::new(),
+                };
                 self.send_frames(store, &frames);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -398,7 +424,10 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "loginCode" => {
-                self.login_code(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.login_code(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -409,7 +438,10 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "loginCallback" => {
-                self.login_callback_draft(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.login_callback_draft(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -420,12 +452,19 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "proposalToggle" => {
-                self.proposal_toggle(&arg_str(args, 0));
+                // An empty/missing path names no change row;
+                // toggling "" would flip a junk row.
+                if let Some(path) = arg_str_opt(args, 0).filter(|p| !p.is_empty()) {
+                    self.proposal_toggle(&path);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "proposalBrief" => {
-                self.proposal_brief(arg_str(args, 0));
+                // Bogus text keeps the draft (above).
+                if let Some(text) = arg_str_opt(args, 0) {
+                    self.proposal_brief(text);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -454,35 +493,76 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "visualReply" => {
-                let frames = self.visual_reply(store, &arg_str(args, 0));
+                // A missing/non-string/blank reply names no
+                // answer: submitting "" would resolve the
+                // card with an empty reply nobody typed.
+                let frames = match arg_str_opt(args, 0).filter(|t| !t.trim().is_empty()) {
+                    Some(text) => self.visual_reply(store, &text),
+                    None => Vec::new(),
+                };
                 self.send_frames(store, &frames);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "recordChangeAnswer" => {
-                let frames = self.record_change_answer(
-                    store,
-                    &arg_str(args, 0),
-                    &arg_str(args, 1),
-                    &arg_str(args, 2),
-                );
+                // All three parts must be text and the
+                // correction non-blank; reading a bogus part
+                // as "" would queue a junk correction.
+                let frames = match (
+                    arg_str_opt(args, 0),
+                    arg_str_opt(args, 1),
+                    arg_str_opt(args, 2).filter(|t| !t.trim().is_empty()),
+                ) {
+                    (Some(question), Some(chose), Some(rather)) => {
+                        self.record_change_answer(store, &question, &chose, &rather)
+                    }
+                    _ => Vec::new(),
+                };
                 self.send_frames(store, &frames);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "recordReplyInChat" => {
-                let frames = self.record_reply_in_chat(store, &arg_str(args, 0), &arg_str(args, 1));
+                // As recordChangeAnswer: a bogus/blank answer
+                // queues nothing.
+                let frames = match (
+                    arg_str_opt(args, 0),
+                    arg_str_opt(args, 1).filter(|t| !t.trim().is_empty()),
+                ) {
+                    (Some(question), Some(answer)) => {
+                        self.record_reply_in_chat(store, &question, &answer)
+                    }
+                    _ => Vec::new(),
+                };
                 self.send_frames(store, &frames);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "settingsFire" => {
-                // args: action, action arg, text, number, flag.
-                let action = arg_str(args, 0);
-                let arg = arg_str(args, 1);
-                let text = arg_str(args, 2);
-                let number = arg_f64(args, 3);
-                let flag = matches!(args.get(4), Some(Value::Bool(true)));
+                // args: action, action arg, text, number, flag
+                // (the contract's typed 5-tuple). A missing or
+                // mistyped part names no fire: synthesizing
+                // ""/0/Bool(false) here would defeat the
+                // downstream bogus guards and wipe a search,
+                // persist a 0, or flip a switch off.
+                let (
+                    Some(action),
+                    Some(arg),
+                    Some(text),
+                    Some(Value::Number(number)),
+                    Some(Value::Bool(flag)),
+                ) = (
+                    arg_str_opt(args, 0).filter(|a| !a.is_empty()),
+                    arg_str_opt(args, 1),
+                    arg_str_opt(args, 2),
+                    args.get(3),
+                    args.get(4),
+                )
+                else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
+                let number = *number;
+                let flag = *flag;
                 let fire_args: Vec<Value> = match action.as_str() {
                     "settingsEdit" => vec![Value::str(&arg), Value::str(&text)],
                     "settingsToggle" => vec![Value::str(&arg), Value::Bool(flag)],
@@ -523,8 +603,11 @@ impl Koko {
                 self.settings_answer(store, &action, &fire_args)
             }
             "requestToastDismiss" => {
-                let key = arg_str(args, 0);
-                self.request_toasts.retain(|toast| toast.key != key);
+                // An empty/missing key names no toast;
+                // dismissing "" would drop a junk-key toast.
+                if let Some(key) = arg_str_opt(args, 0).filter(|k| !k.is_empty()) {
+                    self.request_toasts.retain(|toast| toast.key != key);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }

@@ -139,6 +139,8 @@ mod shell_dock_tests;
 #[cfg(test)]
 mod shell_rows_tests;
 #[cfg(test)]
+mod surfaces_bogus_tests;
+#[cfg(test)]
 mod value_rows_tests;
 
 /// Topic the view resources observe; announced when daemon data changes.
