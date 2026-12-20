@@ -55,11 +55,17 @@ impl DiffComment {
     /// Composer-ready rendering: location header plus body.
     #[must_use]
     pub fn composer_text(&self) -> String {
+        // Padding is not part of the location: a padded
+        // path/side/body must not leak into the draft, and
+        // a blank side names no side to parenthesize.
+        let (path, side, body) = (self.path.trim(), self.side.trim(), self.body.trim());
         // Line 0 is a file-level comment: no fake line number.
         if self.line == 0 {
-            format!("{}\n{}", self.path, self.body)
+            format!("{path}\n{body}")
+        } else if side.is_empty() {
+            format!("{path}:{}\n{body}", self.line)
         } else {
-            format!("{}:{} ({})\n{}", self.path, self.line, self.side, self.body)
+            format!("{path}:{} ({side})\n{body}", self.line)
         }
     }
 }
@@ -514,11 +520,25 @@ impl DockState {
     /// Files shown in the changes view, conflicts first then by path.
     #[must_use]
     pub fn change_rows(&self) -> Vec<&GitFileStatus> {
+        // One row per file: a padded duplicate is the same
+        // change listed twice, and a blank path names no
+        // file to stage or discard.
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut rows: Vec<_> = self
             .git
             .as_ref()
-            .map_or_default(|g| g.files.iter().collect());
-        rows.sort_by(|a, b| b.conflicted.cmp(&a.conflicted).then(a.path.cmp(&b.path)));
+            .map_or_default(|g| g.files.iter().collect::<Vec<_>>())
+            .into_iter()
+            .filter(|f| {
+                let path = f.path.trim();
+                !path.is_empty() && seen.insert(path)
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.conflicted
+                .cmp(&a.conflicted)
+                .then(a.path.trim().cmp(b.path.trim()))
+        });
         rows
     }
 
@@ -536,11 +556,21 @@ impl DockState {
         let Some(git) = &self.git else {
             return Vec::new();
         };
-        self.checked
-            .iter()
-            .filter(|p| !p.trim().is_empty() && git.files.iter().any(|f| &f.path == *p))
-            .cloned()
-            .collect()
+        // Padding is not identity on either side: a padded
+        // check of a padded status row is that file, listed
+        // once under its canonical spelling.
+        let mut out: Vec<String> = Vec::new();
+        for path in &self.checked {
+            let path = path.trim();
+            if !path.is_empty()
+                && git.files.iter().any(|f| f.path.trim() == path)
+                && !out.iter().any(|kept| kept == path)
+            {
+                out.push(path.to_string());
+            }
+        }
+        out.sort();
+        out
     }
 
     /// History rows after the local filter (daemon also filters; this
@@ -563,10 +593,23 @@ impl DockState {
     /// Pulls in display order.
     #[must_use]
     pub fn pull_rows(&self) -> Vec<&PullRequest> {
-        let mut rows: Vec<_> = self.pulls.iter().collect();
+        // One row per pull: numbers start at 1, so a zero
+        // or repeated number is a corrupt duplicate, not a
+        // second pull to act on.
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
+        let mut rows: Vec<_> = self
+            .pulls
+            .iter()
+            .filter(|p| p.number != 0 && seen.insert(p.number))
+            .collect();
         match self.pull_sort {
             PullSort::Readiness => rows.sort_by_key(|p| readiness_rank(p)),
-            PullSort::Updated => rows.sort_by(|a, b| b.updated_at.cmp(&a.updated_at)),
+            PullSort::Updated => rows.sort_by(|a, b| {
+                b.updated_at
+                    .trim()
+                    .cmp(a.updated_at.trim())
+                    .then(a.number.cmp(&b.number))
+            }),
             PullSort::Number => rows.sort_by_key(|p| p.number),
         }
         rows
@@ -575,22 +618,27 @@ impl DockState {
     /// Merge-queue label for a pull, e.g. `Queued #2`.
     #[must_use]
     pub fn queue_label(pr: &PullRequest) -> Option<String> {
-        pr.merge_queue.as_ref().map(|q| {
-            // A blank state names nothing: no empty parens,
-            // and padding is not part of the state word.
-            let state = q.state.trim().to_lowercase();
-            if state.is_empty() {
-                format!("Queued #{}", q.position)
-            } else {
-                format!("Queued #{} ({state})", q.position)
-            }
-        })
+        pr.merge_queue
+            .as_ref()
+            .filter(|q| q.position != 0)
+            .map(|q| {
+                // A blank state names nothing: no empty parens,
+                // and padding is not part of the state word.
+                let state = q.state.trim().to_lowercase();
+                if state.is_empty() {
+                    format!("Queued #{}", q.position)
+                } else {
+                    format!("Queued #{} ({state})", q.position)
+                }
+            })
     }
 }
 
 /// Readiness rank: queued, clean, blocked, draft, other (lower first).
 fn readiness_rank(pr: &PullRequest) -> u8 {
-    if pr.merge_queue.is_some() {
+    // Queue positions are 1-based; a zero position is no
+    // queue entry and must not outrank ready pulls.
+    if pr.merge_queue.as_ref().is_some_and(|q| q.position != 0) {
         0
     } else if pr.is_draft {
         4

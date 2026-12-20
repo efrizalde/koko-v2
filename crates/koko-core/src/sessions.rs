@@ -244,11 +244,14 @@ pub fn merge_sessions(lists: &[Vec<SavedSession>]) -> Vec<SavedSession> {
             }
         }
     }
+    // Padded stamps/names sort by their padding, not by
+    // the instant or identity they name.
     merged.sort_by(|a, b| {
         b.updated_at
-            .cmp(&a.updated_at)
-            .then(a.provider.cmp(&b.provider))
-            .then(a.id.cmp(&b.id))
+            .trim()
+            .cmp(a.updated_at.trim())
+            .then(a.provider.trim().cmp(b.provider.trim()))
+            .then(a.id.trim().cmp(b.id.trim()))
     });
     merged
 }
@@ -395,7 +398,19 @@ impl Default for SessionsDialog {
 impl SessionsDialog {
     /// Replaces the rows after a load, keeping the selection in range.
     pub fn set_rows(&mut self, rows: Vec<SavedSession>, next_cursor: Option<String>) {
-        self.rows = rows;
+        // One row per session identity, as in the merge: a
+        // padded duplicate must not offer the same resume
+        // twice. Blank provider/id rows name no session and
+        // never collapse into one another.
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        self.rows = rows
+            .into_iter()
+            .filter(|session| {
+                let provider = session.provider.trim().to_lowercase();
+                let id = session.id.trim();
+                provider.is_empty() || id.is_empty() || seen.insert((provider, id.to_string()))
+            })
+            .collect();
         // Keep the cursor the daemon issued, not its padded
         // echo: querying with the padding names no page.
         self.next_cursor = next_cursor
@@ -1195,5 +1210,29 @@ mod tests {
         dialog.set_rows(Vec::new(), Some(" c2 ".to_string()));
         assert_eq!(dialog.next_cursor.as_deref(), Some("c2"));
         assert_eq!(dialog.next_page().as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn padded_stamps_sort_by_instant_and_rows_dedupe() {
+        // A padded newer stamp must not sort behind an older
+        // one by its padding.
+        let merged = merge_sessions(&[vec![
+            session("codex", "old", "2026-12-01T00:00:00Z"),
+            session("codex", "new", " 2026-12-02T00:00:00Z"),
+        ]]);
+        assert_eq!(merged[0].id, "new");
+        // set_rows lists one row per identity; blank-id rows
+        // still never collapse into one another.
+        let mut dialog = SessionsDialog::default();
+        dialog.set_rows(
+            vec![
+                session("codex", "a", "2026-12-02T00:00:00Z"),
+                session(" Codex ", " a ", "2026-12-02T00:00:00Z"),
+                session("codex", "", "2026-12-01T00:00:00Z"),
+                session("codex", " ", "2026-12-01T00:00:00Z"),
+            ],
+            None,
+        );
+        assert_eq!(dialog.rows.len(), 3);
     }
 }

@@ -7,7 +7,7 @@ use koko_protocol::projects::{
     GitLogParams, GitLogResult, NoteSummary, NotesChangedNotification, ProjectDetail, Schedule,
     SchedulesChangedNotification, TaskItem, TaskItemsChangedNotification, ThreadOrg,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 // ---- folded state ----
 
@@ -46,7 +46,7 @@ pub struct ProjectsState {
 impl ProjectsState {
     /// Folds `projects.list` / `projects.changed` (replace).
     pub fn fold_projects(&mut self, projects: Vec<ProjectDetail>) {
-        self.projects = projects;
+        self.projects = dedupe_by_id(projects, |project| &mut project.id);
     }
     /// Begins a `git.log` graph fetch: records the params
     /// (thread, query, limit) paging needs and returns the
@@ -62,7 +62,17 @@ impl ProjectsState {
     /// search; without recorded params the query is unknown
     /// and no next page is offered.
     pub fn fold_git_log(&mut self, thread_id: String, result: GitLogResult) {
-        if self.git_log_paging.thread_id() == Some(thread_id.as_str())
+        // A blank thread id names no graph; padding is not
+        // identity, so a padded fold still seeds paging for
+        // the canonical thread it answers.
+        let thread_id = canonical_id(thread_id);
+        if thread_id.is_empty() {
+            return;
+        }
+        if self
+            .git_log_paging
+            .thread_id()
+            .is_some_and(|id| id.trim() == thread_id)
             && self.git_log_paging.fold_page(result.clone(), 0)
         {
             self.git_log = Some((thread_id, self.git_log_paging.result()));
@@ -81,7 +91,12 @@ impl ProjectsState {
         offset: u32,
         result: GitLogResult,
     ) -> bool {
-        if self.git_log_paging.thread_id() != Some(thread_id.as_str())
+        let thread_id = canonical_id(thread_id);
+        if thread_id.is_empty()
+            || self
+                .git_log_paging
+                .thread_id()
+                .is_none_or(|id| id.trim() != thread_id)
             || !self.git_log_paging.fold_page(result, offset)
         {
             return false;
@@ -109,7 +124,7 @@ impl ProjectsState {
     }
     /// Folds `schedules.list` (replace).
     pub fn fold_schedules(&mut self, schedules: Vec<Schedule>) {
-        self.schedules = schedules;
+        self.schedules = dedupe_by_id(schedules, |schedule| &mut schedule.id);
     }
     /// Folds one `schedules.changed` notification (upsert/delete).
     pub fn fold_schedule_changed(&mut self, note: SchedulesChangedNotification) {
@@ -141,7 +156,7 @@ impl ProjectsState {
     /// Folds `notes.list` (replace). An empty list is still an
     /// answer: the load settles and any failure line clears.
     pub fn fold_notes(&mut self, notes: Vec<NoteSummary>) {
-        self.notes = notes;
+        self.notes = dedupe_by_id(notes, |note| &mut note.id);
         self.notes_loaded = true;
         self.notes_error.clear();
     }
@@ -173,7 +188,7 @@ impl ProjectsState {
     }
     /// Folds `tasks.items.list` (replace).
     pub fn fold_tasks(&mut self, tasks: Vec<TaskItem>) {
-        self.tasks = tasks;
+        self.tasks = dedupe_by_id(tasks, |task| &mut task.id);
     }
     /// Folds one `tasks.items.changed` notification.
     pub fn fold_task_changed(&mut self, note: TaskItemsChangedNotification) {
@@ -192,4 +207,31 @@ impl ProjectsState {
             }
         }
     }
+}
+
+/// One row per id in a replace fold: padding is not
+/// identity, a blank id names no row, and a repeated id is
+/// the same row listed twice (the changed-notification
+/// upserts would otherwise update only the first copy and
+/// leave its duplicate stale forever). First copy wins,
+/// matching the other list folds; ids are stored canonical
+/// so later exact lookups hit.
+fn dedupe_by_id<T>(rows: Vec<T>, id: impl Fn(&mut T) -> &mut String) -> Vec<T> {
+    let mut seen: HashSet<String> = HashSet::new();
+    rows.into_iter()
+        .filter_map(|mut row| {
+            let slot = id(&mut row);
+            *slot = slot.trim().to_string();
+            (!slot.is_empty() && seen.insert(slot.clone())).then_some(row)
+        })
+        .collect()
+}
+
+/// Trim an owned id, reusing its allocation when it was
+/// already canonical.
+fn canonical_id(mut id: String) -> String {
+    if id.trim().len() != id.len() {
+        id = id.trim().to_string();
+    }
+    id
 }
