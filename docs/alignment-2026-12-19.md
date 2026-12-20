@@ -1,19 +1,21 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `210c8c0`; CI is 10 jobs including `cargo-deny`
-> (last verified green on HEAD `210c8c0`: run
-> 50676646666, all 10 passing; round 68 merged — docs40
-> `37d8b2a`, tests52 `4da8998` padded compound ids and
-> blank names act on nothing (data 699 tests),
-> testscore42 `6525b0a` padded turn and ordering
-> identities fold (core 574 tests); parity merge
-> `0fb2172` landed the seeded Geist capture (`f3136d6`)
-> and numbers (`c5f6b64`) from MVP run 50663825220 on
-> integration; quality40 scripts slice still
-> dirty/in flight; dwrite-baseline-proof `2f7ce11` and
-> svg-bound-paint-proof `96e8a11` still in flight, not
-> landed, no artifact claimed from either; honest estimate
+> HEAD `e651e2a`; CI is 10 jobs including `cargo-deny`
+> (last verified green on HEAD `e651e2a`: run
+> 50679182885, all 10 passing; round 69 merged — docs41
+> `6867dd2`, tests53 `f36a21e` nested wire identities
+> fold canonical (data 709 tests), testscore43 `57f0526`
+> padded dock paths and replace-list ids fold (core 579
+> tests); parity merge `0fb2172` landed the seeded Geist
+> capture (`f3136d6`) and numbers (`c5f6b64`) from MVP
+> run 50663825220 on integration; quality40 scripts
+> slice still dirty/in flight; fork slice 18 landed
+> (editor authored fonts `db770b5e98`, inline Svg bound paint `51c85e30e5`,
+> baseline verdict `0462d21671`, merged fork head
+> `7e8893f2a3`; recorded `7dbdf76`, MVP fork-tests wired
+> `5dfaffa`; MVP run 50679161379 in progress at audit
+> spawn, no result claimed from it); honest estimate
 > ~89%, not 90%, device test still zero, unsigned
 > exe/installer, not release-ready), and
 > the Windows carrier preview ships `koko_logic.dll` with

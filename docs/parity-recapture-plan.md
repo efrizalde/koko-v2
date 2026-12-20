@@ -234,7 +234,23 @@ svg-bound-paint-proof `96e8a11` still in flight, not
 landed, no artifact claimed from either; fork pin
 unchanged at `a6be2ba2be`; device test still zero,
 unsigned exe/installer, not release-ready; honest
-estimate ~89%, not 90%)
+estimate ~89%, not 90%), and again at `e651e2a` (round
+69 merged — docs41 `6867dd2`, tests53 `f36a21e` nested
+wire identities fold canonical (data 709 tests),
+testscore43 `57f0526` padded dock paths and
+replace-list ids fold (core 579 tests); CI run
+50679182885 10/10; fork slice 18 landed — editor
+authored fonts `db770b5e98`, inline Svg bound paint
+`51c85e30e5`, baseline verdict `0462d21671` (+1px
+sidebar ink is row placement, not baseline, no paint
+shift), merged fork head `7e8893f2a3`, recorded
+`7dbdf76`, MVP fork-tests wired `5dfaffa`, MVP run
+50679161379 in progress at audit spawn with no result
+claimed; seeded Geist numbers unchanged, no parity
+claim; quality40 scripts slice still dirty/in flight;
+fork pin unchanged at `a6be2ba2be`; device test still
+zero, unsigned exe/installer, not release-ready;
+honest estimate ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

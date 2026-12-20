@@ -276,11 +276,14 @@ successful run > Artifacts (job summary lists each artifact's
 status, sizes, and SHA-256; parity-seeded-geist MVP
 run 50663825220 succeeded and its seeded Geist capture
 and numbers landed on integration at `0fb2172`
-(`c5f6b64`/`f3136d6`); dwrite-baseline-proof `2f7ce11`
-and svg-bound-paint-proof `96e8a11` are still in
-flight at the round-41 audit (integration `210c8c0`,
-CI run 50676646666 10/10), not landed, and no artifact
-is claimed from either yet; the exe/installer remain
+(`c5f6b64`/`f3136d6`); fork slice 18 has since landed
+(editor authored fonts `db770b5e98`, inline Svg bound
+paint `51c85e30e5`, baseline verdict `0462d21671`,
+merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
+fork-tests wired `5dfaffa`; round-42 audit at
+integration `e651e2a`, CI run 50679182885 10/10; MVP
+run 50679161379 in progress at audit spawn, no result
+claimed from it); the exe/installer remain
 unsigned and device-untested).
 Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a

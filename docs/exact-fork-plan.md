@@ -84,10 +84,11 @@ Program::admit + form/src/admit.rs FormPlan::admit.
 6. Inline Svg + host commands: SLICE LANDED on fork (4515e5c130).
    Inline svg subtrees lower from the plan catalogue
    (exact_vector::lower::lower_catalogue, the packager's route)
-   and rasterize in the shared painter; bound/theme paint draws
-   in neutral ink (the provider sees the site, not the resolved
-   row colour), so the logo and context ring read mid-tone on
-   both schemes. copyText writes the system clipboard (press
+   and rasterize in the shared painter; bound/theme paint drew
+   in neutral ink at that slice (the provider saw the site, not
+   the resolved row colour), so the logo and context ring read
+   mid-tone on both schemes (bound paint resolved to the node's
+   colour in slice 18). copyText writes the system clipboard (press
    activation only), showOpenFilePicker opens the system dialog
    and delivers each chosen path to the named field's change
    handler, setSelectionRange/selectText/setRangeText apply to
