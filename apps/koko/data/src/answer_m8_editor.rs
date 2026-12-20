@@ -138,9 +138,14 @@ impl Koko {
                             self.m8_editor.title = note.title.clone();
                             self.m8_editor.revision = note.revision;
                         }
-                        self.m8_editor.loading = true;
-                        let req = projects::notes_get(&id);
-                        self.send_m8(store, req);
+                        // An empty id names no note: fetching it
+                        // would leave the editor loading forever
+                        // on a detail that can never match.
+                        if !id.is_empty() {
+                            self.m8_editor.loading = true;
+                            let req = projects::notes_get(&id);
+                            self.send_m8(store, req);
+                        }
                     }
                     "task" => {
                         if let Some(task) = self.m8.tasks.iter().find(|t| t.id == id) {
@@ -240,9 +245,13 @@ impl Koko {
                     && let Some(root) = self.m8_editor.roots.get_mut(i)
                 {
                     use koko_protocol::projects::RootAccess;
+                    // Unknown is an access level this build
+                    // predates and treats as read-only; toggling
+                    // it must not widen it to read-write.
                     root.access = match root.access {
                         RootAccess::ReadWrite => RootAccess::ReadOnly,
-                        _ => RootAccess::ReadWrite,
+                        RootAccess::ReadOnly => RootAccess::ReadWrite,
+                        RootAccess::Unknown => RootAccess::Unknown,
                     };
                 }
                 self.announce();
@@ -394,8 +403,10 @@ impl Koko {
             }
             "threadOrgAction" => {
                 let action = org_action(&arg_str(args, 1));
-                if let Some(effect) =
-                    action.and_then(|a| koko_core::projects::org_effect(&arg_str(args, 0), a, None))
+                let id = arg_str(args, 0);
+                if let Some(effect) = action
+                    .filter(|_| !id.is_empty())
+                    .and_then(|a| koko_core::projects::org_effect(&id, a, None))
                 {
                     let out = self.link.call_m8(effect.method, effect.params);
                     self.send_frames(store, &out.send);
@@ -405,8 +416,14 @@ impl Koko {
             "pinThread" => {
                 // args: thread id, pinned ("true"/"false" via bool arg).
                 let id = arg_str(args, 0);
-                let pinned = matches!(args.get(1), Some(Value::Bool(true)));
-                if self.link.is_live() {
+                // A missing/non-bool arg names no pin state:
+                // defaulting to false would unpin a thread
+                // nobody chose to unpin.
+                let Some(Value::Bool(pinned)) = args.get(1) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
+                let pinned = *pinned;
+                if !id.is_empty() && self.link.is_live() {
                     // Typed M8 route: the answer folds summary +
                     // org, failures surface on the M8 surface.
                     let out = self.link.call_m8(
@@ -419,7 +436,7 @@ impl Koko {
             }
             "archiveThread" => {
                 let id = arg_str(args, 0);
-                if self.link.is_live() {
+                if !id.is_empty() && self.link.is_live() {
                     let out = self
                         .link
                         .call_raw("threads.archive", json!({ "thread_id": id }));

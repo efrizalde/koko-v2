@@ -154,6 +154,13 @@ impl Koko {
                         self.m8_editor.body = note.body.clone();
                         self.m8_editor.revision = note.summary.revision;
                         self.m8_editor.loading = false;
+                    } else if self.m8_editor.kind == "note" && result.note.is_none() {
+                        // The note is gone (deleted under the
+                        // editor): no detail will ever match, so
+                        // the loading line must not stick. A
+                        // detail for a different note leaves a
+                        // switched-to editor's own fetch pending.
+                        self.m8_editor.loading = false;
                     }
                     self.announce();
                 }
