@@ -1312,13 +1312,22 @@ zip_cd_has_entry() {
           ftype = int(mode / 4096) % 16
           if (ftype != 0 && ftype != 8 && ftype != 4) exit 1
         }
-        is_match = (needle != "" && (name == needle \
+        # A needle starting with "=" is an exact entry name:
+        # an APK/MSIX manifest at sub/AndroidManifest.xml (or
+        # ./AndroidManifest.xml) is not the package manifest
+        # the installer reads at the root, and the AAB one is
+        # exactly base/manifest/AndroidManifest.xml. The
+        # suffix match above is for .app/Contents/Info.plist.
+        is_match = (needle != "" && \
+            ((substr(needle, 1, 1) == "=" \
+              && name == substr(needle, 2)) \
+            || (substr(needle, 1, 1) != "=" && (name == needle \
             || substr(name, length(name) - length(needle)) \
                == "/" needle \
             || (substr(needle, 1, 1) == "." \
                 && substr(name, \
                      length(name) - length(needle) + 1) \
-                   == needle)))
+                   == needle)))))
         if (is_match) {
           if (uncomp_size == 0) exit 1
           matched = 1
@@ -1468,15 +1477,87 @@ safe_label() {
   esac
 }
 
-# refusal_payload [<web>]: a refusal is log-only by definition.
-# A payload-extension file under any other name (random.zip in a
-# macos refusal, other.exe in a tauri refusal) cleared the
-# extra-payload scan below and shipped inside a NOT-A-BUILD
-# artifact -- the bits were real, only the label said refusal.
-# Web refusals also reject a stray page: index.html outside
-# site/ is the site payload with the directory dropped.
+# dup_key <path>: extraction-collision key. ASCII case
+# folding alone missed Ä.txt beside ä.txt (NTFS/APFS fold
+# them together) and NFC beside NFD spellings (APFS
+# normalizes them together); both pairs staged/counted as
+# two files where extraction keeps one.
+dup_key() {
+  case "$1" in
+    *[!$' -~']*)
+      printf '%s' "$1" | python3 -c '
+import sys, unicodedata
+s = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+sys.stdout.buffer.write(unicodedata.normalize(
+    "NFC", s).casefold().encode("utf-8", "surrogateescape"))' ;;
+    *) printf '%s' "$1" | tr 'A-Z' 'a-z' ;;
+  esac
+}
+
+# msi_ok <path>: mirror collect-artifacts.sh CFB check --
+# four OLE bytes plus zeros counted as an installer here
+# while collect rejected the same file. Full signature, sane
+# CFB header, FAT/directory sectors inside the file, and a
+# root directory entry are the structure every real MSI has.
+msi_ok() {
+  local hdr size major shift sector total num_fat first_dir
+  local dir_hex name_len obj_type fat0
+  hdr=$(head -c 512 "$1" 2>/dev/null | od -v -An -tx1 | tr -d ' \n')
+  size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "${#hdr}" -ne 1024 ] ||
+     [ "${hdr:0:16}" != d0cf11e0a1b11ae1 ] ||
+     [ "${hdr:56:4}" != feff ]; then
+    return 1
+  fi
+  major=$(hex_u16le "$hdr" 26)
+  shift=$(hex_u16le "$hdr" 30)
+  case "$major:$shift" in
+    3:9|4:12) ;;
+    *) return 1 ;;
+  esac
+  sector=$((1 << shift))
+  total=$(((size - 512) / sector))
+  num_fat=$(hex_u32le "$hdr" 44)
+  first_dir=$(hex_u32le "$hdr" 48)
+  fat0=$(hex_u32le "$hdr" 76)
+  if [ "$(hex_u16le "$hdr" 32)" -ne 6 ] ||
+     [ "$(hex_u32le "$hdr" 56)" -ne 4096 ] ||
+     [ $((size - 512)) -lt "$sector" ] ||
+     [ $(((size - 512) % sector)) -ne 0 ] ||
+     [ "$num_fat" -lt 1 ] || [ "$num_fat" -gt "$total" ] ||
+     [ "$first_dir" -ge "$total" ] ||
+     [ "$fat0" -ge "$total" ]; then
+    return 1
+  fi
+  dir_hex=$(dd if="$1" bs=1 skip=$((512 + first_dir * sector)) \
+    count=128 2>/dev/null | od -v -An -tx1 | tr -d ' \n')
+  name_len=$(hex_u16le "$dir_hex" 64)
+  obj_type=$(hex_u16le "$dir_hex" 66)
+  if [ "${#dir_hex}" -ne 256 ] || [ "$name_len" -lt 2 ] ||
+     [ "$name_len" -gt 64 ] || [ $((name_len % 2)) -ne 0 ] ||
+     [ $((obj_type % 256)) -ne 5 ]; then
+    return 1
+  fi
+  return 0
+}
+# refusal_payload [<web>|windows-exact]: a refusal is
+# log-only by definition. A payload-extension file under any
+# other name (random.zip in a macos refusal, other.exe in a
+# tauri refusal) cleared the extra-payload scan below and
+# shipped inside a NOT-A-BUILD artifact -- the bits were
+# real, only the label said refusal. Web refusals also
+# reject a stray page: index.html outside site/ is the site
+# payload with the directory dropped. The windows-exact
+# refusal legitimately carries the bare host exes + dll at
+# the top level (README: host alone is not Koko); everything
+# else payload-shaped -- koko.exe, the installer, a bundled
+# exe under another name, random.zip, other.exe -- is stale
+# staging hiding a usable build behind a NOT-A-BUILD label.
+# Only the bundled-exe shape was checked before, so a valid
+# random.zip or a bare other.exe rode along unflagged.
 refusal_payload() {
-  local payload rel
+  local payload rel rel_lower
   local pats=(-iname '*.exe' -o -iname '*.dll' -o -iname '*.zip'
     -o -iname '*.msi' -o -iname '*.msix' -o -iname '*.apk'
     -o -iname '*.aab' -o -iname '*.so' -o -iname '*.so.*'
@@ -1486,6 +1567,13 @@ refusal_payload() {
   fi
   while IFS= read -r -d '' payload; do
     rel=${payload#"$dir"/}
+    if [ "${1:-}" = windows-exact ]; then
+      rel_lower=$(printf '%s' "$rel" | tr 'A-Z' 'a-z')
+      case "$rel_lower" in
+        exact-windows.exe|exact-windows-form.exe|koko_logic.dll)
+          continue ;;
+      esac
+    fi
     case "$rel" in
       *$'\n'*|*$'\r'*|*\\*) rel='(bad-filename)' ;;
       *[$'\x01'-$'\x08'$'\x0a'-$'\x1f'$'\x7f']*) rel='(bad-filename)' ;;
@@ -1493,31 +1581,6 @@ refusal_payload() {
     problems="$problems refusal-payload:$rel"
   done < <(find "$dir" -type f \( "${pats[@]}" \) \
     -print0 2>/dev/null)
-}
-
-# refusal_bundled_exe: the windows-exact refusal legitimately
-# carries the bare host exes + dll (README: host alone is not
-# Koko), but koko.exe, koko-setup.exe (the installer wrapping
-# it), or any exe carrying a valid appended bundle under
-# another name is the single-file build itself. The workflow
-# only bundles/installs when app.plan staged, so one here
-# without app.plan is stale staging hiding a usable build
-# behind a NOT-A-BUILD label.
-refusal_bundled_exe() {
-  local exe rel lower
-  while IFS= read -r -d '' exe; do
-    lower=$(basename "$exe" | tr 'A-Z' 'a-z')
-    if [ "$lower" != koko.exe ] && [ "$lower" != koko-setup.exe ] &&
-       ! bundle_check "$exe"; then
-      continue
-    fi
-    rel=${exe#"$dir"/}
-    case "$rel" in
-      *$'\n'*|*$'\r'*|*\\*) rel='(bad-filename)' ;;
-      *[$'\x01'-$'\x08'$'\x0a'-$'\x1f'$'\x7f']*) rel='(bad-filename)' ;;
-    esac
-    problems="$problems refusal-payload:$rel"
-  done < <(find "$dir" -type f -iname '*.exe' -print0 2>/dev/null)
 }
 
 # Whole-tree scan: symlinks and newline/backslash filenames would
@@ -1588,12 +1651,12 @@ while IFS= read -r -d '' entry; do
     done
     comp_base=$(printf '%s' "$comp_base" | tr 'a-z' 'A-Z')
     case "$comp_base" in
-      CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])
+      CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|'CONIN$'|'CONOUT$')
         problems="$problems windows-reserved-name:$rel" ;;
     esac
   done
   IFS=$old_ifs; set +f
-  lower=$(printf '%s' "$rel" | tr 'A-Z' 'a-z')
+  lower=$(dup_key "$rel")
   case $'\n'"$seen_lower"$'\n' in
     *$'\n'"$lower"$'\n'*)
       problems="$problems case-duplicate:$rel" ;;
@@ -1758,7 +1821,7 @@ case "$kind" in
       detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars) and koko-setup.exe is its unsigned per-user Inno Setup installer (silent install/uninstall tested in CI, SmartScreen warns until a code-signing cert exists); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 09018564b8, device-untested); untested on a real device, not a usable app claim yet)"
     else
       require_nonblank "$dir/windows-plan.log" windows-plan.log
-      refusal_bundled_exe
+      refusal_payload windows-exact
       status=refusal
       detail="no app.plan: contract build refused; log only, host exes alone are not Koko"
     fi
@@ -1979,10 +2042,18 @@ case "$kind" in
           require_pe "$payload" "$rel" ;;
         *.zip|*.msix|*.apk|*.aab)
           require_magic "$payload" PK "$rel"
-          zip_cd_has_entry "$payload" "" ||
+          # Exact package-manifest locations, as in collect.
+          case "$lower" in
+            *.msix) zip_needle="=AppxManifest.xml" ;;
+            *.apk) zip_needle="=AndroidManifest.xml" ;;
+            *.aab) zip_needle="=base/manifest/AndroidManifest.xml" ;;
+            *) zip_needle="" ;;
+          esac
+          zip_cd_has_entry "$payload" "$zip_needle" ||
             problems="$problems bad-zip:$rel(no-central-directory)" ;;
         *.msi)
-          require_magic_hex "$payload" "d0cf11e0" "$rel" ;;
+          msi_ok "$payload" ||
+            problems="$problems bad-msi:$rel(no-cfb-structure)" ;;
         *.so|*.so.*)
           require_elf "$payload" "$rel" ;;
         *.dylib|*.dylib.*)

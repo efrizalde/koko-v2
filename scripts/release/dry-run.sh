@@ -35,6 +35,14 @@ strict=0
 dirs=()
 end_of_options=0
 for arg in "$@"; do
+  # An empty artifact dir absolutized to the caller's cwd and
+  # checked whatever tree happened to be there, exit 0 on a
+  # valid artifact the caller never named.
+  if [ -z "$arg" ]; then
+    echo "dry-run: empty artifact-dir argument" >&2
+    echo "usage: dry-run.sh [--strict] [--] [artifact-dir ...]" >&2
+    exit 2
+  fi
   if [ "$end_of_options" -eq 1 ]; then
     case "$arg" in
       /*) dirs+=("$arg") ;;
@@ -112,6 +120,35 @@ changelog_headings() { # <literal, e.g. '[0.1.0]'>
       s = substr(s, length(lit) + 1)
       return (s == "" || substr(s, 1, 1) ~ /[ \t]/)
     }
+    # A heading inside a fenced code block is an example in
+    # the changelog text, not a section: a fenced
+    # [Unreleased] example counted as the development state.
+    {
+      line = $0
+      i = 0
+      while (substr(line, 1, 1) == " " && i < 3) {
+        line = substr(line, 2); i++
+      }
+      run_char = substr(line, 1, 1)
+      run_len = 0
+      while (substr(line, run_len + 1, 1) == run_char && \
+             (run_char == "`" || run_char == "~")) run_len++
+      rest = substr(line, run_len + 1)
+      if (fence != "") {
+        if (run_char == fence_char && run_len >= fence_len && \
+            rest ~ /^[ \t]*$/) fence = ""
+        next
+      }
+      if (run_len >= 3) {
+        # A backtick fence info string may not contain
+        # backticks; that line is a paragraph, not a fence.
+        if (!(run_char == "`" && index(rest, "`"))) {
+          fence = run_char; fence_char = run_char
+          fence_len = run_len
+          next
+        }
+      }
+    }
     is_heading($0) { n++; if (first == "") first = $0 }
     END { print n + 0; print first }
   ' CHANGELOG.md
@@ -168,7 +205,12 @@ if [ -n "$heading" ]; then
         fi ;;
       *) hmax=0 ;;
     esac
-    if [ "$hd" -ge 1 ] && [ "$hd" -le "$hmax" ]; then
+    # Year 0 (with its arithmetic leap day) and a future
+    # date are not a finalized changelog either: 2999-01-01
+    # passed as the pre-tag state.
+    today=$(date +%Y%m%d)
+    if [ "$hy" -ge 1 ] && [ "$hd" -ge 1 ] && [ "$hd" -le "$hmax" ] &&
+       [ $((hy * 10000 + hm * 100 + hd)) -le "$today" ]; then
       heading_date_ok=1
     fi
   fi
@@ -1233,13 +1275,22 @@ zip_cd_has_entry() {
           ftype = int(mode / 4096) % 16
           if (ftype != 0 && ftype != 8 && ftype != 4) exit 1
         }
-        is_match = (needle != "" && (name == needle \
+        # A needle starting with "=" is an exact entry name:
+        # an APK/MSIX manifest at sub/AndroidManifest.xml (or
+        # ./AndroidManifest.xml) is not the package manifest
+        # the installer reads at the root, and the AAB one is
+        # exactly base/manifest/AndroidManifest.xml. The
+        # suffix match above is for .app/Contents/Info.plist.
+        is_match = (needle != "" && \
+            ((substr(needle, 1, 1) == "=" \
+              && name == substr(needle, 2)) \
+            || (substr(needle, 1, 1) != "=" && (name == needle \
             || substr(name, length(name) - length(needle)) \
                == "/" needle \
             || (substr(needle, 1, 1) == "." \
                 && substr(name, \
                      length(name) - length(needle) + 1) \
-                   == needle)))
+                   == needle)))))
         if (is_match) {
           if (uncomp_size == 0) exit 1
           matched = 1
@@ -1344,6 +1395,53 @@ font_ok() { # <path>
   case "$hex" in 00010000|74727565|4f54544f|74746366) return 0 ;; esac
   return 1
 }
+# msi_ok <path>: mirror collect-artifacts.sh CFB check --
+# four OLE bytes plus zeros counted as an installer here
+# while collect rejected the same file. Full signature, sane
+# CFB header, FAT/directory sectors inside the file, and a
+# root directory entry are the structure every real MSI has.
+msi_ok() {
+  local hdr size major shift sector total num_fat first_dir
+  local dir_hex name_len obj_type fat0
+  hdr=$(head -c 512 "$1" 2>/dev/null | od -v -An -tx1 | tr -d ' \n')
+  size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "${#hdr}" -ne 1024 ] ||
+     [ "${hdr:0:16}" != d0cf11e0a1b11ae1 ] ||
+     [ "${hdr:56:4}" != feff ]; then
+    return 1
+  fi
+  major=$(hex_u16le "$hdr" 26)
+  shift=$(hex_u16le "$hdr" 30)
+  case "$major:$shift" in
+    3:9|4:12) ;;
+    *) return 1 ;;
+  esac
+  sector=$((1 << shift))
+  total=$(((size - 512) / sector))
+  num_fat=$(hex_u32le "$hdr" 44)
+  first_dir=$(hex_u32le "$hdr" 48)
+  fat0=$(hex_u32le "$hdr" 76)
+  if [ "$(hex_u16le "$hdr" 32)" -ne 6 ] ||
+     [ "$(hex_u32le "$hdr" 56)" -ne 4096 ] ||
+     [ $((size - 512)) -lt "$sector" ] ||
+     [ $(((size - 512) % sector)) -ne 0 ] ||
+     [ "$num_fat" -lt 1 ] || [ "$num_fat" -gt "$total" ] ||
+     [ "$first_dir" -ge "$total" ] ||
+     [ "$fat0" -ge "$total" ]; then
+    return 1
+  fi
+  dir_hex=$(dd if="$1" bs=1 skip=$((512 + first_dir * sector)) \
+    count=128 2>/dev/null | od -v -An -tx1 | tr -d ' \n')
+  name_len=$(hex_u16le "$dir_hex" 64)
+  obj_type=$(hex_u16le "$dir_hex" 66)
+  if [ "${#dir_hex}" -ne 256 ] || [ "$name_len" -lt 2 ] ||
+     [ "$name_len" -gt 64 ] || [ $((name_len % 2)) -ne 0 ] ||
+     [ $((obj_type % 256)) -ne 5 ]; then
+    return 1
+  fi
+  return 0
+}
 # payload_file_ok <path>: mirror verify's extra-payload scan --
 # every payload-extension file clears the 100 KiB floor and
 # its container structure, or it rides checksummed but
@@ -1356,16 +1454,40 @@ payload_file_ok() {
   size_at_least "$1" 102400 || return 1
   case "$lower" in
     *.exe|*.dll) magic_is "$1" MZ && pe_ok "$1" ;;
-    *.zip|*.msix|*.apk|*.aab)
+    *.zip)
       magic_is "$1" PK && zip_cd_has_entry "$1" "" ;;
-    *.msi)
-      [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" \
-        = d0cf11e0 ] ;;
+    # Exact package-manifest locations, as in collect: a
+    # nested manifest extra is not an installable package.
+    *.msix)
+      magic_is "$1" PK && zip_cd_has_entry "$1" "=AppxManifest.xml" ;;
+    *.apk)
+      magic_is "$1" PK && zip_cd_has_entry "$1" "=AndroidManifest.xml" ;;
+    *.aab)
+      magic_is "$1" PK &&
+        zip_cd_has_entry "$1" "=base/manifest/AndroidManifest.xml" ;;
+    *.msi) msi_ok "$1" ;;
     *.so|*.so.*) elf_ok "$1" ;;
     *.dylib|*.dylib.*) macho_ok "$1" ;;
     *) return 0 ;;
   esac
 }
+# dup_key <path>: extraction-collision key. ASCII case
+# folding alone missed Ä.txt beside ä.txt (NTFS/APFS fold
+# them together) and NFC beside NFD spellings (APFS
+# normalizes them together); both pairs staged/counted as
+# two files where extraction keeps one.
+dup_key() {
+  case "$1" in
+    *[!$' -~']*)
+      printf '%s' "$1" | python3 -c '
+import sys, unicodedata
+s = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+sys.stdout.buffer.write(unicodedata.normalize(
+    "NFC", s).casefold().encode("utf-8", "surrogateescape"))' ;;
+    *) printf '%s' "$1" | tr 'A-Z' 'a-z' ;;
+  esac
+}
+
 # has_payload_ext <dir> [web]: mirror verify's refusal_payload --
 # a refusal carrying a payload-extension file under another name
 # (random.zip, other.exe, a stray index.html) is not log-only,
@@ -1439,7 +1561,8 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
   # a forged artifact must not pass here either. The manifest
   # pair itself counts (manifest.txt beside MANIFEST.txt).
   case_dup=$(cd "$dir" && find . -mindepth 1 | sed 's|^\./||' |
-    tr 'A-Z' 'a-z' | LC_ALL=C sort | uniq -d | head -1)
+    while IFS= read -r dup_path; do dup_key "$dup_path"; echo; done |
+    LC_ALL=C sort | uniq -d | head -1)
   if [ -n "$case_dup" ]; then
     bad "$dir contains case-duplicate path $case_dup"
     continue
@@ -1515,7 +1638,7 @@ for dir in ${dirs[@]+"${dirs[@]}"}; do
           if ($i ~ /\.$/ || $i ~ / $/) { print; exit }
           base = $i; sub(/\..*/, "", base); sub(/[ .]+$/, "", base)
           base = toupper(base)
-          if (base ~ /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/) {
+          if (base ~ /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$)$/) {
             print; exit
           }
         }
@@ -1703,6 +1826,28 @@ EOF
           fi
         done < <(find "$dir" -type f -iname '*.exe' -print0 2>/dev/null)
       fi
+      # Mirror verify refusal_payload windows-exact: any
+      # payload-extension file beyond the bare top-level host
+      # exes + dll (random.zip, a bare other.exe) is kind
+      # payload, not a log-only refusal companion.
+      if [ "$payload_partial" -eq 0 ]; then
+        while IFS= read -r -d '' refusal_file; do
+          refusal_rel=${refusal_file#"$dir"/}
+          refusal_lower=$(printf '%s' "$refusal_rel" |
+            tr 'A-Z' 'a-z')
+          case "$refusal_lower" in
+            exact-windows.exe|exact-windows-form.exe|\
+            koko_logic.dll) ;;
+            *) payload_partial=1 ;;
+          esac
+        done < <(find "$dir" -type f \
+          \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.zip' \
+             -o -iname '*.msi' -o -iname '*.msix' \
+             -o -iname '*.apk' -o -iname '*.aab' \
+             -o -iname '*.so' -o -iname '*.so.*' \
+             -o -iname '*.dylib' -o -iname '*.dylib.*' \) \
+          -print0 2>/dev/null)
+      fi
       ;;
     macos)
       nonblank "$dir/macos-build.log" ||
@@ -1888,7 +2033,10 @@ EOF
   esac
   case "$status" in
     real)
-      if [ -n "$(find "$dir" -maxdepth 1 -iname 'NOT-A-BUILD.txt' \
+      # Any depth: a nested sub/NOT-A-BUILD.txt contradicted
+      # status=real exactly like the top-level marker, but
+      # the -maxdepth 1 scan never saw it.
+      if [ -n "$(find "$dir" -iname 'NOT-A-BUILD.txt' \
              -print -quit 2>/dev/null)" ]; then
         bad "$dir claims status=real but carries NOT-A-BUILD.txt"
         continue

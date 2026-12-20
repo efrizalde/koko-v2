@@ -506,13 +506,22 @@ zip_cd_has_entry() {
           ftype = int(mode / 4096) % 16
           if (ftype != 0 && ftype != 8 && ftype != 4) exit 1
         }
-        is_match = (needle != "" && (name == needle \
+        # A needle starting with "=" is an exact entry name:
+        # an APK/MSIX manifest at sub/AndroidManifest.xml (or
+        # ./AndroidManifest.xml) is not the package manifest
+        # the installer reads at the root, and the AAB one is
+        # exactly base/manifest/AndroidManifest.xml. The
+        # suffix match above is for .app/Contents/Info.plist.
+        is_match = (needle != "" && \
+            ((substr(needle, 1, 1) == "=" \
+              && name == substr(needle, 2)) \
+            || (substr(needle, 1, 1) != "=" && (name == needle \
             || substr(name, length(name) - length(needle)) \
                == "/" needle \
             || (substr(needle, 1, 1) == "." \
                 && substr(name, \
                      length(name) - length(needle) + 1) \
-                   == needle)))
+                   == needle)))))
         if (is_match) {
           if (uncomp_size == 0) exit 1
           matched = 1
@@ -603,25 +612,346 @@ EOF
   return 0
 }
 
+# ELF/Mach-O structural checks mirror dry-run.sh elf_ok/
+# macho_ok: check_magic below listed *.so/*.dylib as
+# nested payload but had no branch for them, so garbage
+# (or magic padded to the floor) staged and checksummed
+# as a runtime library no loader maps.
+file_size() { { wc -c < "$1"; } 2>/dev/null | tr -d ' '; }
+hex_u16be() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o:2}${h:o+2:2}))
+}
+hex_u32be() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o:2}${h:o+2:2}${h:o+4:2}${h:o+6:2}))
+}
+
+# elf_ok <path>: ELF magic + class/data/version bytes padded to
+# the size floor is still a stub -- no loader maps it. A real
+# shared object/executable carries an ELF header of the class's
+# size, a known type (EXEC/DYN), a machine, and a program
+# header table inside the file. Sets $elf_reason on failure.
+elf_reason=""
+elf_ok() {
+  local path=$1 size hdr class data type machine version
+  local phoff phentsize phnum ehsize want_ehsize want_phentsize
+  elf_reason=""
+  size=$(file_size "$path")
+  case "$size" in ''|*[!0-9]*) elf_reason=unreadable; return 1 ;; esac
+  hdr=$(head -c 64 "$path" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  if [ "${#hdr}" -ne 128 ] || [ "${hdr:0:8}" != 7f454c46 ]; then
+    elf_reason=no-elf-header; return 1
+  fi
+  class=${hdr:8:2}; data=${hdr:10:2}
+  case "$class" in
+    01) want_ehsize=52; want_phentsize=32 ;;
+    02) want_ehsize=64; want_phentsize=56 ;;
+    *) elf_reason=bad-class; return 1 ;;
+  esac
+  case "$data" in 01|02) ;; *) elf_reason=bad-data-encoding; return 1 ;; esac
+  # Field offsets differ by class; u16/u32 readers by encoding.
+  # 64-bit phoff is a u64 at 32: a table beyond 4 GiB is not a
+  # dev library, and shell arithmetic must never wrap it.
+  if [ "$class" = 02 ]; then
+    if [ "$data" = 01 ]; then
+      type=$(hex_u16le "$hdr" 16); machine=$(hex_u16le "$hdr" 18)
+      version=$(hex_u32le "$hdr" 20)
+      [ "${hdr:72:8}" = 00000000 ] || { elf_reason=phoff-outside-file; return 1; }
+      phoff=$(hex_u32le "$hdr" 32)
+      ehsize=$(hex_u16le "$hdr" 52); phentsize=$(hex_u16le "$hdr" 54)
+      phnum=$(hex_u16le "$hdr" 56)
+    else
+      type=$(hex_u16be "$hdr" 16); machine=$(hex_u16be "$hdr" 18)
+      version=$(hex_u32be "$hdr" 20)
+      [ "${hdr:64:8}" = 00000000 ] || { elf_reason=phoff-outside-file; return 1; }
+      phoff=$(hex_u32be "$hdr" 36)
+      ehsize=$(hex_u16be "$hdr" 52); phentsize=$(hex_u16be "$hdr" 54)
+      phnum=$(hex_u16be "$hdr" 56)
+    fi
+  else
+    if [ "$data" = 01 ]; then
+      type=$(hex_u16le "$hdr" 16); machine=$(hex_u16le "$hdr" 18)
+      version=$(hex_u32le "$hdr" 20); phoff=$(hex_u32le "$hdr" 28)
+      ehsize=$(hex_u16le "$hdr" 40); phentsize=$(hex_u16le "$hdr" 42)
+      phnum=$(hex_u16le "$hdr" 44)
+    else
+      type=$(hex_u16be "$hdr" 16); machine=$(hex_u16be "$hdr" 18)
+      version=$(hex_u32be "$hdr" 20); phoff=$(hex_u32be "$hdr" 28)
+      ehsize=$(hex_u16be "$hdr" 40); phentsize=$(hex_u16be "$hdr" 42)
+      phnum=$(hex_u16be "$hdr" 44)
+    fi
+  fi
+  case "$type" in 2|3) ;; *) elf_reason=bad-type; return 1 ;; esac
+  [ "$machine" -ne 0 ] || { elf_reason=no-machine; return 1; }
+  [ "$version" -eq 1 ] || { elf_reason=bad-version; return 1; }
+  [ "$ehsize" -eq "$want_ehsize" ] ||
+    { elf_reason=bad-header-size; return 1; }
+  # PN_XNUM (0xffff) puts the real count in section header 0;
+  # no dev library has 64k program headers, and treating the
+  # sentinel as a count would demand a table outside the file.
+  if [ "$phnum" -lt 1 ] || [ "$phnum" -eq 65535 ] ||
+     [ "$phentsize" -ne "$want_phentsize" ] ||
+     [ "$phoff" -lt "$want_ehsize" ] ||
+     [ $((phoff + phnum * phentsize)) -gt "$size" ]; then
+    elf_reason=program-headers-outside-file; return 1
+  fi
+  # The table existing is not a loadable image: a header over
+  # zeroed program headers (PT_NULL only) maps nothing. At
+  # least one PT_LOAD must carry file bytes inside the file,
+  # with memsz covering filesz and a power-of-two alignment
+  # the vaddr/offset pair actually satisfies.
+  local i ph ptype poff pvaddr pfilesz pmemsz palign have_load=0
+  i=0
+  while [ "$i" -lt "$phnum" ]; do
+    ph=$(dd if="$path" bs=1 skip=$((phoff + i * phentsize)) \
+      count="$phentsize" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "${#ph}" -ne $((phentsize * 2)) ]; then
+      elf_reason=program-headers-outside-file; return 1
+    fi
+    if [ "$class" = 02 ]; then
+      # u64 fields: offset/filesz/memsz/align beyond 4 GiB is
+      # not a dev library; the high halves must be zero so
+      # shell arithmetic never wraps them into range.
+      if [ "$data" = 01 ]; then
+        ptype=$(hex_u32le "$ph" 0)
+        [ "${ph:24:8}" = 00000000 ] && [ "${ph:72:8}" = 00000000 ] &&
+          [ "${ph:88:8}" = 00000000 ] && [ "${ph:104:8}" = 00000000 ] ||
+          { elf_reason=load-segment-outside-file; return 1; }
+        poff=$(hex_u32le "$ph" 8); pvaddr=$(hex_u32le "$ph" 16)
+        pfilesz=$(hex_u32le "$ph" 32); pmemsz=$(hex_u32le "$ph" 40)
+        palign=$(hex_u32le "$ph" 48)
+      else
+        ptype=$(hex_u32be "$ph" 0)
+        [ "${ph:16:8}" = 00000000 ] && [ "${ph:64:8}" = 00000000 ] &&
+          [ "${ph:80:8}" = 00000000 ] && [ "${ph:96:8}" = 00000000 ] ||
+          { elf_reason=load-segment-outside-file; return 1; }
+        poff=$(hex_u32be "$ph" 12); pvaddr=$(hex_u32be "$ph" 20)
+        pfilesz=$(hex_u32be "$ph" 36); pmemsz=$(hex_u32be "$ph" 44)
+        palign=$(hex_u32be "$ph" 52)
+      fi
+    elif [ "$data" = 01 ]; then
+      ptype=$(hex_u32le "$ph" 0); poff=$(hex_u32le "$ph" 4)
+      pvaddr=$(hex_u32le "$ph" 8); pfilesz=$(hex_u32le "$ph" 16)
+      pmemsz=$(hex_u32le "$ph" 20); palign=$(hex_u32le "$ph" 28)
+    else
+      ptype=$(hex_u32be "$ph" 0); poff=$(hex_u32be "$ph" 4)
+      pvaddr=$(hex_u32be "$ph" 8); pfilesz=$(hex_u32be "$ph" 16)
+      pmemsz=$(hex_u32be "$ph" 20); palign=$(hex_u32be "$ph" 28)
+    fi
+    if [ "$ptype" -eq 1 ]; then
+      if [ "$pfilesz" -lt 1 ] || [ "$pmemsz" -lt "$pfilesz" ] ||
+         [ $((poff + pfilesz)) -gt "$size" ]; then
+        elf_reason=load-segment-outside-file; return 1
+      fi
+      if [ "$palign" -gt 1 ]; then
+        if [ $((palign & (palign - 1))) -ne 0 ] ||
+           [ $((pvaddr % palign)) -ne $((poff % palign)) ]; then
+          elf_reason=load-segment-misaligned; return 1
+        fi
+      fi
+      have_load=1
+    fi
+    i=$((i + 1))
+  done
+  [ "$have_load" -eq 1 ] ||
+    { elf_reason=no-load-segment; return 1; }
+  return 0
+}
+
+
+# macho_thin_ok <path> <base> <size>: one thin 64-bit Mach-O
+# inside a byte range. Sets $macho_reason on failure.
+macho_thin_ok() {
+  local path=$1 base=$2 size=$3 hdr magic cputype filetype ncmds
+  local sizeofcmds endian pos end i cmd_hex cmd cmdsize seg
+  local fileoff filesize have_segment=0
+  hdr=$(dd if="$path" bs=1 skip="$base" count=32 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  magic=${hdr:0:8}
+  case "$magic" in
+    feedfacf) endian=be ;;
+    cffaedfe) endian=le ;;
+    *) macho_reason=no-macho-header; return 1 ;;
+  esac
+  [ "${#hdr}" -eq 64 ] || { macho_reason=no-header; return 1; }
+  if [ "$endian" = be ]; then
+    cputype=$(hex_u32be "$hdr" 4); filetype=$(hex_u32be "$hdr" 12)
+    ncmds=$(hex_u32be "$hdr" 16); sizeofcmds=$(hex_u32be "$hdr" 20)
+  else
+    cputype=$(hex_u32le "$hdr" 4); filetype=$(hex_u32le "$hdr" 12)
+    ncmds=$(hex_u32le "$hdr" 16); sizeofcmds=$(hex_u32le "$hdr" 20)
+  fi
+  # A 64-bit magic over a 32-bit (or zero) cputype is not an
+  # image dyld maps; CPU_ARCH_ABI64 must be set.
+  if [ $((cputype & 16777216)) -eq 0 ] ||
+     [ $((cputype & 16777215)) -eq 0 ]; then
+    macho_reason=bad-cputype; return 1
+  fi
+  case "$filetype" in
+    2|6|8) ;; # EXECUTE / DYLIB / BUNDLE
+    *) macho_reason=bad-filetype; return 1 ;;
+  esac
+  if [ "$ncmds" -lt 1 ] || [ "$sizeofcmds" -lt $((ncmds * 8)) ] ||
+     [ $((32 + sizeofcmds)) -gt "$size" ]; then
+    macho_reason=load-commands-outside-file; return 1
+  fi
+  # The command bytes existing is not a loadable image: zeroed
+  # commands (cmd=0, cmdsize=0) map nothing. Every command
+  # must be a known, 8-aligned size landing exactly on the
+  # next, the sizes must sum to sizeofcmds, and at least one
+  # LC_SEGMENT_64 must carry file bytes inside the range.
+  pos=$((base + 32)); end=$((pos + sizeofcmds)); i=0
+  while [ "$i" -lt "$ncmds" ]; do
+    cmd_hex=$(dd if="$path" bs=1 skip="$pos" count=8 2>/dev/null |
+      od -An -tx1 | tr -d ' \n')
+    [ "${#cmd_hex}" -eq 16 ] ||
+      { macho_reason=load-commands-outside-file; return 1; }
+    if [ "$endian" = be ]; then
+      cmd=$(hex_u32be "$cmd_hex" 0); cmdsize=$(hex_u32be "$cmd_hex" 4)
+    else
+      cmd=$(hex_u32le "$cmd_hex" 0); cmdsize=$(hex_u32le "$cmd_hex" 4)
+    fi
+    cmd=$((cmd & 2147483647)) # strip LC_REQ_DYLD
+    if [ "$cmd" -lt 1 ] || [ "$cmd" -gt 96 ] ||
+       [ "$cmdsize" -lt 8 ] || [ $((cmdsize % 8)) -ne 0 ] ||
+       [ $((pos + cmdsize)) -gt "$end" ]; then
+      macho_reason=bad-load-command; return 1
+    fi
+    if [ "$cmd" -eq 25 ]; then # LC_SEGMENT_64
+      [ "$cmdsize" -ge 72 ] ||
+        { macho_reason=bad-load-command; return 1; }
+      seg=$(dd if="$path" bs=1 skip="$pos" count=72 2>/dev/null |
+        od -An -tx1 | tr -d ' \n')
+      [ "${#seg}" -eq 144 ] ||
+        { macho_reason=bad-load-command; return 1; }
+      if [ "$endian" = be ]; then
+        [ "${seg:80:8}" = 00000000 ] && [ "${seg:96:8}" = 00000000 ] ||
+          { macho_reason=segment-outside-file; return 1; }
+        fileoff=$(hex_u32be "$seg" 44); filesize=$(hex_u32be "$seg" 52)
+      else
+        [ "${seg:88:8}" = 00000000 ] && [ "${seg:104:8}" = 00000000 ] ||
+          { macho_reason=segment-outside-file; return 1; }
+        fileoff=$(hex_u32le "$seg" 40); filesize=$(hex_u32le "$seg" 48)
+      fi
+      if [ "$filesize" -gt 0 ]; then
+        [ $((fileoff + filesize)) -le "$size" ] ||
+          { macho_reason=segment-outside-file; return 1; }
+        have_segment=1
+      fi
+    fi
+    pos=$((pos + cmdsize)); i=$((i + 1))
+  done
+  [ "$pos" -eq "$end" ] ||
+    { macho_reason=bad-load-command; return 1; }
+  [ "$have_segment" -eq 1 ] ||
+    { macho_reason=no-segment-data; return 1; }
+  # Stash for the fat-slice cputype cross-check.
+  macho_cputype=$cputype
+  return 0
+}
+
+# macho_ok <path>: Mach-O magic padded to the floor is the same
+# stub. A real 64-bit Mach-O carries a filetype, load commands
+# inside the file; a fat binary's arch slices lie inside it
+# and are themselves real thin images, not padding.
+# Sets $macho_reason on failure.
+macho_reason=""
+macho_cputype=0
+macho_ok() {
+  local path=$1 size hdr magic
+  local nfat i off sz fat_cputype fat_align
+  macho_reason=""
+  size=$(file_size "$path")
+  case "$size" in ''|*[!0-9]*) macho_reason=unreadable; return 1 ;; esac
+  hdr=$(head -c 512 "$path" 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  magic=${hdr:0:8}
+  case "$magic" in
+    feedfacf|cffaedfe)
+      macho_thin_ok "$path" 0 "$size" ;;
+    cafebabe|bebafeca)
+      [ "${#hdr}" -ge 16 ] || { macho_reason=no-header; return 1; }
+      if [ "$magic" = cafebabe ]; then
+        nfat=$(hex_u32be "$hdr" 4)
+      else
+        nfat=$(hex_u32le "$hdr" 4)
+      fi
+      if [ "$nfat" -lt 1 ] || [ "$nfat" -gt 16 ] ||
+         [ $((8 + nfat * 20)) -gt "$size" ]; then
+        macho_reason=bad-fat-header; return 1
+      fi
+      i=0
+      while [ "$i" -lt "$nfat" ]; do
+        if [ "$magic" = cafebabe ]; then
+          fat_cputype=$(hex_u32be "$hdr" $((8 + i * 20)))
+          off=$(hex_u32be "$hdr" $((8 + i * 20 + 8)))
+          sz=$(hex_u32be "$hdr" $((8 + i * 20 + 12)))
+          fat_align=$(hex_u32be "$hdr" $((8 + i * 20 + 16)))
+        else
+          fat_cputype=$(hex_u32le "$hdr" $((8 + i * 20)))
+          off=$(hex_u32le "$hdr" $((8 + i * 20 + 8)))
+          sz=$(hex_u32le "$hdr" $((8 + i * 20 + 12)))
+          fat_align=$(hex_u32le "$hdr" $((8 + i * 20 + 16)))
+        fi
+        if [ "$sz" -lt 32 ] || [ "$off" -lt $((8 + nfat * 20)) ] ||
+           [ $((off + sz)) -gt "$size" ] ||
+           [ "$fat_align" -gt 15 ] ||
+           [ $((off % (1 << fat_align))) -ne 0 ]; then
+          macho_reason=fat-slice-outside-file; return 1
+        fi
+        # The slice content is the evidence: padding at the
+        # claimed offset/size, or a slice for another arch
+        # than the fat header names, is not a universal
+        # binary dyld can pick from.
+        macho_thin_ok "$path" "$off" "$sz" || return 1
+        [ "$macho_cputype" -eq "$fat_cputype" ] ||
+          { macho_reason=fat-slice-cputype-mismatch; return 1; }
+        i=$((i + 1))
+      done
+      ;;
+    *)
+      macho_reason=no-macho-header; return 1 ;;
+  esac
+}
+
+
+
 # Extension is not content: a text file renamed .exe/.apk
 # passed the extension and non-empty checks and was
 # checksummed as the distributable. Check the container
 # magic every real artifact of these kinds carries.
 check_magic() { # <path>
-  local lower hex want
+  local lower hex want entry
   lower=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
   case "$lower" in
     *.exe|*.dll) want=4d5a ;;            # MZ
     *.msi) want=d0cf11e0 ;;              # OLE compound file
-    *.msix|*.apk|*.aab) want=504b ;;    # PK zip
+    *.msix|*.apk|*.aab|*.zip) want=504b ;; # PK zip
+    *.so|*.so.*) want=7f454c46 ;;        # ELF
+    *.dylib|*.dylib.*) want=macho ;;
+    *.ttf|*.otf|*.ttc) want=font ;;
     *) return 0 ;;
   esac
   hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
-  case "$hex" in
-    "$want"*) ;;
+  case "$want" in
+    macho)
+      case "$hex" in
+        feedfacf|cffaedfe|cafebabe|bebafeca) ;;
+        *) echo "error: file has wrong magic (want Mach-O): $1" >&2
+           exit 1 ;;
+      esac ;;
+    font)
+      case "$hex" in
+        00010000|74727565|4f54544f|74746366) ;;
+        *) echo "error: file has wrong magic (want font): $1" >&2
+           exit 1 ;;
+      esac ;;
     *)
-      echo "error: file has wrong magic (want $want): $1" >&2
-      exit 1 ;;
+      case "$hex" in
+        "$want"*) ;;
+        *) echo "error: file has wrong magic (want $want): $1" >&2
+           exit 1 ;;
+      esac ;;
   esac
   # Magic alone is a stub: MZ with no PE signature, a PE
   # signature with no COFF header/sections behind it, or PK
@@ -827,21 +1157,55 @@ check_magic() { # <path>
         exit 1
       fi
       ;;
-    *.msix|*.apk|*.aab)
+    *.msix|*.apk|*.aab|*.zip)
       if ! tail -c 65558 "$1" 2>/dev/null |
            grep -aqF "$(printf 'PK\005\006')"; then
         echo "error: zip artifact is truncated (no end of central directory): $1" >&2
         exit 1
       fi
+      # Exact manifest locations (see zip_cd_has_entry): a
+      # nested or ./-prefixed manifest is not the package
+      # manifest, however valid the zip around it.
       case "$lower" in
-        *.msix) entry=AppxManifest.xml ;;
-        *) entry=AndroidManifest.xml ;;
+        *.msix) entry="=AppxManifest.xml" ;;
+        *.apk) entry="=AndroidManifest.xml" ;;
+        *.aab) entry="=base/manifest/AndroidManifest.xml" ;;
+        *) entry="" ;;
       esac
       if ! zip_cd_has_entry "$1" "$entry"; then
-        echo "error: zip artifact central directory has no $entry entry: $1" >&2
+        echo "error: zip artifact central directory has no ${entry#=} entry: $1" >&2
         exit 1
       fi
       ;;
+    *.so|*.so.*)
+      if ! elf_ok "$1"; then
+        echo "error: ELF file is not a loadable image ($elf_reason): $1" >&2
+        exit 1
+      fi
+      ;;
+    *.dylib|*.dylib.*)
+      if ! macho_ok "$1"; then
+        echo "error: Mach-O file is not a loadable image ($macho_reason): $1" >&2
+        exit 1
+      fi
+      ;;
+  esac
+}
+
+# dup_key <path>: extraction-collision key. ASCII case
+# folding alone missed Ä.txt beside ä.txt (NTFS/APFS fold
+# them together) and NFC beside NFD spellings (APFS
+# normalizes them together); both pairs staged/counted as
+# two files where extraction keeps one.
+dup_key() {
+  case "$1" in
+    *[!$' -~']*)
+      printf '%s' "$1" | python3 -c '
+import sys, unicodedata
+s = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+sys.stdout.buffer.write(unicodedata.normalize(
+    "NFC", s).casefold().encode("utf-8", "surrogateescape"))' ;;
+    *) printf '%s' "$1" | tr 'A-Z' 'a-z' ;;
   esac
 }
 
@@ -877,7 +1241,7 @@ check_windows_name() {
     done
     comp_base=$(printf '%s' "$comp_base" | tr 'a-z' 'A-Z')
     case "$comp_base" in
-      CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])
+      CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|'CONIN$'|'CONOUT$')
         IFS=$old_ifs; set +f
         echo "error: name is a Windows reserved device name: $rel" >&2
         exit 1 ;;
@@ -1025,7 +1389,7 @@ collect_sidecars() { # <artifact-dir>
       # Case-only duplicates inside the tree (assets/A.txt
       # beside assets/a.txt) overwrite each other on a
       # Windows extraction, exactly like top-level duplicates.
-      entry_lower=$(printf '%s' "${entry#"$dir"/}" | tr 'A-Z' 'a-z')
+      entry_lower=$(dup_key "${entry#"$dir"/}")
       case $'\n'"$seen_entry_lower"$'\n' in
         *$'\n'"$entry_lower"$'\n'*)
           echo "error: case-duplicate name inside sidecar: $entry" >&2
@@ -1051,11 +1415,23 @@ collect_sidecars() { # <artifact-dir>
       if [ -f "$entry" ]; then
         entry_lower=$(basename "$entry" | tr 'A-Z' 'a-z')
         case "$entry_lower" in
-          *.exe|*.dll|*.msi|*.msix|*.apk|*.aab|*.so|*.so.*|\
+          *.exe|*.dll|*.msi|*.msix|*.apk|*.aab|*.zip|*.so|*.so.*|\
           *.dylib|*.dylib.*)
             check_stem "$entry"
             check_magic "$entry"
             check_artifact_size "$entry" ;;
+          # Fonts were not in the payload list at all: a
+          # garbage or 10-byte .ttf staged unchecked beside
+          # the real faces. Magic + the verifier font floor.
+          *.ttf|*.otf|*.ttc)
+            check_stem "$entry"
+            check_magic "$entry"
+            font_size=$(wc -c < "$entry" 2>/dev/null | tr -d ' ')
+            case "$font_size" in ''|*[!0-9]*) font_size=0 ;; esac
+            if [ "$font_size" -lt 65536 ]; then
+              echo "error: font entry is trivial (${font_size}B<65536B): $entry" >&2
+              exit 1
+            fi ;;
         esac
       fi
     done < <(find -L "$sidecar" -print0 2>/dev/null)

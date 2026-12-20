@@ -5192,6 +5192,321 @@ run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
   "$TMP/no-such.ppm" "$TMP/shot.png"
 expect_status "ppm missing input rejected" 2
 
+# Registered extension chunks and ancillary values compare.py
+# ignored or only length-checked: an oRNT-rotated or gIFg-
+# animated capture compared 100% identical to a flat one, a
+# differing dSIG was invisible, and malformed bKGD/pHYs/mDCv/
+# pCAL/tIME/eXIf/text chunks passed in identical copies. A
+# planted diff symlink also overwrote its target on a PASS.
+python3 - "$TMP" <<'PYEOF2'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
+    raw = b"\x00\xff\x00\x00\x00\xff\x00\x00\x00\x00\xff\xff\xff\xff"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+differing = {
+    "ornt": (png(chunk(b"oRNT", b"\x01")),
+             png(chunk(b"oRNT", b"\x02"))),
+    "gifg": (png(chunk(b"gIFg", bytes([0, 0, 0, 10]))),
+             png(chunk(b"gIFg", bytes([1, 1, 0, 99])))),
+    "dsig": (png(chunk(b"dSIG", b"A" * 20)),
+             png(chunk(b"dSIG", b"B" * 20))),
+}
+for name, (a, b) in differing.items():
+    open(root + "/q40-" + name + "-a.png", "wb").write(a)
+    open(root + "/q40-" + name + "-b.png", "wb").write(b)
+malformed = {
+    "ornt-range": png(chunk(b"oRNT", b"\x09")),
+    "gifg-range": png(chunk(b"gIFg", bytes([9, 0, 0, 10]))),
+    "gift-short": png(chunk(b"gIFt", b"\x00" * 8)),
+    "gifx-short": png(chunk(b"gIFx", b"app")),
+    "bkgd-range": png(chunk(b"bKGD", struct.pack(">HHH", 0x1234, 0, 0))),
+    "phys-zero": png(chunk(b"pHYs", struct.pack(">IIB", 0, 100, 1))),
+    "mdcv-coord": png(chunk(b"mDCv", struct.pack(
+        ">8HII", *([60000] * 8), 100000, 10))),
+    "mdcv-lum": png(chunk(b"mDCv", struct.pack(
+        ">8HII", *([10000] * 8), 10, 100000))),
+    "pcal-params": png(chunk(b"pCAL", b"name\x00"
+                             + struct.pack(">ii", 0, 255)
+                             + b"\x00unit\x00garbage")),
+    "pcal-range": png(chunk(b"pCAL", b"name\x00"
+                            + struct.pack(">ii", 255, 0)
+                            + b"\x00unit\x000\x001")),
+    "time-feb31": png(chunk(b"tIME", struct.pack(
+        ">HBBBBB", 2026, 2, 31, 0, 0, 0))),
+    "time-year0": png(chunk(b"tIME", struct.pack(
+        ">HBBBBB", 0, 1, 1, 0, 0, 0))),
+    "exif-orient": png(chunk(b"eXIf",
+        b"MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03"
+        b"\x00\x00\x00\x01\x00\x09\x00\x00\x00\x00\x00\x00")),
+    "exif-value": png(chunk(b"eXIf",
+        b"MM\x00*\x00\x00\x00\x08\x00\x01\x01\x0f\x00\x02"
+        b"\x00\x00\x00\x10\x00\x00\xff\x00\x00\x00\x00\x00")),
+    "exif-loop": png(chunk(b"eXIf",
+        b"MM\x00*\x00\x00\x00\x08\x00\x00\x00\x00\x00\x08")),
+    "text-nokey": png(chunk(b"tEXt", b"\x00no keyword")),
+    "ztxt-stream": png(chunk(b"zTXt", b"Comment\x00\x00garbage")),
+    "itxt-header": png(chunk(b"iTXt", b"Comment\x00\x09garbage")),
+}
+for name, data in malformed.items():
+    open(root + "/q40-" + name + "-a.png", "wb").write(data)
+    open(root + "/q40-" + name + "-b.png", "wb").write(data)
+# Valid controls: same oRNT, a well-formed pCAL/eXIf, and
+# differing Software text (not rendering) still pass.
+valid = {
+    "ornt": png(chunk(b"oRNT", b"\x01")),
+    "pcal": png(chunk(b"pCAL", b"name\x00"
+                      + struct.pack(">ii", 0, 255)
+                      + b"\x00unit\x000\x001")),
+    "exif": png(chunk(b"eXIf",
+        b"MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03"
+        b"\x00\x00\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00")),
+    "text-a": png(chunk(b"tEXt", b"Software\x00one")),
+    "text-b": png(chunk(b"tEXt", b"Software\x00two")),
+}
+for name, data in valid.items():
+    open(root + "/q40-valid-" + name + ".png", "wb").write(data)
+open(root + "/q40-valid-ornt-b.png", "wb").write(valid["ornt"])
+open(root + "/q40-valid-pcal-b.png", "wb").write(valid["pcal"])
+open(root + "/q40-valid-exif-b.png", "wb").write(valid["exif"])
+PYEOF2
+for ext in ornt gifg dsig; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q40-$ext-a.png" "$TMP/q40-$ext-b.png"
+  expect_status "parity $ext difference rejected" 2
+  expect_contains "parity $ext difference named" \
+    "rendering metadata differs"
+done
+for bad in ornt-range gifg-range gift-short gifx-short bkgd-range \
+           phys-zero mdcv-coord mdcv-lum pcal-params pcal-range \
+           time-feb31 time-year0 exif-orient exif-value exif-loop \
+           text-nokey ztxt-stream itxt-header; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q40-$bad-a.png" "$TMP/q40-$bad-b.png"
+  expect_status "parity malformed $bad rejected" 2
+done
+for good in ornt pcal exif; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q40-valid-$good.png" "$TMP/q40-valid-$good-b.png"
+  expect_status "parity valid $good passes" 0
+done
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/q40-valid-text-a.png" "$TMP/q40-valid-text-b.png"
+expect_status "parity software text difference passes" 0
+# Manifest fields the Windows capture host cannot name, a
+# non-canonical size, and NFC/NFD duplicate scenes passed on
+# this filesystem; a BOM manifest invented a first surface.
+printf 'con\tmain\tdark\t2x2\n' > "$TMP/q40-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/q40-manifest.tsv" \
+  --allow-missing
+expect_status "parity reserved surface rejected" 2
+expect_contains "parity reserved surface named" "windows-unsafe"
+printf 'composer\tma:in\tdark\t2x2\n' > "$TMP/q40-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/q40-manifest.tsv" \
+  --allow-missing
+expect_status "parity colon state rejected" 2
+printf 'composer.\tmain\tdark\t2x2\n' > "$TMP/q40-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/q40-manifest.tsv" \
+  --allow-missing
+expect_status "parity trailing-dot surface rejected" 2
+printf 'composer\tmain\tdark\t02x2\n' > "$TMP/q40-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/q40-manifest.tsv" \
+  --allow-missing
+expect_status "parity leading-zero size rejected" 2
+printf 'composer\tcaf\303\251\tdark\t2x2\ncomposer\tcafe\314\201\tdark\t2x2\n' \
+  > "$TMP/q40-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/q40-manifest.tsv" \
+  --allow-missing
+expect_status "parity NFC/NFD duplicate scene rejected" 2
+printf '\357\273\277composer\tmain\tdark\t2x2\n' > "$TMP/q40-manifest.tsv"
+run python3 "$ROOT/scripts/parity/compare.py" tree \
+  --root "$TMP/parity-tree" --manifest "$TMP/q40-manifest.tsv"
+expect_status "parity BOM manifest passes" 0
+printf 'victim\n' > "$TMP/q40-diff-victim.txt"
+ln -s "$TMP/q40-diff-victim.txt" "$TMP/q40-diff.png"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/q40-valid-text-a.png" "$TMP/q40-valid-text-b.png" \
+  --diff-out "$TMP/q40-diff.png"
+expect_status "parity diff over symlink passes" 0
+expect_contains "parity diff symlink target untouched" "victim" \
+  "$(cat "$TMP/q40-diff-victim.txt")"
+if [ -L "$TMP/q40-diff.png" ]; then
+  bad "parity diff symlink replaced, not followed"
+else ok; fi
+
+# Collect nested payload: .so/.dylib were listed but had no
+# magic branch, and .zip/.ttf were not listed at all, so
+# garbage staged and checksummed beside the real artifact.
+mkdir -p "$TMP/q40-collect/build/assets"
+make_file "$TMP/q40-collect/build/koko.exe" 200000 MZ
+for nested in libevil.so libevil.dylib evil.zip evil.ttf; do
+  make_file "$TMP/q40-collect/build/assets/$nested" 200000
+  run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q40-collect" "$ROOT"
+  expect_status "collect garbage nested $nested rejected" 1
+  rm "$TMP/q40-collect/build/assets/$nested"
+done
+make_file "$TMP/q40-collect/build/assets/tiny.ttf" 10
+printf '\000\001\000\000' |
+  dd of="$TMP/q40-collect/build/assets/tiny.ttf" bs=1 conv=notrunc 2>/dev/null
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q40-collect" "$ROOT"
+expect_status "collect tiny nested font rejected" 1
+rm "$TMP/q40-collect/build/assets/tiny.ttf"
+make_elf "$TMP/q40-collect/build/assets/libreal.so" 200000
+make_macho "$TMP/q40-collect/build/assets/libreal.dylib" 200000
+make_zip "$TMP/q40-collect/build/assets/real.zip" 200000 "payload.bin"
+make_file "$TMP/q40-collect/build/assets/Real.ttf" 130000
+printf '\000\001\000\000' |
+  dd of="$TMP/q40-collect/build/assets/Real.ttf" bs=1 conv=notrunc 2>/dev/null
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q40-collect" "$ROOT"
+expect_status "collect valid nested payload passes" 0
+# Package manifests live at exact locations: nested or
+# ./-prefixed manifests collected as installable packages,
+# and a root-manifest AAB passed for the base/manifest shape.
+mkdir -p "$TMP/q40-pkg/build"
+make_zip "$TMP/q40-pkg/build/koko.apk" 200000 "sub/AndroidManifest.xml"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/q40-pkg" "$ROOT"
+expect_status "collect nested-manifest apk rejected" 1
+make_zip "$TMP/q40-pkg/build/koko.apk" 200000 "./AndroidManifest.xml"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.apk' _ "$TMP/q40-pkg" "$ROOT"
+expect_status "collect dot-slash-manifest apk rejected" 1
+make_zip "$TMP/q40-pkg/build/koko.msix" 200000 "sub/AppxManifest.xml"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.msix' _ "$TMP/q40-pkg" "$ROOT"
+expect_status "collect nested-manifest msix rejected" 1
+make_zip "$TMP/q40-pkg/build/koko.aab" 200000 "AndroidManifest.xml"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.aab' _ "$TMP/q40-pkg" "$ROOT"
+expect_status "collect root-manifest aab rejected" 1
+make_zip "$TMP/q40-pkg/build/koko.aab" 200000 \
+  "base/manifest/AndroidManifest.xml"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android unused build/koko.aab' _ "$TMP/q40-pkg" "$ROOT"
+expect_status "collect base-manifest aab passes" 0
+# CONIN$/CONOUT$ are Win32 reserved device names too.
+make_file "$TMP/q40-pkg/build/CONIN\$.exe" 200000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused "build/CONIN$.exe"' _ "$TMP/q40-pkg" "$ROOT"
+expect_status "collect CONIN\$ artifact rejected" 1
+expect_contains "collect CONIN\$ named" "reserved device name"
+# Unicode case/normalization duplicates inside a sidecar.
+mkdir -p "$TMP/q40-uni/build/assets"
+make_file "$TMP/q40-uni/build/koko.exe" 200000 MZ
+make_text "$TMP/q40-uni/build/assets/$(printf '\303\204').txt" one
+make_text "$TMP/q40-uni/build/assets/$(printf '\303\244').txt" two
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q40-uni" "$ROOT"
+expect_status "collect unicode case-duplicate sidecar rejected" 1
+rm "$TMP/q40-uni/build/assets/$(printf '\303\204').txt" \
+  "$TMP/q40-uni/build/assets/$(printf '\303\244').txt"
+make_text "$TMP/q40-uni/build/assets/caf$(printf '\303\251').txt" one
+make_text "$TMP/q40-uni/build/assets/cafe$(printf '\314\201').txt" two
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q40-uni" "$ROOT"
+expect_status "collect NFC/NFD duplicate sidecar rejected" 1
+
+# Dry-run: an empty artifact arg checked the caller's cwd.
+run bash -c 'cd "$1" && bash "$2/scripts/release/dry-run.sh" ""' \
+  _ "$TMP/mac-real" "$ROOT"
+expect_status "dry-run empty artifact arg rejected" 2
+run bash -c 'cd "$1" && bash "$2/scripts/release/dry-run.sh" -- ""' \
+  _ "$TMP/mac-real" "$ROOT"
+expect_status "dry-run empty artifact arg after -- rejected" 2
+# Nested NOT-A-BUILD marker, CONIN$ name, unicode duplicates,
+# and a magic-only extra .msi all passed a forged real tree.
+cp -R "$TMP/mac-real" "$TMP/q40-dry-nested-marker"
+mkdir -p "$TMP/q40-dry-nested-marker/sub"
+make_text "$TMP/q40-dry-nested-marker/sub/NOT-A-BUILD.txt" "NOT A BUILD"
+regen_artifact "$TMP/q40-dry-nested-marker"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/q40-dry-nested-marker"
+expect_status "dry-run nested NOT-A-BUILD marker rejected" 1
+expect_contains "dry-run nested marker named" "carries NOT-A-BUILD.txt"
+cp -R "$TMP/mac-real" "$TMP/q40-dry-conin"
+make_text "$TMP/q40-dry-conin/CONIN\$.txt" x
+regen_artifact "$TMP/q40-dry-conin"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/q40-dry-conin"
+expect_status "dry-run CONIN\$ name rejected" 1
+cp -R "$TMP/mac-real" "$TMP/q40-dry-uni"
+make_text "$TMP/q40-dry-uni/$(printf '\303\204').txt" one
+make_text "$TMP/q40-dry-uni/$(printf '\303\244').txt" two
+regen_artifact "$TMP/q40-dry-uni"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/q40-dry-uni"
+expect_status "dry-run unicode case-duplicate rejected" 1
+cp -R "$TMP/mac-real" "$TMP/q40-dry-msi"
+make_file "$TMP/q40-dry-msi/evil.msi" 200000
+printf '\320\317\021\340' |
+  dd of="$TMP/q40-dry-msi/evil.msi" bs=1 conv=notrunc 2>/dev/null
+regen_artifact "$TMP/q40-dry-msi"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/q40-dry-msi"
+expect_status "dry-run magic-only extra msi rejected" 1
+# Changelog headings inside a fence are examples, and
+# future/year-zero heading dates are not a finalized state.
+cp -R "$FIX" "$TMP/q40-dry-fixture"
+(cd "$TMP/q40-dry-fixture" && git tag -d v0.1.0 >/dev/null 2>&1 || true)
+printf '# Changelog\nNot released yet.\n\n```markdown\n## [Unreleased]\n```\n' \
+  > "$TMP/q40-dry-fixture/CHANGELOG.md"
+run bash "$TMP/q40-dry-fixture/scripts/release/dry-run.sh"
+expect_status "dry-run fenced Unreleased heading rejected" 1
+printf '# Changelog\nNot released yet.\n\n## [0.1.0] - 2999-01-01\n\n- work\n' \
+  > "$TMP/q40-dry-fixture/CHANGELOG.md"
+run bash "$TMP/q40-dry-fixture/scripts/release/dry-run.sh"
+expect_status "dry-run future heading date rejected" 1
+printf '# Changelog\nNot released yet.\n\n## [0.1.0] - 0000-02-29\n\n- work\n' \
+  > "$TMP/q40-dry-fixture/CHANGELOG.md"
+run bash "$TMP/q40-dry-fixture/scripts/release/dry-run.sh"
+expect_status "dry-run year-zero heading date rejected" 1
+
+# Windows-exact refusal carrying payload beyond the bare
+# host exes + dll: random.zip and a bare other.exe passed
+# both the verifier and dry-run as log-only refusals.
+d=$TMP/q40-win-refusal-zip
+make_text "$d/windows-plan.log" "refused"
+make_zip "$d/random.zip" 200000 "payload.bin"
+verify windows-exact "$d"
+expect_status "windows refusal carrying random zip invalid" 1
+expect_contains "refusal random zip named" "refusal-payload:random.zip"
+d=$TMP/q40-win-refusal-exe
+make_text "$d/windows-plan.log" "refused"
+make_file "$d/other.exe" 200000 MZ
+verify windows-exact "$d"
+expect_status "windows refusal carrying other exe invalid" 1
+expect_contains "refusal other exe named" "refusal-payload:other.exe"
+d=$TMP/q40-win-refusal-hosts
+make_text "$d/windows-plan.log" "refused"
+make_file "$d/exact-windows.exe" 200000 MZ
+make_file "$d/exact-windows-form.exe" 200000 MZ
+make_file "$d/koko_logic.dll" 200000 MZ
+verify windows-exact "$d"
+expect_status "windows refusal with bare hosts passes" 0
+make_zip "$d/random.zip" 200000 "payload.bin"
+regen_artifact "$d"
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run windows refusal carrying zip rejected" 1
+expect_contains "dry-run refusal zip named" "carries kind payload"
+# Verify mirrors: magic-only extra .msi, unicode duplicates,
+# CONIN$ reserved name in a real tree.
+cp -R "$TMP/mac-real" "$TMP/q40-verify-msi"
+make_file "$TMP/q40-verify-msi/evil.msi" 200000
+printf '\320\317\021\340' |
+  dd of="$TMP/q40-verify-msi/evil.msi" bs=1 conv=notrunc 2>/dev/null
+verify macos "$TMP/q40-verify-msi"
+expect_status "verify magic-only extra msi invalid" 1
+expect_contains "verify extra msi named" "bad-msi:evil.msi"
+cp -R "$TMP/mac-real" "$TMP/q40-verify-uni"
+make_text "$TMP/q40-verify-uni/$(printf '\303\204').txt" one
+make_text "$TMP/q40-verify-uni/$(printf '\303\244').txt" two
+verify macos "$TMP/q40-verify-uni"
+expect_status "verify unicode case-duplicate invalid" 1
+expect_contains "verify unicode duplicate named" "case-duplicate"
+cp -R "$TMP/mac-real" "$TMP/q40-verify-conin"
+make_text "$TMP/q40-verify-conin/CONIN\$.txt" x
+verify macos "$TMP/q40-verify-conin"
+expect_status "verify CONIN\$ name invalid" 1
+expect_contains "verify CONIN\$ named" "windows-reserved-name"
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

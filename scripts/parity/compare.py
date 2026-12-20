@@ -158,8 +158,25 @@ def _samples(row_bytes, count, bit_depth):
 # screenshots that display differently as 100% identical.
 RENDER_META = {b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"bKGD",
                b"pHYs", b"sBIT", b"eXIf", b"cICP", b"mDCv",
-               b"cLLi", b"hIST", b"oFFs", b"sCAL", b"sTER"}
+               b"cLLi", b"hIST", b"oFFs", b"sCAL", b"sTER",
+               # Registered PNG extensions that change display:
+               # oRNT rotates the image like EXIF orientation,
+               # and the gIF* chunks carry GIF disposal/delay/
+               # transparency and plain-text/application data.
+               # Ignoring them compared a rotated or animated
+               # capture with a flat one as 100% identical.
+               b"oRNT", b"gIFg", b"gIFt", b"gIFx"}
 KNOWN_CRITICAL = {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
+
+
+def _bad_keyword(name):
+    """PNG keyword/profile-name shape: 1-79 Latin-1 printable
+    bytes, no leading/trailing or consecutive spaces."""
+    return not 1 <= len(name) <= 79 \
+        or name[:1] == b" " or name[-1:] == b" " \
+        or b"  " in name \
+        or any(not (32 <= b <= 126 or 161 <= b <= 255)
+               for b in name)
 
 
 def decode_png(path):
@@ -238,11 +255,12 @@ def _decode_png(path):
                 raise PngError("%s: duplicate PLTE chunk" % path)
             if seen_idat:
                 raise PngError("%s: PLTE after IDAT" % path)
-            if trns is not None or b"bKGD" in meta:
-                # bKGD/tRNS follow PLTE when it is present;
+            if trns is not None or b"bKGD" in meta \
+                    or any(k.startswith(b"pCAL:") for k in meta):
+                # bKGD/tRNS/pCAL follow PLTE when it is present;
                 # the reverse order is not a file readers
                 # render as written.
-                raise PngError("%s: PLTE after bKGD/tRNS" % path)
+                raise PngError("%s: PLTE after bKGD/tRNS/pCAL" % path)
             if not chunk or len(chunk) % 3 or len(chunk) > 768:
                 raise PngError("%s: bad PLTE length %d"
                                % (path, len(chunk)))
@@ -286,7 +304,7 @@ def _decode_png(path):
                                % (path, ctype.decode("latin-1")))
             if palette is not None and ctype in (
                     b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT",
-                    b"sTER"):
+                    b"sTER", b"oRNT", b"gIFg"):
                 # Colour chunks precede PLTE; after it they
                 # are not the rendering the file claims.
                 raise PngError("%s: %s chunk after PLTE"
@@ -296,7 +314,8 @@ def _decode_png(path):
             # gAMA compared as identical rendering metadata.
             fixed = {b"gAMA": 4, b"cHRM": 32, b"sRGB": 1,
                      b"pHYs": 9, b"cICP": 4, b"mDCv": 24,
-                     b"cLLi": 8, b"oFFs": 9, b"sTER": 1}
+                     b"cLLi": 8, b"oFFs": 9, b"sTER": 1,
+                     b"oRNT": 1, b"gIFg": 4}
             if ctype in fixed and length != fixed[ctype]:
                 raise PngError("%s: %s chunk is %d bytes, want %d"
                                % (path, ctype.decode("latin-1"),
@@ -310,6 +329,22 @@ def _decode_png(path):
                 # a flat one as identical pixels.
                 raise PngError("%s: bad sTER mode %d"
                                % (path, chunk[0]))
+            if ctype == b"oRNT" and chunk[0] > 8:
+                # 0 unspecified, 1-8 the EXIF orientations.
+                raise PngError("%s: bad oRNT orientation %d"
+                               % (path, chunk[0]))
+            if ctype == b"gIFg" and (chunk[0] > 3 or chunk[1] > 1):
+                # Disposal method 0-3, user-input flag 0/1; the
+                # delay is the trailing u16.
+                raise PngError("%s: bad gIFg disposal/input" % path)
+            if ctype == b"gIFt" and length < 12:
+                # Grid geometry (4x u16) + cell size and
+                # foreground/background indices, then text.
+                raise PngError("%s: truncated gIFt chunk" % path)
+            if ctype == b"gIFx" and length < 11:
+                # 8-byte application identifier + 3-byte
+                # authentication code, then application data.
+                raise PngError("%s: truncated gIFx chunk" % path)
             # Values, not just lengths: two copies of the same
             # malformed rendering chunk (zero gamma, a pHYs
             # unit byte no reader accepts, sBIT/bKGD shaped
@@ -356,6 +391,24 @@ def _decode_png(path):
             if ctype == b"pHYs" and chunk[8] > 1:
                 raise PngError("%s: bad pHYs unit %d"
                                % (path, chunk[8]))
+            if ctype == b"pHYs" and 0 in struct.unpack(">II", chunk[:8]):
+                # Zero pixels-per-unit is no aspect ratio at
+                # all; identical copies compared as clean
+                # rendering metadata.
+                raise PngError("%s: pHYs pixels-per-unit is zero"
+                               % path)
+            if ctype == b"mDCv":
+                # Primaries/white point are u16 coordinates in
+                # 0.00002 steps (so <= 50000), then max/min
+                # luminance u32s; a coordinate past 1.0 or a
+                # max below the min is not HDR metadata any
+                # reader can apply.
+                coords = struct.unpack(">8H", chunk[:16])
+                max_lum, min_lum = struct.unpack(">II", chunk[16:])
+                if any(v > 50000 for v in coords) \
+                        or max_lum == 0 or max_lum < min_lum:
+                    raise PngError("%s: bad mDCv mastering data"
+                                   % path)
             if ctype == b"sBIT":
                 want = {0: 1, 2: 3, 3: 3, 4: 2, 6: 4}.get(color_type)
                 cap = 8 if color_type == 3 else bit_depth
@@ -375,31 +428,80 @@ def _decode_png(path):
                         or chunk[0] >= len(palette) // 3):
                     raise PngError(
                         "%s: bKGD palette index out of range" % path)
+                if color_type != 3 and any(
+                        v > (1 << bit_depth) - 1
+                        for v in struct.unpack(
+                            ">%dH" % (length // 2), chunk)):
+                    # Gray/RGB background values are samples,
+                    # in the image's own sample range like
+                    # tRNS; 0x1234 at bit depth 8 compared as
+                    # clean rendering metadata.
+                    raise PngError(
+                        "%s: bKGD value out of sample range" % path)
             if ctype == b"cICP" and (chunk[2] != 0 or chunk[3] > 1):
                 raise PngError("%s: bad cICP matrix/range" % path)
             if ctype == b"eXIf":
                 if chunk[:4] not in (b"MM\x00*", b"II*\x00"):
                     raise PngError(
                         "%s: eXIf has no TIFF header" % path)
-                # The first IFD must lie inside the chunk with
-                # its entry table: a header pointing nowhere
-                # carries no orientation a reader can apply.
+                # The IFD chain must lie inside the chunk with
+                # its entry tables and value offsets: a header
+                # pointing nowhere, an entry whose value lives
+                # outside the chunk, a next-IFD loop, or an
+                # orientation outside 1-8 carries no rendering
+                # a reader can apply, yet identical copies
+                # compared as clean metadata.
                 endian = ">" if chunk[:2] == b"MM" else "<"
                 if length < 8:
                     raise PngError("%s: truncated eXIf" % path)
+                type_sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1,
+                              7: 1, 8: 2, 9: 4, 10: 8, 11: 4,
+                              12: 8, 13: 4}
                 ifd = struct.unpack(
                     endian + "I", chunk[4:8])[0]
-                if ifd < 8 or ifd + 2 > length:
-                    raise PngError("%s: eXIf IFD outside chunk"
-                                   % path)
-                entries = struct.unpack(
-                    endian + "H", chunk[ifd:ifd + 2])[0]
-                if ifd + 2 + entries * 12 + 4 > length:
-                    raise PngError("%s: eXIf IFD truncated"
-                                   % path)
+                seen_ifd = set()
+                while ifd:
+                    if ifd < 8 or ifd % 2 or ifd in seen_ifd \
+                            or ifd + 2 > length:
+                        raise PngError(
+                            "%s: eXIf IFD outside chunk" % path)
+                    seen_ifd.add(ifd)
+                    entries = struct.unpack(
+                        endian + "H", chunk[ifd:ifd + 2])[0]
+                    table_end = ifd + 2 + entries * 12
+                    if table_end + 4 > length:
+                        raise PngError(
+                            "%s: eXIf IFD truncated" % path)
+                    for i in range(entries):
+                        at = ifd + 2 + i * 12
+                        tag, ftype, count = struct.unpack(
+                            endian + "HHI", chunk[at:at + 8])
+                        if ftype not in type_sizes:
+                            raise PngError(
+                                "%s: eXIf entry type %d" % (path, ftype))
+                        value_len = type_sizes[ftype] * count
+                        if value_len > 4:
+                            voff = struct.unpack(
+                                endian + "I",
+                                chunk[at + 8:at + 12])[0]
+                            if voff % 2 or voff + value_len > length:
+                                raise PngError(
+                                    "%s: eXIf value outside chunk"
+                                    % path)
+                        if tag == 0x0112 and (
+                                ftype != 3 or count != 1
+                                or not 1 <= struct.unpack(
+                                    endian + "H",
+                                    chunk[at + 8:at + 10])[0] <= 8):
+                            raise PngError(
+                                "%s: bad eXIf orientation" % path)
+                    ifd = struct.unpack(
+                        endian + "I",
+                        chunk[table_end:table_end + 4])[0]
             if ctype == b"iCCP":
                 nul = chunk.find(b"\x00")
-                if nul <= 0 or nul > 79 or nul + 1 >= length \
+                if nul <= 0 or _bad_keyword(chunk[:nul]) \
+                        or nul + 1 >= length \
                         or chunk[nul + 1] != 0:
                     raise PngError(
                         "%s: malformed iCCP profile header" % path)
@@ -432,7 +534,7 @@ def _decode_png(path):
                 raise PngError("%s: %s chunk after IDAT"
                                % (path, ctype.decode("latin-1")))
             nul = chunk.find(b"\x00")
-            if nul <= 0 or nul > 79:
+            if nul <= 0 or _bad_keyword(chunk[:nul]):
                 raise PngError("%s: malformed %s name"
                                % (path, ctype.decode("latin-1")))
             key = ctype + b":" + chunk[:nul]
@@ -449,15 +551,44 @@ def _decode_png(path):
                     raise PngError(
                         "%s: bad sPLT entry table" % path)
             else:
-                # name, x0, x1, equation type, then parameters.
+                # name, x0, x1, equation type, unit, then the
+                # equation parameters as NUL-separated ASCII
+                # floats (2/3/3/4 of them by equation type).
+                # Only the header was checked, so a parameter
+                # blob no reader can parse compared clean.
                 if length < nul + 1 + 10 \
                         or chunk[nul + 9] > 3:
                     raise PngError("%s: malformed pCAL" % path)
+                x0, x1 = struct.unpack(
+                    ">ii", chunk[nul + 1:nul + 9])
+                unit_end = chunk.find(b"\x00", nul + 10)
+                if x0 >= x1 or unit_end < 0:
+                    raise PngError("%s: malformed pCAL" % path)
+                import re as _re
+                params = chunk[unit_end + 1:].split(b"\x00")
+                if len(params) != (2, 3, 3, 4)[chunk[nul + 9]] \
+                        or not all(
+                            _re.fullmatch(
+                                rb"[+-]?([0-9]+(\.[0-9]*)?"
+                                rb"|\.[0-9]+)([eE][+-]?[0-9]+)?", p)
+                            and abs(float(p)) < float("inf")
+                            for p in params):
+                    raise PngError(
+                        "%s: malformed pCAL parameters" % path)
             meta[key] = chunk
         elif ctype == b"tIME":
-            if length != 7 or not (1 <= chunk[2] <= 12
-                    and 1 <= chunk[3] <= 31 and chunk[4] <= 23
-                    and chunk[5] <= 59 and chunk[6] <= 60):
+            # A real calendar date, not just per-field ranges:
+            # Feb 31 and year 0 compared as a clean timestamp.
+            year = struct.unpack(">H", chunk[:2])[0] \
+                if length == 7 else 0
+            leap = year % 4 == 0 and (year % 100 or year % 400 == 0)
+            days = (31, 29 if leap else 28, 31, 30, 31, 30,
+                    31, 31, 30, 31, 30, 31)
+            if length != 7 or year == 0 \
+                    or not (1 <= chunk[2] <= 12
+                            and 1 <= chunk[3] <= days[chunk[2] - 1]
+                            and chunk[4] <= 23
+                            and chunk[5] <= 59 and chunk[6] <= 60):
                 raise PngError("%s: malformed tIME" % path)
             if b"tIME" in meta:
                 raise PngError("%s: duplicate tIME chunk" % path)
@@ -465,6 +596,69 @@ def _decode_png(path):
             # timestamp difference is not a rendering diff,
             # so it is dropped from the compared metadata.
             meta[b"tIME"] = b""
+        elif ctype in (b"tEXt", b"zTXt", b"iTXt"):
+            # Text is not rendering and is not compared (a
+            # Software/Creation Time difference is not a
+            # parity diff), but malformed text -- no keyword,
+            # a zTXt stream that does not decompress, an
+            # iTXt header no reader can split -- compared as
+            # a clean screenshot in identical copies.
+            nul = chunk.find(b"\x00")
+            if nul <= 0 or _bad_keyword(chunk[:nul]):
+                raise PngError("%s: malformed %s keyword"
+                               % (path, ctype.decode("latin-1")))
+            if ctype == b"tEXt":
+                if b"\x00" in chunk[nul + 1:]:
+                    raise PngError("%s: NUL in tEXt text" % path)
+            elif ctype == b"zTXt":
+                if nul + 1 >= length or chunk[nul + 1] != 0:
+                    raise PngError(
+                        "%s: bad zTXt compression method" % path)
+                try:
+                    decomp = zlib.decompressobj()
+                    decomp.decompress(chunk[nul + 2:], 16_777_217)
+                    if not decomp.eof or decomp.unused_data \
+                            or decomp.unconsumed_tail:
+                        raise PngError(
+                            "%s: malformed zTXt stream" % path)
+                except zlib.error:
+                    raise PngError(
+                        "%s: malformed zTXt stream" % path)
+            else:
+                # keyword, compression flag/method, language
+                # tag, translated keyword, UTF-8 text.
+                rest = chunk[nul + 1:]
+                fields = rest[2:].split(b"\x00", 2) \
+                    if len(rest) >= 2 else []
+                if len(rest) < 2 or rest[0] > 1 or rest[1] != 0 \
+                        or len(fields) != 3:
+                    raise PngError("%s: malformed iTXt header"
+                                   % path)
+                try:
+                    fields[1].decode("utf-8")
+                    text = fields[2]
+                    if rest[0]:
+                        decomp = zlib.decompressobj()
+                        text = decomp.decompress(
+                            text, 16_777_217)
+                        if not decomp.eof or decomp.unused_data \
+                                or decomp.unconsumed_tail:
+                            raise PngError(
+                                "%s: malformed iTXt stream" % path)
+                    text.decode("utf-8")
+                except (UnicodeDecodeError, zlib.error):
+                    raise PngError("%s: malformed iTXt text"
+                                   % path)
+        elif ctype == b"dSIG":
+            # A digital signature over the preceding chunks:
+            # differing signatures are differing evidence,
+            # and ignoring the chunk compared a re-signed
+            # capture as the same screenshot. Compared like
+            # rendering metadata; duplicates are malformed.
+            if not chunk or b"dSIG" in meta:
+                raise PngError("%s: malformed/duplicate dSIG"
+                               % path)
+            meta[b"dSIG"] = chunk
         elif ctype in (b"acTL", b"fcTL", b"fdAT"):
             # APNG: only the first frame would compare; an
             # animated capture is not a screenshot pair. fcTL/
@@ -743,8 +937,25 @@ def encode_png_rgb(path, width, height, rgb):
         + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) \
         + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) \
         + chunk(b"IEND", b"")
-    with open(path, "wb") as fh:
-        fh.write(png)
+    # Temp file + rename, like ppm_to_png: opening the diff
+    # path directly follows a planted symlink and overwrites
+    # its target (another scene's capture, the manifest) while
+    # the pair still reports PASS; rename replaces the link
+    # itself and never leaves a truncated diff behind.
+    import tempfile
+    parent = os.path.dirname(os.path.abspath(path))
+    fd, tmp_name = tempfile.mkstemp(dir=parent,
+                                    prefix=".parity-diff-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(png)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def compare_rgba(ref, new, tolerance, deltas=None):
@@ -873,7 +1084,10 @@ def cmd_pair(args):
 def load_manifest(path):
     rows = []
     seen = set()
-    with open(path, "r", encoding="utf-8") as fh:
+    # utf-8-sig: a manifest saved by a Windows editor carries
+    # a BOM; reading it as part of the first surface name
+    # invented a surface no capture tree can hold.
+    with open(path, "r", encoding="utf-8-sig") as fh:
         for lineno, line in enumerate(fh, 1):
             line = line.rstrip("\n")
             if not line.strip() or line.startswith("#"):
@@ -894,7 +1108,8 @@ def load_manifest(path):
             # a scene that passes at any dimensions.
             dims = size.split("x")
             if len(dims) != 2 or not all(
-                    d.isdigit() and int(d) > 0 for d in dims):
+                    d.isascii() and d.isdigit() and int(d) > 0
+                    and str(int(d)) == d for d in dims):
                 raise PngError(
                     "%s:%d: manifest field size %r is not WxH"
                     % (path, lineno, size))
@@ -909,11 +1124,33 @@ def load_manifest(path):
                     raise PngError(
                         "%s:%d: empty or path-escaping manifest field"
                         % (path, lineno))
+                # The capture host is Windows: a reserved
+                # device stem, a colon (alternate data stream),
+                # the <>:"|?* set, a control character, or a
+                # trailing dot names no folder/file there, so
+                # a scene using one passes on this filesystem
+                # and can never be recaptured on the host.
+                reserved = ({"con", "prn", "aux", "nul",
+                             "conin$", "conout$"}
+                            | {"com%d" % i for i in range(1, 10)}
+                            | {"lpt%d" % i for i in range(1, 10)})
+                if any(any(c in '<>:"|?*' or ord(c) < 32
+                           for c in f)
+                       or f.endswith(".")
+                       or f.split(".", 1)[0].strip(" .").casefold()
+                       in reserved
+                       for f in (surface, state, theme)):
+                    raise PngError(
+                        "%s:%d: windows-unsafe manifest field"
+                        % (path, lineno))
                 # Case-only duplicates name the same files on a
                 # case-insensitive capture filesystem and would
-                # count one pair as two scenes.
-                key = tuple(f.lower() for f in
-                            (surface, state, theme, size))
+                # count one pair as two scenes; NFC/NFD
+                # spellings do the same on a normalizing one.
+                import unicodedata
+                key = tuple(
+                    unicodedata.normalize("NFC", f).casefold()
+                    for f in (surface, state, theme, size))
                 if key in seen:
                     raise PngError("%s:%d: duplicate scene %s"
                                    % (path, lineno, "/".join(key)))

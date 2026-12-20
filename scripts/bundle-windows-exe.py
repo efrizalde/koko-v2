@@ -34,7 +34,7 @@ FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
 COMPANION_SUFFIXES = (".txt", ".md")
 COMPANION_STEMS = {"license", "licence", "notice", "readme", "ofl", "copying"}
 RESERVED_STEMS = (
-    {"con", "prn", "aux", "nul"}
+    {"con", "prn", "aux", "nul", "conin$", "conout$"}
     | {f"com{i}" for i in range(1, 10)}
     | {f"lpt{i}" for i in range(1, 10)}
 )
