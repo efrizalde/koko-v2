@@ -71,6 +71,7 @@ impl Koko {
                         projects
                             .into_iter()
                             .map(|mut p| {
+                                p.path = p.path.trim().to_string();
                                 p.space_id = p.space_id.and_then(|s| canonical_id(&s));
                                 p
                             })
@@ -97,32 +98,55 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::ProjectDetails(projects) => {
-                    self.m8.fold_projects(dedupe_by_id(projects, |p| &mut p.id));
+                    self.m8.fold_projects(dedupe_by_id(
+                        projects.into_iter().map(canonical_project_detail).collect(),
+                        |p| &mut p.id,
+                    ));
                     self.announce();
                 }
                 LinkEvent::ProjectsChanged(projects) => {
-                    self.m8.fold_projects(dedupe_by_id(projects, |p| &mut p.id));
+                    self.m8.fold_projects(dedupe_by_id(
+                        projects.into_iter().map(canonical_project_detail).collect(),
+                        |p| &mut p.id,
+                    ));
                     frames.extend(self.link.refresh_projects().send);
                     self.announce();
                 }
                 LinkEvent::Schedules(list) => {
-                    self.m8
-                        .fold_schedules(dedupe_by_id(list.schedules, |s| &mut s.id));
+                    self.m8.fold_schedules(dedupe_by_id(
+                        list.schedules.into_iter().map(canonical_schedule).collect(),
+                        |s| &mut s.id,
+                    ));
                     self.m8_error.clear();
                     self.announce();
                 }
                 LinkEvent::Notes(list) => {
-                    self.m8.fold_notes(dedupe_by_id(list.notes, |n| &mut n.id));
+                    self.m8.fold_notes(dedupe_by_id(
+                        list.notes.into_iter().map(canonical_note).collect(),
+                        |n| &mut n.id,
+                    ));
                     self.m8_error.clear();
                     self.announce();
                 }
                 LinkEvent::Tasks(list) => {
-                    self.m8.fold_tasks(dedupe_by_id(list.tasks, |t| &mut t.id));
+                    self.m8.fold_tasks(dedupe_by_id(
+                        list.tasks.into_iter().map(canonical_task).collect(),
+                        |t| &mut t.id,
+                    ));
                     self.m8_error.clear();
                     self.announce();
                 }
                 LinkEvent::HistorySearch(page) => {
-                    let hits = dedupe_by_id(page.threads, |hit| &mut hit.thread.id);
+                    let hits = dedupe_by_id(
+                        page.threads
+                            .into_iter()
+                            .filter_map(|mut hit| {
+                                hit.thread = canonical_thread(hit.thread)?;
+                                Some(hit)
+                            })
+                            .collect(),
+                        |hit| &mut hit.thread.id,
+                    );
                     if self.search_append {
                         // Cursor page: append, dropping threads that
                         // moved between pages.
@@ -308,7 +332,15 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::SearchResults(hits) => {
-                    self.search_results = dedupe_by_id(hits, |hit| &mut hit.thread.id);
+                    self.search_results = dedupe_by_id(
+                        hits.into_iter()
+                            .filter_map(|mut hit| {
+                                hit.thread = canonical_thread(hit.thread)?;
+                                Some(hit)
+                            })
+                            .collect(),
+                        |hit| &mut hit.thread.id,
+                    );
                     self.announce();
                 }
                 LinkEvent::ThreadSnapshot {

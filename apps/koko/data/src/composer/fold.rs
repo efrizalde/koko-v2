@@ -291,10 +291,9 @@ impl Koko {
                     let hits = dedupe_by_id(hits.clone(), |hit| &mut hit.thread.id);
                     self.composer.mention_threads = hits
                         .iter()
-                        .map(|hit| {
-                            let mut thread = hit.thread.clone();
-                            thread.project_id = thread.project_id.trim().to_string();
-                            self.candidate(&thread)
+                        .filter_map(|hit| {
+                            let thread = crate::canonical_thread(hit.thread.clone())?;
+                            Some(self.candidate(&thread))
                         })
                         .collect();
                     self.composer.mention_loading = false;

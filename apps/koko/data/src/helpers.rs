@@ -547,6 +547,118 @@ pub(crate) fn dedupe_by_id<T>(items: Vec<T>, id: impl Fn(&mut T) -> &mut String)
     out
 }
 
+/// A thread row with every nested identity canonical, or
+/// `None` when its id names no thread. Nested identities
+/// compare/send verbatim (provider kind/instance pick
+/// accounts and ride sends, model/effort select rows,
+/// parent and coordinator ids match other rows): padding
+/// twins or matches nothing, blank names none. Every fold
+/// that stores a thread row goes through here — the full
+/// list and search hits stored them raw while upserts
+/// folded, so the same thread carried junk nested ids
+/// until an event happened to replace it.
+pub(crate) fn canonical_thread(mut thread: ThreadSummary) -> Option<ThreadSummary> {
+    thread.id = canonical_id(&thread.id)?;
+    thread.project_id = thread.project_id.trim().to_string();
+    thread.provider.kind = thread.provider.kind.trim().to_string();
+    thread.provider.instance = thread.provider.instance.trim().to_string();
+    thread.model = thread.model.and_then(|model| canonical_id(&model));
+    thread.effort = thread.effort.and_then(|effort| canonical_id(&effort));
+    thread.cwd = thread.cwd.trim().to_string();
+    thread.provider_session_id = thread
+        .provider_session_id
+        .and_then(|session| canonical_id(&session));
+    thread.parent_thread_id = thread
+        .parent_thread_id
+        .and_then(|parent| canonical_id(&parent));
+    thread.coordinator_project_id = thread
+        .coordinator_project_id
+        .and_then(|project| canonical_id(&project));
+    if let Some(worktree) = &mut thread.worktree {
+        trim_json_field(worktree, "path");
+        trim_json_field(worktree, "branch");
+    }
+    Some(thread)
+}
+
+/// A schedule with its nested identities canonical: the
+/// owning project groups rows and rides editor saves,
+/// provider/model/effort select rows and ride sends, and
+/// the time zone compares verbatim — padded spellings
+/// group/select/match nothing.
+pub(crate) fn canonical_schedule(
+    mut schedule: koko_protocol::projects::Schedule,
+) -> koko_protocol::projects::Schedule {
+    schedule.project_id = schedule.project_id.trim().to_string();
+    schedule.provider.kind = schedule.provider.kind.trim().to_string();
+    schedule.provider.instance = schedule.provider.instance.trim().to_string();
+    schedule.model = schedule.model.and_then(|model| canonical_id(&model));
+    schedule.effort = schedule.effort.and_then(|effort| canonical_id(&effort));
+    schedule.time_zone = schedule.time_zone.trim().to_string();
+    schedule
+}
+
+/// A note summary with its nested identities canonical:
+/// project/thread scope groups rows (a padded project id
+/// scopes the note away from its project), and the
+/// creating thread matches thread rows verbatim.
+pub(crate) fn canonical_note(
+    mut note: koko_protocol::projects::NoteSummary,
+) -> koko_protocol::projects::NoteSummary {
+    note.project_id = note.project_id.and_then(|id| canonical_id(&id));
+    note.thread_id = note.thread_id.and_then(|id| canonical_id(&id));
+    note.created_by_thread = note.created_by_thread.and_then(|id| canonical_id(&id));
+    note
+}
+
+/// A task with its nested identities canonical: the key
+/// is addressed verbatim, project scope groups rows,
+/// linked/source notes match note rows, and run thread/
+/// provider/model/note identities match their rows — a
+/// padded spelling links nothing, a blank or repeated
+/// note link is junk.
+pub(crate) fn canonical_task(
+    mut task: koko_protocol::projects::TaskItem,
+) -> koko_protocol::projects::TaskItem {
+    task.key = task.key.trim().to_string();
+    task.project_id = task.project_id.and_then(|id| canonical_id(&id));
+    task.note_ids = dedupe_by_id(task.note_ids, |id| id);
+    task.source_note_id = task.source_note_id.and_then(|id| canonical_id(&id));
+    for run in &mut task.runs {
+        run.thread_id = run.thread_id.trim().to_string();
+        run.provider.kind = run.provider.kind.trim().to_string();
+        run.provider.instance = run.provider.instance.trim().to_string();
+        run.model = run.model.take().and_then(|model| canonical_id(&model));
+        run.notes = dedupe_by_id(std::mem::take(&mut run.notes), |note| &mut note.note_id);
+    }
+    task
+}
+
+/// A project detail with its nested identities canonical:
+/// the path is opened/compared verbatim, the space groups
+/// the project, the task prefix mints keys, and members
+/// are addressed by relative path (a padded twin is
+/// unreachable, a repeat applies twice).
+pub(crate) fn canonical_project_detail(
+    mut project: koko_protocol::projects::ProjectDetail,
+) -> koko_protocol::projects::ProjectDetail {
+    project.path = project.path.trim().to_string();
+    project.space_id = project.space_id.and_then(|id| canonical_id(&id));
+    project.task_prefix = project.task_prefix.and_then(|prefix| canonical_id(&prefix));
+    project.members = dedupe_by_id(
+        project
+            .members
+            .into_iter()
+            .map(|mut member| {
+                member.name = member.name.trim().to_string();
+                member
+            })
+            .collect(),
+        |member| &mut member.path,
+    );
+    project
+}
+
 /// Canonicalizes raw-JSON rows by identity field: the field
 /// trims, blank/missing/non-string identities drop, and a
 /// repeated identity keeps its first mention. Raw rows render
