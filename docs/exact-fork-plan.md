@@ -312,9 +312,19 @@ fork diff minimal for rebase.
     as `koko-parity-captures-<sha>`). Boot shell only — no
     daemon in CI, so sidebar/transcript/composer references
     score as cross-state context, not parity. Run
-    50619739256 (light): vs connecting-light, bitmap 97.74%
-    similarity / mean-delta 1.48, DirectWrite Geist 97.72% /
-    1.13; vs empty-light 90.52% / 2.67 → 90.52% / 2.32.
+    50619739256 (light) and 50627816742 (light+dark): vs
+    connecting-light, bitmap 97.74% similarity / mean-delta
+    1.48, DirectWrite Geist 97.72% / 1.13; vs empty-light
+    90.52% / 2.67 → 90.52% / 2.32; vs connecting-dark
+    96.48% / 1.73 → 96.46% / 1.48; vs empty-dark 89.03% /
+    3.22 → 89.04% / 2.96. Cross-state context in the same
+    runs: sidebar selected 88.83% / 3.51 → 88.80% / 3.17
+    light, 87.35% / 4.45 → 87.33% / 4.22 dark; transcript
+    rich-bottom 82.47% / 6.08 → 82.46% / 5.74 light,
+    81.45% / 7.83 → 81.44% / 7.59 dark; composer draft
+    89.13% / 3.61 → 89.14% / 3.27 light, 87.64% / 4.50 →
+    87.65% / 4.25 dark (boot shell vs seeded references, so
+    these bound the text improvement, not surface parity).
     Similarity is flat because most pixels are flat ground;
     mean-delta and ink extents carry the text signal:
     "This computer" ink width 84px bitmap → 90px DirectWrite
