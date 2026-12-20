@@ -137,7 +137,14 @@ pub fn structured_tokens(
 ) -> Vec<StructuredToken> {
     let mut tokens: Vec<StructuredToken> = Vec::new();
     for attachment in &draft.attachments {
-        if attachment.asset_id.is_none() {
+        // A blank asset id is no upload, and a blank label
+        // would tokenize every bare `@` in the draft.
+        if attachment
+            .asset_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+            || attachment.label.trim().is_empty()
+        {
             continue;
         }
         for (start, end) in find_token(
@@ -157,6 +164,9 @@ pub fn structured_tokens(
     let mut references: BTreeMap<String, Option<(String, TokenKind, ContentPart)>> =
         BTreeMap::new();
     for r in &refs.thread_refs {
+        if r.token.trim().is_empty() || r.thread_id.trim().is_empty() {
+            continue;
+        }
         add_reference(
             &mut references,
             &r.token,
@@ -170,6 +180,9 @@ pub fn structured_tokens(
         );
     }
     for r in &refs.mention_refs {
+        if r.token.trim().is_empty() || r.path.trim().is_empty() {
+            continue;
+        }
         add_reference(
             &mut references,
             &r.token,
@@ -199,6 +212,9 @@ pub fn structured_tokens(
     let mut paths: Vec<&String> = refs.file_paths.iter().collect();
     paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
     for path in paths {
+        if path.trim().is_empty() {
+            continue; // a blank path would tokenize every `@`
+        }
         for (start, end) in find_token(text, &format!("@{path}"), CaseSensitivity::Sensitive) {
             tokens.push(StructuredToken {
                 start,
@@ -216,9 +232,13 @@ pub fn structured_tokens(
             continue;
         }
         if item.scope == SkillScope::Plugin {
-            plugin_map.insert(item.path.clone(), item);
+            // Path is the plugin identity: blank paths would
+            // collapse distinct plugins into one map entry.
+            if !item.path.trim().is_empty() {
+                plugin_map.insert(item.path.clone(), item);
+            }
         } else {
-            skill_map.insert(item.name.to_lowercase(), item);
+            skill_map.insert(item.name.trim().to_lowercase(), item);
         }
     }
     let mut plugin_names: Vec<(String, &SkillInfo)> = Vec::new();
@@ -247,7 +267,7 @@ pub fn structured_tokens(
     for item in ordered_skills {
         for (start, end) in find_token(
             text,
-            &format!("${}", item.name),
+            &format!("${}", item.name.trim()),
             CaseSensitivity::Insensitive,
         ) {
             tokens.push(StructuredToken {
@@ -255,7 +275,7 @@ pub fn structured_tokens(
                 end,
                 kind: TokenKind::Skill,
                 part: ContentPart::Skill {
-                    name: item.name.clone(),
+                    name: item.name.trim().to_string(),
                     path: item.path.clone(),
                 },
             });

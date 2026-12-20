@@ -160,7 +160,10 @@ impl Link {
                 }
             }
             Pending::Subscribe => match serde_json::from_value::<EventsSubscribeResult>(result) {
-                Ok(sub) => {
+                // A blank subscription id can never be matched
+                // or unsubscribed; it is as unusable as an
+                // undecodable reply, not a live session.
+                Ok(sub) if !sub.subscription_id.trim().is_empty() => {
                     self.subscription_id = Some(sub.subscription_id.clone());
                     self.head_seq = sub.head_seq.max(0);
                     if !sub.replay_ready && self.stage != Stage::Live {
@@ -171,7 +174,7 @@ impl Link {
                         });
                     }
                 }
-                Err(_) => self.fail(
+                _ => self.fail(
                     out,
                     "The daemon sent an unexpected reply.".to_string(),
                     FailureSeverity::Fatal,

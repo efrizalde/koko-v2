@@ -73,7 +73,9 @@ impl Link {
                 thread_id,
                 generation,
             } => {
-                if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result) {
+                if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result)
+                    && !sub.subscription_id.trim().is_empty()
+                {
                     if self.thread_sub_intent.as_ref() == Some(&(thread_id.clone(), generation)) {
                         self.thread_sub_intent = None;
                         self.thread_subscription =
@@ -382,10 +384,11 @@ impl Link {
                     // ahead of the subscribe response, so an
                     // as-yet-unknown id is accepted in
                     // AwaitingSubscribe; a known id must match.
-                    let id_matches = self
-                        .subscription_id
-                        .as_ref()
-                        .is_none_or(|id| *id == ready.subscription_id);
+                    let id_matches = !ready.subscription_id.trim().is_empty()
+                        && self
+                            .subscription_id
+                            .as_ref()
+                            .is_none_or(|id| *id == ready.subscription_id);
                     if !is_thread_sub && self.stage == Stage::AwaitingSubscribe && id_matches {
                         self.stage = Stage::Live;
                         self.subscription_id = Some(ready.subscription_id.clone());
@@ -416,8 +419,13 @@ impl Link {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                out.events
-                    .push(LinkEvent::TerminalOutput { terminal_id, text });
+                // A blank terminal id names no terminal;
+                // emitting it would collapse every such
+                // frame into one phantom buffer.
+                if !terminal_id.trim().is_empty() {
+                    out.events
+                        .push(LinkEvent::TerminalOutput { terminal_id, text });
+                }
             }
             methods::usage::LIMITS_CHANGED => {
                 out.events.push(LinkEvent::Surface {
@@ -451,6 +459,7 @@ impl Link {
                 if let Ok(n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalOutputNotification,
                 >(params)
+                    && !n.terminal_id.trim().is_empty()
                 {
                     let text = base64_decode(&n.data)
                         .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());

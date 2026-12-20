@@ -44,7 +44,13 @@ pub fn settle_refusal(
         return Err(SettleRefusal::Coordinator);
     }
     if thread.status == ThreadStatus::Running
-        || activity.is_some_and(|a| a.state.as_deref() == Some("working"))
+        || activity.is_some_and(|a| {
+            // Same normalization as the sidebar's working
+            // check: a padded/cased state is still working.
+            a.state
+                .as_deref()
+                .is_some_and(|state| state.trim().eq_ignore_ascii_case("working"))
+        })
     {
         return Err(SettleRefusal::Running);
     }

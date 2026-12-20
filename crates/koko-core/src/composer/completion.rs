@@ -184,15 +184,38 @@ fn skill_scope_label(item: &SkillInfo) -> &'static str {
     }
 }
 
+/// Whether a skill was listed from another agent's folder:
+/// a null/blank/false `home` names no other agent.
+fn skill_is_other_agent(item: &SkillInfo) -> bool {
+    match &item.home {
+        None | Some(serde_json::Value::Null | serde_json::Value::Bool(false)) => false,
+        Some(serde_json::Value::String(home)) => !home.trim().is_empty(),
+        Some(_) => true,
+    }
+}
+
 fn skill_item(item: &SkillInfo, section: &str) -> CompletionItem {
     CompletionItem {
         section: section.to_string(),
+        // A blank display name falls back to the invocation
+        // name, like `plugin_aliases`; padding is not title.
         title: item
             .display_name
-            .clone()
-            .unwrap_or_else(|| item.name.clone()),
-        detail: item.description.clone().unwrap_or_default(),
-        trailing: if item.plugin.is_some() {
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| item.name.trim())
+            .to_string(),
+        detail: item
+            .description
+            .as_deref()
+            .map_or("", str::trim)
+            .to_string(),
+        trailing: if item
+            .plugin
+            .as_deref()
+            .is_some_and(|plugin| !plugin.trim().is_empty())
+        {
             "Plugin".to_string()
         } else {
             skill_scope_label(item).to_string()
@@ -218,13 +241,15 @@ pub fn skill_items(
     let mut own: Vec<(i64, &SkillInfo)> = Vec::new();
     let mut other: Vec<(i64, &SkillInfo)> = Vec::new();
     for item in synthetic.iter().chain(skills.iter()) {
-        if !item.enabled || item.scope == SkillScope::Plugin {
+        // A blank invocation name can never be picked or
+        // tokenized; it must not occupy a completion row.
+        if !item.enabled || item.scope == SkillScope::Plugin || item.name.trim().is_empty() {
             continue;
         }
         let Some(score) = skill_rank(query, item) else {
             continue;
         };
-        if item.home.is_some() {
+        if skill_is_other_agent(item) {
             other.push((score, item));
         } else {
             own.push((score, item));
@@ -247,13 +272,15 @@ fn skill_items_scored(
     let mut own: Vec<(i64, &SkillInfo)> = Vec::new();
     let mut other: Vec<(i64, &SkillInfo)> = Vec::new();
     for item in synthetic.iter().chain(skills.iter()) {
-        if !item.enabled || item.scope == SkillScope::Plugin {
+        // A blank invocation name can never be picked or
+        // tokenized; it must not occupy a completion row.
+        if !item.enabled || item.scope == SkillScope::Plugin || item.name.trim().is_empty() {
             continue;
         }
         let Some(score) = skill_rank(query, item) else {
             continue;
         };
-        if item.home.is_some() {
+        if skill_is_other_agent(item) {
             other.push((score, item));
         } else {
             own.push((score, item));

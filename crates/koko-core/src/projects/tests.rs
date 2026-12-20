@@ -1903,3 +1903,142 @@ fn graph_lane_glyphs_caps_a_malformed_row() {
     };
     assert_eq!(graph_lane_glyphs(&empty), "");
 }
+
+#[test]
+fn blank_wire_values_name_nothing() {
+    // Timing labels: blank/padded text and duplicate days
+    // must not leave dangling separators or repeated weekdays.
+    assert_eq!(
+        timing_label(&ScheduleTiming::Once { at: "  ".into() }),
+        "Once"
+    );
+    assert_eq!(
+        timing_label(&ScheduleTiming::Daily {
+            time: " 09:00 ".into()
+        }),
+        "Daily 09:00"
+    );
+    assert_eq!(
+        timing_label(&ScheduleTiming::Weekly {
+            days: vec![1, 1, 3],
+            time: String::new()
+        }),
+        "Mon Wed"
+    );
+    assert_eq!(
+        timing_label(&ScheduleTiming::Cron { expr: " ".into() }),
+        "Cron"
+    );
+    // A blank draft project id is no project.
+    let mut draft = valid_draft();
+    draft.project_id = "   ".into();
+    assert_eq!(schedule_draft_problems(&draft), ["Choose a project."]);
+    // A blank paused reason still reads paused, but the row
+    // shows the waiting reason instead of an empty line.
+    let mut state = ProjectsState::default();
+    let mut paused = schedule("s1", "Paused");
+    paused.paused_reason = Some("  ".into());
+    paused.waiting_reason = Some("busy".into());
+    state.fold_schedules(vec![paused]);
+    let rows = schedule_rows(&state);
+    assert_eq!(rows[0].status, ScheduleStatus::Paused);
+    assert_eq!(rows[0].reason.as_deref(), Some("busy"));
+    // Blank search titles fall back like empty ones.
+    let mut blank = thread("t1", "p1", "2026-12-19T00:00:00Z");
+    blank.title = "   ".into();
+    let hits = vec![ThreadSearchHit {
+        thread: blank,
+        snippet: None,
+        matched_at: None,
+    }];
+    assert_eq!(
+        search_rows(&hits, &[], &HashMap::new(), 0)[0].title,
+        "Untitled"
+    );
+    // A blank snooze-wake timestamp fires no reminder, and a
+    // padded/cased working state still refuses settling.
+    let org = ThreadOrg {
+        snooze_woke_at: Some("  ".into()),
+        ..Default::default()
+    };
+    assert!(!snooze_woke_unseen(Some(&org), None));
+    let t = thread("t1", "p1", "2026-12-19T00:00:00Z");
+    let activity = ThreadActivitySummary {
+        thread_id: "t1".into(),
+        state: Some(" Working ".into()),
+        active_agents: 0,
+        active_processes: 0,
+        active_monitors: 0,
+        active_children: 0,
+        pending_request: None,
+        pending_child_request: None,
+    };
+    assert_eq!(
+        settle_refusal(&t, Some(&activity)),
+        Err(SettleRefusal::Running)
+    );
+}
+
+#[test]
+fn blank_scan_and_cursor_values_name_nothing() {
+    // Scan: blank candidate paths never satisfy the minimum,
+    // a blank submodule parent is no parent, and a blank
+    // existing-project id does not block group creation.
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": "/home/u/group", "name": "group", "is_git": false,
+        "existing_project_id": "  ",
+        "candidates": [
+            {"path": "  ", "name": "blank"},
+            {"path": "web", "name": "web", "submodule_of": " "},
+            {"path": "api", "name": "api"}
+        ]
+    }))
+    .unwrap();
+    assert!(scan_can_create_group(&scan));
+    assert_eq!(
+        scan_group_members(&scan, &["  ".into(), "web".into(), "api".into()]),
+        vec!["web", "api"]
+    );
+    assert!(group_add_params(&scan, &["web".into(), "api".into()]).is_some());
+    let mut pathless = scan.clone();
+    pathless.path = "  ".into();
+    assert!(group_add_params(&pathless, &["web".into(), "api".into()]).is_none());
+    // Group members naming the group folder itself (any
+    // spelling) or nothing drop out; real members stay.
+    let mut group = project("p1", "Alpha");
+    group.kind = ProjectKind::Group;
+    group.members = [".", "./", "", "  ", "api"]
+        .iter()
+        .map(|path| ProjectMember {
+            path: (*path).into(),
+            name: (*path).into(),
+            status: MemberStatus::Ok,
+        })
+        .collect();
+    let folders = project_folders(&group);
+    assert_eq!(folders.len(), 2);
+    assert_eq!(folders[1].path, "/p1/api");
+    // UNC drafts need a real server and share.
+    let drafts = vec![RootDraft {
+        id: None,
+        path: "\\\\ \\ ".into(),
+        alias: None,
+        access: RootAccess::ReadOnly,
+    }];
+    assert!(
+        root_draft_problems(&drafts)
+            .iter()
+            .any(|(_, p)| p.kind == RootProblemKind::NotAbsolute)
+    );
+    // A blank history cursor ends paging instead of
+    // re-querying the first page.
+    let mut history = HistorySearchState::default();
+    history.start(palette_params(PaletteTab::All, "bug"));
+    let page = koko_protocol::projects::HistorySearchResult {
+        threads: Vec::new(),
+        next_cursor: Some("  ".into()),
+    };
+    history.fold_page(&page);
+    assert_eq!(history.next_cursor, None);
+    assert!(history.next_page().is_none());
+}

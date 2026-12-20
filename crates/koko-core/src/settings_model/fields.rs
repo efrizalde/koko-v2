@@ -35,7 +35,7 @@ pub fn is_shared_field(path: &str) -> bool {
     }
     let mut parts = path.split('.');
     matches!(parts.next(), Some("providers"))
-        && parts.next().is_some_and(|kind| !kind.is_empty())
+        && parts.next().is_some_and(|kind| !kind.trim().is_empty())
         && parts.next() == Some("model")
         && parts.next().is_none()
 }

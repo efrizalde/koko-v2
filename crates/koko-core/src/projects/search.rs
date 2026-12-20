@@ -75,7 +75,12 @@ impl HistorySearchState {
             return Vec::new();
         }
         self.loading = false;
-        self.next_cursor.clone_from(&result.next_cursor);
+        // A blank cursor names no page; keeping it would
+        // re-query the first page as if it were the next.
+        self.next_cursor = result
+            .next_cursor
+            .clone()
+            .filter(|cursor| !cursor.trim().is_empty());
         let mut seen: HashSet<&str> = self.hit_ids.iter().map(String::as_str).collect();
         let mut added = Vec::new();
         for hit in &result.threads {
@@ -98,7 +103,11 @@ impl HistorySearchState {
         if self.loading {
             return None;
         }
-        self.params.cursor = Some(self.next_cursor.clone()?);
+        self.params.cursor = Some(
+            self.next_cursor
+                .clone()
+                .filter(|cursor| !cursor.trim().is_empty())?,
+        );
         self.loading = true;
         Some(effect(
             koko_protocol::projects::methods::THREADS_SEARCH,

@@ -1371,3 +1371,59 @@ fn negative_head_seq_never_becomes_the_cursor() {
     link.on_frame(&json!({"id": 5, "result": {"threads": [], "head_seq": -1}}).to_string());
     assert_eq!(link.last_seq(), 0);
 }
+
+#[test]
+fn blank_terminal_and_subscription_ids_name_nothing() {
+    // Blank terminal ids drop in both output spellings
+    // instead of collapsing into one phantom buffer.
+    let mut link = live_link();
+    for frame in [
+        json!({"method": "terminal.output",
+               "params": {"terminal_id": "  ", "data": "aGkK"}}),
+        json!({"method": "terminals.output",
+               "params": {"terminal_id": "", "text": "yo"}}),
+        json!({"method": "terminals.output", "params": {"text": "yo"}}),
+    ] {
+        let out = link.on_frame(&frame.to_string());
+        assert_eq!(out.events.len(), 0, "{frame}");
+    }
+    assert!(link.is_live());
+    // A blank events.ready id never takes the link live;
+    // the real ready still does.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 5}}).to_string());
+    link.on_frame(
+        &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 5, "replay_ready": true}})
+            .to_string(),
+    );
+    let out = link.on_frame(
+        &json!({"method": "events.ready", "params": {"subscription_id": "  ", "head_seq": 5}})
+            .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    assert!(!link.is_live());
+    let out = link.on_frame(
+        &json!({"method": "events.ready", "params": {"subscription_id": "s1", "head_seq": 5}})
+            .to_string(),
+    );
+    assert!(matches!(out.events[0], LinkEvent::Live { .. }));
+    // A blank subscription id in the subscribe reply is an
+    // unusable reply, not a live session.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 5}}).to_string());
+    let out = link.on_frame(
+        &json!({"id": 4, "result": {"subscription_id": "  ", "head_seq": 5, "replay_ready": false}})
+            .to_string(),
+    );
+    assert!(matches!(
+        out.events[0],
+        LinkEvent::Failed { fatal: true, .. }
+    ));
+    assert!(!link.is_live());
+}
