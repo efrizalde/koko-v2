@@ -130,6 +130,8 @@ mod fetch_guard_tests;
 #[cfg(test)]
 mod fold_identity_tests;
 #[cfg(test)]
+mod fold_nested_tests;
+#[cfg(test)]
 mod fold_source_tests;
 #[cfg(test)]
 mod link_state_tests;

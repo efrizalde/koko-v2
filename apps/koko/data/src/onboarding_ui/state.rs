@@ -414,21 +414,28 @@ impl OnboardingUi {
 /// Maps one scanned project JSON object to a candidate + extras.
 #[must_use]
 pub fn candidate_from_scan(project: &Json) -> (ProjectCandidate, CandidateExtra) {
-    let root = json_str(project, "root");
-    let providers: Vec<String> = project
-        .get("providers")
-        .and_then(Json::as_array)
-        .map(|list| {
-            list.iter()
-                .map(|entry| json_str(entry, "provider"))
-                .filter(|kind| !kind.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    // Padding is not part of a folder identity (the roots
+    // editor and core folder cleaning trim too): a padded
+    // root would twin the hand-added row and import under
+    // a junk path.
+    let root = json_str(project, "root").trim().to_string();
+    let mut providers: Vec<String> = Vec::new();
+    if let Some(list) = project.get("providers").and_then(Json::as_array) {
+        for entry in list {
+            if let Some(kind) = crate::canonical_id(&json_str(entry, "provider"))
+                && !providers.contains(&kind)
+            {
+                providers.push(kind);
+            }
+        }
+    }
+    // A blank project id names no imported project: as
+    // Some("") it unchecked the candidate and marked it
+    // already imported. Padded folds canonical.
     let project_id = project
         .get("project_id")
         .and_then(Json::as_str)
-        .map(str::to_string);
+        .and_then(crate::canonical_id);
     let imported = json_u32(project, "imported_count");
     let folder_missing = project
         .get("folder_missing")
@@ -441,12 +448,13 @@ pub fn candidate_from_scan(project: &Json) -> (ProjectCandidate, CandidateExtra)
     let candidate = ProjectCandidate {
         id: root.clone(),
         name: json_str(project, "name"),
-        path: root,
+        path: root.clone(),
         session_count: json_u32(project, "session_count"),
         imported_count: imported,
         suggested,
-        checked: suggested && project_id.is_none() && !folder_missing,
-        hidden: folder_missing,
+        // A blank root names no folder to import.
+        checked: suggested && project_id.is_none() && !folder_missing && !root.is_empty(),
+        hidden: folder_missing || root.is_empty(),
         import_state: if project_id.is_some() {
             ImportRowState::AlreadyImported { count: imported }
         } else {

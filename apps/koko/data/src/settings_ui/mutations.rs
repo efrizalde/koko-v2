@@ -539,11 +539,11 @@ impl Koko {
                 }
             }
             "fileEditor" => {
-                prefs.file_editor = if text.is_empty() {
-                    None
-                } else {
-                    Some(text.to_string())
-                };
+                // A whitespace-only editor names none (the
+                // explicit "" clear, typed as spaces); a
+                // padded name folds to the editor it names
+                // instead of persisting a junk twin.
+                prefs.file_editor = crate::canonical_id(text);
                 self.settings_page.dirty.gpuix = true;
             }
             "globalNotes" if matches!(text, "shared" | "separate") => {

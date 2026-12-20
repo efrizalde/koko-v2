@@ -129,7 +129,7 @@ impl Koko {
         Some(Answer::Now(self.settings_page.state_view(&ctx).to_value()))
     }
 
-    pub(super) fn settings_apply_appearance(&mut self, parsed: &Json) {
+    pub(crate) fn settings_apply_appearance(&mut self, parsed: &Json) {
         let platform = self.settings_page.platform;
         self.settings_page.prefs.theme = parsed
             .get("theme")
@@ -145,14 +145,15 @@ impl Koko {
                     material_from_json(light, platform, MaterialVariant::Light);
             }
         }
-        self.settings_page.backdrop_dark = json_str(parsed, "backdropDark");
-        if self.settings_page.backdrop_dark.is_empty() {
-            self.settings_page.backdrop_dark = "mica".to_string();
-        }
-        self.settings_page.backdrop_light = json_str(parsed, "backdropLight");
-        if self.settings_page.backdrop_light.is_empty() {
-            self.settings_page.backdrop_light = "mica".to_string();
-        }
+        // Only the segmented row's backdrops exist: a
+        // padded/unknown persisted value matches no option
+        // and would ride every rewrite as junk.
+        let backdrop = |key: &str| match json_str(parsed, key).trim() {
+            "acrylic" => "acrylic".to_string(),
+            _ => "mica".to_string(),
+        };
+        self.settings_page.backdrop_dark = backdrop("backdropDark");
+        self.settings_page.backdrop_light = backdrop("backdropLight");
     }
 
     pub(super) fn settings_apply_app_prefs(&mut self, parsed: &Json) {
@@ -165,7 +166,7 @@ impl Koko {
         }
     }
 
-    pub(super) fn settings_apply_gpuix(&mut self, parsed: &Json) {
+    pub(crate) fn settings_apply_gpuix(&mut self, parsed: &Json) {
         self.settings_page.gpuix_extra = parsed.clone();
         let prefs = &mut self.settings_page.prefs;
         if let Some(ask) = parsed.get("koko.askBeforeClose").and_then(Json::as_bool) {
@@ -177,7 +178,7 @@ impl Koko {
         prefs.file_editor = parsed
             .get("koko.files.editor")
             .and_then(Json::as_str)
-            .map(str::to_string);
+            .and_then(crate::canonical_id);
         prefs.onboarding_completed = parsed
             .get("koko.onboarding.completed")
             .and_then(Json::as_bool)

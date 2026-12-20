@@ -203,7 +203,9 @@ impl Koko {
                 // attempt on a code nobody typed.
                 let id = self.onboarding.login_id.clone();
                 if !id.is_empty()
-                    && let Some(code) = arg_str_opt(args, 0).filter(|c| !c.trim().is_empty())
+                    && let Some(code) = arg_str_opt(args, 0)
+                        .map(|c| c.trim().to_string())
+                        .filter(|c| !c.is_empty())
                 {
                     self.surface_call(
                         store,
@@ -460,9 +462,16 @@ impl Koko {
                 // explicit "" is the home row.
                 // A whitespace-only folder is not the ""
                 // home row either; it browses a junk path.
-                if let Some(path) =
-                    arg_str_opt(args, 0).filter(|path| path.is_empty() || !path.trim().is_empty())
-                {
+                // Padding around a real folder trims; only
+                // the explicit "" is home, whitespace-only
+                // still names no folder.
+                if let Some(path) = arg_str_opt(args, 0).and_then(|path| {
+                    if path.is_empty() {
+                        Some(path)
+                    } else {
+                        crate::canonical_id(&path)
+                    }
+                }) {
                     self.browse_folder(store, &path);
                 }
             }
@@ -633,7 +642,11 @@ impl Koko {
     }
 
     pub(crate) fn add_project_add(&mut self, store: &mut Store) {
-        let path = self.onboarding.add_project.path.clone();
+        // Padding typed around the folder is not part of
+        // its identity: sending it verbatim adds/scans a
+        // junk twin of the folder (roots editor trims too).
+        let path = self.onboarding.add_project.path.trim().to_string();
+        self.onboarding.add_project.path = path.clone();
         // A whitespace-only path names no folder to add,
         // scan, or file as a candidate.
         if path.trim().is_empty() {

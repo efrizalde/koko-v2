@@ -24,9 +24,15 @@ impl Koko {
                 }
             }
             "onboarding.login" => {
-                self.onboarding.login_id = json_str(result, "id");
+                // A phase update without an id keeps the live
+                // login (scan/job ids guard the same way); a
+                // padded spelling folds to the canonical id
+                // input/cancel will send.
+                if let Some(id) = crate::canonical_id(&json_str(result, "id")) {
+                    self.onboarding.login_id = id;
+                }
                 let phase = json_str(result, "phase");
-                let kind = json_str(result, "kind");
+                let kind = crate::canonical_id(&json_str(result, "kind")).unwrap_or_default();
                 if matches!(phase.as_str(), "signed_in" | "failed" | "canceled") {
                     if let Some(transient) = self.onboarding.transients.get_mut(&kind) {
                         transient.signing_in = false;
@@ -94,8 +100,10 @@ impl Koko {
                 self.onboarding.add_project.scan_selected.clear();
                 let out = self.link.refresh_projects();
                 self.send_frames(store, &out.send);
-                let id = json_str(result, "id");
-                if !id.is_empty() {
+                // A blank id names no project: it must not
+                // become the draft target and clear the
+                // selection; padded folds canonical.
+                if let Some(id) = crate::canonical_id(&json_str(result, "id")) {
                     self.draft_project_id = Some(id);
                     self.draft_chosen = true;
                     self.selected_id = None;
@@ -149,8 +157,7 @@ impl Koko {
     pub(crate) fn onboarding_apply_scan(&mut self, result: &Json) {
         // A poll answer without the id keeps the one the tick
         // polls with (apply_import guards job_id the same way).
-        let scan_id = json_str(result, "scan_id");
-        if !scan_id.is_empty() {
+        if let Some(scan_id) = crate::canonical_id(&json_str(result, "scan_id")) {
             self.onboarding.scan_id = scan_id;
         }
         let state = json_str(result, "state");
@@ -159,15 +166,18 @@ impl Koko {
             .and_then(Json::as_array)
             .map(|list| {
                 list.iter()
-                    .map(|entry| {
-                        let kind = json_str(entry, "provider");
-                        HarnessChipView {
+                    .filter_map(|entry| {
+                        // A blank kind names no harness; a
+                        // padded one folds to its canonical
+                        // tile identity instead of a junk chip.
+                        let kind = crate::canonical_id(&json_str(entry, "provider"))?;
+                        Some(HarnessChipView {
                             label: koko_core::composer::provider_label(&kind),
                             kind,
                             state: json_str(entry, "state"),
                             sessions: json_u32(entry, "sessions"),
                             error: json_str(entry, "error"),
-                        }
+                        })
                     })
                     .collect()
             })
@@ -210,8 +220,7 @@ impl Koko {
     }
 
     pub(crate) fn onboarding_apply_import(&mut self, store: &mut Store, result: &Json) {
-        let job_id = json_str(result, "job_id");
-        if !job_id.is_empty() {
+        if let Some(job_id) = crate::canonical_id(&json_str(result, "job_id")) {
             self.onboarding.import_job_id = job_id;
         }
         let state = json_str(result, "state");
@@ -227,10 +236,17 @@ impl Koko {
                     done_projects += 1;
                 }
                 skipped_total = skipped_total.saturating_add(json_u32(entry, "skipped_count"));
-                if let Some(project_id) = entry.get("project_id").and_then(Json::as_str) {
+                // A blank project id names no imported
+                // project; finish must not pick it as the
+                // draft target. Padded folds canonical.
+                if let Some(project_id) = entry
+                    .get("project_id")
+                    .and_then(Json::as_str)
+                    .and_then(crate::canonical_id)
+                {
                     self.onboarding
                         .imported_projects
-                        .insert(root.clone(), project_id.to_string());
+                        .insert(root.clone(), project_id);
                 }
                 let hand_added = self
                     .onboarding
@@ -257,7 +273,8 @@ impl Koko {
                 }
                 if let Some(skipped) = entry.get("skipped").and_then(Json::as_array) {
                     for chat in skipped {
-                        let provider = json_str(chat, "provider");
+                        let provider =
+                            crate::canonical_id(&json_str(chat, "provider")).unwrap_or_default();
                         let group = match skipped_groups
                             .iter_mut()
                             .find(|group| group.provider == provider)
