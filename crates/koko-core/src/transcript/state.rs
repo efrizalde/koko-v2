@@ -6,7 +6,7 @@ use super::entry::entry_to_block;
 use super::tool_line::SegmentKind;
 use super::{
     ApprovalDecision, Block, DisclosureDefault, HashMap, MarkerKind, StopReason, TranscriptEvent,
-    TranscriptState, Usage, Value,
+    TranscriptState, Usage,
 };
 
 impl TranscriptState {
@@ -27,11 +27,15 @@ impl TranscriptState {
             .filter_map(entry_to_block)
             .collect();
         self.blocks.sort_by_key(Block::seq);
-        self.last_seq = snapshot
-            .thread
-            .get("last_seq")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        // A last_seq past i64::MAX arrives as a u64 JSON
+        // number; saturate instead of reading it as 0 (which
+        // would rewind the paging cursor to the beginning).
+        self.last_seq = snapshot.thread.get("last_seq").map_or(0, |value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_u64().map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+                .unwrap_or(0)
+        });
         if let Some(as_of) = snapshot.as_of_seq {
             self.last_seq = self.last_seq.max(as_of);
         }

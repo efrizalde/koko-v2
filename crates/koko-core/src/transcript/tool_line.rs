@@ -124,7 +124,10 @@ pub(super) fn input_string(input: &Value, keys: &[&str]) -> Option<String> {
         input
             .get(key)
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
+            // Blank is absent: a whitespace-only command/query
+            // must fall through to the next key (or the title)
+            // instead of rendering an empty detail.
+            .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
     })
 }
@@ -192,7 +195,7 @@ fn changed_paths(input: &Value) -> Vec<String> {
 /// the leading verb names the kind, the rest is the detail.
 fn title_line(title: Option<String>, completion: ToolCompletion) -> Option<ToolLine> {
     let title = title?;
-    let (word, rest) = title.split_once(char::is_whitespace)?;
+    let (word, rest) = title.trim_start().split_once(char::is_whitespace)?;
     let kind = match word.to_lowercase().as_str() {
         "reading" | "read" => "read",
         "searching" | "searched" => "search",

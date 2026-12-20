@@ -104,12 +104,18 @@ pub struct PullRequestPresentation {
     pub url: String,
 }
 
+/// Wire words compare trimmed + lowercased: a padded
+/// `" merged "` must not read as an unknown (mergeable) state.
+fn wire_word(text: &str) -> String {
+    text.trim().to_lowercase()
+}
+
 fn pr_state_word(detail: &koko_protocol::surfaces::PullRequestDetail) -> String {
-    match detail.state.to_lowercase().as_str() {
+    match wire_word(&detail.state).as_str() {
         "merged" => "Merged".to_string(),
         "closed" => "Closed".to_string(),
         "open" => {
-            let merge_state = detail.merge_state_status.to_lowercase();
+            let merge_state = wire_word(&detail.merge_state_status);
             if merge_state == "dirty" || merge_state == "conflicting" {
                 "Has conflicts".to_string()
             } else if detail.draft {
@@ -139,12 +145,12 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
         format!("{}/{total} checks passing", passed.min(total))
     }
     match &detail.checks {
-        Value::String(text) => match text.to_lowercase().as_str() {
+        Value::String(text) => match wire_word(text).as_str() {
             "success" | "passing" | "passed" => "Checks passing".to_string(),
             "failure" | "failing" | "failed" => "Checks failing".to_string(),
             "pending" | "running" => "Checks pending".to_string(),
             "" => "No checks".to_string(),
-            _ => text.clone(),
+            _ => text.trim().to_string(),
         },
         Value::Object(map) => {
             let num = |keys: &[&str]| -> u64 {
@@ -166,8 +172,7 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
                 .get("state")
                 .or_else(|| map.get("status"))
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_lowercase()
+                .map_or_else(String::new, wire_word)
                 .as_str()
             {
                 "success" | "passing" => "Checks passing".to_string(),
@@ -186,8 +191,7 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
                     .or_else(|| item.get("status"))
                     .or_else(|| item.get("state"))
                     .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_lowercase();
+                    .map_or_else(String::new, wire_word);
                 match word.as_str() {
                     "success" | "passed" | "passing" => passed += 1,
                     "failure" | "failed" | "cancelled" | "canceled" | "timed_out" => failed += 1,
@@ -204,14 +208,14 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
 }
 
 fn pr_review_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> String {
-    match detail.review_decision.to_lowercase().as_str() {
+    match wire_word(&detail.review_decision).as_str() {
         "approved" => "Approved".to_string(),
         "changes_requested" => "Changes requested".to_string(),
         "commented" => "Commented".to_string(),
         "dismissed" => "Review dismissed".to_string(),
         "review_required" | "needs_review" => "Needs review".to_string(),
         "" => {
-            if detail.state.eq_ignore_ascii_case("open") {
+            if wire_word(&detail.state) == "open" {
                 "Needs review".to_string()
             } else {
                 String::new()
@@ -227,7 +231,7 @@ pub fn pull_request_presentation(
     detail: &koko_protocol::surfaces::PullRequestDetail,
 ) -> PullRequestPresentation {
     let state_word = pr_state_word(detail);
-    let merge_state = detail.merge_state_status.to_lowercase();
+    let merge_state = wire_word(&detail.merge_state_status);
     let merge_block_reason = if state_word == "Merged" {
         "Already merged".to_string()
     } else if state_word == "Closed" {

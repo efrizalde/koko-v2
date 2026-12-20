@@ -740,3 +740,32 @@ fn autosave_tick_at_max_idle_ticks_saturates_and_saves() {
         Vec::<DockEffect>::new()
     );
 }
+
+#[test]
+fn patch_lines_zero_start_with_count_is_malformed() {
+    // `-0,2`/`+0,2` would number content lines 0 (the
+    // file-level coordinate); only `-0,0`/`+0,0` (new/deleted
+    // file) are real zero starts.
+    for header in ["@@ -0,2 +1,2 @@", "@@ -1,2 +0,2 @@", "@@ -0 +1 @@"] {
+        let lines = parse_patch_lines(&format!("{header}\n-old\n+new"));
+        assert!(
+            lines[1..].iter().all(|l| l.kind == "header" && l.line == 0),
+            "{header}: {lines:?}"
+        );
+    }
+    // New file: empty old side, added lines numbered from 1.
+    let lines = parse_patch_lines("@@ -0,0 +1,2 @@\n+one\n+two");
+    assert_eq!(
+        lines[1..].iter().map(|l| l.line).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    // Deleted file: removed lines numbered from 1.
+    let lines = parse_patch_lines("@@ -1,2 +0,0 @@\n-one\n-two");
+    assert_eq!(
+        lines[1..]
+            .iter()
+            .map(|l| (l.line, l.side.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(1, "LEFT"), (2, "LEFT")]
+    );
+}

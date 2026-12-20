@@ -1654,3 +1654,79 @@ fn running_rows_survive_clock_extremes() {
         }
     }
 }
+
+#[test]
+fn seed_last_seq_past_i64_max_saturates() {
+    // The raw thread record can carry a u64 last_seq; seeding
+    // must saturate the cursor, not rewind it to 0.
+    let snap: koko_protocol::transcript::ThreadsGetResult = serde_json::from_value(json!({
+        "thread": {"id": "t1", "last_seq": u64::MAX},
+        "transcript": [],
+    }))
+    .unwrap();
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snap);
+    assert_eq!(state.last_seq, i64::MAX);
+    assert_eq!(state.through_seq, i64::MAX);
+}
+
+#[test]
+fn tool_line_blank_values_fall_through_to_title() {
+    // Whitespace-only input values are absent, not a detail:
+    // the title (or next key) names the work instead.
+    let tl = tool_line(
+        &tool_call("Bash", json!({"command": "   ", "title": "Run: bun test"})),
+        ToolCompletion::Complete,
+    );
+    assert_eq!(tl.detail, "bun test");
+    let tl = tool_line(
+        &tool_call(
+            "Grep",
+            json!({"pattern": " ", "query": "todo", "path": "src"}),
+        ),
+        ToolCompletion::Running,
+    );
+    assert_eq!(tl.detail, "for todo in src");
+    let tl = tool_line(
+        &tool_call(
+            "Read",
+            json!({"file_path": "\t", "title": " Reading src/main.rs"}),
+        ),
+        ToolCompletion::Running,
+    );
+    assert_eq!(tl.detail, "src/main.rs");
+    // A blank-only call still renders an empty detail, no panic.
+    let tl = tool_line(
+        &tool_call("Bash", json!({"command": "  "})),
+        ToolCompletion::Complete,
+    );
+    assert_eq!(tl.detail, "");
+}
+
+#[test]
+fn pr_presentation_trims_padded_wire_words() {
+    // Padded wire words are still those words: a merged PR
+    // must never offer merge because its state had spaces.
+    let p = pull_request_presentation(&pr_detail(json!({
+        "state": " merged ", "merge_state_status": " clean ",
+        "review_decision": " approved ", "checks": " FAILURE "
+    })));
+    assert_eq!(p.state_word, "Merged");
+    assert!(!p.can_merge);
+    assert_eq!(p.merge_block_reason, "Already merged");
+    assert_eq!(p.review_label, "Approved");
+    assert_eq!(p.checks_label, "Checks failing");
+    let p = pull_request_presentation(&pr_detail(json!({
+        "state": "open", "merge_state_status": " dirty ",
+        "checks": [{"conclusion": " success "}, {"conclusion": " skipped "}]
+    })));
+    assert_eq!(p.state_word, "Has conflicts");
+    assert!(!p.can_merge);
+    assert_eq!(p.checks_label, "1/2 checks passing");
+    let p = pull_request_presentation(&pr_detail(json!({
+        "state": " open ", "review_decision": "  ", "checks": {"state": " pending "}
+    })));
+    assert_eq!(p.state_word, "Open");
+    assert_eq!(p.review_label, "Needs review");
+    assert_eq!(p.checks_label, "Checks pending");
+}
