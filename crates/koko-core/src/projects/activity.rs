@@ -170,13 +170,25 @@ fn clean_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
+/// Map lookup by thread id: padding on the summary's id is
+/// not identity, so the trimmed spelling is tried first and
+/// the verbatim spelling second (matching attention items).
+fn by_thread_id<'a, V>(map: &'a HashMap<String, V>, id: &str) -> Option<&'a V> {
+    map.get(id.trim()).or_else(|| map.get(id))
+}
+
+/// Whether a thread id is in the unread set, either spelling.
+fn is_unread(unread: &HashSet<String>, id: &str) -> bool {
+    unread.contains(id.trim()) || unread.contains(id)
+}
+
 /// One Activity thread row from its summary + org overlay.
 fn activity_thread_row(
     input: &ActivityInput,
     names: &HashMap<&str, &str>,
     t: &ThreadSummary,
 ) -> ActivityRow {
-    let org = input.org.get(&t.id).or_else(|| input.org.get(t.id.trim()));
+    let org = by_thread_id(input.org, &t.id);
     ActivityRow::Thread {
         id: t.id.trim().to_string(),
         project_id: t.project_id.trim().to_string(),
@@ -198,8 +210,8 @@ fn activity_thread_row(
         provider_kind: t.provider.kind.trim().to_string(),
         glyph: glyph_state(
             t,
-            input.activity.get(&t.id),
-            if input.unread.contains(&t.id) {
+            by_thread_id(input.activity, &t.id),
+            if is_unread(input.unread, &t.id) {
                 ReadState::Unread
             } else {
                 ReadState::Read
@@ -243,7 +255,7 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
         if t.status == ThreadStatus::Archived || t.is_child() {
             continue;
         }
-        let org = input.org.get(&t.id).or_else(|| input.org.get(id));
+        let org = by_thread_id(input.org, &t.id);
         if let Some(tag) = input.tag.map(str::trim).filter(|tag| !tag.is_empty()) {
             let has =
                 org.is_some_and(|o| o.tags.iter().any(|x| x.trim().eq_ignore_ascii_case(tag)));
@@ -254,8 +266,8 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
         let group = activity_group(
             t,
             org,
-            input.activity.get(&t.id),
-            if input.unread.contains(&t.id) {
+            by_thread_id(input.activity, &t.id),
+            if is_unread(input.unread, &t.id) {
                 ReadState::Unread
             } else {
                 ReadState::Read
@@ -275,9 +287,7 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
             ActivityGroup::Working => {}
             ActivityGroup::Snoozed => threads.sort_by(|a, b| {
                 let wake = |t: &ThreadSummary| {
-                    input
-                        .org
-                        .get(&t.id)
+                    by_thread_id(input.org, &t.id)
                         .and_then(|o| o.snoozed_until.as_deref())
                         .and_then(parse_rfc3339_ms)
                         .unwrap_or(i64::MAX)
@@ -355,7 +365,13 @@ pub fn tag_counts<S: std::hash::BuildHasher>(
     // Sorted thread order: the display spelling is deterministic.
     let mut ids: Vec<&String> = org.keys().collect();
     ids.sort();
-    for o in ids.into_iter().filter_map(|id| org.get(id)) {
+    // One count per thread: a padded duplicate key is the
+    // same thread, and a blank key names none.
+    let mut seen_threads: HashSet<&str> = HashSet::new();
+    for o in ids.into_iter().filter_map(|id| {
+        let key = id.trim();
+        (!key.is_empty() && seen_threads.insert(key)).then(|| org.get(id))?
+    }) {
         // Count threads carrying the tag, not spellings:
         // blank tags name nothing and one thread listing a
         // tag twice (padded/cased) still counts once.

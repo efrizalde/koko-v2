@@ -1094,3 +1094,83 @@ fn blank_older_stamp_settles_nothing() {
     t.older_at = Some("2026-12-01T00:00:00Z".to_string());
     assert!(in_older(&t, None, ReadState::Read, None));
 }
+
+#[test]
+fn padded_identities_match_in_sidebar_rows() {
+    // Padded project/thread ids against clean lookup sets:
+    // the thread lands under its project, collapse and
+    // unread still apply, org tags still chip.
+    let projects = vec![project(" p1 ", "Alpha")];
+    let threads = vec![
+        thread(" t1 ", "p1", "One", "2026-12-09T00:00:00Z"),
+        thread(
+            "f1",
+            &format!(" {} ", koko_protocol::model::FREE_CHAT_PROJECT_ID),
+            "Free",
+            "2026-12-09T01:00:00Z",
+        ),
+    ];
+    let mut org = HashMap::new();
+    org.insert(
+        "t1".to_string(),
+        ThreadOrg {
+            id: "t1".to_string(),
+            tags: vec!["urgent".to_string()],
+            ..Default::default()
+        },
+    );
+    let (activity, show_all, older_open) = (HashMap::new(), HashSet::new(), HashSet::new());
+    let collapsed = HashSet::from(["p1".to_string()]);
+    let unread = HashSet::from(["t1".to_string()]);
+    let (archived, omitted) = (HashMap::new(), HashMap::new());
+    let filter = SidebarFilter::default();
+    let mut inp = input(
+        &projects,
+        &threads,
+        &activity,
+        &collapsed,
+        &show_all,
+        &older_open,
+        &filter,
+        &unread,
+        &archived,
+        &omitted,
+    );
+    inp.org = &org;
+    let rows = build_rows(&inp);
+    assert!(
+        rows.iter()
+            .any(|r| matches!(r, SidebarRow::Project { open: false, .. })),
+        "clean collapsed entry closes padded project: {rows:?}"
+    );
+    // Padded free-chat id renders under Recents, not Projects.
+    assert!(rows.iter().any(|r| matches!(r, SidebarRow::Recents { .. })));
+
+    // Open project: unread + tags resolve for the padded id.
+    let collapsed = HashSet::new();
+    let mut inp = input(
+        &projects,
+        &threads,
+        &activity,
+        &collapsed,
+        &show_all,
+        &older_open,
+        &filter,
+        &unread,
+        &archived,
+        &omitted,
+    );
+    inp.org = &org;
+    let rows = build_rows(&inp);
+    assert!(
+        rows.iter().any(|r| matches!(
+            r,
+            SidebarRow::Thread {
+                unread: true,
+                tags,
+                ..
+            } if tags == &["urgent".to_string()]
+        )),
+        "padded thread keeps unread + tags: {rows:?}"
+    );
+}

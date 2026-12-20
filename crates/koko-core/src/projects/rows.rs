@@ -23,6 +23,15 @@ use std::collections::{HashMap, HashSet};
 // history pages into `ProjectsState`, these builders are fed
 // from state the shell already holds — they never invent rows.
 
+/// Map lookup by id: padding is not identity, so the
+/// trimmed spelling is tried first, verbatim second.
+fn by_id<'a, V, S: std::hash::BuildHasher>(
+    map: &'a HashMap<String, V, S>,
+    id: &str,
+) -> Option<&'a V> {
+    map.get(id.trim()).or_else(|| map.get(id))
+}
+
 /// One project row for a projects surface / folders editor
 /// header: identity plus the counts the header badges show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,19 +76,28 @@ pub fn project_rows<
 ) -> Vec<ProjectRow> {
     projects
         .iter()
-        .filter(|p| !is_free_chat_project(&p.id))
+        // A blank id names no project and the padded
+        // free-chat id is still the pseudo-project.
+        .filter(|p| !p.id.trim().is_empty() && !is_free_chat_project(p.id.trim()))
         .map(|p| {
             let mut thread_count = 0;
             let mut attention_count = 0;
+            // One count per thread: a padded duplicate row
+            // is the same thread, a blank id names none.
+            let mut seen: HashSet<&str> = HashSet::new();
             for t in threads.iter().filter(|t| {
-                t.project_id == p.id && t.status != ThreadStatus::Archived && !t.is_child()
+                t.project_id.trim() == p.id.trim()
+                    && t.status != ThreadStatus::Archived
+                    && !t.is_child()
+                    && !t.id.trim().is_empty()
+                    && seen.insert(t.id.trim())
             }) {
                 thread_count += 1;
                 if activity_group(
                     t,
-                    org.get(&t.id),
-                    activity.get(&t.id),
-                    if unread.contains(&t.id) {
+                    by_id(org, &t.id),
+                    by_id(activity, &t.id),
+                    if unread.contains(t.id.trim()) || unread.contains(&t.id) {
                         ReadState::Unread
                     } else {
                         ReadState::Read
@@ -141,11 +159,14 @@ pub struct ScheduleRow {
 /// folded projects.
 #[must_use]
 pub fn schedule_rows(state: &ProjectsState) -> Vec<ScheduleRow> {
-    let names: HashMap<&str, &str> = state
-        .projects
-        .iter()
-        .map(|p| (p.id.as_str(), p.name.as_str()))
-        .collect();
+    let mut names: HashMap<&str, &str> = HashMap::new();
+    for p in &state.projects {
+        // Padding is not identity; a blank id names no
+        // project, and the first spelling wins.
+        if !p.id.trim().is_empty() {
+            names.entry(p.id.trim()).or_insert(p.name.as_str());
+        }
+    }
     let mut schedules: Vec<&Schedule> = state.schedules.iter().collect();
     sort_schedules(&mut schedules);
     schedules
@@ -157,7 +178,7 @@ pub fn schedule_rows(state: &ProjectsState) -> Vec<ScheduleRow> {
                 name: s.name.clone(),
                 project_id: s.project_id.clone(),
                 project_name: names
-                    .get(s.project_id.as_str())
+                    .get(s.project_id.trim())
                     .copied()
                     .unwrap_or_default()
                     .to_string(),
@@ -231,10 +252,12 @@ pub fn search_rows<S: std::hash::BuildHasher>(
     org: &HashMap<String, ThreadOrg, S>,
     selected: usize,
 ) -> Vec<SearchRow> {
-    let names: HashMap<&str, &str> = projects
-        .iter()
-        .map(|p| (p.id.as_str(), p.name.as_str()))
-        .collect();
+    let mut names: HashMap<&str, &str> = HashMap::new();
+    for p in projects {
+        if !p.id.trim().is_empty() {
+            names.entry(p.id.trim()).or_insert(p.name.as_str());
+        }
+    }
     hits.iter()
         .enumerate()
         .map(|(index, hit)| {
@@ -247,11 +270,11 @@ pub fn search_rows<S: std::hash::BuildHasher>(
                     t.title.clone()
                 },
                 project_id: t.project_id.clone(),
-                project_name: if is_free_chat_project(&t.project_id) {
+                project_name: if is_free_chat_project(t.project_id.trim()) {
                     String::new()
                 } else {
                     names
-                        .get(t.project_id.as_str())
+                        .get(t.project_id.trim())
                         .copied()
                         .unwrap_or_default()
                         .to_string()
@@ -261,7 +284,7 @@ pub fn search_rows<S: std::hash::BuildHasher>(
                 matched_at: hit.matched_at.clone(),
                 updated_at: t.updated_at.clone(),
                 archived: t.status == ThreadStatus::Archived,
-                tags: org.get(&t.id).map_or_default(|o| o.tags.clone()),
+                tags: by_id(org, &t.id).map_or_default(|o| o.tags.clone()),
                 selected: index == selected,
             }
         })
