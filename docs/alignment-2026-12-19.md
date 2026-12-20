@@ -1,19 +1,21 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `d2c101a`; CI is 10 jobs including `cargo-deny`
-> (last verified green: run 50671390506, all 10 passing;
-> round 66 merged — docs38 `f52c208`, tests50 `1bb43ea`
-> stale/padded event folds drop or canonicalize,
-> testscore40 `d76c4f1` padded paths/kinds/blank
-> identities fold in crates; quality40 scripts slice
-> still dirty/unmerged; parity-seeded-geist MVP run
-> 50663825220 succeeded but its seeded Geist numbers are
-> documented on that branch only, not yet on integration;
-> dwrite-baseline-proof MVP run 50671090184 and
-> svg-bound-paint-proof MVP run 50670956376 in progress,
-> no artifact claimed from either; honest estimate ~89%,
-> not 90%, not release-ready), and
+> HEAD `0fb2172`; CI is 10 jobs including `cargo-deny`
+> (last verified green on prior head `29ea313`: run
+> 50674615071, all 10 passing; round 67 merged — docs39
+> `6f787fa`, testscore41 `cc218e9` padded request and
+> subscription identities fold, tests51 `e924dd8` padded
+> identity picks act on nothing; then parity merge
+> `0fb2172` landed the seeded Geist capture (`f3136d6`)
+> and numbers (`c5f6b64`) from MVP run 50663825220 on
+> integration; quality40 scripts slice still
+> dirty/in flight; dwrite-baseline-proof `2f7ce11` and
+> svg-bound-paint-proof `96e8a11` still in flight, MVP
+> runs 50671090184 / 50670956376 running, not landed,
+> no artifact claimed from either; honest estimate
+> ~89%, not 90%, device test still zero, unsigned
+> exe/installer, not release-ready), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -33,8 +35,12 @@
 > in DirectWrite labels on fork `b97758dc9f` (host branch;
 > seeded bitmap-harness re-score merged (sidebar 94.68% light / 94.62%
 > dark, transcript 85.30% / 85.23%, composer 93.64% / 93.75% — bitmap
-> floor only, no parity claim; seeded DirectWrite/Geist numbers still
-> owed)), and symbol tint,
+> floor only, no parity claim; seeded DirectWrite/Geist numbers
+> landed at `0fb2172` from MVP run 50663825220 — sidebar
+> 94.68% / 94.61%, transcript 85.51% / 85.43%, composer draft
+> 93.47% / 93.60%, model-picker 90.45% / 91.36% light/dark,
+> mean-delta better than the bitmap floor, still no parity
+> claim)), and symbol tint,
 > http(s) images, and multi-run DirectWrite measure on
 > fork `d68d5e229b` (slice 17, host branch; data/logic pin
 > unchanged), all device-untested), and

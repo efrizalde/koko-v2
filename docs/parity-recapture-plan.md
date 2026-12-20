@@ -200,6 +200,25 @@ and not claimed here; dwrite-baseline-proof MVP run
 either; fork pin unchanged at `a6be2ba2be`; no new
 surfaces, nothing re-captured for the manifest,
 device-untested, not release-ready; honest estimate
+~89%, not 90%), and again at `0fb2172` (round 67
+merged — docs39 `6f787fa`, testscore41 `cc218e9`
+padded request/subscription identities, tests51
+`e924dd8` padded identity picks; CI on prior head
+`29ea313` run 50674615071 10/10; parity merge
+`0fb2172` landed the seeded Geist capture (`f3136d6`)
+and numbers (`c5f6b64`) from MVP run 50663825220 on
+integration — sidebar 94.68% / 94.61%, transcript
+85.51% / 85.43%, composer draft 93.47% / 93.60%,
+model-picker 90.45% / 91.36% light/dark, mean-delta
+better than the bitmap floor on every surface, top
+deltas still seed/state offsets, not text; no parity
+claim follows; quality40 scripts slice still
+dirty/in flight; dwrite-baseline-proof `2f7ce11` and
+svg-bound-paint-proof `96e8a11` still in flight, MVP
+runs 50671090184 / 50670956376 running, not landed,
+no artifact claimed from either; fork pin unchanged
+at `a6be2ba2be`; device test still zero, unsigned
+exe/installer, not release-ready; honest estimate
 ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

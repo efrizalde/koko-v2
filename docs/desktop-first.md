@@ -62,8 +62,11 @@ IME/mid-text editing on fork `a6be2ba2be`, and authored
 line-height/letter-spacing in DirectWrite labels on
 fork `b97758dc9f` (seeded bitmap-harness re-score merged (sidebar 94.68%
 light / 94.62% dark, transcript 85.30% / 85.23%, composer 93.64% /
-93.75% — bitmap floor only, no parity claim; seeded DirectWrite/Geist
-numbers still owed)),
+93.75% — bitmap floor only, no parity claim; seeded
+DirectWrite/Geist numbers landed at `0fb2172`, MVP run
+50663825220 — sidebar 94.68% / 94.61%, transcript 85.51% /
+85.43%, composer draft 93.47% / 93.60%, model-picker
+90.45% / 91.36% light/dark)),
 and symbol tint, http(s) images, and multi-run
 DirectWrite measure on fork `d68d5e229b` (slice 17;
 all device-untested), so it is not a usable build yet.

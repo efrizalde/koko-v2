@@ -153,8 +153,12 @@ label path has since landed on fork `b97758dc9f` (prose
 Geist's natural 18.2px; `docs/exact-fork-plan.md` slice
 16); the seeded bitmap-harness re-score merged (sidebar 94.68% light /
 94.62% dark, transcript 85.30% / 85.23%, composer 93.64% / 93.75% —
-bitmap floor only, no parity claim; seeded DirectWrite/Geist numbers
-still owed) — the boot numbers above still
+bitmap floor only, no parity claim; seeded DirectWrite/Geist
+numbers landed at `0fb2172` from MVP run 50663825220 —
+sidebar 94.68% / 94.61%, transcript 85.51% / 85.43%, composer
+draft 93.47% / 93.60%, model-picker 90.45% / 91.36%
+light/dark, mean-delta better than the bitmap floor, still
+no parity claim) — the boot numbers above still
 predate the line-height slice. Symbol tint, http(s)
 images, and multi-run DirectWrite measure have since
 landed on fork `d68d5e229b` (slice 17, host branch;
@@ -270,12 +274,14 @@ records current state only. No APK, signed or otherwise.
 Actions > "MVP build (unsigned dev artifacts)" > a completed
 successful run > Artifacts (job summary lists each artifact's
 status, sizes, and SHA-256; parity-seeded-geist MVP
-run 50663825220 succeeded but its seeded Geist numbers
-are documented on that branch only, not yet on
-integration; dwrite-baseline-proof MVP run 50671090184
-and svg-bound-paint-proof MVP run 50670956376 were in
-progress at the round-39 audit, and no artifact is
-claimed from either yet).
+run 50663825220 succeeded and its seeded Geist capture
+and numbers landed on integration at `0fb2172`
+(`c5f6b64`/`f3136d6`); dwrite-baseline-proof `2f7ce11`
+MVP run 50671090184 and svg-bound-paint-proof
+`96e8a11` MVP run 50670956376 were still running at
+the round-40 audit, not landed, and no artifact is
+claimed from either yet; the exe/installer remain
+unsigned and device-untested).
 Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a
 `*-REFUSAL-NOT-A-BUILD-<sha>` artifact containing a build log

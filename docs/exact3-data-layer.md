@@ -1,8 +1,11 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `d2c101a` (round 66
-merged — stale/padded event folds drop or canonicalize;
-quality40 scripts slice still dirty/unmerged), framework
+State as of 2026-12-21 at integration HEAD `0fb2172` (round 67
+merged, then parity merge landed the seeded Geist capture
+and numbers from MVP run 50663825220; CI on prior head
+`29ea313` run 50674615071 success 10/10; quality40 scripts
+slice still dirty/in flight; dwrite-baseline-proof and
+svg-bound-paint-proof still in flight, not landed), framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -105,8 +108,11 @@ contract/platform plans, with the data/logic crates on the
   fork `b97758dc9f` (host branch; the data/logic pin is
   unchanged; seeded bitmap-harness re-score merged (sidebar 94.68% light
   / 94.62% dark, transcript 85.30% / 85.23%, composer 93.64% / 93.75% —
-  bitmap floor only, no parity claim; seeded DirectWrite/Geist numbers
-  still owed)), and symbol tint, http(s) images,
+  bitmap floor only, no parity claim; seeded DirectWrite/Geist
+  numbers landed at `0fb2172`, MVP run 50663825220 — sidebar
+  94.68% / 94.61%, transcript 85.51% / 85.43%, composer draft
+  93.47% / 93.60%, model-picker 90.45% / 91.36% light/dark)),
+  and symbol tint, http(s) images,
   and multi-run DirectWrite measure on fork `d68d5e229b`
   (slice 17, host branch; pin unchanged; all
   device-untested), the MVP
