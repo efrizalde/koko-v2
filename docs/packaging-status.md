@@ -4,7 +4,9 @@ Exact pin: see `docs/framework-pin.md` (23ac7cd, 2026-12-19).
 Workflow: `.github/workflows/mvp-build.yml` (dispatch + PR to
 integration branch); macOS job also in `release.yml` (dispatch/tags).
 These are unsigned dev artifacts for device testing, not a release.
-No installer, no signing, no notarization, no signed APK.
+The Windows artifact carries an unsigned per-user installer
+(`koko-setup.exe`, Inno Setup); no signing, no notarization,
+no signed APK.
 Release gate, version discipline, and signing decisions:
 `docs/release-checklist.md`; history: `CHANGELOG.md`.
 
@@ -23,6 +25,8 @@ Three outcomes only:
   Exact preview requires `app.plan` (>=100 KiB; verified build is
   537 KB), `exact-windows-form.exe` and `exact-windows.exe`
   (each >=1 MiB with MZ magic; verified host is 8.9 MB),
+  `koko.exe` (single-file bundle) and `koko-setup.exe`
+  (unsigned per-user installer, >=1 MiB MZ/PE),
   `hello.plan`, `windows-plan.log`, `README.txt`, and `fonts/`
   with the five Geist TTFs + `OFL.txt`. Likewise a
   macOS `.app` zip (>=1 MiB, PK magic), a Tauri `.exe`
@@ -96,13 +100,31 @@ fonts bundled, gated on `koko.exe --check-bundle` with the
 environment cleared) + `exact-windows-form.exe` +
 `exact-windows.exe` + `app.plan` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
-as `koko-mvp-windows-exact-preview-<sha>`. The artifact also ships
+as `koko-mvp-windows-exact-preview-<sha>`, together with
+`koko-setup.exe`: an unsigned per-user Inno Setup installer
+(`packaging/windows/koko.iss`; Inno Setup 6 is preinstalled
+on windows-latest, choco is only a fallback) wrapping the
+single-file `koko.exe`. Double-clicking it installs to
+`%LOCALAPPDATA%\Programs\Koko` with no admin prompt
+(`PrivilegesRequired=lowest`), a Start Menu shortcut, an
+uninstaller, and an opt-in (unchecked) desktop shortcut.
+The CI job proves it on every real build: silent install
+(`/VERYSILENT`, default dir, no `/DIR` override), installed
+`koko.exe --check-bundle` with the environment cleared,
+then silent uninstall and removal asserted
+(`installer-test.log` in the artifact). Unsigned means
+SmartScreen warns about an unknown publisher
+(More info > Run anyway): there is no code-signing
+certificate yet, that is a Grope decision
+(`docs/release-checklist.md`), and self-signing would not
+be publisher identity, so it is not faked. The artifact also ships
 `fonts/` (Geist + Geist Mono TTFs and `OFL.txt` from
 `apps/koko/assets/fonts/`); the host loads them automatically from
 beside the unbundled exe (`EXACT_WINDOWS_FONTS` overrides),
 so keep the folder with the unbundled exes (`koko.exe`
-carries its own copy). To run it, double-click `koko.exe` —
-that is the whole install (first launch extracts the
+carries its own copy). To run it, double-click
+`koko-setup.exe` to install it, or double-click `koko.exe`
+to run portable with no install (first launch extracts the
 dll/fonts to `%LOCALAPPDATA%\exact-windows`; a running
 `kokod`, or `KOKO_URL` + `KOKO_TOKEN`, is still required
 for data). The unbundled pieces remain for debugging; from

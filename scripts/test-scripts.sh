@@ -231,6 +231,7 @@ make_text "$d/windows-plan.log" "built"
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
 make_koko_exe "$d"
+make_file "$d/koko-setup.exe" 1100000 MZ
 GITHUB_OUTPUT=$TMP/gh-out GITHUB_STEP_SUMMARY=$TMP/gh-summary \
   run bash "$ROOT/scripts/verify-mvp-artifact.sh" windows-exact "$d" koko-mvp-windows-exact-preview
 expect_status "windows-exact real" 0
@@ -243,6 +244,8 @@ expect_contains "windows-exact detail states body_from landed" \
   "attachment upload body_from crosses the module seam"
 expect_contains "windows-exact detail states images/fields landed" \
   "data:/symbol: images render, routed text fields type"
+expect_contains "windows-exact detail states installer unsigned" \
+  "koko-setup.exe is its unsigned per-user Inno Setup installer"
 case "$OUT" in
   *"inputs/images inert"*) bad "windows-exact detail still claims inputs/images inert" ;;
   *) ok ;;
@@ -288,6 +291,7 @@ make_file "$d/hello.plan" 257
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
 make_koko_exe "$d"
+make_file "$d/koko-setup.exe" 1100000 MZ
 verify windows-exact "$d"
 expect_status "refusal dir restaged real" 0
 expect_no_file "stale NOT-A-BUILD removed" "$d/NOT-A-BUILD.txt"
@@ -382,6 +386,26 @@ verify windows-exact "$TMP/win-extra-font"
 expect_status "windows extra garbage font invalid" 1
 expect_contains "extra garbage font named" \
   "bad-magic:fonts/Extra.ttf"
+# The installer is part of the real shape: a real preview
+# without koko-setup.exe (or with a stub one) is broken
+# staging, and an installer in a refusal hides a usable
+# build behind NOT-A-BUILD exactly like koko.exe does.
+cp -R "$TMP/win-real" "$TMP/win-no-setup"
+rm "$TMP/win-no-setup/koko-setup.exe"
+verify windows-exact "$TMP/win-no-setup"
+expect_status "windows-exact without installer invalid" 1
+expect_contains "missing installer named" "missing:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-stub-setup"
+make_file "$TMP/win-stub-setup/koko-setup.exe" 837 MZ
+verify windows-exact "$TMP/win-stub-setup"
+expect_status "windows-exact stub installer invalid" 1
+expect_contains "stub installer named" "trivial:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-refusal-setup"
+rm "$TMP/win-refusal-setup/app.plan" "$TMP/win-refusal-setup/koko.exe"
+verify windows-exact "$TMP/win-refusal-setup"
+expect_status "windows refusal carrying installer invalid" 1
+expect_contains "refusal installer named" \
+  "refusal-payload:koko-setup.exe"
 
 echo "== verify-mvp-artifact: macos / web / windows-tauri / attempt =="
 d=$TMP/mac-real
@@ -3220,7 +3244,7 @@ rm "$TMP/dry-no-companion/README.txt" \
   "$TMP/dry-no-companion/windows-plan.log"
 (cd "$TMP/dry-no-companion" && sha256sum app.plan \
   exact-windows.exe exact-windows-form.exe hello.plan koko.exe \
-  koko_logic.dll fonts/* > SHA256SUMS.txt)
+  koko-setup.exe koko_logic.dll fonts/* > SHA256SUMS.txt)
 sed -i '/README.txt/d; /windows-plan.log/d' \
   "$TMP/dry-no-companion/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-no-companion"

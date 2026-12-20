@@ -6,8 +6,9 @@ SemVer once the first release is cut. The version lives in
 `[workspace.package]` in the root `Cargo.toml`
 (`scripts/release/check-version.sh` enforces tag equality).
 
-No release has been cut yet: there are no tags, no installer, no
-signed artifacts (see `docs/release-checklist.md`). Everything
+No release has been cut yet: there are no tags and no signed
+artifacts (the Windows dev installer is unsigned; see
+`docs/release-checklist.md`). Everything
 below is unreleased development, summarized from git history
 (2026-12-09 onward); `git log` is the detailed record.
 
@@ -73,7 +74,13 @@ below is unreleased development, summarized from git history
   plan, dll, and Geist fonts bundled, no terminal or
   environment variables, gated on `koko.exe --check-bundle`
   with the environment cleared, unbundled pieces kept for
-  debugging);
+  debugging, plus `koko-setup.exe`, an unsigned per-user
+  Inno Setup installer wrapping `koko.exe` — no admin
+  prompt, `%LOCALAPPDATA%\Programs\Koko`, Start Menu
+  shortcut + uninstaller, desktop shortcut opt-in, silent
+  install/`--check-bundle`/uninstall tested in CI;
+  SmartScreen warns until a code-signing certificate
+  exists);
   macOS/web/Linux/Android/Tauri jobs record framework refusals
   verbatim instead of faking apps (`docs/packaging-status.md`).
   Every MVP artifact passes `scripts/verify-mvp-artifact.sh`
@@ -128,7 +135,10 @@ below is unreleased development, summarized from git history
   source; the Tauri Windows shell therefore has no site to embed.
 - No signed APK/AAB; mobile is deferred (desktop first,
   `docs/desktop-first.md`), Android plan currently refused.
-- No installer, Authenticode signing, or notarization anywhere.
+- No Authenticode signing or notarization anywhere; the
+  Windows `koko-setup.exe` installer is unsigned per-user
+  Inno Setup, so SmartScreen warns until a code-signing
+  certificate exists (human decision).
 - Parity re-capture against current koko main and painted
   scroll/idle perf measurement still owed before any 1:1 or
   release claim.
