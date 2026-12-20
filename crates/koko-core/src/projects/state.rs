@@ -22,6 +22,16 @@ pub struct ProjectsState {
     pub schedules: Vec<Schedule>,
     /// Notes by id (summaries).
     pub notes: Vec<NoteSummary>,
+    /// A `notes.list` answer has folded, empty list included
+    /// (or its failure settled the load): surfaces may show
+    /// their loaded-empty copy instead of a loading line. The
+    /// list is global and scope filtering is local, so a
+    /// thread/scope switch never resets this; a re-list keeps
+    /// the known state until its answer folds.
+    pub notes_loaded: bool,
+    /// Last `notes.list` failure line ("" = none); cleared by
+    /// the next successful list fold.
+    pub notes_error: String,
     /// Tasks.
     pub tasks: Vec<TaskItem>,
     /// Last schedules.changed attention wording.
@@ -114,9 +124,20 @@ impl ProjectsState {
             self.schedule_attention = note.attention;
         }
     }
-    /// Folds `notes.list` (replace).
+    /// Folds `notes.list` (replace). An empty list is still an
+    /// answer: the load settles and any failure line clears.
     pub fn fold_notes(&mut self, notes: Vec<NoteSummary>) {
         self.notes = notes;
+        self.notes_loaded = true;
+        self.notes_error.clear();
+    }
+    /// Settles a failed `notes.list`: the load is answered, so
+    /// no surface keeps a loading line up; the failure line
+    /// owns the empty surface until a list fold clears it.
+    /// Notes already folded stay visible.
+    pub fn notes_list_failed(&mut self, message: String) {
+        self.notes_loaded = true;
+        self.notes_error = message;
     }
     /// Folds one `notes.changed` notification (upsert/purge).
     pub fn fold_note_changed(&mut self, note: NotesChangedNotification) {
