@@ -719,10 +719,15 @@ pub fn plan_note_blocks_approval(request: &ApprovalRequest, answers: &[UserInput
     if is_plan_approval(request, &decision) {
         return false;
     }
+    // Padding is not a different answer: a padded id or
+    // picked label must not slip the note past this guard
+    // (the daemon-side approval check stays exact; this
+    // client guard only ever holds more sends, never fewer).
     answers.iter().any(|answer| {
-        answer.id == form.question
+        answer.id.trim() == form.question.trim()
             && answer.answers.first().is_some_and(|first| {
-                first == &form.approve_label || first == &form.approve_option_id
+                let first = first.trim();
+                first == form.approve_label.trim() || first == form.approve_option_id.trim()
             })
             && answer.answers.len() > 1
     })

@@ -160,6 +160,11 @@ impl RoleDefault {
 pub fn model_display_name(statuses: &[ProviderStatus], kind: &str, model: &str) -> String {
     let kind = kind.trim();
     let model = model.trim();
+    // A blank kind/model names nothing: it must not match
+    // a malformed blank catalog row and borrow its name.
+    if kind.is_empty() || model.is_empty() {
+        return model.to_string();
+    }
     statuses
         .iter()
         .find(|status| status.kind.trim() == kind)

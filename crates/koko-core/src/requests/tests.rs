@@ -665,3 +665,42 @@ fn blank_command_spellings_and_deep_raw_do_not_hide_command() {
     );
     assert_eq!(shallow.well.lines, vec!["ls -la"]);
 }
+
+#[test]
+fn plan_note_padded_answer_still_blocks_the_send() {
+    // The guard exists so an approval plus a note is not
+    // sent as a silent non-approval. Padding on the
+    // answer id or the picked label is not a different
+    // answer: it must not slip the note past the guard.
+    let plan = request(
+        "AskUserQuestion",
+        serde_json::json!({
+            "questions": [{ "question": "Proceed?", "options": [{ "label": "Proceed" }, { "label": "Refine" }] }],
+            "koko_plan_exit": { "approve_option_id": "proceed", "options": [{ "id": "proceed", "label": "Proceed" }, { "id": "refine", "label": "Refine" }] }
+        }),
+    );
+    let answer = |id: &str, texts: Vec<&str>| {
+        vec![UserInputAnswer {
+            id: id.into(),
+            answers: texts.into_iter().map(str::to_string).collect(),
+            attachments: Vec::new(),
+        }]
+    };
+    assert!(plan_note_blocks_approval(
+        &plan,
+        &answer(" Proceed? ", vec!["Proceed", "but smaller"])
+    ));
+    assert!(plan_note_blocks_approval(
+        &plan,
+        &answer("Proceed?", vec![" Proceed ", "but smaller"])
+    ));
+    assert!(plan_note_blocks_approval(
+        &plan,
+        &answer("Proceed?", vec![" proceed ", "but smaller"])
+    ));
+    // A padded refine with a note is still just a refine.
+    assert!(!plan_note_blocks_approval(
+        &plan,
+        &answer("Proceed?", vec![" Refine ", "smaller first"])
+    ));
+}
