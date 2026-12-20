@@ -1026,9 +1026,9 @@ fn git_proposal_merge_squash_defaults_on() {
         "squash": false
     }));
     assert_eq!(card.title, "Merge PR #12?");
-    // Missing number reads 0 rather than inventing a PR.
+    // Missing number reads 0; the card names no invented PR.
     let card = git_proposal(serde_json::json!({"action": "merge"}));
-    assert_eq!(card.title, "Squash-merge PR #0?");
+    assert_eq!(card.title, "Squash-merge this pull request?");
 }
 
 #[test]
