@@ -280,14 +280,14 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-47 audit at
-integration `80cd83c` (round 74 merged — docs46
-`0da2af4`, tests58 `286d8a4` (data 751 tests),
-testscore48 `7bfdcd4`), CI run 50693290590 10/10;
-MVP run 50689079130 on integration `8069e20`
+fork-tests wired `5dfaffa`; round-48 audit at
+integration `58a0d5e` (round 75 merged — docs47
+`285c19d`, tests59 `015b455`, testscore49 `e24b230`),
+CI run 50695832081 10/10;
+MVP run 50692839168 on integration `3642192`
 settled failed (Windows Exact preview job), no
-artifact claimed from it; MVP run 50692839168 in
-progress on integration `3642192`, no result claimed
+artifact claimed from it; MVP run 50696426391 in
+progress on integration `58a0d5e`, no result claimed
 from it in this audit); the exe/installer remain
 unsigned and device-untested).
 Currently every artifact except
