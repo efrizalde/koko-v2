@@ -755,3 +755,177 @@ fn thread_title_and_project_name_fallbacks() {
         "Free chat"
     );
 }
+
+fn archived_row(id: &str) -> ArchivedRow {
+    ArchivedRow {
+        id: id.to_string(),
+        title: id.to_string(),
+        detail: String::new(),
+        project_name: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+#[test]
+fn archived_result_line_counts_and_loading_states() {
+    let mut ui = ArchivedUi {
+        date_range: "all".to_string(),
+        ..ArchivedUi::default()
+    };
+    assert_eq!(ui.result_line(), "0 results");
+    ui.loading = true;
+    assert_eq!(ui.result_line(), "Searching…");
+    ui.rows = vec![archived_row("a")];
+    assert_eq!(ui.result_line(), "1 result · Searching…");
+    ui.loading = false;
+    ui.has_more = true;
+    assert_eq!(ui.result_line(), "1 result · more available");
+    ui.rows.push(archived_row("b"));
+    assert_eq!(ui.result_line(), "2 results · more available");
+    ui.has_more = false;
+    assert_eq!(ui.result_line(), "2 results");
+}
+
+#[test]
+fn archived_empty_title_distinguishes_filters_from_empty() {
+    let mut ui = ArchivedUi {
+        date_range: "all".to_string(),
+        ..ArchivedUi::default()
+    };
+    assert_eq!(ui.empty_title(), Some("No archived threads"));
+    // Whitespace-only search is still no filter.
+    ui.query = "  ".to_string();
+    assert_eq!(ui.empty_title(), Some("No archived threads"));
+    for filtered in [
+        ArchivedUi {
+            query: "parser".to_string(),
+            ..ui.clone()
+        },
+        ArchivedUi {
+            date_range: "7".to_string(),
+            ..ui.clone()
+        },
+        ArchivedUi {
+            has_changes: true,
+            ..ui.clone()
+        },
+    ] {
+        assert_eq!(
+            filtered.empty_title(),
+            Some("No archived threads match these filters")
+        );
+    }
+    // Loading or holding rows: no empty title at all.
+    ui.loading = true;
+    assert_eq!(ui.empty_title(), None);
+    ui.loading = false;
+    ui.rows = vec![archived_row("a")];
+    assert_eq!(ui.empty_title(), None);
+}
+
+#[test]
+fn menu_anchor_and_confirm_copy_name_each_variant() {
+    assert_eq!(
+        OpenMenu::Thread {
+            thread_id: "t1".to_string()
+        }
+        .anchor_id(),
+        "thread-t1"
+    );
+    assert_eq!(
+        OpenMenu::Titlebar {
+            thread_id: "t1".to_string()
+        }
+        .anchor_id(),
+        "titlebar-t1"
+    );
+    assert_eq!(
+        OpenMenu::Project {
+            project_id: "p1".to_string()
+        }
+        .anchor_id(),
+        "project-p1"
+    );
+    assert_eq!(
+        OpenMenu::Child {
+            child_id: "c1".to_string()
+        }
+        .anchor_id(),
+        "child-c1"
+    );
+    assert_eq!(OpenMenu::Bell.anchor_id(), "sidebar-bell");
+    assert_eq!(OpenMenu::Machine.anchor_id(), "machine-row");
+    assert_eq!(OpenMenu::App.anchor_id(), "app-menu-button");
+    assert_eq!(
+        OpenMenu::Handoff {
+            thread_id: "t1".to_string()
+        }
+        .anchor_id(),
+        "handoff-t1"
+    );
+
+    let confirms = [
+        (
+            Confirm::RemoveChildWorktree {
+                child_id: "c1".to_string(),
+                title: "Parser fix".to_string(),
+            },
+            "Remove this worktree?",
+            "Remove worktree",
+            "dock-remove-worktree",
+        ),
+        (
+            Confirm::ResetCoordinator {
+                project_id: "p1".to_string(),
+            },
+            "Reset Coordinator settings?",
+            "Reset settings",
+            "coordinator-reset-confirm",
+        ),
+        (
+            Confirm::RedoSetup {
+                project_id: "p1".to_string(),
+            },
+            "Redo Coordinator setup?",
+            "Redo setup",
+            "coordinator-redo-confirm",
+        ),
+        (
+            Confirm::MergePr {
+                project_id: "p1".to_string(),
+                number: 12,
+            },
+            "Merge pull request?",
+            "Merge",
+            "pr-merge-confirm",
+        ),
+    ];
+    for (confirm, title, label, test_id) in &confirms {
+        assert_eq!(confirm.title(), *title);
+        assert_eq!(confirm.confirm_label(), *label);
+        assert_eq!(confirm.test_id(), *test_id);
+        assert!(!confirm.detail().is_empty());
+    }
+    assert!(
+        confirms[0].0.detail().contains("Parser fix"),
+        "worktree detail names the child"
+    );
+    assert!(confirms[3].0.detail().contains("#12"));
+}
+
+#[test]
+fn json_opt_str_and_hash7_edge_cases() {
+    let value = json!({"name": "alpha", "blank": "", "count": 3, "none": null});
+    assert_eq!(json_opt_str(&value, "name").as_deref(), Some("alpha"));
+    // Blank, wrong-typed, null, and missing all read as absent.
+    assert_eq!(json_opt_str(&value, "blank"), None);
+    assert_eq!(json_opt_str(&value, "count"), None);
+    assert_eq!(json_opt_str(&value, "none"), None);
+    assert_eq!(json_opt_str(&value, "missing"), None);
+
+    assert_eq!(hash7("abcdef1234567890"), "abcdef1");
+    assert_eq!(hash7("abc"), "abc");
+    assert_eq!(hash7(""), "");
+    // Char-safe: a multibyte hash truncates on char boundaries.
+    assert_eq!(hash7("éééééééé"), "ééééééé");
+}

@@ -463,3 +463,285 @@ fn next_id_is_unique_and_uuid_v7_shaped() {
         );
     }
 }
+
+#[test]
+fn m7_dock_value_defaults_before_git_loads() {
+    let koko = Koko::default();
+    let state = shapes::M7DockState::from_value(&koko.m7_dock_value()).unwrap();
+    assert_eq!(state.branch, "");
+    assert_eq!(state.operation, "");
+    assert!(!state.loaded);
+    assert!(!state.writes_allowed);
+    assert_eq!(state.checked_count, 0.0);
+    assert_eq!(state.discard_confirm, "");
+    // No merge method chosen yet reads as the squash default,
+    // never an empty method the picker cannot show.
+    assert_eq!(state.merge_method, "squash");
+    assert_eq!(state.comment_label, "");
+    assert!(!state.git_log_loaded);
+}
+
+#[test]
+fn m7_dock_value_carries_git_checked_and_comment_state() {
+    let mut koko = Koko::default();
+    koko.dock.git = Some(
+        serde_json::from_value(json!({
+            "is_git": true, "branch": "feat/x", "operation": "rebase"
+        }))
+        .unwrap(),
+    );
+    koko.dock.checked = ["a.rs".to_string(), "b.rs".to_string()].into();
+    koko.dock.discard_confirm = Some(vec!["a.rs".to_string(), "b.rs".to_string()]);
+    koko.dock.commit_draft = "fix it".to_string();
+    koko.dock.merge_method = "rebase".to_string();
+    koko.dock.error = Some("boom".to_string());
+    koko.comment_path = "src/lib.rs".to_string();
+    // Line 0 is a whole-file comment: label is the bare path.
+    let state = shapes::M7DockState::from_value(&koko.m7_dock_value()).unwrap();
+    assert_eq!(state.branch, "feat/x");
+    assert_eq!(state.operation, "rebase");
+    assert!(state.loaded);
+    // A rebase in progress pauses git writes.
+    assert!(!state.writes_allowed);
+    assert_eq!(state.checked_count, 2.0);
+    assert_eq!(state.discard_confirm, "a.rs, b.rs");
+    assert_eq!(state.merge_method, "rebase");
+    assert_eq!(state.error, "boom");
+    assert_eq!(state.comment_label, "src/lib.rs");
+
+    koko.comment_line = 42;
+    koko.comment_side = "LEFT".to_string();
+    let state = shapes::M7DockState::from_value(&koko.m7_dock_value()).unwrap();
+    assert_eq!(state.comment_label, "src/lib.rs:42 (LEFT)");
+    assert_eq!(state.comment_line, 42.0);
+}
+
+#[test]
+fn m7_editor_value_names_save_states_and_tolerates_no_tab() {
+    let mut koko = Koko::default();
+    let state = shapes::M7EditorState::from_value(&koko.m7_editor_value()).unwrap();
+    assert_eq!(state.path, "");
+    assert_eq!(state.save_state, "clean");
+    assert!(!state.read_only);
+
+    let tab = |path: &str, save| koko_core::dock::EditorTab {
+        path: path.to_string(),
+        content: format!("body of {path}"),
+        version: None,
+        encoding: None,
+        read_only: path.ends_with(".lock"),
+        save,
+        idle_ticks: 0,
+    };
+    use koko_core::dock::SaveState;
+    koko.dock.editor_tabs = vec![
+        tab("a.rs", SaveState::Dirty),
+        tab("b.lock", SaveState::Conflict),
+        tab("c.rs", SaveState::Failed),
+        tab("d.rs", SaveState::Saving),
+    ];
+    for (index, word) in [(0, "dirty"), (1, "conflict"), (2, "failed"), (3, "saving")] {
+        koko.dock.active_editor = index;
+        let state = shapes::M7EditorState::from_value(&koko.m7_editor_value()).unwrap();
+        assert_eq!(state.save_state, word, "tab {index}");
+    }
+    koko.dock.active_editor = 1;
+    let state = shapes::M7EditorState::from_value(&koko.m7_editor_value()).unwrap();
+    assert_eq!(state.path, "b.lock");
+    assert!(state.read_only);
+    // A stale active index past the last tab reads as no tab,
+    // not a panic or the wrong buffer.
+    koko.dock.active_editor = 99;
+    let state = shapes::M7EditorState::from_value(&koko.m7_editor_value()).unwrap();
+    assert_eq!(state.path, "");
+    assert_eq!(state.save_state, "clean");
+
+    let rows = Vec::<shapes::M7EditorTabRow>::from_value(&koko.m7_editor_tab_rows_value()).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert!(rows.iter().all(|row| !row.active), "stale index marks none");
+    koko.dock.active_editor = 2;
+    let rows = Vec::<shapes::M7EditorTabRow>::from_value(&koko.m7_editor_tab_rows_value()).unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.active).collect::<Vec<_>>(),
+        [false, false, true, false]
+    );
+    assert_eq!(rows[2].key, "c.rs");
+}
+
+#[test]
+fn m7_file_and_preview_rows_key_by_path_and_url() {
+    let mut koko = Koko::default();
+    koko.dock.entries = vec![
+        serde_json::from_value(json!({
+            "name": "src", "path": "src", "kind": "directory"
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "name": "main.rs", "path": "src/main.rs", "kind": "file"
+        }))
+        .unwrap(),
+        // Unknown kinds from a newer daemon read as plain files.
+        serde_json::from_value(json!({
+            "name": "sock", "path": "sock", "kind": "socket"
+        }))
+        .unwrap(),
+    ];
+    let rows = Vec::<shapes::M7FileRow>::from_value(&koko.m7_file_rows_value()).unwrap();
+    assert!(rows[0].is_dir);
+    assert!(!rows[1].is_dir && !rows[2].is_dir);
+    assert_eq!(rows[1].key, "src/main.rs");
+    assert_eq!(rows[1].name, "main.rs");
+
+    koko.dock.preview_servers = vec![
+        serde_json::from_value(json!({
+            "url": "http://localhost:5173", "port": 5173,
+            "title": "Vite", "framework": "vite"
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({"url": "http://localhost:3000", "port": 3000})).unwrap(),
+    ];
+    let rows = Vec::<shapes::M7PreviewRow>::from_value(&koko.m7_preview_rows_value()).unwrap();
+    assert_eq!(rows[0].key, "http://localhost:5173");
+    assert_eq!(rows[0].port, 5173.0);
+    assert_eq!(rows[0].title, "Vite");
+    // Missing title/framework render empty, not a guessed name.
+    assert_eq!(rows[1].title, "");
+    assert_eq!(rows[1].framework, "");
+}
+
+#[test]
+fn m7_history_rows_mask_exit_and_secret_state() {
+    let mut koko = Koko::default();
+    koko.dock.history = vec![
+        serde_json::from_value(json!({
+            "id": 1, "cwd": "/work", "display_command": "cargo test",
+            "exit_code": 0
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "id": 2, "cwd": "/work", "display_command": "export TOKEN=***",
+            "secret_like": true
+        }))
+        .unwrap(),
+    ];
+    let rows = Vec::<shapes::M7HistoryRow>::from_value(&koko.m7_history_rows_value()).unwrap();
+    assert_eq!(rows[0].key, "history-1");
+    assert_eq!(rows[0].exit_code, 0.0);
+    assert!(!rows[0].secret_like);
+    // Still running / unknown exit reads -1, never a fake 0.
+    assert_eq!(rows[1].exit_code, -1.0);
+    assert!(rows[1].secret_like);
+    assert_eq!(rows[1].command, "export TOKEN=***");
+}
+
+#[test]
+fn m7_pull_rows_label_checks_queue_and_draft() {
+    let mut koko = Koko::default();
+    koko.dock.pulls = vec![
+        serde_json::from_value(json!({
+            "number": 7, "title": "Fix", "url": "https://x/7",
+            "is_draft": true, "head": "feat", "base": "main",
+            "checks_summary": {"passed": 3, "total": 5, "failed": 2},
+            "merge_queue": {"position": 2, "state": "QUEUED"}
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({
+            "number": 8, "title": "Docs", "url": "https://x/8",
+            "head": "docs", "base": "main",
+            "checks_summary": {"passed": 5, "total": 5, "failed": 0}
+        }))
+        .unwrap(),
+        serde_json::from_value(json!({"number": 9, "title": "Bare"})).unwrap(),
+    ];
+    let rows = Vec::<shapes::M7PullRow>::from_value(&koko.m7_pull_rows_value()).unwrap();
+    let by_number = |n: f64| rows.iter().find(|row| row.number == n).unwrap();
+    let seven = by_number(7.0);
+    assert_eq!(seven.key, "pr-7");
+    assert!(seven.is_draft);
+    assert_eq!(seven.checks_label, "3/5 checks, 2 failed");
+    assert_eq!(seven.queue_label, "Queued #2 (queued)");
+    assert_eq!(by_number(8.0).checks_label, "5/5 checks");
+    // No checks summary and no queue: both labels stay empty.
+    assert_eq!(by_number(9.0).checks_label, "");
+    assert_eq!(by_number(9.0).queue_label, "");
+}
+
+#[test]
+fn m7_change_rows_sort_conflicts_first_and_gate_stage() {
+    let mut koko = Koko::default();
+    koko.dock.git = Some(
+        serde_json::from_value(json!({
+            "is_git": true,
+            "files": [
+                {"path": "b.rs", "unstaged": true},
+                {"path": "a.rs", "staged": true, "old_path": "old.rs"},
+                {"path": "z.rs", "conflicted": true, "unstaged": true},
+                {"path": "new.rs", "untracked": true}
+            ]
+        }))
+        .unwrap(),
+    );
+    koko.dock.checked = ["b.rs".to_string()].into();
+    let rows = Vec::<shapes::M7ChangeRow>::from_value(&koko.m7_change_rows_value()).unwrap();
+    let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
+    assert_eq!(paths, ["z.rs", "a.rs", "b.rs", "new.rs"]);
+    // Conflicted files offer neither stage nor unstage.
+    assert!(!rows[0].can_stage && !rows[0].can_unstage);
+    assert_eq!(rows[1].old_path, "old.rs");
+    assert!(rows[1].can_unstage && !rows[1].can_stage);
+    assert!(rows[2].checked && rows[2].can_stage);
+    assert!(rows[3].untracked && rows[3].can_stage && !rows[3].checked);
+    // Without git status there are no change rows at all.
+    koko.dock.git = None;
+    assert!(
+        Vec::<shapes::M7ChangeRow>::from_value(&koko.m7_change_rows_value())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn patch_line_and_git_log_rows_empty_then_populated() {
+    let mut koko = Koko::default();
+    assert!(
+        Vec::<shapes::PatchLineRow>::from_value(&koko.patch_line_rows_value())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        Vec::<shapes::M7GitLogRow>::from_value(&koko.m7_git_log_rows_value())
+            .unwrap()
+            .is_empty(),
+        "no folded page, no rows"
+    );
+
+    koko.shell.changes.patch_text = "@@ -1,2 +1,2 @@\n-old line\n+new line\n context\n".to_string();
+    let rows = Vec::<shapes::PatchLineRow>::from_value(&koko.patch_line_rows_value()).unwrap();
+    assert!(!rows.is_empty());
+    assert_eq!(rows[0].key, "patch-0");
+    assert!(
+        rows.iter().any(|row| row.text.contains("new line")),
+        "{rows:?}"
+    );
+
+    koko.m8.git_log = Some((
+        "t1".to_string(),
+        serde_json::from_value(json!({"commits": [{
+            "hash": "abcdef1234567890", "subject": "fix parser",
+            "author": "Grope", "date": "2026-12-19"
+        }]}))
+        .unwrap(),
+    ));
+    let rows = Vec::<shapes::M7GitLogRow>::from_value(&koko.m7_git_log_rows_value()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "abcdef1234567890");
+    assert_eq!(rows[0].subject, "fix parser");
+    assert_eq!(rows[0].date, "2026-12-19");
+}
+
+#[test]
+fn export_value_empty_without_a_transcript() {
+    let koko = Koko::default();
+    let state = shapes::ExportState::from_value(&koko.export_value()).unwrap();
+    assert_eq!(state.markdown, "");
+}
