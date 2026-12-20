@@ -282,6 +282,19 @@ impl Koko {
             .collect()
     }
 
+    /// Notes page empty line: loading copy before the first notes
+    /// load lands, loaded-empty copy after; never "No notes yet."
+    /// pre-load.
+    pub(crate) fn notes_empty(&self) -> String {
+        if !self.m8.notes_loaded {
+            return "Loading notes\u{2026}".to_string();
+        }
+        if self.m8.notes.is_empty() {
+            return "No notes yet.".to_string();
+        }
+        String::new()
+    }
+
     pub(crate) fn note_search_empty(&self) -> String {
         if self.m8_note_search_query.trim().is_empty() {
             return String::new();

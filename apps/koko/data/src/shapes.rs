@@ -3101,6 +3101,7 @@ pub struct M8State {
     pub schedule_runs_empty: ::std::string::String,
     pub note_search_query: ::std::string::String,
     pub note_search_empty: ::std::string::String,
+    pub notes_empty: ::std::string::String,
     pub tidy_project_name: ::std::string::String,
     pub tidy_summary: ::std::string::String,
     pub tidy_offer: ::core::primitive::bool,
@@ -3155,6 +3156,7 @@ impl ContractValue for M8State {
                 self.schedule_runs_empty.to_value(),
                 self.note_search_query.to_value(),
                 self.note_search_empty.to_value(),
+                self.notes_empty.to_value(),
                 self.tidy_project_name.to_value(),
                 self.tidy_summary.to_value(),
                 self.tidy_offer.to_value(),
@@ -3166,7 +3168,7 @@ impl ContractValue for M8State {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 49 {
+        if fields.len() != 50 {
             return None;
         }
         Some(Self {
@@ -3216,9 +3218,10 @@ impl ContractValue for M8State {
             schedule_runs_empty: ContractValue::from_value(&fields[43])?,
             note_search_query: ContractValue::from_value(&fields[44])?,
             note_search_empty: ContractValue::from_value(&fields[45])?,
-            tidy_project_name: ContractValue::from_value(&fields[46])?,
-            tidy_summary: ContractValue::from_value(&fields[47])?,
-            tidy_offer: ContractValue::from_value(&fields[48])?,
+            notes_empty: ContractValue::from_value(&fields[46])?,
+            tidy_project_name: ContractValue::from_value(&fields[47])?,
+            tidy_summary: ContractValue::from_value(&fields[48])?,
+            tidy_offer: ContractValue::from_value(&fields[49])?,
         })
     }
 }

@@ -93,6 +93,7 @@ impl Koko {
             schedule_runs_empty: self.schedule_runs_empty(),
             note_search_query: self.m8_note_search_query.clone(),
             note_search_empty: self.note_search_empty(),
+            notes_empty: self.notes_empty(),
             tidy_project_name: self.tidy_project_name(),
             tidy_summary: self.tidy_summary(),
             tidy_offer: self.m8_tidy_note.is_empty()

@@ -47,7 +47,7 @@ type TaskRow = { key: string, id: string, taskKey: string, title: string, status
 
 type GitGraphRow = { key: string, hash: string, shortHash: string, subject: string, author: string, date: string, refs: string, lanes: string, lane: number, laneCount: number, isHead: bool, isMerge: bool }
 
-type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool, editorTimingKind: string, editorDays: string, editorProviderKind: string, editorModel: string, editorRootsRevision: number, browsePath: string, browseParent: string, browseHasMore: bool, scanPath: string, scanSummary: string, scanMembersNote: string, scanMembersEligible: bool, scanCanApplyMembers: bool, scanSelectedCount: number, detailKind: string, detailTitle: string, detailSummary: string, detailCanRetry: bool, detailRetryConfirm: bool, scheduleDetailId: string, scheduleDetailTitle: string, scheduleRunsEmpty: string, noteSearchQuery: string, noteSearchEmpty: string, tidyProjectName: string, tidySummary: string, tidyOffer: bool }
+type M8State = { sidebarView: string, searchTab: string, error: string, scheduleCount: number, noteCount: number, taskCount: number, hasMoreSearch: bool, gitGraphQuery: string, gitGraphLoading: bool, gitGraphError: string, gitGraphBranch: string, gitGraphHasMore: bool, gitGraphEmpty: string, editorKind: string, editorId: string, editorTitle: string, editorBody: string, editorTime: string, editorProjectId: string, editorPreview: string, editorProblems: string, editorLoading: bool, editorTimingKind: string, editorDays: string, editorProviderKind: string, editorModel: string, editorRootsRevision: number, browsePath: string, browseParent: string, browseHasMore: bool, scanPath: string, scanSummary: string, scanMembersNote: string, scanMembersEligible: bool, scanCanApplyMembers: bool, scanSelectedCount: number, detailKind: string, detailTitle: string, detailSummary: string, detailCanRetry: bool, detailRetryConfirm: bool, scheduleDetailId: string, scheduleDetailTitle: string, scheduleRunsEmpty: string, noteSearchQuery: string, noteSearchEmpty: string, notesEmpty: string, tidyProjectName: string, tidySummary: string, tidyOffer: bool }
 
 type PickerRow = { key: string, id: string, label: string, selected: bool }
 
@@ -2268,8 +2268,8 @@ component Koko
                             text "Save" font-size="12px" color="accent.controlText"
                           button press=closeM8Editor testId="note-editor-cancel" height="30px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
                             text "Cancel" font-size="12px"
-                    if notes.length == 0
-                      text "No notes yet." color="text.secondary" font-size="12px" testId="notes-empty"
+                    if m8.notesEmpty != ""
+                      text m8.notesEmpty color="text.secondary" font-size="12px" testId="notes-empty"
                     list id="note-rows" listStyle="none" flex=1 min-height=0 testId="notes-list"
                       section
                         for n in notes key=n.key

@@ -242,3 +242,20 @@ fn dock_project_brief_row_opens_brief_or_stays_inert() {
     assert_eq!(koko.m8_editor.id, "brief-1");
     assert_eq!(koko.shell.rail_page, "notes");
 }
+
+#[test]
+fn notes_page_empty_copy_waits_for_first_load() {
+    let mut koko = dock_koko();
+    assert_eq!(koko.notes_empty(), "Loading notes\u{2026}");
+    fold_notes_answer(&mut koko, json!([]));
+    assert_eq!(koko.notes_empty(), "No notes yet.");
+    fold_notes_answer(
+        &mut koko,
+        json!([{
+            "id": "n1", "scope": "global", "title": "Plan",
+            "preview": "body", "updated_at": "2026-12-19T00:00:00Z",
+            "revision": 2
+        }]),
+    );
+    assert_eq!(koko.notes_empty(), "");
+}
