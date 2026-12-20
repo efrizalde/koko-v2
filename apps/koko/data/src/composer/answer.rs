@@ -45,7 +45,12 @@ impl Koko {
                 ok()
             }
             "composerEdit" => {
-                let text = arg_str(args, 0);
+                // A missing/non-string text names no edit:
+                // reading it as "" would wipe the draft (and
+                // persist the wipe). An explicit "" clears.
+                let Some(text) = arg_str_opt(args, 0) else {
+                    return ok();
+                };
                 // A bogus caret cast to usize saturates
                 // infinity to usize::MAX, which later caret
                 // arithmetic (restore after a failed upload)
@@ -202,12 +207,28 @@ impl Koko {
                 ok()
             }
             "pickModel" => {
-                let frames = self.pick_model(&arg_str(args, 0), &arg_str(args, 1));
+                // No picker row names an empty provider, and a
+                // missing/non-string model is not the default
+                // row (explicit ""): either would retarget the
+                // draft at a provider/model nobody picked.
+                let (Some(kind), Some(model)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
+                    return ok();
+                };
+                if kind.is_empty() {
+                    return ok();
+                }
+                let frames = self.pick_model(&kind, &model);
                 self.send_frames(store, &frames);
                 ok()
             }
             "pickAgent" => {
-                self.composer.model_agent = arg_str(args, 0);
+                // An empty/missing kind names no agent: it
+                // would clear the chosen agent, reset the cap,
+                // and fetch a catalog for kind "".
+                let Some(kind) = arg_str_opt(args, 0).filter(|k| !k.is_empty()) else {
+                    return ok();
+                };
+                self.composer.model_agent = kind;
                 self.composer.model_cap = 12;
                 let provider = ProviderInstance {
                     kind: self.composer.model_agent.clone(),
@@ -226,7 +247,11 @@ impl Koko {
                 ok()
             }
             "modelSearch" => {
-                self.composer.model_search = arg_str(args, 0);
+                // Missing/non-string keeps the live query;
+                // an explicit "" still clears it.
+                if let Some(query) = arg_str_opt(args, 0) {
+                    self.composer.model_search = query;
+                }
                 ok()
             }
             "modelMore" => {
@@ -234,27 +259,58 @@ impl Koko {
                 ok()
             }
             "toggleFavorite" => {
-                self.toggle_favorite(&arg_str(args, 0), &arg_str(args, 1));
+                // An empty/missing id would persist a ":"
+                // favorite no row can ever toggle back off.
+                let (Some(kind), Some(model)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
+                    return ok();
+                };
+                if kind.is_empty() || model.is_empty() {
+                    return ok();
+                }
+                self.toggle_favorite(&kind, &model);
                 ok()
             }
             "pickEffort" => {
-                let frames = self.pick_effort(&arg_str(args, 0));
+                // Missing/non-string keeps the chosen effort;
+                // explicit "" is the default row and clears.
+                let Some(level) = arg_str_opt(args, 0) else {
+                    return ok();
+                };
+                let frames = self.pick_effort(&level);
                 self.send_frames(store, &frames);
                 ok()
             }
             "pickPermission" => {
+                // Only the picker's modes exist; an unknown
+                // word parses as supervised and would persist
+                // that over the chosen mode.
+                if !matches!(
+                    arg_str(args, 0).as_str(),
+                    "supervised" | "accept-edits" | "auto" | "full-access"
+                ) {
+                    return ok();
+                }
                 let frames = self.pick_permission(PermissionMode::parse(&arg_str(args, 0)));
                 self.send_frames(store, &frames);
                 ok()
             }
             "pickBranch" => {
-                let name = arg_str(args, 0);
+                // Missing/non-string keeps the chosen branch;
+                // explicit "" is the default-branch row.
+                let Some(name) = arg_str_opt(args, 0) else {
+                    return ok();
+                };
                 self.composer.base_branch = if name.is_empty() { None } else { Some(name) };
                 self.composer.persist_dirty = true;
                 ok()
             }
             "pickCheckout" => {
-                self.composer.use_worktree = matches!(args.first(), Some(Value::Bool(true)));
+                // A missing/non-bool arg names no checkout:
+                // reading it as off would persist worktree off.
+                let Some(Value::Bool(worktree)) = args.first() else {
+                    return ok();
+                };
+                self.composer.use_worktree = *worktree;
                 self.composer.persist_dirty = true;
                 ok()
             }
