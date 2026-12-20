@@ -190,11 +190,14 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
             if total > 0 && (passed > 0 || failed > 0 || pending > 0) {
                 return counts_label(passed, failed, pending, total);
             }
-            match map
-                .get("state")
-                .or_else(|| map.get("status"))
-                .and_then(Value::as_str)
-                .map_or_else(String::new, wire_word)
+            // A blank state word is no word: it must not
+            // shadow a real status beside it.
+            match ["state", "status"]
+                .iter()
+                .filter_map(|key| map.get(*key).and_then(Value::as_str))
+                .map(wire_word)
+                .find(|word| !word.is_empty())
+                .unwrap_or_default()
                 .as_str()
             {
                 "success" | "passing" => "Checks passing".to_string(),
@@ -208,12 +211,15 @@ fn pr_checks_label(detail: &koko_protocol::surfaces::PullRequestDetail) -> Strin
             let mut failed = 0u64;
             let mut pending = 0u64;
             for item in items {
-                let word = item
-                    .get("conclusion")
-                    .or_else(|| item.get("status"))
-                    .or_else(|| item.get("state"))
-                    .and_then(Value::as_str)
-                    .map_or_else(String::new, wire_word);
+                // Blank words fall through like absent ones:
+                // a blank conclusion must not hide a success
+                // status and read as pending forever.
+                let word = ["conclusion", "status", "state"]
+                    .iter()
+                    .filter_map(|key| item.get(*key).and_then(Value::as_str))
+                    .map(wire_word)
+                    .find(|word| !word.is_empty())
+                    .unwrap_or_default();
                 match word.as_str() {
                     "success" | "passed" | "passing" => passed += 1,
                     "failure" | "failed" | "cancelled" | "canceled" | "timed_out" => failed += 1,
@@ -266,6 +272,10 @@ pub fn pull_request_presentation(
         "Blocked by branch protection".to_string()
     } else if merge_state == "behind" {
         "Branch is behind base".to_string()
+    } else if merge_state == "unknown" {
+        // GitHub's UNKNOWN means mergeability is still being
+        // computed; offering merge on it is fail-open.
+        "Mergeability unknown".to_string()
     } else {
         String::new()
     };
@@ -280,10 +290,10 @@ pub fn pull_request_presentation(
         checks_label: pr_checks_label(detail),
         review_label: pr_review_label(detail),
         diffstat: format!("+{} -{}", detail.additions, detail.deletions),
-        head: detail.head.clone(),
-        base: detail.base.clone(),
-        branch_label: if !detail.head.is_empty() && !detail.base.is_empty() {
-            format!("{} → {}", detail.head, detail.base)
+        head: detail.head.trim().to_string(),
+        base: detail.base.trim().to_string(),
+        branch_label: if !detail.head.trim().is_empty() && !detail.base.trim().is_empty() {
+            format!("{} → {}", detail.head.trim(), detail.base.trim())
         } else {
             String::new()
         },
@@ -332,7 +342,7 @@ pub fn approval_row_text(
     decision: Option<&ApprovalDecision>,
     origin: ApprovalOrigin,
 ) -> String {
-    let summary = if approval.summary.is_empty() {
+    let summary = if approval.summary.trim().is_empty() {
         tool_line(
             &ToolCall {
                 id: approval.tool_call_id.clone().unwrap_or_default(),
@@ -344,7 +354,7 @@ pub fn approval_row_text(
         )
         .detail
     } else {
-        approval.summary.clone()
+        approval.summary.trim().to_string()
     };
     match decision {
         Some(ApprovalDecision::AllowOnce) => {

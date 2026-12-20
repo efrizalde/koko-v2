@@ -389,6 +389,9 @@ pub fn native_command_specs(
     provider_kind: &str,
 ) -> Vec<NativeCommandSpec> {
     let kind = kind_word(provider_kind);
+    // One row per invocation: the same command listed
+    // twice (padded/cased) is one command, first wins.
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     commands
         .iter()
         .filter(|c| {
@@ -424,6 +427,7 @@ pub fn native_command_specs(
             }
             !name.eq_ignore_ascii_case("compact") || (kind == "omp" && !c.subcommands.is_empty())
         })
+        .filter(|c| seen.insert(c.name.trim().to_lowercase()))
         .map(|c| {
             let raw = c.name.trim();
             let name = if raw.eq_ignore_ascii_case("compact")
@@ -439,7 +443,7 @@ pub fn native_command_specs(
                 label: command_label(&name),
                 name,
                 invocation: raw.to_string(),
-                description: c.description.clone(),
+                description: c.description.trim().to_string(),
             }
         })
         .collect()

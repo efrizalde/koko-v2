@@ -72,8 +72,9 @@ pub fn is_snoozed(org: Option<&ThreadOrg>, now_ms: i64) -> bool {
 #[must_use]
 pub fn snooze_woke_unseen(org: Option<&ThreadOrg>, seen_woke_at: Option<&str>) -> bool {
     org.and_then(|o| o.snooze_woke_at.as_deref())
-        .filter(|woke| !woke.trim().is_empty())
-        .is_some_and(|woke| Some(woke) != seen_woke_at)
+        .map(str::trim)
+        .filter(|woke| !woke.is_empty())
+        .is_some_and(|woke| seen_woke_at.map(str::trim) != Some(woke))
 }
 
 /// The Activity group one thread belongs to. Snoozed threads
@@ -156,6 +157,68 @@ pub struct ActivityInput<'a> {
     pub now_ms: i64,
 }
 
+/// Row tags: trimmed, blank dropped, duplicates (any
+/// casing) listed once, first spelling wins.
+fn clean_tags(tags: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.trim();
+        if !tag.is_empty() && !out.iter().any(|known| known.eq_ignore_ascii_case(tag)) {
+            out.push(tag.to_string());
+        }
+    }
+    out
+}
+
+/// One Activity thread row from its summary + org overlay.
+fn activity_thread_row(
+    input: &ActivityInput,
+    names: &HashMap<&str, &str>,
+    t: &ThreadSummary,
+) -> ActivityRow {
+    let org = input.org.get(&t.id).or_else(|| input.org.get(t.id.trim()));
+    ActivityRow::Thread {
+        id: t.id.trim().to_string(),
+        project_id: t.project_id.trim().to_string(),
+        project_name: if is_free_chat_project(t.project_id.trim()) {
+            String::new()
+        } else {
+            names
+                .get(t.project_id.trim())
+                .copied()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        },
+        title: if t.title.trim().is_empty() {
+            "Untitled".to_string()
+        } else {
+            t.title.clone()
+        },
+        provider_kind: t.provider.kind.trim().to_string(),
+        glyph: glyph_state(
+            t,
+            input.activity.get(&t.id),
+            if input.unread.contains(&t.id) {
+                ReadState::Unread
+            } else {
+                ReadState::Read
+            },
+        ),
+        selected: input
+            .selected_id
+            .map(str::trim)
+            .is_some_and(|id| !id.is_empty() && id == t.id.trim()),
+        tags: org.map_or_default(|o| clean_tags(&o.tags)),
+        side_chat: org.is_some_and(ThreadOrg::is_side_chat),
+        snoozed_until: org
+            .and_then(|o| o.snoozed_until.as_deref())
+            .map(str::trim)
+            .filter(|until| !until.is_empty())
+            .map(str::to_string),
+    }
+}
+
 /// Builds Activity rows. Ordering: Needs attention and Recent
 /// by recency; Working keeps the daemon list's stable order so
 /// running rows do not jump as they update (#806); Snoozed by
@@ -166,16 +229,24 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
     let names: HashMap<&str, &str> = input
         .projects
         .iter()
-        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .map(|p| (p.id.trim(), p.name.as_str()))
         .collect();
     let mut grouped: HashMap<ActivityGroupKey, Vec<&ThreadSummary>> = HashMap::new();
+    // One row per thread: blank ids name no thread and a
+    // padded duplicate is the same row listed twice.
+    let mut seen: HashSet<String> = HashSet::new();
     for t in input.threads {
+        let id = t.id.trim();
+        if id.is_empty() || !seen.insert(id.to_string()) {
+            continue;
+        }
         if t.status == ThreadStatus::Archived || t.is_child() {
             continue;
         }
-        let org = input.org.get(&t.id);
-        if let Some(tag) = input.tag {
-            let has = org.is_some_and(|o| o.tags.iter().any(|x| x.eq_ignore_ascii_case(tag)));
+        let org = input.org.get(&t.id).or_else(|| input.org.get(id));
+        if let Some(tag) = input.tag.map(str::trim).filter(|tag| !tag.is_empty()) {
+            let has =
+                org.is_some_and(|o| o.tags.iter().any(|x| x.trim().eq_ignore_ascii_case(tag)));
             if !has {
                 continue;
             }
@@ -226,39 +297,7 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
             count: threads.len(),
         });
         for t in threads {
-            let org = input.org.get(&t.id);
-            rows.push(ActivityRow::Thread {
-                id: t.id.clone(),
-                project_id: t.project_id.clone(),
-                project_name: if is_free_chat_project(&t.project_id) {
-                    String::new()
-                } else {
-                    names
-                        .get(t.project_id.as_str())
-                        .copied()
-                        .unwrap_or_default()
-                        .to_string()
-                },
-                title: if t.title.trim().is_empty() {
-                    "Untitled".to_string()
-                } else {
-                    t.title.clone()
-                },
-                provider_kind: t.provider.kind.clone(),
-                glyph: glyph_state(
-                    t,
-                    input.activity.get(&t.id),
-                    if input.unread.contains(&t.id) {
-                        ReadState::Unread
-                    } else {
-                        ReadState::Read
-                    },
-                ),
-                selected: input.selected_id == Some(t.id.as_str()),
-                tags: org.map_or_default(|o| o.tags.clone()),
-                side_chat: org.is_some_and(ThreadOrg::is_side_chat),
-                snoozed_until: org.and_then(|o| o.snoozed_until.clone()),
-            });
+            rows.push(activity_thread_row(input, &names, t));
         }
     }
     rows
@@ -294,12 +333,15 @@ pub fn empty_project_ids(projects: &[ProjectDetail], threads: &[ThreadSummary]) 
     let busy: HashSet<&str> = threads
         .iter()
         .filter(|t| t.status != ThreadStatus::Archived && !t.is_child())
-        .map(|t| t.project_id.as_str())
+        .map(|t| t.project_id.trim())
         .collect();
     projects
         .iter()
-        .filter(|p| !is_free_chat_project(&p.id) && !busy.contains(p.id.as_str()))
-        .map(|p| p.id.clone())
+        .filter(|p| {
+            let id = p.id.trim();
+            !id.is_empty() && !is_free_chat_project(id) && !busy.contains(id)
+        })
+        .map(|p| p.id.trim().to_string())
         .collect()
 }
 
@@ -314,10 +356,18 @@ pub fn tag_counts<S: std::hash::BuildHasher>(
     let mut ids: Vec<&String> = org.keys().collect();
     ids.sort();
     for o in ids.into_iter().filter_map(|id| org.get(id)) {
+        // Count threads carrying the tag, not spellings:
+        // blank tags name nothing and one thread listing a
+        // tag twice (padded/cased) still counts once.
+        let mut counted: HashSet<String> = HashSet::new();
         for tag in &o.tags {
+            let tag = tag.trim();
+            if tag.is_empty() || !counted.insert(tag.to_lowercase()) {
+                continue;
+            }
             let entry = counts
                 .entry(tag.to_lowercase())
-                .or_insert_with(|| (tag.clone(), 0));
+                .or_insert_with(|| (tag.to_string(), 0));
             entry.1 += 1;
         }
     }

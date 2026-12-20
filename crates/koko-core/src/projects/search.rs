@@ -79,20 +79,30 @@ impl HistorySearchState {
         // re-query the first page as if it were the next.
         self.next_cursor = result
             .next_cursor
-            .clone()
-            .filter(|cursor| !cursor.trim().is_empty());
-        let mut seen: HashSet<&str> = self.hit_ids.iter().map(String::as_str).collect();
+            .as_deref()
+            .map(str::trim)
+            .filter(|cursor| !cursor.is_empty())
+            .map(str::to_string);
+        let mut seen: HashSet<String> = self
+            .hit_ids
+            .iter()
+            .map(|id| id.trim().to_string())
+            .collect();
         let mut added = Vec::new();
         for hit in &result.threads {
             // A hit with no id cannot be opened and carries
             // nothing but the id here, so it drops instead of
             // collapsing every blank hit into one blank row.
-            if hit.thread.id.trim().is_empty() {
+            // Padding is not identity: a padded copy of a hit
+            // already listed is the same thread, and the id
+            // kept is the openable trimmed one.
+            let id = hit.thread.id.trim();
+            if id.is_empty() {
                 continue;
             }
             // Insert as we go: duplicates inside one page drop too.
-            if seen.insert(hit.thread.id.as_str()) {
-                added.push(hit.thread.id.clone());
+            if seen.insert(id.to_string()) {
+                added.push(id.to_string());
             }
         }
         self.hit_ids.extend(added.iter().cloned());
@@ -105,8 +115,10 @@ impl HistorySearchState {
         }
         self.params.cursor = Some(
             self.next_cursor
-                .clone()
-                .filter(|cursor| !cursor.trim().is_empty())?,
+                .as_deref()
+                .map(str::trim)
+                .filter(|cursor| !cursor.is_empty())?
+                .to_string(),
         );
         self.loading = true;
         Some(effect(
@@ -198,16 +210,23 @@ impl FindState {
         // The part is part of the identity: one tool call can
         // match in its input and its output at the same
         // offset, and those are two hits, not a repeat.
-        let mut seen: HashSet<(i64, ThreadFindPart, &str, u32)> = self
+        // Padding is not identity either, and a blank item
+        // id has no identity to dedupe on: blank-id hits
+        // list rather than collapsing into one.
+        let mut seen: HashSet<(i64, ThreadFindPart, String, u32)> = self
             .hits
             .iter()
-            .map(|h| (h.seq, h.part, h.item_id.as_str(), h.offset))
+            .filter(|h| !h.item_id.trim().is_empty())
+            .map(|h| (h.seq, h.part, h.item_id.trim().to_string(), h.offset))
             .collect();
         // Insert as we go: duplicates inside one page drop too.
         let fresh: Vec<ThreadFindHit> = result
             .hits
             .iter()
-            .filter(|h| seen.insert((h.seq, h.part, h.item_id.as_str(), h.offset)))
+            .filter(|h| {
+                h.item_id.trim().is_empty()
+                    || seen.insert((h.seq, h.part, h.item_id.trim().to_string(), h.offset))
+            })
             .cloned()
             .collect();
         self.hits.extend(fresh);
@@ -340,26 +359,31 @@ impl GitLogState {
         if offset == 0 {
             self.commits.clear();
         }
-        let mut seen: HashSet<&str> = self
+        let mut seen: HashSet<String> = self
             .commits
             .iter()
-            .map(|c| c.hash.as_str())
-            .filter(|hash| !hash.trim().is_empty())
+            .map(|c| c.hash.trim().to_string())
+            .filter(|hash| !hash.is_empty())
             .collect();
         // Insert as we go: duplicates inside one page drop
-        // too. A commit with no hash has no identity to
-        // dedupe on, so it always lists rather than
-        // collapsing every hashless commit into one row.
+        // too, padded spellings included. A commit with no
+        // hash has no identity to dedupe on, so it always
+        // lists rather than collapsing every hashless commit
+        // into one row.
         let fresh: Vec<GitLogEntry> = result
             .commits
             .iter()
-            .filter(|c| c.hash.trim().is_empty() || seen.insert(c.hash.as_str()))
+            .filter(|c| c.hash.trim().is_empty() || seen.insert(c.hash.trim().to_string()))
             .cloned()
             .collect();
         self.commits.extend(fresh);
         self.fetched =
             offset.saturating_add(u32::try_from(result.commits.len()).unwrap_or(u32::MAX));
-        self.branch = result.branch;
+        // A blank branch names no branch.
+        self.branch = result
+            .branch
+            .map(|branch| branch.trim().to_string())
+            .filter(|branch| !branch.is_empty());
         // An empty page cannot advance the offset; paging
         // stops even if the daemon still claims more.
         self.has_more = result.has_more && !result.commits.is_empty();

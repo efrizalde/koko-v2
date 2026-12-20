@@ -964,3 +964,46 @@ fn blank_parent_and_coordinator_ids_name_nothing() {
         .expect("thread row");
     assert_eq!(row, ("Untitled".to_string(), false));
 }
+
+#[test]
+fn attention_delegated_children_and_duplicate_rows_never_ring() {
+    // A delegated child is a child: it never asks for the
+    // reader itself (its parent carries the pending kind).
+    let mut delegated = thread("kid", "p1", "Kid", "2026-12-19T10:00:00Z");
+    delegated.status = ThreadStatus::Failed;
+    delegated.delegation = Some(serde_json::json!({"status": "failed"}));
+    assert_eq!(
+        attention_kind(&delegated, None, ReadState::Unread, None),
+        None
+    );
+    // Duplicate/padded rows ring once; blank ids never ring.
+    let mut failed = thread(" t1 ", " p1 ", "One", "2026-12-19T10:00:00Z");
+    failed.status = ThreadStatus::Failed;
+    let dup = thread("t1", "p1", "Copy", "2026-12-19T11:00:00Z");
+    let mut dup = dup;
+    dup.status = ThreadStatus::Failed;
+    let mut blank = thread("  ", "p1", "Blank", "2026-12-19T12:00:00Z");
+    blank.status = ThreadStatus::Failed;
+    let items = attention_items(
+        &[failed, dup, blank],
+        &HashMap::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].thread_id, "t1");
+    assert_eq!(items[0].project_id, "p1");
+    assert_eq!(next_attention_thread_id(&items, Some(" t1 ")), Some("t1"));
+    // Marking a blank id unread signals nothing; a padded
+    // id marks the trimmed thread and lifts its dismissal.
+    let (unread, dismissals) = mark_unread_signals(
+        &HashSet::new(),
+        &HashMap::from([("t1".to_string(), 5)]),
+        "  ",
+    );
+    assert!(unread.is_empty());
+    assert_eq!(dismissals.get("t1"), Some(&5));
+    let (unread, dismissals) = mark_unread_signals(&unread, &dismissals, " t1 ");
+    assert!(unread.contains("t1"));
+    assert!(dismissals.is_empty());
+}

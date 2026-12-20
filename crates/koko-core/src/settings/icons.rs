@@ -105,6 +105,14 @@ impl IconSelection {
     /// unknown, deleted, corrupt — reads as the default.
     #[must_use]
     pub fn resolve(saved: Option<&str>, installed: BTreeSet<String>) -> Self {
+        // Padding is not part of a pack id: a persisted
+        // " neon " is the installed neon pack, and a blank
+        // entry installs nothing.
+        let installed = installed
+            .into_iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect();
         let mut selection = Self {
             selected: DEFAULT_ICON_SET.to_string(),
             installed,
@@ -115,12 +123,13 @@ impl IconSelection {
         selection
     }
 
-    /// Whether `id` can draw right now. Pack ids are exact;
-    /// a blank id names no pack even if a corrupt installed
-    /// set contains one.
+    /// Whether `id` can draw right now. Padding is not
+    /// part of a pack id; a blank id names no pack even if
+    /// a corrupt installed set contains one.
     #[must_use]
     pub fn can_draw(&self, id: &str) -> bool {
-        !id.trim().is_empty()
+        let id = id.trim();
+        !id.is_empty()
             && (PREDOWNLOADED_PACKS.iter().any(|p| p.id == id) || self.installed.contains(id))
     }
 
@@ -128,7 +137,7 @@ impl IconSelection {
     /// rather than blank glyphs; returns the effective selection.
     pub fn select(&mut self, id: &str) -> &str {
         self.selected = if self.can_draw(id) {
-            id.to_string()
+            id.trim().to_string()
         } else {
             DEFAULT_ICON_SET.to_string()
         };
@@ -143,7 +152,8 @@ impl IconSelection {
 
     /// Mark a downloadable pack installed (after verified install).
     pub fn mark_installed(&mut self, id: &str) {
-        if !id.trim().is_empty() {
+        let id = id.trim();
+        if !id.is_empty() {
             self.installed.insert(id.to_string());
         }
     }
@@ -151,6 +161,7 @@ impl IconSelection {
     /// Mark a pack deleted; deleting the active set falls back to the
     /// default immediately.
     pub fn mark_deleted(&mut self, id: &str) {
+        let id = id.trim();
         self.installed.remove(id);
         // Fall back only when the active set can no longer draw; a
         // predownloaded set is not deletable and stays selected.
@@ -253,5 +264,23 @@ mod tests {
         assert_eq!(selection.select(""), DEFAULT_ICON_SET);
         selection.mark_installed(" ");
         assert!(!selection.can_draw(" "));
+    }
+
+    #[test]
+    fn padded_pack_ids_are_the_same_pack() {
+        // Persisted padding must not strand an installed
+        // pack on the default, nor store a padded id that
+        // later exact lookups miss.
+        let mut selection =
+            IconSelection::resolve(Some(" neon "), installed(&[" neon ", " ", "neon"]));
+        assert_eq!(selection.selected(), "neon");
+        assert_eq!(selection.installed(), &installed(&["neon"]));
+        assert!(selection.can_draw(" neon "));
+        assert_eq!(selection.select(" clay "), "clay");
+        selection.mark_installed(" glow ");
+        assert_eq!(selection.select("glow"), "glow");
+        selection.mark_deleted(" glow ");
+        assert_eq!(selection.selected(), DEFAULT_ICON_SET);
+        assert!(!selection.can_draw("glow"));
     }
 }

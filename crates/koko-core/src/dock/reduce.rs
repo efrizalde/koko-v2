@@ -58,7 +58,8 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::ToggleChecked(path) => {
-            if !state.checked.remove(&path) {
+            // A blank path checks no file.
+            if !path.trim().is_empty() && !state.checked.remove(&path) {
                 state.checked.insert(path);
             }
             Vec::new()
@@ -241,10 +242,16 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::SelectTerminal(id) => {
-            if let Some(tab) = state.terminals.iter_mut().find(|t| t.info.id == id) {
+            // Selecting a terminal that is not listed (or a
+            // blank id) must not dangle the active tab.
+            if let Some(tab) = state
+                .terminals
+                .iter_mut()
+                .find(|t| t.info.id.trim() == id.trim() && !id.trim().is_empty())
+            {
                 tab.badge = None;
+                state.active_terminal = Some(tab.info.id.clone());
             }
-            state.active_terminal = Some(id);
             Vec::new()
         }
         DockIntent::TerminalActivity(note) => {
@@ -347,6 +354,10 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             Vec::new()
         }
         DockIntent::PullAction { number, action } => {
+            // PR numbers start at 1.
+            if number == 0 {
+                return Vec::new();
+            }
             let merge_method =
                 matches!(action, PrActionKind::Merge | PrActionKind::EnableAutoMerge).then(|| {
                     // A restored/persisted method gets the same
@@ -387,6 +398,9 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
 
 fn resolve_paths(state: &DockState, path: Option<String>) -> Vec<String> {
     match path {
+        // A blank explicit path stages/discards nothing;
+        // it must not fall back to the checked set either.
+        Some(p) if p.trim().is_empty() => Vec::new(),
         Some(p) => vec![p],
         None => state.checked_paths(),
     }

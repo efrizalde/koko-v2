@@ -853,3 +853,38 @@ fn patch_lines_per_side_counts_bound_content() {
     assert_eq!(kinds, vec!["hunk", "context", "header", "added"]);
     assert_eq!(lines[3].line, 2);
 }
+
+#[test]
+fn dock_blank_identities_and_zero_pr_number_do_nothing() {
+    let mut s = DockState::default();
+    reduce(&mut s, DockIntent::GitStatusLoaded(Box::new(status())));
+    // A blank explicit path stages nothing and does not
+    // fall back to the checked set; blank checks stick not.
+    reduce(&mut s, DockIntent::ToggleChecked("a.rs".into()));
+    reduce(&mut s, DockIntent::ToggleChecked("  ".into()));
+    assert_eq!(s.checked_paths(), ["a.rs".to_string()]);
+    assert_eq!(reduce(&mut s, DockIntent::Stage(Some("  ".into()))), []);
+    assert_eq!(
+        reduce(&mut s, DockIntent::RequestDiscard(Some(String::new()))),
+        []
+    );
+    assert!(s.discard_confirm.is_none());
+    // PR numbers start at 1.
+    assert_eq!(
+        reduce(
+            &mut s,
+            DockIntent::PullAction {
+                number: 0,
+                action: PrActionKind::Merge
+            }
+        ),
+        []
+    );
+    // Selecting an unlisted or blank terminal must not
+    // dangle the active tab.
+    s.active_terminal = Some("term-1".to_string());
+    reduce(&mut s, DockIntent::SelectTerminal("nope".into()));
+    assert_eq!(s.active_terminal.as_deref(), Some("term-1"));
+    reduce(&mut s, DockIntent::SelectTerminal("  ".into()));
+    assert_eq!(s.active_terminal.as_deref(), Some("term-1"));
+}

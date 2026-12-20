@@ -2042,3 +2042,272 @@ fn blank_scan_and_cursor_values_name_nothing() {
     assert_eq!(history.next_cursor, None);
     assert!(history.next_page().is_none());
 }
+
+#[test]
+fn paging_padded_identities_dedupe_and_blank_find_ids_list() {
+    // History: a padded copy of a hit is the same thread,
+    // and a padded cursor is sent trimmed.
+    let mut history = HistorySearchState::default();
+    history
+        .start(palette_params(PaletteTab::All, "bug"))
+        .unwrap();
+    let page = koko_protocol::projects::HistorySearchResult {
+        threads: [" a ", "a", "b"]
+            .iter()
+            .map(|id| ThreadSearchHit {
+                thread: thread(id, "p1", "2026-12-19T00:00:00Z"),
+                snippet: None,
+                matched_at: None,
+            })
+            .collect(),
+        next_cursor: Some(" cur-2 ".to_string()),
+    };
+    assert_eq!(history.fold_page(&page), ["a", "b"]);
+    assert_eq!(history.next_cursor.as_deref(), Some("cur-2"));
+    let next = history.next_page().unwrap();
+    assert_eq!(next.params["cursor"], "cur-2");
+
+    // Find: padded item ids dedupe; blank item ids have no
+    // identity and list instead of collapsing.
+    let hit = |item_id: &str| koko_protocol::projects::ThreadFindHit {
+        seq: 7,
+        turn_id: None,
+        part: koko_protocol::projects::ThreadFindPart::Message,
+        item_id: item_id.to_string(),
+        offset: 3,
+        length: 1,
+        snippet: "x".to_string(),
+        role: None,
+        at: None,
+    };
+    let mut find = FindState::default();
+    find.fold(
+        &ThreadsFindResult {
+            hits: vec![hit(" m1 "), hit("m1"), hit(""), hit("  ")],
+            total: Some(4),
+            truncated: false,
+            through_seq: 7,
+        },
+        0,
+    );
+    assert_eq!(find.hits.len(), 3);
+
+    // Git log: padded hashes dedupe; a blank branch is none.
+    let mut graph = GitLogState::default();
+    graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: None,
+        })
+        .unwrap();
+    assert!(
+        graph.fold_page(
+            GitLogResult {
+                commits: [" abc ", "abc", "def"]
+                    .iter()
+                    .map(|h| GitLogEntry {
+                        hash: (*h).to_string(),
+                        ..GitLogEntry::default()
+                    })
+                    .collect(),
+                branch: Some("  ".to_string()),
+                has_more: false,
+            },
+            0,
+        )
+    );
+    assert_eq!(graph.commits.len(), 2);
+    assert_eq!(graph.branch, None);
+}
+
+#[test]
+fn org_effects_and_nesting_refuse_blank_identities() {
+    for blank in ["", "   "] {
+        assert!(org_effect(blank, OrgAction::Settle, None).is_none());
+        assert!(org_effect(blank, OrgAction::Wake, None).is_none());
+    }
+    let snooze = org_effect(
+        " t1 ",
+        OrgAction::SnoozeUntil,
+        Some(" 2026-12-20T09:00:00Z "),
+    )
+    .unwrap();
+    assert_eq!(snooze.params["thread_id"], "t1");
+    assert_eq!(snooze.params["snoozed_until"], "2026-12-20T09:00:00Z");
+
+    // Blank source/parent nest and restore nothing, even
+    // when blank markers exist; padded markers still match.
+    let mut org = HashMap::new();
+    org.insert(
+        "side".to_string(),
+        ThreadOrg {
+            id: "side".to_string(),
+            forked_from: Some(ForkLineageSummary {
+                thread_id: " src ".to_string(),
+                side_chat: Some(true),
+                ..Default::default()
+            }),
+            archived_with: Some(" parent ".to_string()),
+            ..Default::default()
+        },
+    );
+    org.insert(
+        " ".to_string(),
+        ThreadOrg {
+            id: " ".to_string(),
+            archived_with: Some("parent".to_string()),
+            ..Default::default()
+        },
+    );
+    let threads = vec![thread("side", "p1", "2026-12-19T00:00:00Z")];
+    assert_eq!(side_chats_of("", &threads, &org).len(), 0);
+    assert_eq!(side_chats_of(" src ", &threads, &org).len(), 1);
+    assert_eq!(archived_with_children("  ", &org), [] as [&str; 0]);
+    assert_eq!(archived_with_children("parent", &org), ["side"]);
+}
+
+#[test]
+fn state_folds_refuse_blank_and_padded_duplicate_ids() {
+    let mut state = ProjectsState::default();
+    state.fold_thread_org(ThreadOrg {
+        id: "  ".to_string(),
+        ..Default::default()
+    });
+    assert!(state.org.is_empty());
+    state.fold_thread_org(ThreadOrg {
+        id: " t1 ".to_string(),
+        ..Default::default()
+    });
+    assert!(state.org.contains_key("t1"));
+
+    state.fold_schedules(vec![schedule("s1", "One")]);
+    state.fold_schedule_changed(SchedulesChangedNotification {
+        schedule: Some(schedule(" s1 ", "Renamed")),
+        deleted_id: Some("  ".to_string()),
+        attention: Some("  ".to_string()),
+    });
+    assert_eq!(state.schedules.len(), 1);
+    assert_eq!(state.schedules[0].name, "Renamed");
+    assert_eq!(state.schedule_attention, None);
+    state.fold_schedule_changed(SchedulesChangedNotification {
+        schedule: Some(schedule(" ", "Blank")),
+        deleted_id: None,
+        attention: Some(" paused ".to_string()),
+    });
+    assert_eq!(state.schedules.len(), 1);
+    assert_eq!(state.schedule_attention.as_deref(), Some("paused"));
+
+    let note = |id: &str| -> NoteSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "scope": "global", "title": id, "preview": "",
+            "pinned": false, "updated_at": "2026-12-19T00:00:00Z"
+        }))
+        .unwrap()
+    };
+    state.fold_notes(vec![note("n1")]);
+    state.fold_note_changed(NotesChangedNotification {
+        note: Some(note(" n1 ")),
+        purged_id: Some(" ".to_string()),
+    });
+    state.fold_note_changed(NotesChangedNotification {
+        note: Some(note("")),
+        purged_id: None,
+    });
+    assert_eq!(state.notes.len(), 1);
+
+    let task = |id: &str| -> TaskItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "key": id, "scope": "global", "title": id,
+            "status": "todo"
+        }))
+        .unwrap()
+    };
+    state.fold_tasks(vec![task("k1")]);
+    state.fold_task_changed(TaskItemsChangedNotification {
+        task: Some(task(" k1 ")),
+        deleted_id: Some(String::new()),
+    });
+    state.fold_task_changed(TaskItemsChangedNotification {
+        task: Some(task("  ")),
+        deleted_id: None,
+    });
+    assert_eq!(state.tasks.len(), 1);
+    state.notes_list_failed("  boom  ".to_string());
+    assert_eq!(state.notes_error, "boom");
+}
+
+#[test]
+fn activity_rows_and_tag_counts_dedupe_identities() {
+    let projects = vec![project(" p1 ", " Alpha "), project("", "Blank")];
+    let mut a = thread(" t1 ", " p1 ", "2026-12-19T10:00:00Z");
+    a.title = "One".to_string();
+    let dup = thread("t1", "p1", "2026-12-19T11:00:00Z");
+    let blank = thread("  ", "p1", "2026-12-19T12:00:00Z");
+    let threads = vec![a, dup, blank];
+    let mut org = HashMap::new();
+    org.insert(
+        "t1".to_string(),
+        ThreadOrg {
+            id: "t1".to_string(),
+            tags: vec![
+                " Bug ".to_string(),
+                "bug".to_string(),
+                " ".to_string(),
+                "ui".to_string(),
+            ],
+            ..Default::default()
+        },
+    );
+    let rows = build_activity_rows(&ActivityInput {
+        projects: &projects,
+        threads: &threads,
+        org: &org,
+        activity: &HashMap::new(),
+        selected_id: Some(" t1 "),
+        unread: &HashSet::new(),
+        tag: Some(" BUG "),
+        now_ms: 0,
+    });
+    let thread_rows: Vec<&ActivityRow> = rows
+        .iter()
+        .filter(|row| matches!(row, ActivityRow::Thread { .. }))
+        .collect();
+    assert_eq!(thread_rows.len(), 1);
+    match thread_rows[0] {
+        ActivityRow::Thread {
+            id,
+            project_id,
+            project_name,
+            selected,
+            tags,
+            ..
+        } => {
+            assert_eq!(id, "t1");
+            assert_eq!(project_id, "p1");
+            assert_eq!(project_name, "Alpha");
+            assert!(selected);
+            assert_eq!(tags, &["Bug".to_string(), "ui".to_string()]);
+        }
+        other @ ActivityRow::Group { .. } => panic!("expected thread row, got {other:?}"),
+    }
+    // One thread carrying a tag twice counts once; blank
+    // tags and blank projects name nothing.
+    assert_eq!(
+        tag_counts(&org),
+        [("Bug".to_string(), 1), ("ui".to_string(), 1)]
+    );
+    assert!(empty_project_ids(&projects, &threads).is_empty());
+    // A padded wake stamp already seen fires no reminder.
+    let woke = ThreadOrg {
+        snooze_woke_at: Some(" 2026-12-20T09:00:00Z ".to_string()),
+        ..Default::default()
+    };
+    assert!(!snooze_woke_unseen(
+        Some(&woke),
+        Some("2026-12-20T09:00:00Z")
+    ));
+    assert!(snooze_woke_unseen(Some(&woke), Some("  ")));
+}
