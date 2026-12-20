@@ -67,6 +67,22 @@ ceiling_for() { # <label> -> "ceiling budget" or empty
     '$1 == l { print $2, $3; exit }'
 }
 
+# Fullwidth ASCII (U+FF01-U+FF5E) folds to ASCII, as in
+# check-exact-warnings: a spliced "ｐｅｒｆ gate: FAIL" matched
+# no verdict spelling and was ignored beside the canonical
+# PASS. Generated once (one s||| per codepoint, literal
+# UTF-8 bytes in the pattern), reused per line below.
+fw_sed=""
+for ((fw_i=33; fw_i<=126; fw_i++)); do
+  fw_cp=$((0xFF01 + fw_i - 33))
+  printf -v fw_fmt '\\357\\%03o\\%03o' \
+    $((0x80 | ((fw_cp >> 6) & 0x3F))) $((0x80 | (fw_cp & 0x3F)))
+  printf -v fw_pat "$fw_fmt"
+  printf -v fw_oct '%03o' "$fw_i"; printf -v fw_ch "\\$fw_oct"
+  case "$fw_ch" in '|'|'&'|'\') fw_ch="\\$fw_ch" ;; esac
+  fw_sed="${fw_sed}s|$fw_pat|$fw_ch|g;"
+done
+
 fail=0
 seen=""
 pass_line=0
@@ -96,6 +112,25 @@ while IFS= read -r line || [ -n "$line" ]; do
   ogham=$(printf '\341\232\200'); shy=$(printf '\302\255')
   mvs=$(printf '\341\240\216'); cgj=$(printf '\314\217')
   vs16=$(printf '\357\270\217'); fwcolon=$(printf '\357\274\232')
+  # The rest of check-exact-warnings' family, which this
+  # checker lagged: U+2028/U+2029/NEL separators, bidi
+  # controls, variation selectors, combining marks and C1
+  # controls split 'perf gate'/'FAIL'/'median' exactly like
+  # ZWSP -- "perf ga<U+202A>te: FAIL" spliced beside the
+  # canonical PASS was ignored and the log passed.
+  lsep=$(printf '\342\200\250'); psep=$(printf '\342\200\251')
+  nel=$(printf '\302\205')
+  lrm=$(printf '\342\200\216'); rlm=$(printf '\342\200\217')
+  alm=$(printf '\330\234')
+  bidi_lo=$(printf '\252'); bidi_hi=$(printf '\256')
+  iso_prefix=$(printf '\342\201')
+  iso_lo=$(printf '\246'); iso_hi=$(printf '\251')
+  vs_prefix=$(printf '\357\270')
+  vs_lo=$(printf '\200'); vs_hi=$(printf '\217')
+  comb1=$(printf '\314'); comb2=$(printf '\315')
+  comb_lo=$(printf '\200'); comb_hi=$(printf '\277')
+  comb2_hi=$(printf '\257')
+  c1=$(printf '\302'); c1_lo=$(printf '\200'); c1_hi=$(printf '\237')
   # LC_ALL=C: byte-range brackets match nothing in a UTF-8
   # locale, where the U+2000-U+200A spaces survived intact.
   line=$(printf '%s' "$line" | tr '\013\014' '  ' \
@@ -107,9 +142,29 @@ while IFS= read -r line || [ -n "$line" ]; do
           -e "s/$ogham/ /g" -e "s/$fwcolon/:/g" \
           -e "s/$shy//g" -e "s/$mvs//g" -e "s/$cgj//g" \
           -e "s/$vs16//g" \
+          -e "s/$lsep/ /g" -e "s/$psep/ /g" -e "s/$nel/ /g" \
+          -e "s/$lrm//g" -e "s/$rlm//g" -e "s/$alm//g" \
+          -e "s/$uspace[$bidi_lo-$bidi_hi]//g" \
+          -e "s/$iso_prefix[$iso_lo-$iso_hi]//g" \
+          -e "s/$vs_prefix[$vs_lo-$vs_hi]//g" \
+          -e "s/$comb1[$comb_lo-$comb_hi]//g" \
+          -e "s/$comb2[$comb_lo-$comb2_hi]//g" \
+          -e "s/$c1[$c1_lo-$c1_hi]//g" \
           -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
           -e "s/$esc[()][A-Za-z0-9]//g" \
-          -e "s/$esc[@-Z\\\\-_]//g")
+          -e "s/$esc[@-Z\\\\-_]//g" \
+    | tr -d '\001-\010\016-\037\177')
+  # C0 controls (except tab/VT/FF/CR, normalized above) and
+  # DEL split the verdict word like ZWSP: "perf ga<DEL>te:
+  # FAIL" was ignored beside the canonical PASS. Stripped
+  # last, after the ANSI passes, so ESC deletion cannot
+  # strand "[31m" against the verdict word. The fullwidth
+  # fold runs only when its EF BC/BD byte prefix is present.
+  fw_a=$(printf '\357\274'); fw_b=$(printf '\357\275')
+  case "$line" in
+    *"$fw_a"*|*"$fw_b"*)
+      line=$(printf '%s' "$line" | LC_ALL=C sed -e "$fw_sed") ;;
+  esac
   # Drift detection is case-insensitive: an extra measurement
   # spelled 'Median' or a 'PERF GATE: FAIL' line was ignored
   # outright, so a spliced log carrying both still passed on
@@ -134,9 +189,16 @@ while IFS= read -r line || [ -n "$line" ]; do
       # Standalone verdict spellings beyond bare FAIL/FAILED
       # ('FAILURE', 'FAIL: 2 measurements', '[FAIL]') and a
       # labelled verdict ('result: FAIL') spliced beside the
-      # canonical PASS were ignored the same way.
+      # canonical PASS were ignored the same way. So were the
+      # shortened labels ('gate: FAIL', 'perf: FAIL') and a
+      # parenthesized count ('FAIL (2 measurements)').
+      # The parenthesized-count alternative cannot sit inline
+      # in [[ =~ ]]: bash's conditional parser chokes on the
+      # [^)] class. Keep that spelling in a variable.
+      fail_re='^(\[|\()?(fail|failed|failure)(\]|\))?([:!]|[[:space:]]*\([^)]*\)|[[:space:]]*[:.-][[:space:]].*)?$'
       if [[ $lower =~ (^|[^a-z])perf[[:space:]_-]gate([[:space:]]*:|[[:space:]]+(pass|passed|fail|failed|failure)([^a-z]|$)) ]] ||
-         [[ $trimmed =~ ^(\[|\()?(fail|failed|failure)(\]|\))?([:!]|[[:space:]]*[:.-][[:space:]].*)?$ ]] ||
+         [[ $lower =~ (^|[^a-z])(perf|gate)[[:space:]]*:[[:space:]]*(fail|failed|failure)([^a-z]|$) ]] ||
+         [[ $trimmed =~ $fail_re ]] ||
          [[ $trimmed =~ ^(result|verdict|status|outcome)[[:space:]]*[:=][[:space:]]*(fail|failed|failure)([^a-z]|$) ]]; then
         echo "perf medians: unparseable verdict line: $line" >&2
         fail=1

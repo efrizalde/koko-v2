@@ -4626,6 +4626,76 @@ bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/mixed-fonts" "$bs/out.exe"
 expect_status "bundle mixed-case font suffix rejected" 2
 
+echo "== log normalization gates (round 53) =="
+# C0/DEL/C1 controls and fullwidth ASCII split or respelled
+# the diagnostic word and counted zero; slash/greater/equals/
+# tilde separators, a quoted level and the #warning spelling
+# did the same. Severe/alert/emergency/exception/traceback
+# logs passed the ceiling like critical-only logs once did.
+printf 'warn\001ing: one\nwarn\177ing: two\nwarn\302\201ing: three\n' \
+  > "$TMP/log-controls"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-controls"
+expect_status "control-split warnings counted" 1
+expect_contains "control-split warning count" "warnings: 3"
+printf '\357\275\227\357\275\201\357\275\222\357\275\216\357\275\211\357\275\216\357\275\207\357\274\232 one\n\357\275\227\357\275\201\357\275\222\357\275\216\357\275\211\357\275\216\357\275\207\357\274\232 two\n' \
+  > "$TMP/log-fullwidth"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-fullwidth"
+expect_status "fullwidth warnings counted" 1
+expect_contains "fullwidth warning count" "warnings: 2"
+printf 'warnings: \357\274\225\n' > "$TMP/log-fullwidth-summary"
+run bash "$ROOT/scripts/check-exact-warnings.sh" \
+  "$TMP/log-fullwidth-summary"
+expect_status "fullwidth summary digit counted" 1
+printf 'warning/ one\nwarning> two\nwarning= three\nwarning~ four\n#warning five\n' \
+  > "$TMP/log-separators"
+printf "'warning': six\n" >> "$TMP/log-separators"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-separators"
+expect_status "separator-spelling warnings counted" 1
+expect_contains "separator-spelling warning count" "warnings: 6"
+for lvl in severe alert emergency exception; do
+  printf '%s: boom\n' "$lvl" > "$TMP/log-level"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-level"
+  expect_status "$lvl exact log rejected" 1
+done
+printf 'Traceback (most recent call last):\n' > "$TMP/log-traceback"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-traceback"
+expect_status "traceback exact log rejected" 1
+# The perf medians checker lagged the exact-warning
+# normalization family: bidi/NEL/DEL/fullwidth spliced FAIL
+# lines beside the canonical PASS were ignored, as were the
+# shortened gate:/perf: labels and FAIL (n measurements).
+head -n 6 "$perf_log" > "$TMP/perf-bidi.log"
+printf 'perf ga\342\200\252te: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/perf-bidi.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-bidi.log"
+expect_status "perf bidi FAIL spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/perf-nel.log"
+printf 'perf gate\302\205: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/perf-nel.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-nel.log"
+expect_status "perf NEL FAIL spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/perf-del.log"
+printf 'perf ga\177te: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/perf-del.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-del.log"
+expect_status "perf DEL FAIL spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/perf-fullwidth.log"
+printf '\357\275\220\357\275\205\357\275\222\357\275\206 gate: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/perf-fullwidth.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-fullwidth.log"
+expect_status "perf fullwidth FAIL spliced rejected" 1
+for verdict in 'gate: FAIL' 'perf: FAIL' 'FAIL (2 measurements)'; do
+  cp "$perf_log" "$TMP/perf-drift-verdict.log"
+  printf '%s\n' "$verdict" >> "$TMP/perf-drift-verdict.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/perf-drift-verdict.log"
+  expect_status "perf medians drift verdict '$verdict' caught" 1
+done
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
