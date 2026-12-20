@@ -36,11 +36,13 @@ impl Koko {
                 LinkEvent::Info(info) => {
                     self.connection = ConnectionState::Authenticating;
                     self.daemon_version = info.version.clone();
-                    self.requests.local_machine_ids =
-                        [info.machine_id.clone(), info.environment_id.clone()]
-                            .into_iter()
-                            .filter(|id| !id.is_empty())
-                            .collect();
+                    // Padded machine ids would never match a
+                    // request's machine, reading this computer
+                    // as remote; blank ones name no machine.
+                    self.requests.local_machine_ids = dedupe_by_id(
+                        vec![info.machine_id.clone(), info.environment_id.clone()],
+                        |id| id,
+                    );
                     self.requests.login_handoff_feature = info
                         .features
                         .iter()
@@ -62,13 +64,28 @@ impl Koko {
                     }
                 }
                 LinkEvent::Projects(projects) => {
-                    self.projects = projects;
+                    // Blank/padded/duplicate project ids would
+                    // list junk rows and could seed the draft
+                    // target with an identity no row matches.
+                    self.projects = dedupe_by_id(
+                        projects
+                            .into_iter()
+                            .map(|mut p| {
+                                p.space_id = p.space_id.and_then(|s| canonical_id(&s));
+                                p
+                            })
+                            .collect(),
+                        |p| &mut p.id,
+                    );
                     self.default_draft_target();
                     self.announce();
                 }
                 LinkEvent::Threads { list, org } => {
                     self.apply_list(&list, ListUpdate::Full);
-                    self.m8.org = org.into_iter().map(|o| (o.id.clone(), o)).collect();
+                    self.m8.org.clear();
+                    for o in org {
+                        self.m8.fold_thread_org(o);
+                    }
                     self.announce();
                 }
                 LinkEvent::ThreadsRefreshed { list, org } => {
@@ -80,44 +97,46 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::ProjectDetails(projects) => {
-                    self.m8.fold_projects(projects);
+                    self.m8.fold_projects(dedupe_by_id(projects, |p| &mut p.id));
                     self.announce();
                 }
                 LinkEvent::ProjectsChanged(projects) => {
-                    self.m8.fold_projects(projects);
+                    self.m8.fold_projects(dedupe_by_id(projects, |p| &mut p.id));
                     frames.extend(self.link.refresh_projects().send);
                     self.announce();
                 }
                 LinkEvent::Schedules(list) => {
-                    self.m8.fold_schedules(list.schedules);
+                    self.m8
+                        .fold_schedules(dedupe_by_id(list.schedules, |s| &mut s.id));
                     self.m8_error.clear();
                     self.announce();
                 }
                 LinkEvent::Notes(list) => {
-                    self.m8.fold_notes(list.notes);
+                    self.m8.fold_notes(dedupe_by_id(list.notes, |n| &mut n.id));
                     self.m8_error.clear();
                     self.announce();
                 }
                 LinkEvent::Tasks(list) => {
-                    self.m8.fold_tasks(list.tasks);
+                    self.m8.fold_tasks(dedupe_by_id(list.tasks, |t| &mut t.id));
                     self.m8_error.clear();
                     self.announce();
                 }
                 LinkEvent::HistorySearch(page) => {
+                    let hits = dedupe_by_id(page.threads, |hit| &mut hit.thread.id);
                     if self.search_append {
                         // Cursor page: append, dropping threads that
                         // moved between pages.
-                        for hit in page.threads {
+                        for hit in hits {
                             if !self
                                 .search_results
                                 .iter()
-                                .any(|h| h.thread.id == hit.thread.id)
+                                .any(|h| same_id(&h.thread.id, &hit.thread.id))
                             {
                                 self.search_results.push(hit);
                             }
                         }
                     } else {
-                        self.search_results = page.threads;
+                        self.search_results = hits;
                     }
                     self.search_append = false;
                     self.search_cursor = page.next_cursor;
@@ -148,7 +167,7 @@ impl Koko {
                 LinkEvent::NoteDetail(result) => {
                     if self.m8_editor.kind == "note"
                         && let Some(note) = &result.note
-                        && note.summary.id == self.m8_editor.id
+                        && same_id(&note.summary.id, &self.m8_editor.id)
                     {
                         self.m8_editor.title = note.summary.title.clone();
                         self.m8_editor.body = note.body.clone();
@@ -272,7 +291,7 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::SearchResults(hits) => {
-                    self.search_results = hits;
+                    self.search_results = dedupe_by_id(hits, |hit| &mut hit.thread.id);
                     self.announce();
                 }
                 LinkEvent::ThreadSnapshot {
@@ -280,7 +299,11 @@ impl Koko {
                     snapshot,
                     page,
                 } => {
-                    if self.selected_id.as_deref() == Some(thread_id.as_str()) {
+                    if self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, &thread_id))
+                    {
                         if let Some(state) = &mut self.transcript {
                             if page {
                                 state.prepend_page(&snapshot);
@@ -547,8 +570,11 @@ impl Koko {
                 LinkEvent::ThreadFind { thread_id, result } => {
                     // Typed path folds into the same find state the
                     // surface call uses; stale threads are dropped.
-                    if self.shell.find.thread_id == thread_id
-                        || self.selected_id.as_deref() == Some(thread_id.as_str())
+                    if same_id(&self.shell.find.thread_id, &thread_id)
+                        || self
+                            .selected_id
+                            .as_deref()
+                            .is_some_and(|id| same_id(id, &thread_id))
                     {
                         let reading = self.shell.find.reading;
                         let result = find_result_surfaces(&result);
@@ -571,8 +597,12 @@ impl Koko {
                     // Only the selected thread's graph folds; a
                     // page for a thread the person left is dropped
                     // rather than shown under the new selection.
-                    if self.selected_id.as_deref() == Some(thread_id.as_str()) {
-                        self.m8.fold_git_log(thread_id, *result);
+                    if self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, &thread_id))
+                    {
+                        self.m8.fold_git_log(thread_id.trim().to_string(), *result);
                         self.git_graph_loading = false;
                         self.git_graph_error.clear();
                         self.announce();

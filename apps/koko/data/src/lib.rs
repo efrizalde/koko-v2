@@ -96,9 +96,10 @@ mod source;
 mod transcript_rows;
 pub(crate) use composer::SendMode;
 pub(crate) use helpers::{
-    arg_index, arg_str, arg_str_opt, arg_u64, base64_decode, base64_encode, daemon_http_base,
-    find_result_surfaces, find_segments, glyph_name, image_media_type, is_canonical_id, row_shape,
-    row_shape_default, split_patch_files, url_encode,
+    arg_index, arg_str, arg_str_opt, arg_u64, base64_decode, base64_encode, canonical_id,
+    daemon_http_base, dedupe_by_id, find_result_surfaces, find_segments, glyph_name,
+    image_media_type, is_canonical_id, row_shape, row_shape_default, same_id, split_patch_files,
+    url_encode,
 };
 pub(crate) use link_state::{ListUpdate, ThreadSource};
 pub(crate) use shell_rows::RowEntry;
@@ -122,6 +123,8 @@ mod edge_tests;
 mod enum_bogus_tests;
 #[cfg(test)]
 mod fetch_guard_tests;
+#[cfg(test)]
+mod fold_identity_tests;
 #[cfg(test)]
 mod fold_source_tests;
 #[cfg(test)]
