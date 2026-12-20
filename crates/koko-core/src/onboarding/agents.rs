@@ -100,8 +100,14 @@ fn countable_models(status: &ProviderStatus) -> usize {
         .models
         .iter()
         .filter(|model| {
-            model.provider.as_deref() != Some("apple")
-                && !model.id.to_lowercase().starts_with("apple")
+            // Provider spellings are not case-normalized on the
+            // wire; an "Apple" on-device model is still not a
+            // usable catalog model.
+            !model
+                .provider
+                .as_deref()
+                .is_some_and(|provider| provider.trim().eq_ignore_ascii_case("apple"))
+                && !model.id.trim_start().to_lowercase().starts_with("apple")
         })
         .count()
 }

@@ -839,3 +839,37 @@ fn sidebar_filter_narrowing_distinguishes_attention() {
     };
     assert!(pinned.is_filtering() && pinned.is_narrowing());
 }
+
+#[test]
+fn pending_kind_spelling_and_dismissal_monotonic_edges() {
+    // Kind spellings are not case-normalized; a blank report
+    // is no kind, but a present-but-blank child request still
+    // badges as pending.
+    assert_eq!(
+        PendingKind::parse(Some(" Question ")),
+        Some(PendingKind::Question)
+    );
+    assert_eq!(PendingKind::parse(Some("")), None);
+    assert_eq!(PendingKind::parse(Some("  ")), None);
+    let t = thread("t1", "p1", "Work", "2026-12-09T00:00:00Z");
+    let activity: ThreadActivitySummary =
+        serde_json::from_value(serde_json::json!({"thread_id": "t1", "pending_child_request": ""}))
+            .unwrap();
+    assert_eq!(pending_badge(&t, Some(&activity)), Some("Pending"));
+
+    // Dismissals only move forward: a stale duplicate item
+    // and an older prior cursor never rewind the recorded
+    // seq and resurrect a dismissed thread.
+    let item = |seq: i64| AttentionItem {
+        thread_id: "t1".to_string(),
+        project_id: "p1".to_string(),
+        kind: AttentionKind::Failed,
+        updated_at: "2026-12-09T00:00:00Z".to_string(),
+        last_seq: seq,
+    };
+    let prior = HashMap::from([("t1".to_string(), 9)]);
+    let (_, dismissals) = dismiss_attention_signals(&[item(5), item(3)], &prior);
+    assert_eq!(dismissals.get("t1"), Some(&9));
+    let (_, dismissals) = dismiss_attention_signals(&[item(5), item(12), item(7)], &HashMap::new());
+    assert_eq!(dismissals.get("t1"), Some(&12));
+}

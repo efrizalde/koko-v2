@@ -71,10 +71,13 @@ impl PendingKind {
     /// Parses an activity pending string (`approval` / `question`).
     #[must_use]
     pub fn parse(value: Option<&str>) -> Option<Self> {
-        match value {
-            Some("question") => Some(Self::Question),
-            Some(_) => Some(Self::Approval),
-            None => None,
+        // Kind spellings are not case-normalized on the wire,
+        // and a blank report is no report at all (the badge
+        // layer still names a present-but-blank request).
+        match value.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("question") => Some(Self::Question),
+            Some(value) if !value.is_empty() => Some(Self::Approval),
+            _ => None,
         }
     }
 }
@@ -246,7 +249,13 @@ pub fn dismiss_attention_signals(
 ) -> (HashSet<String>, HashMap<String, i64>) {
     let mut dismissals = dismissals.clone();
     for item in items {
-        dismissals.insert(item.thread_id.clone(), item.last_seq);
+        // Dismissals only move forward: a duplicate/stale item
+        // (or an older recorded dismissal) must not rewind the
+        // cursor and resurrect an already-dismissed thread.
+        let entry = dismissals
+            .entry(item.thread_id.clone())
+            .or_insert(item.last_seq);
+        *entry = (*entry).max(item.last_seq);
     }
     (HashSet::new(), dismissals)
 }
@@ -339,6 +348,9 @@ pub fn pending_badge(
     match child {
         Some(PendingKind::Question) => Some("Needs input"),
         Some(PendingKind::Approval) => Some("Pending approval"),
+        // A child request reported with a blank kind still
+        // waits on the reader; it just has no named kind.
+        None if activity.is_some_and(|a| a.pending_child_request.is_some()) => Some("Pending"),
         None => None,
     }
 }

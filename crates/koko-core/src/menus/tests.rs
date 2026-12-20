@@ -543,3 +543,56 @@ fn child_and_bell_menu_gates() {
     assert_eq!(header.action, MenuAction::None);
     assert!(!item(&bell, "dismiss").disabled);
 }
+
+#[test]
+fn machine_warn_and_handoff_duplicate_edges() {
+    let machine = |id: &str, detail: &str| MachineChoice {
+        id: id.to_string(),
+        name: id.to_string(),
+        local: false,
+        status_detail: detail.to_string(),
+    };
+    let warn = |detail: &str| {
+        matches!(
+            machine_row(&MachineMenuInput {
+                machines: vec![machine("m1", "Online"), machine("m2", detail)],
+                ..Default::default()
+            }),
+            MachineRowModel::FilterMenu { warn: true, .. }
+        )
+    };
+    // Status copy is not case-normalized on the wire.
+    assert!(warn("OFFLINE"));
+    assert!(warn("Link down \u{b7} retrying"));
+    assert!(warn("link-down"));
+    // A word merely containing "link" is not a dropped link.
+    assert!(!warn("Online \u{b7} unlinked profile"));
+    assert!(!warn("Online"));
+
+    // Duplicate provider rows mint one handoff item per kind,
+    // first row wins, in both handoff surfaces.
+    let provider = |kind: &str, model: &str| HandoffProvider {
+        kind: kind.to_string(),
+        available: true,
+        default_model: Some(model.to_string()),
+    };
+    let providers = [
+        provider("codex", "first"),
+        provider("codex", "second"),
+        provider("pi", "only"),
+    ];
+    let model = handoff_model(&providers, "claude-code");
+    assert_eq!(model.items.len(), 2);
+    assert_eq!(model.items[0].detail, "first");
+    let menu = handoff_menu(&providers, "claude-code");
+    assert_eq!(menu.items.len(), 2);
+    assert_eq!(menu.items[0].detail, "first");
+
+    // A blank parent id opens nothing: no parent row.
+    let menu = child_menu(&ChildMenuInput {
+        child_id: "c1".to_string(),
+        parent_id: Some("  ".to_string()),
+        ..Default::default()
+    });
+    assert!(menu.items.iter().all(|i| i.id != "parent"));
+}
