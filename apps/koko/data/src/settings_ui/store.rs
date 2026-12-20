@@ -42,6 +42,11 @@ impl Koko {
 
     /// Applies one settings edit by JSON path, with validation.
     pub fn settings_edit(&mut self, store: &mut Store, path: &str, value: Json) {
+        // A padded/blank segment names no setting: it skips
+        // every validator and lands in the preserved extras.
+        if !crate::is_canonical_settings_path(path) {
+            return;
+        }
         if let Some(problem) = self.validate_settings_edit(path, &value) {
             self.settings_page
                 .row_status

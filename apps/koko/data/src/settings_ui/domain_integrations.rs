@@ -180,7 +180,7 @@ impl Koko {
             "worktreeUsage" => {
                 // An empty path named no worktree to
                 // measure or clean.
-                if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.is_empty()) {
+                if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.trim().is_empty()) {
                     self.surface_call(
                         store,
                         "settings.worktree.usage",
@@ -193,7 +193,7 @@ impl Koko {
             "worktreeClean" => {
                 // An empty path named no worktree to
                 // measure or clean.
-                if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.is_empty()) {
+                if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.trim().is_empty()) {
                     self.surface_call(
                         store,
                         "settings.worktree.clean",
@@ -338,7 +338,7 @@ impl Koko {
                     self.settings_edit(
                         store,
                         "antigravity.has_api_key",
-                        Json::Bool(!value.is_empty()),
+                        Json::Bool(!value.trim().is_empty()),
                     );
                 }
             }

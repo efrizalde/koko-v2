@@ -270,10 +270,11 @@ impl Koko {
                 self.announce();
             }
             "machineRename" => {
-                // Bogus text renamed the machine to "".
+                // Bogus or blank text renamed the machine
+                // to "" (or whitespace).
                 if let (Some(id), Some(name)) = (
                     arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
-                    arg_str_opt(args, 1),
+                    arg_str_opt(args, 1).filter(|name| !name.trim().is_empty()),
                 ) {
                     self.surface_call(
                         store,

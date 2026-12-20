@@ -98,8 +98,8 @@ pub(crate) use composer::SendMode;
 pub(crate) use helpers::{
     arg_index, arg_str, arg_str_opt, arg_u64, base64_decode, base64_encode, canonical_id,
     daemon_http_base, dedupe_by_id, find_result_surfaces, find_segments, glyph_name,
-    image_media_type, is_canonical_id, row_shape, row_shape_default, same_id, split_patch_files,
-    url_encode,
+    image_media_type, is_canonical_account_id, is_canonical_id, is_canonical_settings_path,
+    row_shape, row_shape_default, same_id, split_patch_files, url_encode,
 };
 pub(crate) use link_state::{ListUpdate, ThreadSource};
 pub(crate) use shell_rows::RowEntry;
@@ -113,6 +113,8 @@ mod bogus_arg_tests;
 mod canonical_arg_tests;
 #[cfg(test)]
 mod composer_dock_bogus_tests;
+#[cfg(test)]
+mod compound_bogus_tests;
 #[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]

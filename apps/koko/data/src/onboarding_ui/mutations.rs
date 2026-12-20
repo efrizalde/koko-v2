@@ -458,7 +458,11 @@ impl Koko {
                 // reading it as "" would browse home and
                 // strand the picker on a loading state. An
                 // explicit "" is the home row.
-                if let Some(path) = arg_str_opt(args, 0) {
+                // A whitespace-only folder is not the ""
+                // home row either; it browses a junk path.
+                if let Some(path) =
+                    arg_str_opt(args, 0).filter(|path| path.is_empty() || !path.trim().is_empty())
+                {
                     self.browse_folder(store, &path);
                 }
             }
@@ -630,7 +634,9 @@ impl Koko {
 
     pub(crate) fn add_project_add(&mut self, store: &mut Store) {
         let path = self.onboarding.add_project.path.clone();
-        if path.is_empty() {
+        // A whitespace-only path names no folder to add,
+        // scan, or file as a candidate.
+        if path.trim().is_empty() {
             return;
         }
         // Group mode, browse step: scan the chosen folder for

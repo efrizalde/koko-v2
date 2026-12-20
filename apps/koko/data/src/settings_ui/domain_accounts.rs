@@ -19,7 +19,10 @@ impl Koko {
             "accountSelect" => {
                 // An empty/bogus id names no account; it
                 // cleared the chosen selection.
-                let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) else {
+                // Both halves must be canonical: a padded
+                // instance rides to the usage call verbatim.
+                let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_account_id(x))
+                else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
@@ -218,6 +221,12 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
+                // An explicit blank name renames to nothing
+                // just as a bogus arg did.
+                if name.trim().is_empty() {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
                 if name.chars().count() > 120 {
                     self.settings_page
                         .row_status
@@ -244,7 +253,13 @@ impl Koko {
                 self.announce();
             }
             "accountColor" => {
-                let (Some(id), Some(color)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
+                // A blank/padded color rode to the daemon
+                // verbatim; row picks and hex values are
+                // canonical spellings.
+                let (Some(id), Some(color)) = (
+                    arg_str_opt(args, 0),
+                    arg_str_opt(args, 1).filter(|color| crate::is_canonical_id(color)),
+                ) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
@@ -299,7 +314,8 @@ impl Koko {
                 }
             }
             "accountProjectsOpen" => {
-                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_account_id(x))
+                {
                     self.settings_page.projects_account = id;
                 }
                 self.announce();
@@ -311,7 +327,10 @@ impl Koko {
                 let (Some(id), Some(paths)) = (
                     arg_str_opt(args, 0),
                     arg_str_opt(args, 1)
-                        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
+                        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
+                        // A blank entry names no folder; filing
+                        // it would assign "" to the account.
+                        .filter(|paths| paths.iter().all(|path| !path.trim().is_empty())),
                 ) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
@@ -379,7 +398,8 @@ impl Koko {
             "accountSignOut" => {
                 // A bogus/empty id cleared the pending
                 // confirm target.
-                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_account_id(x))
+                {
                     self.settings_page.sign_out_account = id;
                 }
                 self.announce();
@@ -408,7 +428,8 @@ impl Koko {
             "accountRemove" => {
                 // A bogus/empty id cleared the pending
                 // confirm target.
-                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_account_id(x))
+                {
                     self.settings_page.remove_account = id;
                 }
                 self.announce();
@@ -435,7 +456,7 @@ impl Koko {
             "accountCreate" => {
                 let (Some(kind), Some(name)) = (
                     arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
-                    arg_str_opt(args, 1).filter(|name| !name.is_empty()),
+                    arg_str_opt(args, 1).filter(|name| !name.trim().is_empty()),
                 ) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
@@ -514,7 +535,7 @@ impl Koko {
             "acpOwn" => {
                 let (Some(id), Some(program)) = (
                     arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
-                    arg_str_opt(args, 1).filter(|program| !program.is_empty()),
+                    arg_str_opt(args, 1).filter(|program| !program.trim().is_empty()),
                 ) else {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
@@ -533,8 +554,8 @@ impl Koko {
             }
             "acpAddLocal" => {
                 let (Some(name), Some(program), Some(extra)) = (
-                    arg_str_opt(args, 0).filter(|name| !name.is_empty()),
-                    arg_str_opt(args, 1).filter(|program| !program.is_empty()),
+                    arg_str_opt(args, 0).filter(|name| !name.trim().is_empty()),
+                    arg_str_opt(args, 1).filter(|program| !program.trim().is_empty()),
                     arg_str_opt(args, 2),
                 ) else {
                     self.announce();
