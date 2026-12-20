@@ -492,6 +492,41 @@ pub(crate) fn is_canonical_id(value: &str) -> bool {
     !value.is_empty() && value.trim() == value
 }
 
+/// The identity a wire id names, or `None` when it names
+/// nothing: padding is not part of an identity, and a blank
+/// id matches no row. Action args refuse padded ids
+/// (`is_canonical_id`); daemon payloads fold by this instead,
+/// so a padded spelling updates the canonical row rather
+/// than keying a junk twin beside it.
+pub(crate) fn canonical_id(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Whether two wire ids name the same identity. A blank id
+/// names nothing, so it matches nothing — not even itself.
+pub(crate) fn same_id(a: &str, b: &str) -> bool {
+    !a.trim().is_empty() && a.trim() == b.trim()
+}
+
+/// Canonicalizes a wire list in place by identity: ids trim,
+/// blank-id rows drop, and a repeated identity keeps its
+/// first mention (the restore folds' rule).
+pub(crate) fn dedupe_by_id<T>(items: Vec<T>, id: impl Fn(&mut T) -> &mut String) -> Vec<T> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for mut item in items {
+        let Some(canonical) = canonical_id(id(&mut item)) else {
+            continue;
+        };
+        if seen.insert(canonical.clone()) {
+            *id(&mut item) = canonical;
+            out.push(item);
+        }
+    }
+    out
+}
+
 pub(crate) fn arg_index(args: &[Value], index: usize) -> Option<usize> {
     match args.get(index) {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => (*n

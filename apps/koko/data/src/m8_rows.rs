@@ -316,10 +316,17 @@ impl Koko {
         offset: u32,
         result: koko_protocol::projects::GitLogResult,
     ) -> bool {
-        if self.selected_id.as_deref() != Some(thread_id.as_str()) {
+        if !self
+            .selected_id
+            .as_deref()
+            .is_some_and(|id| same_id(id, &thread_id))
+        {
             return false;
         }
-        if !self.m8.fold_git_log_page(thread_id, offset, result) {
+        if !self
+            .m8
+            .fold_git_log_page(thread_id.trim().to_string(), offset, result)
+        {
             return false;
         }
         self.git_graph_loading = false;
@@ -338,7 +345,7 @@ impl Koko {
         offset: u32,
         result: &koko_protocol::projects::ThreadsFindResult,
     ) -> bool {
-        if self.shell.find.thread_id != thread_id {
+        if !same_id(&self.shell.find.thread_id, thread_id) {
             return false;
         }
         self.shell

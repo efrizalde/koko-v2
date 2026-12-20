@@ -372,11 +372,19 @@ impl Koko {
     /// Folds a `projects.add` answer: upserts the project row
     /// and clears the scan that created it, so the same
     /// selection cannot be confirmed twice.
-    pub(crate) fn fold_project_added(&mut self, project: koko_protocol::projects::ProjectDetail) {
-        if let Some(existing) = self.m8.projects.iter_mut().find(|p| p.id == project.id) {
-            *existing = project;
-        } else {
-            self.m8.projects.push(project);
+    pub(crate) fn fold_project_added(
+        &mut self,
+        mut project: koko_protocol::projects::ProjectDetail,
+    ) {
+        // A blank id names no project and lists no junk row;
+        // a padded spelling updates the canonical row.
+        if let Some(id) = canonical_id(&project.id) {
+            project.id = id.clone();
+            if let Some(existing) = self.m8.projects.iter_mut().find(|p| same_id(&p.id, &id)) {
+                *existing = project;
+            } else {
+                self.m8.projects.push(project);
+            }
         }
         self.m8_scan = None;
         self.m8_scan_selected.clear();

@@ -123,6 +123,10 @@ impl Koko {
     }
 
     pub(crate) fn apply_list(&mut self, list: &ThreadsListResult, update: ListUpdate) {
+        // Wire identities fold canonical: a padded id is the
+        // same thread/project, a blank one names nothing, and
+        // a repeated identity keeps its first mention. Raw
+        // storage keyed junk twins beside the real rows.
         if update == ListUpdate::Incremental {
             for t in &list.threads {
                 self.upsert_thread(t.clone(), ThreadSource::Snapshot);
@@ -130,38 +134,83 @@ impl Koko {
             // Activity: replace for returned threads, clear when absent.
             // A thread this page archived was just removed by its
             // upsert; its activity must not resurrect a glyph.
-            let returned: HashSet<&str> = list.threads.iter().map(|t| t.id.as_str()).collect();
-            let live: HashSet<&str> = self.threads.iter().map(|t| t.id.as_str()).collect();
+            let returned: HashSet<String> = list
+                .threads
+                .iter()
+                .filter_map(|t| canonical_id(&t.id))
+                .collect();
+            let live: HashSet<String> = self
+                .threads
+                .iter()
+                .filter_map(|t| canonical_id(&t.id))
+                .collect();
+            let mut inserted: HashSet<String> = HashSet::new();
             for a in &list.activity {
-                if live.contains(a.thread_id.as_str()) {
-                    self.activity.insert(a.thread_id.clone(), a.clone());
+                if let Some(id) = canonical_id(&a.thread_id)
+                    && live.contains(&id)
+                    && inserted.insert(id.clone())
+                {
+                    let mut summary = a.clone();
+                    summary.thread_id = id.clone();
+                    self.activity.insert(id, summary);
                 }
             }
             for id in returned {
-                if !list.activity.iter().any(|a| a.thread_id == id) {
-                    self.activity.remove(id);
+                if !list.activity.iter().any(|a| same_id(&a.thread_id, &id)) {
+                    self.activity.retain(|key, _| !same_id(key, &id));
                 }
             }
         } else {
-            self.threads = list.threads.clone();
+            self.threads = dedupe_by_id(
+                list.threads
+                    .iter()
+                    .cloned()
+                    .map(|mut t| {
+                        t.project_id = t.project_id.trim().to_string();
+                        t
+                    })
+                    .collect(),
+                |t| &mut t.id,
+            );
             let live: HashSet<&str> = self.threads.iter().map(|t| t.id.as_str()).collect();
-            self.m8.org.retain(|id, _| live.contains(id.as_str()));
-            self.activity = list
-                .activity
-                .iter()
-                .map(|a| (a.thread_id.clone(), a.clone()))
+            self.m8.org = std::mem::take(&mut self.m8.org)
+                .into_iter()
+                .filter_map(|(id, mut org)| {
+                    let id = canonical_id(&id)?;
+                    live.contains(id.as_str()).then(|| {
+                        org.id = id.clone();
+                        (id, org)
+                    })
+                })
                 .collect();
+            // Activity only for threads this list carries: a
+            // summary for an absent thread would badge a row
+            // that is not there (the incremental fold's rule).
+            let mut activity: HashMap<String, ThreadActivitySummary> = HashMap::new();
+            for a in &list.activity {
+                if let Some(id) = canonical_id(&a.thread_id)
+                    && live.contains(id.as_str())
+                {
+                    activity.entry(id.clone()).or_insert_with(|| {
+                        let mut summary = a.clone();
+                        summary.thread_id = id;
+                        summary
+                    });
+                }
+            }
+            self.activity = activity;
         }
-        self.archived_counts = list
-            .archived
-            .iter()
-            .map(|c| (c.project_id.clone(), c.count))
-            .collect();
-        self.omitted = list
-            .omitted
-            .iter()
-            .map(|c| (c.project_id.clone(), c.count))
-            .collect();
+        let counts = |rows: &[koko_protocol::model::ProjectThreadCount]| {
+            let mut map: HashMap<String, u32> = HashMap::new();
+            for row in rows {
+                if let Some(id) = canonical_id(&row.project_id) {
+                    map.entry(id).or_insert(row.count);
+                }
+            }
+            map
+        };
+        self.archived_counts = counts(&list.archived);
+        self.omitted = counts(&list.omitted);
         if let Some(head) = list.head_seq {
             self.list_head = head;
         }
@@ -178,11 +227,19 @@ impl Koko {
         source: ThreadSource,
     ) -> Vec<String> {
         let mut frames = Vec::new();
+        // A blank id names no thread; a padded spelling is
+        // the canonical thread, not a second row beside it
+        // (and an archived padded spelling still removes it).
+        let Some(id) = canonical_id(&thread.id) else {
+            return frames;
+        };
+        thread.id = id;
+        thread.project_id = thread.project_id.trim().to_string();
         if thread.status == ThreadStatus::Archived {
             self.remove_thread(&thread.id);
             return frames;
         }
-        if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+        if let Some(existing) = self.threads.iter_mut().find(|t| same_id(&t.id, &thread.id)) {
             let was_busy = matches!(
                 existing.status,
                 ThreadStatus::Running | ThreadStatus::AwaitingApproval
@@ -202,8 +259,12 @@ impl Koko {
         } else {
             self.threads.push(thread.clone());
         }
-        if !koko_protocol::model::is_free_chat_project(&thread.project_id)
-            && !self.projects.iter().any(|p| p.id == thread.project_id)
+        if !thread.project_id.is_empty()
+            && !koko_protocol::model::is_free_chat_project(&thread.project_id)
+            && !self
+                .projects
+                .iter()
+                .any(|p| same_id(&p.id, &thread.project_id))
         {
             frames.extend(self.link.refresh_projects().send);
         }
@@ -211,11 +272,17 @@ impl Koko {
     }
 
     pub(crate) fn remove_thread(&mut self, id: &str) {
-        self.threads.retain(|t| t.id != id);
-        self.m8.org.remove(id);
-        self.activity.remove(id);
-        self.unread.remove(id);
-        if self.selected_id.as_deref() == Some(id) {
+        // A blank id names no thread and removes nothing; a
+        // padded spelling removes the canonical row and its
+        // keyed state, not just an exact-spelling twin.
+        if id.trim().is_empty() {
+            return;
+        }
+        self.threads.retain(|t| !same_id(&t.id, id));
+        self.m8.org.retain(|key, _| !same_id(key, id));
+        self.activity.retain(|key, _| !same_id(key, id));
+        self.unread.retain(|key| !same_id(key, id));
+        if self.selected_id.as_deref().is_some_and(|s| same_id(s, id)) {
             self.selected_id = None;
         }
     }
@@ -250,30 +317,38 @@ impl Koko {
     pub(crate) fn fold_m8_detail(&mut self, event: &LinkEvent) -> bool {
         match event {
             LinkEvent::ScheduleDetail(detail) => {
-                if let Some(existing) = self
-                    .m8
-                    .schedules
-                    .iter_mut()
-                    .find(|sc| sc.id == detail.schedule.id)
-                {
-                    *existing = detail.schedule.clone();
-                } else {
-                    self.m8.schedules.push(detail.schedule.clone());
+                // A blank id names no schedule: pushing it
+                // would list a junk row and key the runs to
+                // nothing the detail pane can match.
+                if let Some(id) = canonical_id(&detail.schedule.id) {
+                    let mut schedule = detail.schedule.clone();
+                    schedule.id = id.clone();
+                    if let Some(existing) =
+                        self.m8.schedules.iter_mut().find(|sc| same_id(&sc.id, &id))
+                    {
+                        *existing = schedule;
+                    } else {
+                        self.m8.schedules.push(schedule);
+                    }
+                    self.m8_schedule_runs = detail.runs.clone();
+                    self.m8_schedule_runs_for = id;
                 }
-                self.m8_schedule_runs = detail.runs.clone();
-                self.m8_schedule_runs_for = detail.schedule.id.clone();
             }
             LinkEvent::TaskDetail(detail) => {
-                if let Some(task) = &detail.task {
-                    if let Some(existing) = self.m8.tasks.iter_mut().find(|t| t.id == task.id) {
-                        *existing = task.clone();
+                if let Some(task) = &detail.task
+                    && let Some(id) = canonical_id(&task.id)
+                {
+                    let mut task = task.clone();
+                    task.id = id.clone();
+                    if let Some(existing) = self.m8.tasks.iter_mut().find(|t| same_id(&t.id, &id)) {
+                        *existing = task;
                     } else {
-                        self.m8.tasks.push(task.clone());
+                        self.m8.tasks.push(task);
                     }
                 }
             }
             LinkEvent::NotesSearch(hits) => {
-                self.m8_note_search = hits.results.clone();
+                self.m8_note_search = dedupe_by_id(hits.results.clone(), |hit| &mut hit.id);
                 self.m8_note_search_pending = false;
             }
             LinkEvent::NotesTidyOffer(offer) => {
