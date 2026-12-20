@@ -188,3 +188,18 @@ fork diff minimal for rebase.
    fork Actions later disabled repo-wide, so release build
    proof rides koko-v2 MVP build). Device-untested: real
    Explorer hover lighting the composer border unproven.
+
+10. Single-file double-click build: SLICE LANDED on fork
+    (9c9f63ee86). Plan + logic dll + Geist fonts append to
+    exact-windows.exe as a footer-described bundle
+    (scripts/bundle-windows-exe.py); the result ships as
+    koko.exe. Launch with no arguments and no environment
+    extracts dll/fonts once to a content-addressed
+    %LOCALAPPDATA%\exact-windows\bundle-<hash> dir and runs
+    the bundled plan. Unbundled, no arguments loads app.plan
+    beside the exe and koko_logic.dll beside it is the
+    default module. GUI subsystem: no console on double-click;
+    launch errors show a dialog. MVP workflow gates on
+    `koko.exe --check-bundle` with env cleared (extract +
+    admit + module handshake). kokod running (or
+    KOKO_URL+KOKO_TOKEN) is still required for data.
