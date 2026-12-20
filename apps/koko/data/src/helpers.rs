@@ -547,6 +547,79 @@ pub(crate) fn dedupe_by_id<T>(items: Vec<T>, id: impl Fn(&mut T) -> &mut String)
     out
 }
 
+/// Canonicalizes raw-JSON rows by identity field: the field
+/// trims, blank/missing/non-string identities drop, and a
+/// repeated identity keeps its first mention. Raw rows render
+/// and fire actions by that field verbatim, so a padded
+/// spelling twins the canonical row and matches no busy/edit
+/// key, while a blank one fires actions naming nothing.
+pub(crate) fn canonical_json_rows(
+    rows: Vec<serde_json::Value>,
+    field: &str,
+) -> Vec<serde_json::Value> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    rows.into_iter()
+        .filter_map(|mut row| {
+            let id = row
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .and_then(canonical_id)?;
+            if !seen.insert(id.clone()) {
+                return None;
+            }
+            if let Some(object) = row.as_object_mut() {
+                object.insert(field.to_string(), serde_json::Value::String(id));
+            }
+            Some(row)
+        })
+        .collect()
+}
+
+/// `canonical_json_rows` for a nested list inside a raw
+/// payload object (`skills.machines`, `network.members`, …).
+/// A missing/non-array list is left as-is.
+pub(crate) fn canonical_json_list(payload: &mut serde_json::Value, list: &str, field: &str) {
+    let Some(rows) = payload
+        .get_mut(list)
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    *rows = canonical_json_rows(std::mem::take(rows), field);
+}
+
+/// Trims a raw payload's string field in place when present:
+/// state/mode/driver words compare verbatim, so their padding
+/// is not part of the word.
+pub(crate) fn trim_json_field(payload: &mut serde_json::Value, field: &str) {
+    if let Some(object) = payload.as_object_mut()
+        && let Some(serde_json::Value::String(text)) = object.get_mut(field)
+    {
+        *text = text.trim().to_string();
+    }
+}
+
+/// Trims a raw payload's string-list field, dropping blank
+/// and repeated entries (feature/driver word lists compare
+/// and render verbatim).
+pub(crate) fn canonical_json_words(payload: &mut serde_json::Value, list: &str) {
+    let Some(words) = payload
+        .get_mut(list)
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    *words = std::mem::take(words)
+        .into_iter()
+        .filter_map(|word| {
+            let word = word.as_str().and_then(canonical_id)?;
+            seen.insert(word.clone())
+                .then_some(serde_json::Value::String(word))
+        })
+        .collect();
+}
+
 pub(crate) fn arg_index(args: &[Value], index: usize) -> Option<usize> {
     match args.get(index) {
         Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => (*n

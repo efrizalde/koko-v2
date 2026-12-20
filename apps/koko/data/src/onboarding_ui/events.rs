@@ -14,13 +14,45 @@ impl Koko {
             "onboarding.providers" => {
                 if let Ok(list) = koko_protocol::composer::ProvidersListResult::deserialize(result)
                 {
-                    self.onboarding.providers = list.providers;
+                    // Kinds key tiles/transients verbatim:
+                    // padded twins, blank names no harness.
+                    self.onboarding.providers = crate::dedupe_by_id(
+                        list.providers
+                            .into_iter()
+                            .map(|mut provider| {
+                                provider.display_name = provider.display_name.trim().to_string();
+                                provider.binary_path = provider
+                                    .binary_path
+                                    .and_then(|path| crate::canonical_id(&path));
+                                provider.version = provider
+                                    .version
+                                    .and_then(|version| crate::canonical_id(&version));
+                                provider
+                            })
+                            .collect(),
+                        |provider| &mut provider.kind,
+                    );
                     self.onboarding.detected = true;
                 }
             }
             "onboarding.accounts" => {
                 if let Ok(list) = koko_protocol::composer::AccountsListResult::deserialize(result) {
-                    self.onboarding.accounts = list.accounts;
+                    // `kind:instance` is the account identity
+                    // tiles/actions send, as in settings.
+                    let mut seen = std::collections::HashSet::new();
+                    self.onboarding.accounts = list
+                        .accounts
+                        .into_iter()
+                        .filter_map(|mut account| {
+                            account.name = account.name.trim().to_string();
+                            account.provider.kind = crate::canonical_id(&account.provider.kind)?;
+                            account.provider.instance =
+                                crate::canonical_id(&account.provider.instance)?;
+                            let id =
+                                format!("{}:{}", account.provider.kind, account.provider.instance);
+                            seen.insert(id).then_some(account)
+                        })
+                        .collect();
                 }
             }
             "onboarding.login" => {
@@ -31,7 +63,10 @@ impl Koko {
                 if let Some(id) = crate::canonical_id(&json_str(result, "id")) {
                     self.onboarding.login_id = id;
                 }
-                let phase = json_str(result, "phase");
+                // The phase word compares verbatim: a
+                // padded `signed_in` never settled the
+                // signing-in transient or re-detected.
+                let phase = json_str(result, "phase").trim().to_string();
                 let kind = crate::canonical_id(&json_str(result, "kind")).unwrap_or_default();
                 if matches!(phase.as_str(), "signed_in" | "failed" | "canceled") {
                     if let Some(transient) = self.onboarding.transients.get_mut(&kind) {
@@ -53,18 +88,28 @@ impl Koko {
                 self.onboarding.add_project.loading = false;
                 match ProjectsBrowseResult::deserialize(result) {
                     Ok(browse) => {
-                        self.onboarding.add_project.path = browse.path;
-                        self.onboarding.add_project.parent = browse.parent.unwrap_or_default();
+                        // Entry paths fire browse/add
+                        // verbatim: padded twins the folder,
+                        // a blank path names none.
+                        self.onboarding.add_project.path = browse.path.trim().to_string();
+                        self.onboarding.add_project.parent = browse
+                            .parent
+                            .and_then(|parent| crate::canonical_id(&parent))
+                            .unwrap_or_default();
                         self.onboarding.add_project.has_more = browse.has_more;
+                        let mut seen = std::collections::HashSet::new();
                         self.onboarding.add_project.entries = browse
                             .directories
                             .iter()
                             .take(1000)
-                            .map(|entry| BrowseEntryView {
-                                name: entry.name.clone(),
-                                path: entry.path.clone(),
-                                // Filled in `add_project_view`.
-                                icon: String::new(),
+                            .filter_map(|entry| {
+                                let path = crate::canonical_id(&entry.path)?;
+                                seen.insert(path.clone()).then(|| BrowseEntryView {
+                                    name: entry.name.trim().to_string(),
+                                    path,
+                                    // Filled in `add_project_view`.
+                                    icon: String::new(),
+                                })
                             })
                             .collect();
                     }
@@ -80,7 +125,34 @@ impl Koko {
                 if self.onboarding.add_project.scan_loading {
                     self.onboarding.add_project.scan_loading = false;
                     match ProjectsScanReposResult::deserialize(result) {
-                        Ok(scan) => {
+                        Ok(mut scan) => {
+                            // Candidate paths key the picker
+                            // selection and ride group-create
+                            // verbatim; nested ids compare
+                            // against known projects.
+                            scan.path = scan.path.trim().to_string();
+                            scan.existing_project_id = scan
+                                .existing_project_id
+                                .and_then(|id| crate::canonical_id(&id));
+                            scan.candidates = crate::dedupe_by_id(
+                                scan.candidates
+                                    .into_iter()
+                                    .map(|mut candidate| {
+                                        candidate.branch =
+                                            candidate.branch.and_then(|b| crate::canonical_id(&b));
+                                        candidate.submodule_of = candidate
+                                            .submodule_of
+                                            .and_then(|m| crate::canonical_id(&m));
+                                        candidate.project_id = candidate
+                                            .project_id
+                                            .and_then(|id| crate::canonical_id(&id));
+                                        candidate
+                                    })
+                                    .collect(),
+                                |candidate| &mut candidate.path,
+                            );
+                            scan.rejected =
+                                crate::dedupe_by_id(scan.rejected, |folder| &mut folder.path);
                             self.onboarding.add_project.scan_requested = scan.path.clone();
                             self.onboarding.add_project.scan = Some(scan);
                             self.onboarding.add_project.scan_selected.clear();
@@ -160,7 +232,7 @@ impl Koko {
         if let Some(scan_id) = crate::canonical_id(&json_str(result, "scan_id")) {
             self.onboarding.scan_id = scan_id;
         }
-        let state = json_str(result, "state");
+        let state = json_str(result, "state").trim().to_string();
         self.onboarding.chips = result
             .get("providers")
             .and_then(Json::as_array)
@@ -174,7 +246,7 @@ impl Koko {
                         Some(HarnessChipView {
                             label: koko_core::composer::provider_label(&kind),
                             kind,
-                            state: json_str(entry, "state"),
+                            state: json_str(entry, "state").trim().to_string(),
                             sessions: json_u32(entry, "sessions"),
                             error: json_str(entry, "error"),
                         })
@@ -223,15 +295,18 @@ impl Koko {
         if let Some(job_id) = crate::canonical_id(&json_str(result, "job_id")) {
             self.onboarding.import_job_id = job_id;
         }
-        let state = json_str(result, "state");
+        let state = json_str(result, "state").trim().to_string();
         let mode_limit_zero = self.onboarding.projects.mode == ImportMode::DontImport;
         let mut done_projects = 0u32;
         let mut skipped_total = 0u32;
         let mut skipped_groups: Vec<SkippedGroupView> = Vec::new();
         if let Some(projects) = result.get("projects").and_then(Json::as_array) {
             for entry in projects {
-                let root = json_str(entry, "root");
-                let entry_state = json_str(entry, "state");
+                // Roots key candidates/extras/imported
+                // projects (scan folds them trimmed); the
+                // state word compares verbatim.
+                let root = json_str(entry, "root").trim().to_string();
+                let entry_state = json_str(entry, "state").trim().to_string();
                 if matches!(entry_state.as_str(), "done" | "failed") {
                     done_projects += 1;
                 }
@@ -293,7 +368,7 @@ impl Koko {
                             }
                         };
                         group.chats.push(SkippedChatView {
-                            session_id: json_str(chat, "session_id"),
+                            session_id: json_str(chat, "session_id").trim().to_string(),
                             title: json_str(chat, "title"),
                             detail: json_str(chat, "detail"),
                         });
