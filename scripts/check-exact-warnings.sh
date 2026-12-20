@@ -355,6 +355,15 @@ count_summary() { # <warning|error>
     # Value of the spelled-out number in a matched segment:
     # tokens before the first number word are the label, the
     # first non-number token after it ends the number.
+    function hexval(s,   v, i, q) {
+      v = 0
+      for (i = 1; i <= length(s); i++) {
+        q = index("0123456789abcdef", substr(s, i, 1))
+        if (q == 0) return 0
+        v = v * 16 + q - 1
+      }
+      return v
+    }
     function parse_num(s,   n, tok, i, total, cur, started) {
       n = split(s, tok, /[^a-z]+/)
       total = 0; cur = 0; started = 0
@@ -504,6 +513,68 @@ count_summary() { # <warning|error>
         if (v > best) best = v
         rest = substr(rest, RSTART + RLENGTH)
       }
+      # Non-decimal summary counts ("warnings: 0x5",
+      # "warnings: +5", "warnings: 1e1") matched no decimal
+      # summary pattern and read as the one diagnostic the
+      # colon spelling counts, so five/ten passed a ceiling
+      # of 1. Repeat notation ("warning (x5)", "warnings x5")
+      # did the same: "(x5)" read as a diagnostic code.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*0x([0-9a-f]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /0x[0-9a-f]+$/)) {
+          num = substr(seg, RSTART + 2, RLENGTH - 2)
+          v = (length(num) > 7) ? 999999999 : hexval(num)
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*\\+?([0-9]+)" \
+                   "(\\.[0-9]+)?[eE][+-]?[0-9]+")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+(\.[0-9]+)?[eE][+-]?[0-9]+$/)) {
+          v = substr(seg, RSTART, RLENGTH) + 0
+          if (v > 999999999) v = 999999999
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*\\+([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]*\\(x([0-9]+)\\)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]+x([0-9]+)([^a-z0-9]|$)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
     }
     END { print best + 0 }'
 }
@@ -560,6 +631,13 @@ cautions=$(count_diag caution)
 notices=$(count_diag notice)
 count=$((count + warns + cautions + notices))
 warning_summary=$(count_summary warning)
+# The warn abbreviation got per-diagnostic counting but no
+# summary floor: "warns: 5" / "warn count: 5" / "5 warns"
+# read as one diagnostic and passed a ceiling of 1, exactly
+# like the caution/notice summaries below once did.
+warn_summary=$(count_summary warn)
+[ "$warn_summary" -gt "$warning_summary" ] && \
+  warning_summary=$warn_summary
 caution_summary=$(count_summary caution)
 notice_summary=$(count_summary notice)
 [ "$caution_summary" -gt "$warning_summary" ] && \

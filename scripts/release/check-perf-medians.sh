@@ -287,6 +287,24 @@ while IFS= read -r line || [ -n "$line" ]; do
         echo "perf medians: unparseable measurement line: $line" >&2
         fail=1
         continue
+      fi
+      # A canonical label carrying a timed value with no
+      # statistic word at all ("build_rows: 999.000 ms"), or a
+      # bare elapsed-time line ("took 999ms", "elapsed: 1.2
+      # s"), was ignored outright beside the canonical
+      # medians: an over-ceiling measurement in that spelling
+      # passed on those alone, exactly like the p50 spelling.
+      if [[ $lower =~ (snapshot[[:space:]]fold|group_turns|scroll[[:space:]]window[[:space:]]derive|build_rows|prepend[[:space:]]40-turn[[:space:]]page) ]] &&
+         [[ $lower =~ [0-9][[:space:]]*(ms|us|ns|s)([^a-z]|$) ]]; then
+        echo "perf medians: unparseable measurement line: $line" >&2
+        fail=1
+        continue
+      fi
+      if [[ $lower =~ (^|[^a-z])(took|elapsed|duration|runtime|latency|timing)([^a-z]|$) ]] &&
+         [[ $lower =~ [0-9][[:space:]]*(ms|us|ns|s)([^a-z]|$) ]]; then
+        echo "perf medians: unparseable measurement line: $line" >&2
+        fail=1
+        continue
       fi ;;
   esac
   case "$line" in

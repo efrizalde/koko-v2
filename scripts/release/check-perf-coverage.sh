@@ -170,9 +170,14 @@ if [ -f "$ci" ]; then
   # LD_PRELOAD/DYLD_* inject into cargo/bash, and a rustc
   # wrapper replaces the compiler the gate builds with; any
   # of them in env keeps every guarded step text while
-  # changing what executes.
+  # changing what executes. RUSTUP_TOOLCHAIN overrides the
+  # pinned toolchain step outright, RUSTUP_HOME/CARGO_HOME/
+  # HOME relocate the toolchain and cargo config it reads,
+  # CARGO_BUILD_TARGET changes what is built, and
+  # CARGO_PROFILE_* rewrites the release profile (opt-level,
+  # lto, codegen-units) the ceilings were calibrated under.
   if top_block env |
-       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR)[\"']?[[:space:]]*:"; then
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR|RUSTUP_TOOLCHAIN|RUSTUP_HOME|CARGO_HOME|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z0-9_]+|HOME)[\"']?[[:space:]]*:"; then
     echo "perf coverage: workflow env sets a shell/loader/compiler hook; gate may not run" >&2
     fail=1
   fi
@@ -325,7 +330,7 @@ else
     fail=1
   fi
   if printf '%s\n' "$perf_job_code" |
-       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR)[\"']?[[:space:]]*:"; then
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR|RUSTUP_TOOLCHAIN|RUSTUP_HOME|CARGO_HOME|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z0-9_]+|HOME)[\"']?[[:space:]]*:"; then
     echo "perf coverage: perf job env sets a shell/loader/compiler hook; gate may not run" >&2
     fail=1
   fi

@@ -137,6 +137,13 @@ toml_alt_defs() {
         if (bare ~ /^\[\[?workspace\.package\.version(\.|\])/) bad = 1
         if ((bare == "[workspace]" || bare == "[workspace.package]") \
             && line != bare) bad = 1
+        # A root [package] is a version carrier too (checked
+        # for inheritance below); its quoted/array/subtable
+        # spellings hide it from that check exactly like the
+        # member spellings hide theirs.
+        if (line ~ /^\[\[package\]\]/) bad = 1
+        if (bare ~ /^\[\[?package\.version(\.|\])/) bad = 1
+        if (bare == "[package]" && line != bare) bad = 1
       } else {
         if (line ~ /^\[\[package\]\]/) bad = 1
         if (bare ~ /^\[\[?package\.version(\.|\])/) bad = 1
@@ -150,6 +157,9 @@ toml_alt_defs() {
       /^[ \t]*("package"|'\''package'\''|package)[ \t]*(\.|=)/ { bad = 1 }
     mode == "root" && table == "[workspace.package]" &&
       /^[ \t]*("version"|'\''version'\''|version)[ \t]*\./ { bad = 1 }
+    mode == "root" && table == "[package]" &&
+      /^[ \t]*("version"|'\''version'\''|version)[ \t]*\./ &&
+      $0 !~ /^[ \t]*("version"|'\''version'\''|version)[ \t]*\.[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*=/ { bad = 1 }
     mode != "root" && table == "" &&
       /^[ \t]*("package"|'\''package'\''|package)[ \t]*(\.|=)/ { bad = 1 }
     mode == "tauri" && table == "[package]" &&
@@ -197,6 +207,30 @@ if [ "$(toml_alt_defs Cargo.toml root)" != "0" ]; then
   echo "in a dotted, inline, array-table or quoted spelling" >&2
   exit 1
 fi
+# A root [package] table makes the root manifest a crate and
+# its version a carrier: [package] version = "9.9.9" beside
+# [workspace.package] passed every check above, since the
+# member loop only reads listed members and "." is not one.
+# If present it must inherit exactly like a member.
+root_pkg=$(awk "$toml_decode_awk"'
+  /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
+          gsub(/[ \t]/, "", line); f = (line == "[package]")
+          if (f) tables++ }
+  f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*=/ { explicit++ }
+  f && /^[ \t]*("version"|'\''version'\''|version)[ \t]*\.[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*=/ {
+    keys++
+    if ($0 ~ /^[ \t]*("version"|'\''version'\''|version)[ \t]*\.[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*=[ \t]*true[ \t]*(#.*)?$/)
+      trues++
+  }
+  END { print (tables + 0) " " (explicit + 0) " " (trues + 0) " " (keys + 0) }
+' Cargo.toml)
+case "$root_pkg" in
+  "0 0 0 0"|"1 0 1 1") ;;
+  *)
+    echo "error: root Cargo.toml [package] does not inherit" >&2
+    echo "the workspace version (counts '$root_pkg')" >&2
+    exit 1 ;;
+esac
 echo "workspace version: $ws"
 
 bad=0
