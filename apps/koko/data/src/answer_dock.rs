@@ -104,7 +104,12 @@ impl Koko {
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
                     "dockM7CommentDraft" => {
-                        self.comment_draft = path;
+                        // Missing/non-string keeps the draft;
+                        // an explicit "" still clears it.
+                        let Some(draft) = arg_str_opt(args, 0) else {
+                            return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                        };
+                        self.comment_draft = draft;
                         self.announce();
                         return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                     }
@@ -168,6 +173,25 @@ impl Koko {
                 {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
+                // A missing/non-string path is not the
+                // explicit "" form: stage/unstage/discard
+                // would bulk-act on the checked set and
+                // open-folder would jump to the root, and a
+                // missing text arg would wipe the commit
+                // draft / editor buffer it reads as "".
+                if arg_str_opt(args, 0).is_none()
+                    && matches!(
+                        source,
+                        "dockM7Stage"
+                            | "dockM7Unstage"
+                            | "dockM7Discard"
+                            | "dockM7OpenFolder"
+                            | "dockM7CommitDraft"
+                            | "dockM7EditorEdited"
+                    )
+                {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                }
                 if source == "dockM7HistoryFilter" {
                     // Read the current filter from the dock the
                     // intent will land on, not a parked one.
@@ -207,7 +231,10 @@ impl Koko {
                     "dockM7EditorEdited" => DockIntent::EditorEdited(path),
                     "dockM7EditorClose" => DockIntent::EditorClosed(path),
                     "dockM7HistoryFilter" => DockIntent::SetHistoryFilter {
-                        query: path,
+                        // A missing/non-string query keeps the
+                        // live filter instead of clearing it.
+                        query: arg_str_opt(args, 0)
+                            .unwrap_or_else(|| self.dock.history_query.clone()),
                         // A bogus switch arg keeps the chosen
                         // filter instead of reading as off.
                         failures_only: crate::settings_ui::arg_bool_opt(args, 1)

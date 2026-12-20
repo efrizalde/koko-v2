@@ -332,10 +332,11 @@ fn pick_branch_and_checkout_arms() {
     koko.composer_answer(&mut store, "pickCheckout", &[Value::Bool(true)])
         .unwrap();
     assert!(koko.composer.use_worktree);
-    // Non-bool args read as off, never truthy text.
+    // A non-bool arg names no checkout: it keeps the chosen
+    // worktree instead of reading as off.
     koko.composer_answer(&mut store, "pickCheckout", &[Value::str("yes")])
         .unwrap();
-    assert!(!koko.composer.use_worktree);
+    assert!(koko.composer.use_worktree);
 }
 
 #[test]
