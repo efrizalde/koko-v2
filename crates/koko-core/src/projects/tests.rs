@@ -2652,3 +2652,79 @@ fn padded_identities_match_in_rows_activity_and_tags() {
     assert_eq!(qrows[0].project_name, "Alpha");
     assert_eq!(qrows[0].tags, vec!["urgent"]);
 }
+
+#[test]
+fn project_folders_trailing_slash_spellings_are_one_folder() {
+    // A trailing separator is not part of a folder's
+    // identity (sessions already read it that way): the
+    // same folder under "api/" and "api", or a root
+    // repeating the main folder as "/group/", is one row,
+    // not a second row with its own access grant.
+    let mut p = project("p1", "Group");
+    p.kind = ProjectKind::Group;
+    p.path = "/group/".to_string();
+    let member = |path: &str| ProjectMember {
+        path: path.to_string(),
+        name: path.to_string(),
+        status: MemberStatus::Ok,
+    };
+    p.members = vec![member("api/"), member("api"), member("web//")];
+    let root = |id: &str, path: &str| ProjectRoot {
+        id: id.to_string(),
+        alias: id.to_string(),
+        path: path.to_string(),
+        is_git: false,
+        git_top_level: None,
+        access: RootAccess::ReadOnly,
+        status: MemberStatus::Ok,
+    };
+    p.roots = vec![
+        root("r1", "/group"),
+        root("r2", "/group/api/"),
+        root("r3", "/docs/"),
+        root("r4", "/docs"),
+    ];
+    let folders = project_folders(&p);
+    let paths: Vec<&str> = folders.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["/group", "/group/api", "/group/web", "/docs"]);
+}
+
+#[test]
+fn scan_group_folder_itself_is_not_a_member() {
+    // "." (or "./") is the group folder itself, not a
+    // member of it: it must not count toward the
+    // two-member minimum or ride into projects.add.
+    let scan: ProjectsScanReposResult = serde_json::from_value(serde_json::json!({
+        "path": "/home/u/group", "name": "group", "is_git": false,
+        "candidates": [
+            {"path": ".", "name": "group"},
+            {"path": "./", "name": "group again"},
+            {"path": "api", "name": "api"}
+        ]
+    }))
+    .unwrap();
+    assert!(!scan_can_create_group(&scan));
+    let selected = vec![".".to_string(), "./".to_string(), "api".to_string()];
+    assert_eq!(scan_group_members(&scan, &selected), ["api"]);
+    assert!(group_add_params(&scan, &selected).is_none());
+}
+
+#[test]
+fn root_draft_padded_absolute_path_is_absolute() {
+    // Padding around a picked folder path is not part of
+    // the path (every other folder surface trims it): a
+    // padded absolute path must not be flagged relative.
+    for path in [" /docs ", "\tC:\\docs ", " \\\\server\\share "] {
+        let drafts = vec![RootDraft {
+            id: None,
+            path: path.to_string(),
+            alias: None,
+            access: RootAccess::ReadOnly,
+        }];
+        assert!(
+            root_draft_problems(&drafts).is_empty(),
+            "{path:?} flagged: {:?}",
+            root_draft_problems(&drafts)
+        );
+    }
+}

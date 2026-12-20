@@ -334,6 +334,9 @@ const MONTHS: [&str; 12] = [
 /// Parses an RFC 3339 UTC timestamp (`2026-12-09T01:02:03Z`, optional
 /// fractional seconds and numeric offset) to unix milliseconds.
 pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    // Padding around a wire timestamp is not part of the
+    // instant; interior padding still fails the shape checks.
+    let s = s.trim();
     let bytes = s.as_bytes();
     if bytes.len() < 20 {
         return None;
@@ -755,5 +758,22 @@ mod tests {
         assert_eq!(child_phase(&t, None), (ChildPhase::Done, "Done"));
         assert_eq!(child_stop_route(&t), None);
         assert!(!is_child_working(&t));
+    }
+
+    #[test]
+    fn parse_rfc3339_padded_wire_timestamp() {
+        // Padding around a wire timestamp is not part of
+        // the instant: labels and ordering must not blank
+        // or sink to i64::MIN over stray spaces.
+        let base = parse_rfc3339_ms("2026-12-09T01:30:00Z").unwrap();
+        assert_eq!(parse_rfc3339_ms(" 2026-12-09T01:30:00Z "), Some(base));
+        assert_eq!(
+            parse_rfc3339_ms("\t2026-12-09T01:30:00.5Z\n"),
+            Some(base + 500)
+        );
+        assert_eq!(parse_rfc3339_ms(" 2026-12-08T20:30:00-05:00 "), Some(base));
+        // Interior padding is still not a timestamp.
+        assert_eq!(parse_rfc3339_ms("2026-12-09 T01:30:00Z"), None);
+        assert_eq!(parse_rfc3339_ms("   "), None);
     }
 }

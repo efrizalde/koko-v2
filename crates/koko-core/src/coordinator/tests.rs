@@ -1478,3 +1478,19 @@ fn accepted_paths_dedupe_and_drop_blank() {
     assert_eq!(blank_only.accepted_paths(), Vec::<String>::new());
     assert!(!blank_only.accept_enabled());
 }
+
+#[test]
+fn model_display_name_blank_names_no_catalog_row() {
+    // A blank kind/model names nothing: it must not match
+    // a malformed blank catalog row and borrow its name.
+    let mut catalog = status("  ", Vec::new());
+    catalog.models = vec![ProviderModel {
+        id: " ".to_string(),
+        display_name: "Ghost".to_string(),
+        resolved_id: Some("  ".to_string()),
+        ..Default::default()
+    }];
+    let statuses = vec![catalog];
+    assert_eq!(model_display_name(&statuses, "", ""), "");
+    assert_eq!(model_display_name(&statuses, " ", "  "), "");
+}

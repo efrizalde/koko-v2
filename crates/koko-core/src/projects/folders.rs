@@ -38,22 +38,48 @@ pub enum FolderKind {
     Root,
 }
 
+/// Canonical spelling of an absolute folder path: padding
+/// and trailing separators are not identity, so `"/docs/"`
+/// and `"/docs"` name one folder (sessions read trailing
+/// slashes the same way). The root keeps its one slash; a
+/// blank path stays blank.
+fn clean_folder_path(path: &str) -> String {
+    let path = path.trim();
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && path.starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Canonical spelling of a relative member/candidate path:
-/// padding and leading `./` segments are not identity, so
-/// `"api"`, `"./api"`, `".//api"` and `" api "` name one
-/// member. The group folder itself canonicalizes to `"."`;
-/// a blank path names nothing. Absolute paths keep their
-/// trimmed spelling.
+/// padding, leading `./` segments, and trailing separators
+/// are not identity, so `"api"`, `"./api"`, `".//api"`,
+/// `"api/"` and `" api "` name one member. The group folder
+/// itself canonicalizes to `"."`; a blank path names
+/// nothing. Absolute paths canonicalize as folder paths.
 fn clean_member_path(path: &str) -> Option<String> {
     let mut member = path.trim();
     if member.is_empty() {
         return None;
     }
     if member.starts_with('/') {
-        return Some(member.to_string());
+        return Some(clean_folder_path(member));
     }
     while let Some(rest) = member.strip_prefix("./") {
         member = rest.trim_start_matches('/');
+    }
+    // Trailing "/." and "/" segments name the same folder:
+    // "api/." and "api//" are "api".
+    loop {
+        let stripped = member.trim_end_matches('/');
+        if let Some(rest) = stripped.strip_suffix("/.") {
+            member = rest;
+        } else {
+            member = stripped;
+            break;
+        }
     }
     if member.is_empty() || member == "." {
         return Some(".".to_string());
@@ -65,7 +91,7 @@ fn clean_member_path(path: &str) -> Option<String> {
 /// then additional roots in display order.
 #[must_use]
 pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
-    let main_path = project.path.trim().to_string();
+    let main_path = clean_folder_path(&project.path);
     let mut out = vec![ProjectFolder {
         alias: project.name.trim().to_string(),
         path: main_path.clone(),
@@ -113,18 +139,18 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
         // A blank root path names no folder, and a root
         // repeating an already-listed folder is that folder,
         // not a second row with its own access grant.
-        let path = r.path.trim();
+        let path = clean_folder_path(&r.path);
         if path.is_empty() || out.iter().any(|folder| folder.path == path) {
             continue;
         }
         let alias = r.alias.trim();
         out.push(ProjectFolder {
             alias: if alias.is_empty() {
-                path.to_string()
+                path.clone()
             } else {
                 alias.to_string()
             },
-            path: path.to_string(),
+            path,
             access: r.access,
             status: r.status,
             kind: FolderKind::Root,
@@ -134,10 +160,12 @@ pub fn project_folders(project: &ProjectDetail) -> Vec<ProjectFolder> {
 }
 
 /// Whether a scan candidate can be a group member: a blank
-/// path names no folder, and a blank `submodule_of` names no
-/// parent (so it does not make the candidate a submodule).
+/// path names no folder, the group folder itself ("." or
+/// "./") is not a member of itself, and a blank
+/// `submodule_of` names no parent (so it does not make the
+/// candidate a submodule).
 fn selectable(candidate: &RepoCandidate) -> bool {
-    !candidate.path.trim().is_empty()
+    clean_member_path(&candidate.path).is_some_and(|path| path != ".")
         && candidate
             .submodule_of
             .as_deref()
@@ -213,7 +241,7 @@ pub fn group_add_params(
         return None;
     }
     Some(ProjectsAddParams {
-        path: scan.path.trim().to_string(),
+        path: clean_folder_path(&scan.path),
         name: None,
         space_id: None,
         kind: Some(ProjectKind::Group),
@@ -268,19 +296,21 @@ pub fn root_draft_problems(drafts: &[RootDraft]) -> Vec<(usize, RootProblem)> {
         }
         // Absolute: POSIX root, a drive-letter root ("C:\\"),
         // or a UNC share ("\\\\server\\share"). A drive
-        // pattern buried mid-path stays relative.
-        let bytes = draft.path.as_bytes();
+        // pattern buried mid-path stays relative. Padding
+        // around a picked path is not part of it.
+        let path = draft.path.trim();
+        let bytes = path.as_bytes();
         let drive_root = bytes.len() >= 3
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && (bytes[2] == b'\\' || bytes[2] == b'/');
         // A UNC path needs both a server and a share:
         // `\\server` alone names no folder.
-        let unc_share = draft.path.strip_prefix("\\\\").is_some_and(|rest| {
+        let unc_share = path.strip_prefix("\\\\").is_some_and(|rest| {
             let mut parts = rest.split('\\');
             matches!((parts.next(), parts.next()), (Some(server), Some(share)) if !server.trim().is_empty() && !share.trim().is_empty())
         });
-        if !draft.path.starts_with('/') && !drive_root && !unc_share {
+        if !path.starts_with('/') && !drive_root && !unc_share {
             problems.push((
                 i,
                 RootProblem {
