@@ -96,8 +96,9 @@ mod source;
 mod transcript_rows;
 pub(crate) use composer::SendMode;
 pub(crate) use helpers::{
-    arg_f64, arg_str, base64_decode, base64_encode, find_result_surfaces, find_segments,
-    glyph_name, image_media_type, row_shape, row_shape_default, split_patch_files, url_encode,
+    arg_f64, arg_index, arg_str, base64_decode, base64_encode, daemon_http_base,
+    find_result_surfaces, find_segments, glyph_name, image_media_type, row_shape,
+    row_shape_default, split_patch_files, url_encode,
 };
 pub(crate) use link_state::{ListUpdate, ThreadSource};
 pub(crate) use shell_rows::RowEntry;

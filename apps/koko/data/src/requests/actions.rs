@@ -477,7 +477,10 @@ impl Koko {
                         response: serde_json::json!({ "confirmed": false }),
                     },
                 ),
-                _ => self.requests_decline(store, None),
+                // The card has exactly three rows; a past-end
+                // index names none of them, not Decline.
+                2 => self.requests_decline(store, None),
+                _ => Vec::new(),
             },
             CardKind::Login | CardKind::Permission => {
                 let provider = self.provider_kind();

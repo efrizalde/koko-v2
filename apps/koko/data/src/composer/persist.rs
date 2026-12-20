@@ -232,8 +232,20 @@ impl Koko {
             }
             self.composer.stash = koko_core::composer::PromptStash::new(loaded);
         }
-        self.composer.favorites = list("favorites");
-        self.composer.recents = list("recents");
+        // Picker memory is a set/order, not a bag: duplicates
+        // or empty entries in the file would render duplicate
+        // rows and survive a favorite toggle (which removes
+        // one copy). Recents keep the pick-time cap.
+        let deduped = |entries: Vec<String>| -> Vec<String> {
+            let mut seen = std::collections::HashSet::new();
+            entries
+                .into_iter()
+                .filter(|entry| !entry.is_empty() && seen.insert(entry.clone()))
+                .collect()
+        };
+        self.composer.favorites = deduped(list("favorites"));
+        self.composer.recents = deduped(list("recents"));
+        self.composer.recents.truncate(8);
         if let Some(target) = v.get("draftTarget") {
             self.composer.draft_target = ComposerTarget {
                 provider: ProviderInstance {
@@ -270,6 +282,7 @@ impl Koko {
         self.composer.base_branch = v
             .get("baseBranch")
             .and_then(|x| x.as_str())
+            .filter(|branch| !branch.trim().is_empty())
             .map(str::to_string);
     }
 }

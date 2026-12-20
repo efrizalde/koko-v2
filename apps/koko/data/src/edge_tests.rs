@@ -331,3 +331,309 @@ fn load_ui_state_tolerates_wrong_shaped_fields() {
     assert_eq!(koko.children_expanded.len(), 1);
     assert!(!koko.snooze_woke_baseline);
 }
+
+#[test]
+fn arg_index_rejects_negative_fractional_and_non_finite() {
+    let args = |n: f64| vec![Value::Number(n)];
+    assert_eq!(arg_index(&args(0.0), 0), Some(0));
+    assert_eq!(arg_index(&args(3.0), 0), Some(3));
+    // A plain `as usize` cast saturates each of these to 0,
+    // naming the first row for an arg that names none.
+    for bogus in [-1.0, -0.5, 1.5, f64::NAN, f64::INFINITY, 1e30] {
+        assert_eq!(arg_index(&args(bogus), 0), None, "{bogus}");
+    }
+    assert_eq!(arg_index(&[], 0), None);
+    assert_eq!(arg_index(&[Value::str("2")], 0), None);
+}
+
+#[test]
+fn unknown_dock_and_org_verbs_name_no_action() {
+    use koko_core::dock::StashAction;
+    use koko_core::projects::OrgAction;
+    use koko_protocol::dock::PrActionKind;
+    // The verbs the Contract actually sends still map.
+    assert_eq!(
+        crate::answer_dock::stash_action("apply"),
+        Some(StashAction::Apply)
+    );
+    assert_eq!(
+        crate::answer_dock::stash_action("pop"),
+        Some(StashAction::Pop)
+    );
+    assert_eq!(
+        crate::answer_dock::stash_action("drop"),
+        Some(StashAction::Drop)
+    );
+    assert_eq!(
+        crate::answer_dock::pr_action("merge"),
+        Some(PrActionKind::Merge)
+    );
+    assert_eq!(
+        crate::answer_dock::pr_action("approve"),
+        Some(PrActionKind::Approve)
+    );
+    assert_eq!(
+        crate::answer_dock::pr_action("enqueue"),
+        Some(PrActionKind::Enqueue)
+    );
+    assert_eq!(
+        crate::answer_m8_editor::org_action("settle"),
+        Some(OrgAction::Settle)
+    );
+    assert_eq!(
+        crate::answer_m8_editor::org_action("snooze"),
+        Some(OrgAction::SnoozeIndefinitely)
+    );
+    // Anything else must not default to a mutating action
+    // (stash apply / PR merge / thread settle).
+    for verb in ["", "bogus", "Apply", "MERGE", "settle ", "delete"] {
+        assert_eq!(crate::answer_dock::stash_action(verb), None, "{verb:?}");
+        assert_eq!(crate::answer_dock::pr_action(verb), None, "{verb:?}");
+        assert_eq!(crate::answer_m8_editor::org_action(verb), None, "{verb:?}");
+    }
+}
+
+#[test]
+fn comment_open_line_validates_side_and_line() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    let open = |koko: &mut Koko, store: &mut Store, line: f64, side: &str| {
+        koko.answer_dock(
+            store,
+            "dockM7CommentOpenLine",
+            &[
+                Value::str("src/a.rs"),
+                Value::Number(line),
+                Value::str(side),
+            ],
+        );
+    };
+    open(&mut koko, &mut store, 12.0, "LEFT");
+    assert_eq!(koko.comment_line, 12);
+    assert_eq!(koko.comment_side, "LEFT");
+    // A bogus side never rides to the daemon verbatim, and a
+    // negative line is file-level, not a saturated row.
+    open(&mut koko, &mut store, -3.0, "MIDDLE");
+    assert_eq!(koko.comment_line, 0);
+    assert_eq!(koko.comment_side, "RIGHT");
+    open(&mut koko, &mut store, 2.5, "left");
+    assert_eq!(koko.comment_line, 0);
+    assert_eq!(koko.comment_side, "RIGHT");
+}
+
+#[test]
+fn comment_remove_bogus_index_removes_nothing() {
+    let mut koko = Koko::default();
+    koko.dock_key = koko.dock_context().key();
+    koko.dock.diff_comments.push(koko_core::dock::DiffComment {
+        path: "src/a.rs".to_string(),
+        line: 1,
+        side: "RIGHT".to_string(),
+        body: "keep me".to_string(),
+    });
+    let mut store = Store::default();
+    for bogus in [-1.0, f64::NAN, 0.5] {
+        koko.answer_dock(&mut store, "dockM7CommentRemove", &[Value::Number(bogus)]);
+        assert_eq!(koko.dock.diff_comments.len(), 1, "{bogus}");
+    }
+    koko.answer_dock(&mut store, "dockM7CommentRemove", &[Value::Number(0.0)]);
+    assert!(koko.dock.diff_comments.is_empty());
+}
+
+#[test]
+fn search_cursor_clears_on_new_query_and_tab() {
+    let mut koko = Koko {
+        search_cursor: Some("old-cursor".to_string()),
+        search_append: true,
+        ..Koko::default()
+    };
+    let mut store = Store::default();
+    koko.answer_m8(&mut store, "setSearch", &[Value::str("new query")]);
+    assert_eq!(koko.search_cursor, None, "old query's cursor is gone");
+    assert!(!koko.search_append);
+    koko.search_cursor = Some("tab-cursor".to_string());
+    koko.search_append = true;
+    koko.answer_m8(
+        &mut store,
+        "setSearchTab",
+        &[Value::str("archived"), Value::str("new query")],
+    );
+    assert_eq!(koko.search_cursor, None, "old tab's cursor is gone");
+    assert!(!koko.search_append);
+}
+
+#[test]
+fn daemon_http_base_strips_one_ws_segment() {
+    assert_eq!(
+        daemon_http_base("ws://127.0.0.1:4173/ws"),
+        "http://127.0.0.1:4173"
+    );
+    assert_eq!(
+        daemon_http_base("wss://studio.example.com:4173/ws"),
+        "https://studio.example.com:4173"
+    );
+    // A daemon mounted under a /ws prefix keeps it: only the
+    // socket segment comes off.
+    assert_eq!(
+        daemon_http_base("ws://host.example/ws/ws"),
+        "http://host.example/ws"
+    );
+    assert_eq!(daemon_http_base("ws://host.example"), "http://host.example");
+    let mut koko = Koko {
+        endpoint: Some(endpoint("ws://host.example/ws/ws")),
+        ..Koko::default()
+    };
+    assert_eq!(
+        koko.image_request("asset:a").unwrap().url,
+        "http://host.example/ws/assets/a"
+    );
+}
+
+#[test]
+fn find_segments_double_backtick_and_fenced_code_stay_plain() {
+    let marks = |text: &str| -> Vec<(String, String)> {
+        find_segments(
+            text,
+            "hit",
+            koko_core::find::CaseSensitivity::Insensitive,
+            None,
+            0,
+        )
+        .into_iter()
+        .map(|s| (s.text, s.mark))
+        .collect()
+    };
+    // Double-backtick span: a parity count of backticks reads
+    // the inside as plain text and paints it.
+    let segs = marks("``hit`` and hit");
+    assert!(
+        segs.iter().filter(|(_, m)| m == "1").count() == 1,
+        "{segs:?}"
+    );
+    assert_eq!(segs.last().unwrap(), &("hit".to_string(), "1".to_string()));
+    // Fenced block likewise; the hit after the fence paints.
+    let segs = marks("```\nhit\n```\nhit");
+    assert_eq!(segs.iter().filter(|(_, m)| m == "1").count(), 1, "{segs:?}");
+    // An escaped backtick opens no span.
+    let segs = marks("\\`hit");
+    assert_eq!(segs.iter().filter(|(_, m)| m == "1").count(), 1, "{segs:?}");
+    // A single-backtick span inside a double-backtick span
+    // does not close it.
+    let segs = marks("``a `hit` b`` hit");
+    assert_eq!(segs.iter().filter(|(_, m)| m == "1").count(), 1, "{segs:?}");
+}
+
+#[test]
+fn split_patch_files_quoted_and_rename_paths() {
+    // Git C-quotes paths with special bytes; the key must be
+    // the real path or the patch never matches its file row.
+    let files =
+        split_patch_files("diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"\n+line\n");
+    assert_eq!(files[0].0, "caf\u{e9}.txt");
+    // A rename keys by the new path, spaces and all.
+    let files = split_patch_files("diff --git a/old name.txt b/new name.txt\n+line\n");
+    assert_eq!(files[0].0, "new name.txt");
+    // A path holding a literal ` b/` segment keys whole.
+    let files = split_patch_files("diff --git a/x b/y.txt b/x b/y.txt\n+line\n");
+    assert_eq!(files[0].0, "x b/y.txt");
+}
+
+#[test]
+fn info_mapped_and_unspecified_hosts_read_as_local() {
+    let info = || {
+        LinkEvent::Info(Box::new(
+            serde_json::from_value(json!({
+                "version": "0.1.6",
+                "protocol_version": 1,
+                "environment_id": "env-1",
+                "hostname": "box",
+                "os": "linux",
+                "arch": "x86_64",
+                "data_dir": "/tmp/k",
+                "scopes": [],
+                "started_at": "2026-12-09T00:00:00Z",
+                "machine_id": "machine-1",
+                "features": [],
+            }))
+            .unwrap(),
+        ))
+    };
+    for (ws_url, remote) in [
+        ("ws://[::ffff:127.0.0.1]:4173/ws", false),
+        ("ws://0.0.0.0:4173/ws", false),
+        ("ws://[::]:4173/ws", false),
+        ("ws://[::ffff:192.168.1.9]:4173/ws", true),
+        // Non-canonical octet spellings are not the address.
+        ("ws://127.+1.0.1:4173/ws", true),
+        ("ws://127.01.0.1:4173/ws", true),
+    ] {
+        let mut koko = Koko {
+            endpoint: Some(endpoint(ws_url)),
+            ..Koko::default()
+        };
+        koko.fold(&mut Store::default(), vec![info()]);
+        assert_eq!(koko.daemon_remote, remote, "{ws_url}");
+    }
+}
+
+#[test]
+fn confirm_choose_past_last_row_declines_nothing() {
+    let mut koko = Koko::default();
+    let mut state = TranscriptState::new("t1");
+    state
+        .pending_approvals
+        .push(koko_protocol::transcript::ApprovalRequest {
+            id: "c1".to_string(),
+            thread_id: "t1".to_string(),
+            tool_name: "ui_confirm".to_string(),
+            ..Default::default()
+        });
+    koko.transcript = Some(state);
+    koko.requests_sync();
+    // The card has three rows (confirm / do not / decline);
+    // a past-end index must not fall through to Decline.
+    let frames = koko.requests_choose(&Store::default(), 99);
+    assert!(frames.is_empty());
+    assert!(koko.requests.sending_id.is_empty(), "nothing was answered");
+    // The real Decline row still declines.
+    koko.requests_choose(&Store::default(), 2);
+    assert_eq!(koko.requests.sending_id, "c1");
+}
+
+#[test]
+fn composer_load_dedupes_picker_memory_and_blank_branch() {
+    let mut koko = Koko::default();
+    koko.load_composer_state(
+        r#"{
+            "favorites": ["codex:gpt-x", "codex:gpt-x", "", "claude:opus"],
+            "recents": ["a:1", "a:1", "b:2", "c:3", "d:4", "e:5",
+                        "f:6", "g:7", "h:8", "i:9"],
+            "baseBranch": "   "
+        }"#,
+    );
+    assert_eq!(koko.composer.favorites, ["codex:gpt-x", "claude:opus"]);
+    assert_eq!(koko.composer.recents.len(), 8, "pick-time cap holds");
+    assert_eq!(koko.composer.recents[0], "a:1");
+    assert_eq!(koko.composer.base_branch, None);
+}
+
+#[test]
+fn callback_port_range_and_busy_word_boundary() {
+    use crate::requests::{CallbackFallback, callback_port, fallback_for_error};
+    let progress = |port: serde_json::Value| koko_protocol::requests::RequestProgress {
+        callback: Some(json!({ "port": port })),
+        ..Default::default()
+    };
+    assert_eq!(callback_port(&progress(json!(65_535))), Some(65_535));
+    assert_eq!(callback_port(&progress(json!(65_536))), None);
+    assert_eq!(callback_port(&progress(json!(4_294_967_297_u64))), None);
+    // "login used" contains "in use" but is not a busy port.
+    assert_eq!(
+        fallback_for_error("login used by another client"),
+        CallbackFallback::Unreachable
+    );
+    assert_eq!(
+        fallback_for_error("port 4317 is in use on this computer"),
+        CallbackFallback::Busy
+    );
+}

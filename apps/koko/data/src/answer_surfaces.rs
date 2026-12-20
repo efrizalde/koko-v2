@@ -236,7 +236,12 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "requestChoose" => {
-                let frames = self.requests_choose(store, arg_f64(args, 0) as usize);
+                // A bogus index chooses nothing; cast to usize
+                // -1/NaN would confirm the first option.
+                let frames = match arg_index(args, 0) {
+                    Some(index) => self.requests_choose(store, index),
+                    None => Vec::new(),
+                };
                 self.send_frames(store, &frames);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -306,7 +311,9 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "questionEditStep" => {
-                self.question_edit_step(arg_f64(args, 0) as usize);
+                if let Some(step) = arg_index(args, 0) {
+                    self.question_edit_step(step);
+                }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }

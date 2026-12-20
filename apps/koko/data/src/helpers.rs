@@ -82,8 +82,7 @@ pub(crate) fn find_segments(
     };
     let mut cursor = 0usize;
     for (start, end) in ranges {
-        let in_code = chars[..start].iter().filter(|c| **c == '`').count() % 2 == 1;
-        if in_code {
+        if in_code_span(&chars, start) {
             continue;
         }
         if start > cursor {
@@ -103,6 +102,43 @@ pub(crate) fn find_segments(
     pieces
 }
 
+/// Whether char offset `start` sits inside a backtick code
+/// span. A run of N backticks opens a span that only a run of
+/// exactly N closes (so `` ``code`` `` and fenced blocks count,
+/// where a parity count of backticks reads them as plain);
+/// a backslash-escaped run is literal text, not a delimiter.
+fn in_code_span(chars: &[char], start: usize) -> bool {
+    let mut open: Option<usize> = None;
+    let mut i = 0;
+    while i < start {
+        if chars[i] != '`' {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < chars.len() && chars[i] == '`' {
+            i += 1;
+        }
+        let escaped = chars[..run_start]
+            .iter()
+            .rev()
+            .take_while(|c| **c == '\\')
+            .count()
+            % 2
+            == 1;
+        if escaped {
+            continue;
+        }
+        let run = i - run_start;
+        match open {
+            None => open = Some(run),
+            Some(open_run) if open_run == run => open = None,
+            Some(_) => {}
+        }
+    }
+    open.is_some()
+}
+
 pub(crate) fn glyph_name(g: GlyphState) -> &'static str {
     match g {
         GlyphState::Pending => "pending",
@@ -115,6 +151,92 @@ pub(crate) fn glyph_name(g: GlyphState) -> &'static str {
     }
 }
 
+/// The `b/` path of a `diff --git` header tail. Git leaves
+/// spaces unquoted (`a/my file b/my file`), so the split is
+/// the ` b/` where both sides name the same path when one
+/// exists, else the last one (a rename whose paths both hold
+/// spaces or a ` b/` segment). Paths with special bytes come
+/// C-quoted (`"b/caf\303\251.txt"`); those unquote.
+fn patch_b_path(rest: &str) -> String {
+    let rest = rest.trim();
+    if let Some(quoted) = rest.strip_prefix('"') {
+        // Skip the quoted a/ path, then read the b/ one.
+        let mut chars = quoted.char_indices();
+        let mut a_end = None;
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => {
+                    a_end = Some(i + 1);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(a_end) = a_end
+            && let Some(b) = quoted[a_end..].trim_start().strip_prefix('"')
+        {
+            return unquote_c_path(b);
+        }
+        return String::new();
+    }
+    let Some(after_a) = rest.strip_prefix("a/") else {
+        return String::new();
+    };
+    let mut last = None;
+    for (i, _) in after_a.match_indices(" b/") {
+        let (a_path, b_path) = (&after_a[..i], &after_a[i + 3..]);
+        if a_path == b_path {
+            return b_path.trim().to_string();
+        }
+        last = Some(b_path);
+    }
+    last.map_or_else(String::new, |b| b.trim().to_string())
+}
+
+/// Unquotes a git C-quoted path body (the text after the
+/// opening quote): `\"`, `\\`, `\n`, `\t`, and `\NNN` octal
+/// bytes (UTF-8 sequences) decode; anything else stays literal.
+fn unquote_c_path(body: &str) -> String {
+    let bytes = body.as_bytes();
+    let mut out: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => break,
+            b'\\' if i + 1 < bytes.len() => {
+                let next = bytes[i + 1];
+                if (b'0'..=b'7').contains(&next)
+                    && i + 3 < bytes.len()
+                    && (b'0'..=b'7').contains(&bytes[i + 2])
+                    && (b'0'..=b'7').contains(&bytes[i + 3])
+                {
+                    let value = u32::from(next - b'0') * 64
+                        + u32::from(bytes[i + 2] - b'0') * 8
+                        + u32::from(bytes[i + 3] - b'0');
+                    out.push(u8::try_from(value).unwrap_or(b'?'));
+                    i += 4;
+                } else {
+                    out.push(match next {
+                        b'n' => b'\n',
+                        b't' => b'\t',
+                        other => other,
+                    });
+                    i += 2;
+                }
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    let path = String::from_utf8_lossy(&out).into_owned();
+    path.strip_prefix("b/").unwrap_or(&path).to_string()
+}
+
 /// Splits a unified diff into per-file sections keyed by the
 /// `b/` path of each `diff --git` header.
 pub(crate) fn split_patch_files(patch: &str) -> Vec<(String, String)> {
@@ -125,13 +247,7 @@ pub(crate) fn split_patch_files(patch: &str) -> Vec<(String, String)> {
             if let Some(done) = current.take() {
                 files.push(done);
             }
-            let path = rest
-                .split(" b/")
-                .nth(1)
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            current = Some((path, String::new()));
+            current = Some((patch_b_path(rest), String::new()));
         }
         if let Some((_, text)) = &mut current {
             text.push_str(line);
@@ -341,6 +457,31 @@ pub(crate) fn arg_f64(args: &[Value], index: usize) -> f64 {
         Some(Value::Number(n)) => *n,
         _ => 0.0,
     }
+}
+
+/// A row/index arg, or `None` when it names no row: missing,
+/// non-number, negative, fractional, or non-finite. A plain
+/// `as usize` cast saturates -1/NaN to 0, which would choose
+/// (or remove, or drop) the first row for a bogus arg.
+pub(crate) fn arg_index(args: &[Value], index: usize) -> Option<usize> {
+    match args.get(index) {
+        Some(Value::Number(n)) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => (*n
+            < 18_446_744_073_709_551_616.0)
+            .then(|| usize::try_from(*n as u64).ok())
+            .flatten(),
+        _ => None,
+    }
+}
+
+/// The daemon's HTTP base from its WebSocket URL: scheme
+/// swapped and exactly one trailing `/ws` segment dropped
+/// (a daemon mounted under a `/ws` path prefix keeps it;
+/// `trim_end_matches` would strip both segments).
+pub(crate) fn daemon_http_base(ws_url: &str) -> String {
+    let swapped = ws_url
+        .replacen("ws://", "http://", 1)
+        .replacen("wss://", "https://", 1);
+    swapped.strip_suffix("/ws").unwrap_or(&swapped).to_string()
 }
 
 /// Percent-encodes a query value (path segments keep `/` readable

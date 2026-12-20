@@ -70,7 +70,12 @@ impl Koko {
                 ok()
             }
             "composerPick" => {
-                let frames = self.composer_pick(store, arg_f64(args, 0) as usize);
+                // A bogus index picks nothing; cast to usize
+                // -1/NaN would insert the first completion.
+                let frames = match arg_index(args, 0) {
+                    Some(index) => self.composer_pick(store, index),
+                    None => Vec::new(),
+                };
                 self.send_frames(store, &frames);
                 ok()
             }
