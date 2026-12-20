@@ -733,4 +733,6 @@ pub fn pr_number_from_json(result: &Json) -> Option<u64> {
                 .and_then(|pr| pr.get("number"))
                 .and_then(Json::as_u64)
         })
+        // Zero names no PR: opening a "#0" tab fetches nothing.
+        .filter(|number| *number > 0)
 }

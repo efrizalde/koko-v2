@@ -39,7 +39,11 @@ pub(crate) fn find_result_surfaces(
                     ThreadFindPart::Unknown => "unknown",
                 }
                 .to_string(),
-                item_id: hit.item_id.clone(),
+                // The jump key is built from this id verbatim
+                // (`tool:<id>`): a padded spelling keys a row
+                // that does not exist. Blank hits stay (the
+                // raw count drives find paging offsets).
+                item_id: hit.item_id.trim().to_string(),
                 offset: hit.offset,
             })
             .collect(),
@@ -1039,6 +1043,125 @@ pub(crate) fn canonical_tidy(
     offer.stale = dedupe_by_id(offer.stale, |id| id);
     offer.snoozed_until = offer.snoozed_until.and_then(|until| canonical_id(&until));
     offer
+}
+
+/// A pull-request detail canonical for the PR it was asked
+/// about, or `None` when it names a different one: the row's
+/// merge/open actions fire on the payload's number, so a
+/// mismatched answer stored under the requested number would
+/// merge a PR nobody opened. A missing number (0) is the
+/// requested one spelled by omission. Word/url fields trim;
+/// a padded url opens nothing.
+pub(crate) fn canonical_pr_detail(
+    mut detail: koko_protocol::surfaces::PullRequestDetail,
+    requested: u64,
+) -> Option<koko_protocol::surfaces::PullRequestDetail> {
+    if requested == 0 || (detail.number != 0 && detail.number != requested) {
+        return None;
+    }
+    detail.number = requested;
+    detail.title = detail.title.trim().to_string();
+    detail.state = detail.state.trim().to_string();
+    detail.head = detail.head.trim().to_string();
+    detail.base = detail.base.trim().to_string();
+    detail.head_sha = detail.head_sha.trim().to_string();
+    detail.merge_state_status = detail.merge_state_status.trim().to_string();
+    detail.review_decision = detail.review_decision.trim().to_string();
+    detail.url = detail.url.trim().to_string();
+    if let serde_json::Value::String(checks) = &mut detail.checks {
+        *checks = checks.trim().to_string();
+    }
+    Some(detail)
+}
+
+/// Diff file rows canonical: paths are picked/patched by
+/// exact spelling (a padded twin expands nothing, a repeat
+/// lists twice, a blank names no file), and the rename
+/// source, status word, and owning repo compare verbatim.
+pub(crate) fn canonical_diff_files(
+    files: Vec<koko_protocol::transcript::DiffFile>,
+) -> Vec<koko_protocol::transcript::DiffFile> {
+    dedupe_by_id(
+        files
+            .into_iter()
+            .map(|mut file| {
+                file.old_path = file.old_path.and_then(|path| canonical_id(&path));
+                file.status = file.status.trim().to_string();
+                file.repo = file.repo.and_then(|repo| canonical_id(&repo));
+                file
+            })
+            .collect(),
+        |file| &mut file.path,
+    )
+}
+
+/// A dock `git.status` answer canonical: branch/upstream/
+/// remote/issue words render and compare verbatim (a blank
+/// branch shadowed the composer's current-branch fallback,
+/// a blank issue read as a named problem), and a nested PR
+/// with no number names no PR to open.
+pub(crate) fn canonical_git_status(
+    mut status: koko_protocol::surfaces::GitStatus,
+) -> koko_protocol::surfaces::GitStatus {
+    status.branch = status.branch.and_then(|branch| canonical_id(&branch));
+    status.upstream = status.upstream.and_then(|upstream| canonical_id(&upstream));
+    status.remote_url = status.remote_url.and_then(|url| canonical_id(&url));
+    status.issue = status.issue.and_then(|issue| canonical_id(&issue));
+    status.pull_request = status
+        .pull_request
+        .and_then(|pr| canonical_pr_detail(pr.clone(), pr.number));
+    status
+}
+
+/// A thread's org overlay canonical: blank deadline/settled
+/// stamps still read as set (`is_some` snoozes/settles the
+/// row forever), tags seed the editor draft verbatim (padded/
+/// blank/repeated tags ride the next save back), and member/
+/// root/fork identities match other rows by exact spelling.
+pub(crate) fn canonical_org(
+    mut org: koko_protocol::projects::ThreadOrg,
+) -> koko_protocol::projects::ThreadOrg {
+    org.id = org.id.trim().to_string();
+    org.older_at = org.older_at.and_then(|at| canonical_id(&at));
+    org.snoozed_until = org.snoozed_until.and_then(|until| canonical_id(&until));
+    org.snooze_woke_at = org.snooze_woke_at.and_then(|at| canonical_id(&at));
+    org.tags = dedupe_by_id(org.tags, |tag| tag);
+    org.archived_with = org.archived_with.and_then(|id| canonical_id(&id));
+    org.comparison_group_id = org.comparison_group_id.and_then(|id| canonical_id(&id));
+    org.members = dedupe_by_id(
+        org.members
+            .into_iter()
+            .map(|mut member| {
+                member.path = canonical_member_path(&member.path).unwrap_or_default();
+                member.name = member.name.trim().to_string();
+                member.source_path = canonical_folder_path(&member.source_path);
+                member.base_branch = member.base_branch.and_then(|b| canonical_id(&b));
+                member
+            })
+            .collect(),
+        |member| &mut member.path,
+    );
+    org.roots = dedupe_by_id(
+        org.roots
+            .into_iter()
+            .map(|mut root| {
+                root.alias = root.alias.trim().to_string();
+                root.source_path = canonical_folder_path(&root.source_path);
+                root.effective_path = canonical_folder_path(&root.effective_path);
+                root.base_branch = root.base_branch.and_then(|b| canonical_id(&b));
+                root
+            })
+            .collect(),
+        |root| &mut root.root_id,
+    );
+    if let Some(fork) = &mut org.forked_from {
+        fork.thread_id = fork.thread_id.trim().to_string();
+        fork.turn_id = fork.turn_id.trim().to_string();
+        fork.title = fork.title.trim().to_string();
+        fork.conversation = fork.conversation.trim().to_string();
+        fork.environment = fork.environment.trim().to_string();
+    }
+    org
 }
 
 /// Canonicalizes raw-JSON rows by identity field: the field

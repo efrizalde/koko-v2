@@ -85,7 +85,7 @@ impl Koko {
                     self.apply_list(&list, ListUpdate::Full);
                     self.m8.org.clear();
                     for o in org {
-                        self.m8.fold_thread_org(o);
+                        self.m8.fold_thread_org(canonical_org(o));
                     }
                     self.announce();
                 }
@@ -93,7 +93,7 @@ impl Koko {
                     self.refresh_in_flight = false;
                     self.apply_list(&list, ListUpdate::Incremental);
                     for o in org {
-                        self.m8.fold_thread_org(o);
+                        self.m8.fold_thread_org(canonical_org(o));
                     }
                     self.announce();
                 }
@@ -448,12 +448,12 @@ impl Koko {
                         && same_id(&state.thread_id, &thread_id)
                     {
                         // Blank/duplicate file rows are one file
-                        // (or none), in the stored diff too.
+                        // (or none), in the stored diff too; a
+                        // padded path keys no patch row.
                         let mut diff = *diff;
-                        let mut seen_paths = std::collections::HashSet::new();
-                        diff.files.retain(|file| {
-                            !file.path.trim().is_empty() && seen_paths.insert(file.path.clone())
-                        });
+                        diff.from = diff.from.trim().to_string();
+                        diff.to = diff.to.trim().to_string();
+                        diff.files = canonical_diff_files(diff.files);
                         if !diff.patch.is_empty() {
                             for (path, text) in split_patch_files(&diff.patch) {
                                 state.patches.insert(
@@ -574,6 +574,7 @@ impl Koko {
                     {
                         if let Ok(detail) =
                             koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
+                            && let Some(detail) = canonical_pr_detail(detail, number)
                         {
                             self.pr_details.insert(number, detail);
                         }

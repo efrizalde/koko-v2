@@ -430,7 +430,7 @@ impl Koko {
                 {
                     match GitStatus::deserialize(result) {
                         Ok(status) => {
-                            self.shell.changes.status = Some(status);
+                            self.shell.changes.status = Some(crate::canonical_git_status(status));
                             self.shell.changes.status_error.clear();
                         }
                         Err(_) => {
@@ -447,8 +447,35 @@ impl Koko {
                     .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
                     && let Ok(found) = CheckpointsResult::deserialize(result)
                 {
-                    self.shell.changes.checkpoints =
-                        crate::dedupe_by_id(found.checkpoints, |entry| &mut entry.turn_id);
+                    // A checkpoint naming another thread is
+                    // stale junk for this panel (picking it
+                    // would diff that turn under this thread);
+                    // a blank thread id is this panel's.
+                    let panel_thread = self.shell.changes.thread_id.trim().to_string();
+                    self.shell.changes.checkpoints = crate::dedupe_by_id(
+                        found
+                            .checkpoints
+                            .into_iter()
+                            .filter(|entry| {
+                                entry.thread_id.trim().is_empty()
+                                    || crate::same_id(&entry.thread_id, &panel_thread)
+                            })
+                            .map(|mut entry| {
+                                entry.thread_id = panel_thread.clone();
+                                entry.before = entry.before.trim().to_string();
+                                entry.after = entry.after.and_then(|r| crate::canonical_id(&r));
+                                entry.provider_turn_id = entry
+                                    .provider_turn_id
+                                    .and_then(|id| crate::canonical_id(&id));
+                                entry.provider_turn_end = entry
+                                    .provider_turn_end
+                                    .and_then(|id| crate::canonical_id(&id));
+                                entry.created_at = entry.created_at.trim().to_string();
+                                entry
+                            })
+                            .collect(),
+                        |entry| &mut entry.turn_id,
+                    );
                     let known =
                         self.shell.changes.checkpoints.iter().any(|entry| {
                             crate::same_id(&entry.turn_id, &self.shell.changes.turn_id)
@@ -479,8 +506,19 @@ impl Koko {
                     .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
                     && let Ok(found) = GitLogResult::deserialize(result)
                 {
-                    self.shell.changes.commits =
-                        crate::dedupe_by_id(found.commits, |entry| &mut entry.hash);
+                    self.shell.changes.commits = crate::dedupe_by_id(
+                        found
+                            .commits
+                            .into_iter()
+                            .map(|mut entry| {
+                                entry.author = entry.author.trim().to_string();
+                                entry.date = entry.date.trim().to_string();
+                                entry.subject = entry.subject.trim().to_string();
+                                entry
+                            })
+                            .collect(),
+                        |entry| &mut entry.hash,
+                    );
                     let known = self
                         .shell
                         .changes
@@ -530,8 +568,7 @@ impl Koko {
                             // File paths are picked/patched
                             // verbatim: fold padded, drop
                             // blank, list repeats once.
-                            self.shell.changes.files =
-                                crate::dedupe_by_id(diff.files, |file| &mut file.path);
+                            self.shell.changes.files = crate::canonical_diff_files(diff.files);
                             let expanded = self.shell.changes.expanded_path.trim().to_string();
                             if !expanded.is_empty() {
                                 if self
@@ -658,6 +695,14 @@ impl Koko {
                                     session.id = crate::canonical_id(&session.id)?;
                                     session.provider = session.provider.trim().to_string();
                                     session.cwd = session.cwd.trim().to_string();
+                                    session.updated_at = session.updated_at.trim().to_string();
+                                    session.model =
+                                        session.model.and_then(|model| crate::canonical_id(&model));
+                                    // A blank imported-thread id
+                                    // reads as already imported;
+                                    // a padded one matches no row.
+                                    session.thread_id =
+                                        session.thread_id.and_then(|id| crate::canonical_id(&id));
                                     Some(session)
                                 })
                                 .collect()
