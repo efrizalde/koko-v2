@@ -698,6 +698,16 @@ def load_manifest(path):
                     "%s:%d: want surface/state/themes/size[/notes]"
                     % (path, lineno))
             surface, state, themes, size = (f.strip() for f in fields[:4])
+            # The size column is the capture geometry the scene
+            # claims; a non-WxH size can never be checked
+            # against the PNGs, so it is a manifest error, not
+            # a scene that passes at any dimensions.
+            dims = size.split("x")
+            if len(dims) != 2 or not all(
+                    d.isdigit() and int(d) > 0 for d in dims):
+                raise PngError(
+                    "%s:%d: manifest field size %r is not WxH"
+                    % (path, lineno, size))
             for theme in themes.split(","):
                 theme = theme.strip()
                 # Empty fields invent scenes like "state--size.png";
@@ -775,6 +785,18 @@ def cmd_tree(args):
             print("SIZE-MISMATCH: %s (%s)" % (label, result))
             results.append({**row, "status": "size-mismatch",
                             "detail": result})
+        elif "%dx%d" % (result["width"], result["height"]) \
+                != row["size"]:
+            # Both captures at the same wrong geometry compare
+            # 100% identical and passed: the manifest size is
+            # part of the scene, so a pair shot at another
+            # window size is a size mismatch, not parity.
+            counts["size-mismatch"] += 1
+            detail = "%dx%d vs manifest %s" % (
+                result["width"], result["height"], row["size"])
+            print("SIZE-MISMATCH: %s (%s)" % (label, detail))
+            results.append({**row, "status": "size-mismatch",
+                            "detail": detail})
         else:
             passed = result["similarity"] >= args.min_similarity
             counts["pass" if passed else "fail"] += 1

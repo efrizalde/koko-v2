@@ -145,9 +145,12 @@ else
   # neutralizes the gate: bare/quoted/expression true, and
   # truthy expressions with no 'true' in them (1 == 1, !false)
   # alike. Only false spellings are provably inert.
+  # YAML keys may be quoted ("if": false), spaced before the
+  # colon (if : false), or a list item's first key (- if:
+  # false); the bare-key spelling is only one of them.
   coe_bad=$(printf '%s\n' "$perf_job_code" |
-    grep -E '^[[:space:]]*continue-on-error:' |
-    grep -vE "continue-on-error:[[:space:]]*(false|'false'|\"false\"|\\$\\{\\{[[:space:]]*false[[:space:]]*\\}\\})[[:space:]]*$" |
+    grep -E "^[[:space:]]*(-[[:space:]]*)?[\"']?continue-on-error[\"']?[[:space:]]*:" |
+    grep -vE "continue-on-error[\"']?[[:space:]]*:[[:space:]]*(false|'false'|\"false\"|\\$\\{\\{[[:space:]]*false[[:space:]]*\\}\\})[[:space:]]*$" |
     head -1)
   if [ -n "$coe_bad" ]; then
     echo "perf coverage: perf job has continue-on-error; gate is advisory" >&2
@@ -158,7 +161,7 @@ else
   # disable it with no falsy literal to enumerate. A gate that
   # only sometimes runs is not the gate the doc claims.
   if printf '%s\n' "$perf_job_code" |
-       grep -qE '^[[:space:]]*if:'; then
+       grep -qE "^[[:space:]]*(-[[:space:]]*)?[\"']?if[\"']?[[:space:]]*:"; then
     echo "perf coverage: perf job/step has an if: condition; gate is conditional" >&2
     fail=1
   fi
@@ -204,6 +207,21 @@ EOF
 # measuring a smaller, noisier thing.
 need_code_re "$gate_rs" '^[[:space:]]*const TURNS: i64 = 500;[[:space:]]*$' "fixture turn count changed"
 need_code_re "$gate_rs" '^[[:space:]]*const REPS: usize = 51;[[:space:]]*$' "repetition count changed"
+# A let/static shadow inside main or a helper (let TURNS: i64
+# = 5;) shrinks the fixture while the guarded const still
+# greps; each name must be declared exactly once. (Budget
+# consts are already exact-count guarded below.)
+for decl in TURNS REPS; do
+  decl_count=0
+  if [ -f "$gate_rs" ]; then
+    decl_count=$(strip_comments "$gate_rs" |
+      grep -cE "(const|let|static)[[:space:]]+(mut[[:space:]]+)?$decl[[:space:]]*:" || true)
+  fi
+  if [ "$decl_count" -ne 1 ]; then
+    echo "perf coverage: $decl declared $decl_count times in perf_gate.rs, want 1" >&2
+    fail=1
+  fi
+done
 need "$doc" "500 turns, 1,000 messages" "fixture scale missing from doc"
 need "$doc" "medians over 51" "repetition count missing from doc"
 
@@ -277,10 +295,16 @@ need "$doc" "measure-idle.sh <pid> 30 1" "idle procedure missing from doc"
 # A later reassignment (seconds=5 after the guarded default)
 # shrinks the window while the default line still greps; the
 # same for a second ceilings= assignment overriding the first.
+# Indented, semicolon-joined, exported, and append (seconds+=)
+# spellings reassign just as completely as the column-0 form.
 for guarded in "$idle:seconds" "$idle:budget" "$medians:ceilings"; do
   gfile=${guarded%:*}; gvar=${guarded##*:}
   if [ -f "$gfile" ]; then
-    gcount=$(grep -cE "^$gvar=" "$gfile" || true)
+    # awk -v budget="$budget" passes the value, it does not
+    # reassign the shell variable.
+    gcount=$(strip_comments "$gfile" |
+      grep -vE -- "-v[[:space:]]+$gvar\+?=" |
+      grep -cE "(^|[[:space:];])(export[[:space:]]+|readonly[[:space:]]+|local[[:space:]]+)?$gvar\+?=([^=]|$)" || true)
     if [ "$gcount" -ne 1 ]; then
       echo "perf coverage: $gvar assigned $gcount times in ${gfile#"$root"/}, want 1" >&2
       fail=1

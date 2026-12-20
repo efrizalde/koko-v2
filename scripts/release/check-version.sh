@@ -218,11 +218,21 @@ json_top_version() {
     # the closing brace) is not a carrier any tool can read,
     # and matching its version proved nothing.
     seen_top = 0; closed_top = 0; skeleton = ""; first_sig = ""
+    # prev is the previous significant token kind (value /
+    # open / comma / colon). The skeleton below strips
+    # whitespace, so [1 2] and [12] skeletonize identically
+    # and +1 / 01 / .5 skeletonize as numbers; token grammar
+    # and adjacency are checked here, where the spacing and
+    # spelling still exist. Invalid JSON whose version string
+    # matches is not a carrier any tool can read.
+    prev = ""
     while (i <= n) {
       c = substr(buf, i, 1)
       if (first_sig == "" && c !~ /[ \t\r\n]/) first_sig = c
       if (closed_top && c !~ /[ \t\r\n]/) bad = 1
+      if (c ~ /[ \t\r\n]/) { i++; continue }
       if (c == "\"") {
+        if (prev == "value") bad = 1
         # Parse one string token.
         j = i + 1; token = ""
         while (j <= n) {
@@ -252,23 +262,49 @@ json_top_version() {
               }
               if (m > n) bad = 1  # unterminated value string
               count++; value = v; skeleton = skeleton "\"S\":\"S\""
-              i = m + 1; continue
+              prev = "value"; i = m + 1; continue
             }
             # Present but not a string: not a version at all.
             bad = 1
           }
         }
         skeleton = skeleton "\"S\""
-        i = j + 1; continue
+        prev = "value"; i = j + 1; continue
       }
-      if (c !~ /[ \t\r\n]/) skeleton = skeleton c
+      if (c ~ /[A-Za-z0-9.+-]/) {
+        # One number/literal token: JSON grammar exactly.
+        # +1, 01, .5, 1e, NaN, trueX are not JSON values,
+        # however plausible the version beside them looks.
+        j = i
+        while (j <= n && substr(buf, j, 1) ~ /[A-Za-z0-9.+-]/) j++
+        run = substr(buf, i, j - i)
+        if (run !~ /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$/)
+          bad = 1
+        if (prev == "value") bad = 1
+        skeleton = skeleton "0"
+        prev = "value"; i = j; continue
+      }
+      skeleton = skeleton c
       if (c == "{" || c == "[") {
+        if (prev == "value") bad = 1
+        prev = "open"
         depth++
         if (depth == 1) seen_top = 1
       } else if (c == "}" || c == "]") {
+        if (prev == "comma" || prev == "colon") bad = 1
+        prev = "value"
         depth--
         if (depth < 0) bad = 1
         if (depth == 0 && seen_top) closed_top = 1
+      } else if (c == ",") {
+        if (prev != "value") bad = 1
+        prev = "comma"
+      } else if (c == ":") {
+        if (prev != "value") bad = 1
+        prev = "colon"
+      } else {
+        # Semicolons and friends are not JSON punctuation.
+        bad = 1
       }
       i++
     }

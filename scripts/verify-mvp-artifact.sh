@@ -72,6 +72,21 @@ case "${GITHUB_SHA:-}" in
     echo "error: GITHUB_SHA has unsafe characters" >&2
     exit 2 ;;
 esac
+# The sha lands in MANIFEST.txt as the commit claim; dry-run.sh
+# only accepts a 7-40 char lowercase hex sha (or local) there.
+# Accepting "banana" here labelled the artifact with a commit
+# that never existed and produced a manifest dry-run rejects.
+if [ -n "${GITHUB_SHA:-}" ]; then
+  case "$GITHUB_SHA" in
+    *[!0-9a-f]*)
+      echo "error: GITHUB_SHA '$GITHUB_SHA' is not a hex commit sha" >&2
+      exit 2 ;;
+  esac
+  if [ "${#GITHUB_SHA}" -lt 7 ] || [ "${#GITHUB_SHA}" -gt 40 ]; then
+    echo "error: GITHUB_SHA '$GITHUB_SHA' is not a 7-40 char sha" >&2
+    exit 2
+  fi
+fi
 # Normalise a trailing slash so relative paths strip cleanly.
 case "$dir" in
   /) ;;
@@ -153,12 +168,27 @@ require_nonblank() {
   fi
 }
 
+# Little-endian field readers over a hex string.
+hex_u16le() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o+2:2}${h:o:2}))
+}
+hex_u32le() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o+6:2}${h:o+4:2}${h:o+2:2}${h:o:2}))
+}
+
 # require_pe <path> <label>: MZ alone is a 2-byte stub wearing an
-# .exe/.dll name. A real PE carries e_lfanew at 0x3c pointing at
-# a PE\0\0 signature inside the file.
+# .exe/.dll name, and MZ + a PE\0\0 signature padded to the size
+# floor is the same stub with four more bytes. A real PE also
+# carries a COFF header (known machine, at least one section),
+# an optional header with PE32/PE32+ magic, a section table
+# inside the file, and section raw data inside the file.
 require_pe() {
   [ -f "$1" ] || return 0
-  local off_hex off sig size
+  local off_hex off sig size coff machine sections opt_size
+  local opt_magic table_start table_end i sec raw_size raw_ptr
+  local have_raw=0
   off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   if [ "${#off_hex}" -ne 8 ]; then
@@ -170,22 +200,237 @@ require_pe() {
   case "$size" in ''|*[!0-9]*) size=0 ;; esac
   sig=$(dd if="$1" bs=1 skip="$off" count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
-  if [ "$off" -lt 64 ] || [ $((off + 4)) -gt "$size" ] ||
+  if [ "$off" -lt 64 ] || [ $((off + 24)) -gt "$size" ] ||
      [ "$sig" != 50450000 ]; then
     problems="$problems bad-pe:$2(no-pe-signature)"
+    return
+  fi
+  coff=$(dd if="$1" bs=1 skip=$((off + 4)) count=20 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  if [ "${#coff}" -ne 40 ]; then
+    problems="$problems bad-pe:$2(no-coff-header)"
+    return
+  fi
+  machine=$(hex_u16le "$coff" 0)
+  sections=$(hex_u16le "$coff" 2)
+  opt_size=$(hex_u16le "$coff" 16)
+  if [ "$machine" -eq 0 ] || [ "$sections" -lt 1 ] ||
+     [ "$sections" -gt 96 ] || [ "$opt_size" -lt 2 ]; then
+    problems="$problems bad-pe:$2(bad-coff-header)"
+    return
+  fi
+  opt_magic=$(dd if="$1" bs=1 skip=$((off + 24)) count=2 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  case "$opt_magic" in
+    0b01|0b02|0701) ;; # PE32 / PE32+ / ROM, little-endian
+    *)
+      problems="$problems bad-pe:$2(bad-optional-header)"
+      return ;;
+  esac
+  table_start=$((off + 24 + opt_size))
+  table_end=$((table_start + sections * 40))
+  if [ "$table_end" -gt "$size" ]; then
+    problems="$problems bad-pe:$2(section-table-outside-file)"
+    return
+  fi
+  i=0
+  while [ "$i" -lt "$sections" ]; do
+    sec=$(dd if="$1" bs=1 skip=$((table_start + i * 40)) count=40 \
+      2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "${#sec}" -eq 80 ]; then
+      raw_size=$(hex_u32le "$sec" 16)
+      raw_ptr=$(hex_u32le "$sec" 20)
+      if [ "$raw_size" -gt 0 ] && [ "$raw_ptr" -ge "$table_end" ] &&
+         [ $((raw_ptr + raw_size)) -le "$size" ]; then
+        have_raw=1
+      fi
+    fi
+    i=$((i + 1))
+  done
+  if [ "$have_raw" -ne 1 ]; then
+    problems="$problems bad-pe:$2(no-section-data-in-file)"
   fi
 }
 
-# require_zip <path> <label> <entry-substring>: PK magic alone is
-# a truncated/renamed zip. A real zip ends with an end-of-central
-# -directory record (within the last 64KiB comment bound) and its
-# central directory names the payload entry.
+# zip_cd_has_entry <path> <entry-name-or-empty>: the central
+# directory (not stored file data, not the archive comment)
+# lists an entry named <entry-name>, as a whole name, a path
+# ending in /<entry-name>, or -- for a needle starting with '.'
+# like .app/Contents/Info.plist -- a path ending in the needle.
+# Empty needle: the central directory parses and lists at
+# least one entry. The matched entry's local header must also
+# exist at the offset the directory claims, with the same
+# name: a directory forged over padding names files no unzip
+# could extract. Grepping the whole file for the entry string
+# counted it in stored data or a comment as the payload.
+zip_cd_has_entry() {
+  local path=$1 needle=$2 size tail_len meta cd_offset cd_size
+  local count match local_offset name_len name_hex local_hex
+  size=$(size_of "$path")
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$size" -ge 22 ] || return 1
+  tail_len=$size
+  [ "$tail_len" -le 65558 ] || tail_len=65558
+  # Locate the end-of-central-directory record in the tail and
+  # print "<cd-offset> <cd-size> <entry-count>", or "Z <eocd>"
+  # when the fields are zip64-saturated. The record must end
+  # exactly at EOF (comment length included) and, outside
+  # zip64, the directory must end exactly where it starts:
+  # prepended/appended junk shifts every offset the directory
+  # claims, and these artifacts are never self-extracting.
+  meta=$(tail -c "$tail_len" "$path" 2>/dev/null |
+    od -v -An -tx1 | tr -d ' \n' | awk \
+    -v size="$size" -v tail_len="$tail_len" '
+    function hv(c) { return index("0123456789abcdef", c) - 1 }
+    function byte_at(p) {
+      return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+           + hv(substr(hex, p * 2 + 2, 1))
+    }
+    function u16(p) { return byte_at(p) + byte_at(p + 1) * 256 }
+    function u32(p) { return u16(p) + u16(p + 2) * 65536 }
+    { hex = hex $0 }
+    END {
+      for (pos = tail_len - 22; pos >= 0; pos--) {
+        if (substr(hex, pos * 2 + 1, 8) != "504b0506") continue
+        if (pos + 22 + u16(pos + 20) != tail_len) continue
+        if (u16(pos + 4) != 0 || u16(pos + 6) != 0) exit
+        count = u16(pos + 10); cd_size = u32(pos + 12)
+        cd_offset = u32(pos + 16); eocd = size - tail_len + pos
+        if (count == 65535 || cd_size == 4294967295 \
+            || cd_offset == 4294967295) {
+          print "Z", eocd; exit
+        }
+        if (u16(pos + 8) != count || count < 1) exit
+        if (cd_offset + cd_size != eocd) exit
+        print cd_offset, cd_size, count; exit
+      }
+    }')
+  [ -n "$meta" ] || return 1
+  if [ "${meta%% *}" = Z ]; then
+    # Zip64: locator (20 bytes) immediately before the EOCD,
+    # then the zip64 record it points at carries the real
+    # count/size/offset as 64-bit fields.
+    local eocd=${meta##* } locator record
+    [ "$eocd" -ge 20 ] || return 1
+    locator=$(tail -c +$((eocd - 19)) "$path" 2>/dev/null |
+      head -c 20 | od -v -An -tx1 | tr -d ' \n' | awk '
+      function hv(c) { return index("0123456789abcdef", c) - 1 }
+      function byte_at(p) {
+        return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+             + hv(substr(hex, p * 2 + 2, 1))
+      }
+      function u32(p) {
+        return byte_at(p) + byte_at(p + 1) * 256 \
+             + byte_at(p + 2) * 65536 + byte_at(p + 3) * 16777216
+      }
+      { hex = hex $0 }
+      END {
+        if (substr(hex, 1, 8) != "504b0607") exit
+        if (u32(4) != 0) exit
+        print u32(8) + u32(12) * 4294967296
+      }')
+    case "$locator" in ''|*[!0-9]*) return 1 ;; esac
+    record=$(tail -c +$((locator + 1)) "$path" 2>/dev/null |
+      head -c 56 | od -v -An -tx1 | tr -d ' \n' | awk \
+      -v locator="$locator" -v eocd="$eocd" '
+      function hv(c) { return index("0123456789abcdef", c) - 1 }
+      function byte_at(p) {
+        return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+             + hv(substr(hex, p * 2 + 2, 1))
+      }
+      function u32(p) {
+        return byte_at(p) + byte_at(p + 1) * 256 \
+             + byte_at(p + 2) * 65536 + byte_at(p + 3) * 16777216
+      }
+      function u64(p) { return u32(p) + u32(p + 4) * 4294967296 }
+      { hex = hex $0 }
+      END {
+        if (length(hex) < 112) exit
+        if (substr(hex, 1, 8) != "504b0606") exit
+        if (u32(16) != 0 || u32(20) != 0) exit
+        count = u64(32); cd_size = u64(40); cd_offset = u64(48)
+        if (count < 1 || u64(24) != count) exit
+        if (cd_offset + cd_size > locator) exit
+        if (locator + 56 > eocd) exit
+        print cd_offset, cd_size, count
+      }')
+    [ -n "$record" ] || return 1
+    meta=$record
+  fi
+  set -- $meta
+  cd_offset=$1; cd_size=$2; count=$3
+  case "$cd_offset$cd_size$count" in *[!0-9]*|'') return 1 ;; esac
+  # A directory smaller than 46 bytes per entry, or larger
+  # than the file, is forged; cap the hex dump the parser eats.
+  [ "$cd_size" -ge $((count * 46)) ] || return 1
+  [ "$cd_size" -le 67108864 ] || return 1
+  [ $((cd_offset + cd_size)) -le "$size" ] || return 1
+  match=$(tail -c +$((cd_offset + 1)) "$path" 2>/dev/null |
+    head -c "$cd_size" | od -v -An -tx1 | tr -d ' \n' | awk \
+    -v count="$count" -v cd_size="$cd_size" -v needle="$needle" '
+    function hv(c) { return index("0123456789abcdef", c) - 1 }
+    function byte_at(p) {
+      return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+           + hv(substr(hex, p * 2 + 2, 1))
+    }
+    function u16(p) { return byte_at(p) + byte_at(p + 1) * 256 }
+    function u32(p) { return u16(p) + u16(p + 2) * 65536 }
+    { hex = hex $0 }
+    END {
+      if (length(hex) != cd_size * 2) exit
+      pos = 0; found = ""
+      for (i = 0; i < count; i++) {
+        if (substr(hex, pos * 2 + 1, 8) != "504b0102") exit
+        name_len = u16(pos + 28)
+        extra_len = u16(pos + 30)
+        comment_len = u16(pos + 32)
+        local_offset = u32(pos + 42)
+        if (pos + 46 + name_len + extra_len + comment_len \
+            > cd_size) exit
+        name = ""
+        for (j = 0; j < name_len; j++)
+          name = name sprintf("%c", byte_at(pos + 46 + j))
+        if (needle == "" || name == needle \
+            || substr(name, length(name) - length(needle)) \
+               == "/" needle \
+            || (substr(needle, 1, 1) == "." \
+                && substr(name, \
+                     length(name) - length(needle) + 1) \
+                   == needle)) {
+          if (found == "")
+            found = local_offset " " name_len " " \
+              substr(hex, (pos + 46) * 2 + 1, name_len * 2)
+        }
+        pos += 46 + name_len + extra_len + comment_len
+      }
+      if (pos != cd_size) exit
+      if (found != "") print found
+    }')
+  [ -n "$match" ] || return 1
+  [ -n "$needle" ] || return 0
+  set -- $match
+  local_offset=$1; name_len=$2; name_hex=$3
+  # A zip64 local offset lives in the extra field; the
+  # directory match alone is the evidence available there.
+  [ "$local_offset" -ne 4294967295 ] || return 0
+  [ $((local_offset + 30 + name_len)) -le "$size" ] || return 1
+  local_hex=$(tail -c +$((local_offset + 1)) "$path" 2>/dev/null |
+    head -c $((30 + name_len)) | od -v -An -tx1 | tr -d ' \n')
+  [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
+  [ "${local_hex:0:8}" = 504b0304 ] || return 1
+  [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
+  [ "${local_hex:60}" = "$name_hex" ]
+}
+
+# require_zip <path> <label> <entry-name>: PK magic alone is a
+# truncated/renamed zip, and the entry name in stored data is
+# not an entry. The central directory must list the payload.
 require_zip() {
   [ -f "$1" ] || return 0
   if ! tail -c 65558 "$1" 2>/dev/null |
        grep -aqF "$(printf 'PK\005\006')"; then
     problems="$problems bad-zip:$2(no-end-of-central-directory)"
-  elif ! grep -aqF "$3" "$1" 2>/dev/null; then
+  elif ! zip_cd_has_entry "$1" "$3"; then
     problems="$problems bad-zip:$2(no-$3-entry)"
   fi
 }
@@ -346,6 +591,16 @@ case "$kind" in
       # and larger than the bare host it wraps.
       require_file "$dir/koko.exe" "$MIN_EXE" koko.exe
       require_magic "$dir/koko.exe" MZ koko.exe
+      require_pe "$dir/koko.exe" koko.exe
+      # The preview is inert without the logic module: the
+      # README runs exact-windows.exe with EXACT_WINDOWS_MODULE
+      # pointing at koko_logic.dll, and the workflow refuses to
+      # stage app.plan without it. The verifier labelling a
+      # dll-less (or stub-dll) tree real was the silent pass
+      # the workflow check existed to paper over.
+      require_file "$dir/koko_logic.dll" "$MIN_LIB" koko_logic.dll
+      require_magic "$dir/koko_logic.dll" MZ koko_logic.dll
+      require_pe "$dir/koko_logic.dll" koko_logic.dll
       status=real
       detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment body_from cannot cross the module seam; untested on a real device, not a usable app claim yet)"
     else
@@ -522,6 +777,72 @@ case "$kind" in
   *)
     echo "error: unknown kind: $kind" >&2
     exit 2
+    ;;
+esac
+
+# Extra payload beside the expected files: a stub .exe/.dll/
+# .zip/.so riding in a real (or refusal) artifact was
+# checksummed but never size/magic checked, so the artifact
+# carried bits no gate had looked at. Every payload-extension
+# file in the tree must clear the library floor and its
+# container structure, expected files included (they are
+# checked stricter above; duplicates are not re-reported).
+# web is exempt (site content is the payload, any file type)
+# and attempt is exempt (unverified by design, labelled so).
+case "$kind" in
+  windows-exact|macos|windows-tauri|release-lib)
+    while IFS= read -r -d '' payload; do
+      rel=${payload#"$dir"/}
+      # A newline in the name must not inject manifest lines
+      # via the problems/detail label (scan above already
+      # marks such names invalid).
+      case "$rel" in
+        *$'\n'*|*$'\r'*|*\\*) rel='(bad-filename)' ;;
+      esac
+      name=$(basename "$payload")
+      lower=$(printf '%s' "$name" | tr 'A-Z' 'a-z')
+      case " $problems " in
+        *":$name"*|*":$rel"*) continue ;;
+      esac
+      case "${name%.*}" in
+        '')
+          problems="$problems empty-stem:$rel"
+          continue ;;
+      esac
+      payload_size=$(size_of "$payload")
+      case "$payload_size" in
+        ''|*[!0-9]*)
+          problems="$problems unreadable:$rel"
+          continue ;;
+      esac
+      if [ "$payload_size" -lt "$MIN_LIB" ]; then
+        problems="$problems trivial-payload:$rel(${payload_size}B<$MIN_LIB""B)"
+        continue
+      fi
+      case "$lower" in
+        *.exe|*.dll)
+          require_magic "$payload" MZ "$rel"
+          require_pe "$payload" "$rel" ;;
+        *.zip|*.msix|*.apk|*.aab)
+          require_magic "$payload" PK "$rel"
+          zip_cd_has_entry "$payload" "" ||
+            problems="$problems bad-zip:$rel(no-central-directory)" ;;
+        *.msi)
+          require_magic_hex "$payload" "d0cf11e0" "$rel" ;;
+        *.so|*.so.*)
+          require_magic_hex "$payload" \
+            "7f454c46010101 7f454c46010201 7f454c46020101 7f454c46020201" \
+            "$rel" ;;
+        *.dylib|*.dylib.*)
+          require_magic_hex "$payload" \
+            "feedfacf cffaedfe cafebabe bebafeca" "$rel" ;;
+      esac
+    done < <(find "$dir" -type f \
+      \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.zip' \
+         -o -iname '*.msi' -o -iname '*.msix' -o -iname '*.apk' \
+         -o -iname '*.aab' -o -iname '*.so' -o -iname '*.so.*' \
+         -o -iname '*.dylib' -o -iname '*.dylib.*' \) \
+      -print0 2>/dev/null)
     ;;
 esac
 

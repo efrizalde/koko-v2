@@ -88,7 +88,23 @@ while IFS= read -r line || [ -n "$line" ]; do
       echo "perf medians: perf_gate reported FAIL" >&2
       fail=1
       continue ;;
+    "perf gate:"*)
+      # A verdict line in a drifted spelling (PASS with a
+      # suffix, FAIL (3 measurements)) is not the verdict this
+      # checker calibrated against; ignoring it would let a
+      # spliced or reworded log pass on medians alone.
+      echo "perf medians: unparseable verdict line: $line" >&2
+      fail=1
+      continue ;;
     *": median "*" ms, budget "*" ms, "*) ;;
+    *median*)
+      # A measurement line in a drifted format (median=1.0ms,
+      # median: 1.0) is a measurement nobody calibrated;
+      # skipping it silently narrows what a green gate means,
+      # exactly like dropping the line.
+      echo "perf medians: unparseable median line: $line" >&2
+      fail=1
+      continue ;;
     *) continue ;;
   esac
   if [ "$pass_line" -ne 0 ]; then

@@ -191,8 +191,12 @@ magic_is() { # <path> <two-char-magic>
 # MZ/PK stubs, garbage fonts, or a whitespace log must not count
 # as real here while the verifier calls the same tree invalid.
 nonblank() { [ -f "$1" ] && grep -aq '[^[:space:]]' "$1" 2>/dev/null; }
-pe_ok() { # <path>
-  local off_hex off sig size
+pe_ok() { # <path>: mirror verify's structural PE check --
+  # MZ + PE signature padded to the floor is still a stub;
+  # COFF header, optional-header magic, section table and
+  # section raw data must all lie inside the file.
+  local off_hex off sig size coff machine sections opt_size
+  local opt_magic table_start table_end i sec raw_size raw_ptr
   [ -f "$1" ] || return 1
   off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
@@ -201,14 +205,224 @@ pe_ok() { # <path>
   size=$(file_size "$1"); case "$size" in ''|*[!0-9]*) size=0 ;; esac
   sig=$(dd if="$1" bs=1 skip="$off" count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
-  [ "$off" -ge 64 ] && [ $((off + 4)) -le "$size" ] &&
-    [ "$sig" = 50450000 ]
+  [ "$off" -ge 64 ] && [ $((off + 24)) -le "$size" ] &&
+    [ "$sig" = 50450000 ] || return 1
+  coff=$(dd if="$1" bs=1 skip=$((off + 4)) count=20 2>/dev/null |
+    od -An -tx1 | tr -d ' \n')
+  [ "${#coff}" -eq 40 ] || return 1
+  machine=$(hex_u16le "$coff" 0)
+  sections=$(hex_u16le "$coff" 2)
+  opt_size=$(hex_u16le "$coff" 16)
+  [ "$machine" -ne 0 ] && [ "$sections" -ge 1 ] &&
+    [ "$sections" -le 96 ] && [ "$opt_size" -ge 2 ] || return 1
+  opt_magic=$(dd if="$1" bs=1 skip=$((off + 24)) count=2 \
+    2>/dev/null | od -An -tx1 | tr -d ' \n')
+  case "$opt_magic" in 0b01|0b02|0701) ;; *) return 1 ;; esac
+  table_start=$((off + 24 + opt_size))
+  table_end=$((table_start + sections * 40))
+  [ "$table_end" -le "$size" ] || return 1
+  i=0
+  while [ "$i" -lt "$sections" ]; do
+    sec=$(dd if="$1" bs=1 skip=$((table_start + i * 40)) \
+      count=40 2>/dev/null | od -An -tx1 | tr -d ' \n')
+    if [ "${#sec}" -eq 80 ]; then
+      raw_size=$(hex_u32le "$sec" 16)
+      raw_ptr=$(hex_u32le "$sec" 20)
+      if [ "$raw_size" -gt 0 ] && [ "$raw_ptr" -ge "$table_end" ] &&
+         [ $((raw_ptr + raw_size)) -le "$size" ]; then
+        return 0
+      fi
+    fi
+    i=$((i + 1))
+  done
+  return 1
 }
-zip_ok() { # <path> <entry-substring>
+# Little-endian field readers over a hex string.
+hex_u16le() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o+2:2}${h:o:2}))
+}
+hex_u32le() { # <hex> <byte-offset>
+  local h=$1 o=$(($2 * 2))
+  printf '%d' $((16#${h:o+6:2}${h:o+4:2}${h:o+2:2}${h:o:2}))
+}
+
+# zip_cd_has_entry <path> <entry-name-or-empty>: the central
+# directory (not stored file data, not the archive comment)
+# lists an entry named <entry-name>, as a whole name, a path
+# ending in /<entry-name>, or -- for a needle starting with '.'
+# like .app/Contents/Info.plist -- a path ending in the needle.
+# Empty needle: the central directory parses and lists at
+# least one entry. The matched entry's local header must also
+# exist at the offset the directory claims, with the same
+# name: a directory forged over padding names files no unzip
+# could extract. Grepping the whole file for the entry string
+# counted it in stored data or a comment as the payload.
+zip_cd_has_entry() {
+  local path=$1 needle=$2 size tail_len meta cd_offset cd_size
+  local count match local_offset name_len name_hex local_hex
+  size=$(file_size "$path")
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$size" -ge 22 ] || return 1
+  tail_len=$size
+  [ "$tail_len" -le 65558 ] || tail_len=65558
+  # Locate the end-of-central-directory record in the tail and
+  # print "<cd-offset> <cd-size> <entry-count>", or "Z <eocd>"
+  # when the fields are zip64-saturated. The record must end
+  # exactly at EOF (comment length included) and, outside
+  # zip64, the directory must end exactly where it starts:
+  # prepended/appended junk shifts every offset the directory
+  # claims, and these artifacts are never self-extracting.
+  meta=$(tail -c "$tail_len" "$path" 2>/dev/null |
+    od -v -An -tx1 | tr -d ' \n' | awk \
+    -v size="$size" -v tail_len="$tail_len" '
+    function hv(c) { return index("0123456789abcdef", c) - 1 }
+    function byte_at(p) {
+      return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+           + hv(substr(hex, p * 2 + 2, 1))
+    }
+    function u16(p) { return byte_at(p) + byte_at(p + 1) * 256 }
+    function u32(p) { return u16(p) + u16(p + 2) * 65536 }
+    { hex = hex $0 }
+    END {
+      for (pos = tail_len - 22; pos >= 0; pos--) {
+        if (substr(hex, pos * 2 + 1, 8) != "504b0506") continue
+        if (pos + 22 + u16(pos + 20) != tail_len) continue
+        if (u16(pos + 4) != 0 || u16(pos + 6) != 0) exit
+        count = u16(pos + 10); cd_size = u32(pos + 12)
+        cd_offset = u32(pos + 16); eocd = size - tail_len + pos
+        if (count == 65535 || cd_size == 4294967295 \
+            || cd_offset == 4294967295) {
+          print "Z", eocd; exit
+        }
+        if (u16(pos + 8) != count || count < 1) exit
+        if (cd_offset + cd_size != eocd) exit
+        print cd_offset, cd_size, count; exit
+      }
+    }')
+  [ -n "$meta" ] || return 1
+  if [ "${meta%% *}" = Z ]; then
+    # Zip64: locator (20 bytes) immediately before the EOCD,
+    # then the zip64 record it points at carries the real
+    # count/size/offset as 64-bit fields.
+    local eocd=${meta##* } locator record
+    [ "$eocd" -ge 20 ] || return 1
+    locator=$(tail -c +$((eocd - 19)) "$path" 2>/dev/null |
+      head -c 20 | od -v -An -tx1 | tr -d ' \n' | awk '
+      function hv(c) { return index("0123456789abcdef", c) - 1 }
+      function byte_at(p) {
+        return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+             + hv(substr(hex, p * 2 + 2, 1))
+      }
+      function u32(p) {
+        return byte_at(p) + byte_at(p + 1) * 256 \
+             + byte_at(p + 2) * 65536 + byte_at(p + 3) * 16777216
+      }
+      { hex = hex $0 }
+      END {
+        if (substr(hex, 1, 8) != "504b0607") exit
+        if (u32(4) != 0) exit
+        print u32(8) + u32(12) * 4294967296
+      }')
+    case "$locator" in ''|*[!0-9]*) return 1 ;; esac
+    record=$(tail -c +$((locator + 1)) "$path" 2>/dev/null |
+      head -c 56 | od -v -An -tx1 | tr -d ' \n' | awk \
+      -v locator="$locator" -v eocd="$eocd" '
+      function hv(c) { return index("0123456789abcdef", c) - 1 }
+      function byte_at(p) {
+        return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+             + hv(substr(hex, p * 2 + 2, 1))
+      }
+      function u32(p) {
+        return byte_at(p) + byte_at(p + 1) * 256 \
+             + byte_at(p + 2) * 65536 + byte_at(p + 3) * 16777216
+      }
+      function u64(p) { return u32(p) + u32(p + 4) * 4294967296 }
+      { hex = hex $0 }
+      END {
+        if (length(hex) < 112) exit
+        if (substr(hex, 1, 8) != "504b0606") exit
+        if (u32(16) != 0 || u32(20) != 0) exit
+        count = u64(32); cd_size = u64(40); cd_offset = u64(48)
+        if (count < 1 || u64(24) != count) exit
+        if (cd_offset + cd_size > locator) exit
+        if (locator + 56 > eocd) exit
+        print cd_offset, cd_size, count
+      }')
+    [ -n "$record" ] || return 1
+    meta=$record
+  fi
+  set -- $meta
+  cd_offset=$1; cd_size=$2; count=$3
+  case "$cd_offset$cd_size$count" in *[!0-9]*|'') return 1 ;; esac
+  # A directory smaller than 46 bytes per entry, or larger
+  # than the file, is forged; cap the hex dump the parser eats.
+  [ "$cd_size" -ge $((count * 46)) ] || return 1
+  [ "$cd_size" -le 67108864 ] || return 1
+  [ $((cd_offset + cd_size)) -le "$size" ] || return 1
+  match=$(tail -c +$((cd_offset + 1)) "$path" 2>/dev/null |
+    head -c "$cd_size" | od -v -An -tx1 | tr -d ' \n' | awk \
+    -v count="$count" -v cd_size="$cd_size" -v needle="$needle" '
+    function hv(c) { return index("0123456789abcdef", c) - 1 }
+    function byte_at(p) {
+      return hv(substr(hex, p * 2 + 1, 1)) * 16 \
+           + hv(substr(hex, p * 2 + 2, 1))
+    }
+    function u16(p) { return byte_at(p) + byte_at(p + 1) * 256 }
+    function u32(p) { return u16(p) + u16(p + 2) * 65536 }
+    { hex = hex $0 }
+    END {
+      if (length(hex) != cd_size * 2) exit
+      pos = 0; found = ""
+      for (i = 0; i < count; i++) {
+        if (substr(hex, pos * 2 + 1, 8) != "504b0102") exit
+        name_len = u16(pos + 28)
+        extra_len = u16(pos + 30)
+        comment_len = u16(pos + 32)
+        local_offset = u32(pos + 42)
+        if (pos + 46 + name_len + extra_len + comment_len \
+            > cd_size) exit
+        name = ""
+        for (j = 0; j < name_len; j++)
+          name = name sprintf("%c", byte_at(pos + 46 + j))
+        if (needle == "" || name == needle \
+            || substr(name, length(name) - length(needle)) \
+               == "/" needle \
+            || (substr(needle, 1, 1) == "." \
+                && substr(name, \
+                     length(name) - length(needle) + 1) \
+                   == needle)) {
+          if (found == "")
+            found = local_offset " " name_len " " \
+              substr(hex, (pos + 46) * 2 + 1, name_len * 2)
+        }
+        pos += 46 + name_len + extra_len + comment_len
+      }
+      if (pos != cd_size) exit
+      if (found != "") print found
+    }')
+  [ -n "$match" ] || return 1
+  [ -n "$needle" ] || return 0
+  set -- $match
+  local_offset=$1; name_len=$2; name_hex=$3
+  # A zip64 local offset lives in the extra field; the
+  # directory match alone is the evidence available there.
+  [ "$local_offset" -ne 4294967295 ] || return 0
+  [ $((local_offset + 30 + name_len)) -le "$size" ] || return 1
+  local_hex=$(tail -c +$((local_offset + 1)) "$path" 2>/dev/null |
+    head -c $((30 + name_len)) | od -v -An -tx1 | tr -d ' \n')
+  [ "${#local_hex}" -eq $(((30 + name_len) * 2)) ] || return 1
+  [ "${local_hex:0:8}" = 504b0304 ] || return 1
+  [ "$(hex_u16le "$local_hex" 26)" -eq "$name_len" ] || return 1
+  [ "${local_hex:60}" = "$name_hex" ]
+}
+
+zip_ok() { # <path> <entry-name>: central directory must list
+  # the entry; the name in stored data is not an entry.
   [ -f "$1" ] &&
     tail -c 65558 "$1" 2>/dev/null |
       grep -aqF "$(printf 'PK\005\006')" &&
-    grep -aqF "$2" "$1" 2>/dev/null
+    zip_cd_has_entry "$1" "$2"
 }
 font_ok() { # <path>
   local hex
@@ -216,6 +430,38 @@ font_ok() { # <path>
   hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
   case "$hex" in 00010000|74727565|4f54544f|74746366) return 0 ;; esac
   return 1
+}
+# payload_file_ok <path>: mirror verify's extra-payload scan --
+# every payload-extension file clears the 100 KiB floor and
+# its container structure, or it rides checksummed but
+# unchecked beside the expected payload.
+payload_file_ok() {
+  local name lower
+  name=$(basename "$1")
+  lower=$(printf '%s' "$name" | tr 'A-Z' 'a-z')
+  [ -n "${name%.*}" ] || return 1
+  size_at_least "$1" 102400 || return 1
+  case "$lower" in
+    *.exe|*.dll) magic_is "$1" MZ && pe_ok "$1" ;;
+    *.zip|*.msix|*.apk|*.aab)
+      magic_is "$1" PK && zip_cd_has_entry "$1" "" ;;
+    *.msi)
+      [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" \
+        = d0cf11e0 ] ;;
+    *.so|*.so.*)
+      case "$(head -c 7 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
+        7f454c46010101|7f454c46010201|7f454c46020101|7f454c46020201)
+          return 0 ;;
+      esac
+      return 1 ;;
+    *.dylib|*.dylib.*)
+      case " $(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n') " in
+        *" feedfacf "*|*" cffaedfe "*|*" cafebabe "*|*" bebafeca "*)
+          return 0 ;;
+      esac
+      return 1 ;;
+    *) return 0 ;;
+  esac
 }
 # ${dirs[@]+...} keeps empty-array expansion safe under set -u on
 # bash 3.2 (macOS system bash).
@@ -436,6 +682,12 @@ EOF
          size_at_least "$dir/exact-windows-form.exe" 1048576 &&
          magic_is "$dir/exact-windows-form.exe" MZ &&
          pe_ok "$dir/exact-windows-form.exe" &&
+         size_at_least "$dir/koko_logic.dll" 102400 &&
+         magic_is "$dir/koko_logic.dll" MZ &&
+         pe_ok "$dir/koko_logic.dll" &&
+         size_at_least "$dir/koko.exe" 1048576 &&
+         magic_is "$dir/koko.exe" MZ &&
+         pe_ok "$dir/koko.exe" &&
          size_at_least "$dir/hello.plan" 128; then
         payload=1
         # Geist faces in fonts/ beside the exes, same floor as
@@ -582,6 +834,57 @@ EOF
     bad "$dir carries misplaced $kind payload (deeper than the verifier looks, or not a file)"
     continue
   fi
+  # Extra payload beside the expected files, mirroring verify:
+  # a stub .exe/.dll/.zip riding in a forged real/refusal tree
+  # was checksummed but never size/magic checked. The kind's
+  # own payload pattern is governed by the checks above and
+  # below (payload_partial, floors), so it is not re-reported
+  # here. web/attempt are exempt, as in verify.
+  case "$kind" in
+    windows-exact|macos|windows-tauri|release-lib)
+      extra_bad=""
+      while IFS= read -r -d '' extra_file; do
+        extra_name=$(basename "$extra_file" | tr 'A-Z' 'a-z')
+        extra_rel=$(printf '%s' "${extra_file#"$dir"/}" |
+          tr 'A-Z' 'a-z')
+        case "$kind:$extra_name" in
+          macos:koko-macos-unsigned-*.zip) continue ;;
+          windows-tauri:koko-mvp-windows-unsigned-*.exe) continue ;;
+        esac
+        # Files the kind payload check itself governs are not
+        # re-reported here; their failure already names the
+        # absent kind payload below.
+        case "$kind:$extra_rel" in
+          windows-exact:exact-windows.exe) continue ;;
+          windows-exact:exact-windows-form.exe) continue ;;
+          windows-exact:koko_logic.dll) continue ;;
+          windows-exact:koko.exe) continue ;;
+        esac
+        if [ "$kind" = release-lib ]; then
+          case "$extra_rel" in
+            */*) ;; # nested: misplaced check above governs
+            *.dll|*.exe|*.so|*.so.*|*.dylib|*.dylib.*) continue ;;
+          esac
+        fi
+        if ! payload_file_ok "$extra_file"; then
+          extra_bad=${extra_file#"$dir"/}
+          case "$extra_bad" in
+            *$'\n'*|*$'\r'*|*\\*) extra_bad='(bad-filename)' ;;
+          esac
+          break
+        fi
+      done < <(find "$dir" -type f \
+        \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.zip' \
+           -o -iname '*.msi' -o -iname '*.msix' -o -iname '*.apk' \
+           -o -iname '*.aab' -o -iname '*.so' -o -iname '*.so.*' \
+           -o -iname '*.dylib' -o -iname '*.dylib.*' \) \
+        -print0 2>/dev/null)
+      if [ -n "$extra_bad" ]; then
+        bad "$dir carries unchecked/trivial payload $extra_bad"
+        continue
+      fi
+      ;;
+  esac
   case "$status" in
     real)
       if [ -n "$(find "$dir" -maxdepth 1 -iname 'NOT-A-BUILD.txt' \
