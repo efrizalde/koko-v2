@@ -352,7 +352,36 @@ fork diff minimal for rebase.
     explicit line-height 0 reads as natural, multi-run
     paragraphs collapse to the first run's face/spacing,
     editor field text keeps its fixed pitch. Capture
-    re-score after this slice is still owed.
+    re-score after this slice (2026-12-20, at `8dd1345`):
+    the MVP run 50643468023 above already cloned fork head
+    `b97758dc9f`, and its four boot captures (bitmap and
+    DirectWrite, light and dark) are byte-identical to the
+    pre-slice run 50627816742 captures — the boot shell has
+    no multi-line prose, so every boot-shell number above is
+    unchanged and the slice is invisible there. Seeded
+    Geist numbers are still owed: the CI capture
+    (`scripts/parity/capture_test.rs`) has no daemon and no
+    clicks, so a workflow dispatch cannot reach the seeded
+    sidebar/transcript/composer scenes. The seeded headless
+    bitmap-harness recapture at the same head (fakedaemon
+    seed, 1280×820, deterministic byte-identical reruns)
+    measures sidebar selected 94.68% light / 94.62% dark,
+    transcript rich-bottom 85.30% / 85.23%, composer draft
+    93.64% / 93.75% similarity (mean-delta 3.46/3.67,
+    9.13/10.06, 3.85/3.73) vs the v0.3.2 references — light
+    sidebar/transcript +0.21 over slices 13–14 from the
+    intervening rail/progress/composer-anchor slices, dark
+    and composer unchanged (composer boot frame
+    byte-identical to the `38d52aa` capture). The bitmap
+    painter ignores authored line-height (transcript prose
+    paints at 18px pitch vs the reference 23px), so these
+    numbers cannot show the DirectWrite slice; they are a
+    floor, not a parity claim. Largest remaining deltas are
+    harness seed/state offsets, not geometry: transcript
+    scroll sits ~87px (one turn) below the reference,
+    sidebar Alpha stays expanded with no Recents section
+    where the reference collapses it, and the draft scene
+    is a project draft vs the free-chat reference.
     (2) Baseline: single-line labels paint ~0–2px below the
     reference ink top depending on row geometry ("New chat"
     ink y 143–152 vs reference 141–150; "This computer"
