@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `86a5797`, framework
+State as of 2026-12-20 at integration HEAD `460e498`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -100,8 +100,12 @@ contract/platform plans, with the data/logic crates on the
   indeterminate progress paint on fork `3576fac7e3`, and
   IME/mid-text editing on fork `a6be2ba2be` (all
   device-untested), the MVP
-  artifact stages the five Geist TTFs + `OFL.txt` in `fonts/`
-  for the host to load automatically and now also carries
+  artifact stages the five Geist TTFs + `OFL.txt` in `fonts/`,
+  and since `059780a` the host is built with the
+  `directwrite` feature so shipped `koko.exe` paints
+  DirectWrite Geist labels (before that fix it painted the
+  bitmap strike and never loaded the bundled fonts), and it
+  now also carries
   the single-file `koko.exe` double-click build (plan, dll,
   and fonts bundled), and it is untested on a
   real Windows machine — not a usable build.

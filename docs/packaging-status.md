@@ -98,10 +98,23 @@ environment cleared) + `exact-windows-form.exe` +
 `koko_logic.dll` + `hello.plan` sanity check (or the refusal log)
 as `koko-mvp-windows-exact-preview-<sha>`. The artifact also ships
 `fonts/` (Geist + Geist Mono TTFs and `OFL.txt` from
-`apps/koko/assets/fonts/`); the host loads them automatically from
-beside the unbundled exe (`EXACT_WINDOWS_FONTS` overrides),
-so keep the folder with the unbundled exes (`koko.exe`
-carries its own copy). To run it, double-click `koko.exe` —
+`apps/koko/assets/fonts/`). Since `059780a` the MVP job
+builds the host with the `directwrite` feature, so the
+shipped `koko.exe` paints DirectWrite labels in the staged
+Geist faces; before that fix the job built `exact-windows`
+without the feature, the shipped exe painted the bitmap
+strike at every font size, and the bundled Geist fonts were
+never loaded (only `exact-windows-form` carried the
+feature). Keep the `fonts/` folder with the unbundled exes
+(`EXACT_WINDOWS_FONTS` overrides; `koko.exe` carries its
+own copy). The same slice adds a headless boot-shell parity
+capture to the windows-latest MVP job (real `app.plan` at
+1280x820, bitmap vs DirectWrite+Geist scored against the
+light shell/sidebar/transcript/composer references, no
+daemon in CI; boot shell only, not a parity claim). Its
+first MVP run (50619739256) was still in progress at the
+2026-12-20 audit, so no DirectWrite artifact is measured
+yet and the build remains device-untested. To run it, double-click `koko.exe` —
 that is the whole install (first launch extracts the
 dll/fonts to `%LOCALAPPDATA%\exact-windows`; a running
 `kokod`, or `KOKO_URL` + `KOKO_TOKEN`, is still required
@@ -148,9 +161,11 @@ cleared), and the carrier slice has only
 CI/headless evidence behind it.
 
 Honest limits: preview runs views/text/scroll/lists/buttons/routes;
-the staged Geist faces in `fonts/` are loaded by the host from
-beside the exe (without them the plan silently falls back to
-Segoe UI/Consolas, which is why the verifier requires them).
+the staged Geist faces in `fonts/` are what the DirectWrite
+host (`059780a`) loads from beside the exe (without them the
+plan silently falls back to Segoe UI/Consolas, which is why
+the verifier requires them; artifacts built before
+`059780a` painted the bitmap strike and never loaded them).
 Text fields type in the routed host (fork
 0c4f4db4cc: click focus, WM_CHAR, Backspace, Ctrl+V;
 single-line field paint; IME/mid-text editing landed on

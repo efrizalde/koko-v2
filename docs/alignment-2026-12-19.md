@@ -1,8 +1,8 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-20 against integration
-> HEAD `86a5797`; CI is 10 jobs including `cargo-deny`
-> (run 50618261020 at `86a5797`, all passing), and
+> HEAD `460e498`; CI is 10 jobs including `cargo-deny`
+> (run 50621898751 at `460e498`, all passing), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
 > text fields, inline Svg + host commands, declared plan
@@ -20,8 +20,14 @@
 > IME/mid-text editing on fork `a6be2ba2be` (current
 > data/logic pin), all device-untested), and the MVP
 > artifact now stages the five
-> Geist TTFs + `OFL.txt` in `fonts/` for the host to load
-> automatically, and the artifact now also carries the
+> Geist TTFs + `OFL.txt` in `fonts/`, and since `059780a`
+> the MVP job builds the host with the `directwrite`
+> feature so shipped `koko.exe` paints DirectWrite Geist
+> labels (before that fix it painted the bitmap strike and
+> never loaded the bundled fonts; a headless boot-shell
+> capture rides the MVP job, scratch evidence only, first
+> run still in progress at this audit), and the artifact
+> now also carries the
 > single-file `koko.exe` double-click build (plan, dll, and
 > fonts bundled; measured in MVP run 50566195978 at
 > `436819b`,
