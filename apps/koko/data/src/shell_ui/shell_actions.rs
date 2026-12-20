@@ -179,6 +179,10 @@ impl Koko {
 
     /// Opens the fork/move sheet for a thread.
     pub(crate) fn shell_open_fork(&mut self, mode: &'static str, thread_id: &str) {
+        // An empty id names no thread to fork or move.
+        if thread_id.is_empty() {
+            return;
+        }
         let kind = self
             .shell_thread(thread_id)
             .map(|thread| thread.provider.kind.clone())

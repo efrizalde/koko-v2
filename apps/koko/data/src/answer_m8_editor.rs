@@ -38,7 +38,13 @@ impl Koko {
                 ) {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
-                let id = arg_str(args, 1);
+                // A missing/non-string id is not the explicit
+                // "" new-editor form: reading it as "" would
+                // wipe the open editor (draft included) plus
+                // the browse/scan state under it.
+                let Some(id) = arg_str_opt(args, 1) else {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                };
                 self.m8_browse = None;
                 self.m8_scan = None;
                 self.m8_scan_selected.clear();
@@ -238,7 +244,12 @@ impl Koko {
             }
             "rootsPreview" => {
                 let path = self.m8_editor.body.trim().to_string();
-                if self.m8_editor.kind == "roots" && !path.is_empty() {
+                // An empty project id names no project to
+                // preview roots for.
+                if self.m8_editor.kind == "roots"
+                    && !self.m8_editor.id.trim().is_empty()
+                    && !path.is_empty()
+                {
                     self.m8_editor.preview = "Checking folder\u{2026}".to_string();
                     let draft = self
                         .m8_editor

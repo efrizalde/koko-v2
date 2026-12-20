@@ -153,6 +153,10 @@ impl Koko {
 
     /// Stops a child thread by its route.
     pub(crate) fn shell_stop_child(&mut self, child_id: &str, route: StopRoute) -> Vec<String> {
+        // An empty id names no child to stop.
+        if child_id.is_empty() {
+            return Vec::new();
+        }
         match route {
             StopRoute::TasksStop => {
                 self.link
@@ -173,6 +177,10 @@ impl Koko {
         thread_id: &str,
         direction: &'static str,
     ) -> Vec<String> {
+        // An empty id names no thread to split open.
+        if thread_id.is_empty() {
+            return Vec::new();
+        }
         let current = self.selected_id.clone();
         self.shell.split_dir = direction;
         self.shell.panes = match current {

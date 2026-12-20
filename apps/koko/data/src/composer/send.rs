@@ -489,6 +489,12 @@ impl Koko {
     /// Removes a queued message.
     pub fn queue_remove(&mut self, id: &str) -> Vec<String> {
         let mut frames = Vec::new();
+        // An id naming no queued row removes nothing; sending
+        // it would ask the daemon to drop a message nobody
+        // picked (as queue_edit/queue_steer already refuse).
+        if !self.composer.queue.items.iter().any(|m| m.id == id) {
+            return frames;
+        }
         // The tray row goes away locally even with no thread
         // selected; only the daemon frame needs the thread id.
         self.composer.queue.remove(id);
