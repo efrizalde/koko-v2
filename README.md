@@ -77,7 +77,9 @@ parity claim. Its light run 50619739256 and light+dark
 run 50627816742 are measured (bitmap vs DirectWrite deltas
 in `docs/exact-fork-plan.md` slice 16 — dark connecting
 mean-delta 1.73 → 1.48, empty-dark 3.22 → 2.96 — incl.
-the fork line-height/letter-spacing gap);
+authored line-height/letter-spacing in DirectWrite
+labels has since landed on fork `b97758dc9f`, with a
+capture re-score after that slice still owed);
 the build is still device-untested.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).

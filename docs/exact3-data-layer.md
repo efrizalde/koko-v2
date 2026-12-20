@@ -1,6 +1,6 @@
 # Exact 3 data layer
 
-State as of 2026-12-20 at integration HEAD `822eaf4`, framework
+State as of 2026-12-21 at integration HEAD `8dd1345`, framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
 `efrizalde/exact` fork rev below (docs/framework-pin.md).
@@ -98,7 +98,10 @@ contract/platform plans, with the data/logic crates on the
   `8b8171150e`, line-clamp on fork `02147f8d00`, and the
   form label clamp field on fork `09018564b8`, and
   indeterminate progress paint on fork `3576fac7e3`, and
-  IME/mid-text editing on fork `a6be2ba2be` (all
+  IME/mid-text editing on fork `a6be2ba2be`, and authored
+  line-height/letter-spacing in DirectWrite labels on
+  fork `b97758dc9f` (host branch; the data/logic pin is
+  unchanged; capture re-score still owed; all
   device-untested), the MVP
   artifact stages the five Geist TTFs + `OFL.txt` in `fonts/`,
   and since `059780a` the host is built with the

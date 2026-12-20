@@ -134,8 +134,10 @@ below is unreleased development, summarized from git history
   device-untested), the form label clamp field (fork
   `09018564b8`, device-untested), and indeterminate
   progress paint (fork `3576fac7e3`, device-untested), and
-  IME/mid-text editing (fork `a6be2ba2be`, device-untested);
-  http(s) image
+  IME/mid-text editing (fork `a6be2ba2be`, device-untested),
+  and authored line-height/letter-spacing in DirectWrite
+  labels (fork `b97758dc9f`, host branch; capture re-score
+  still owed, device-untested); http(s) image
   sources and symbol tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is
