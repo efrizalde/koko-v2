@@ -49,7 +49,10 @@ below is re-captured and no parity claim follows; captures
 owed must be taken on the `09018564b8` pin), and again at
 `d906182` (round 49: tests/scripts/docs plus the form
 label clamp fork pin `09018564b8`; nothing re-captured,
-no parity claim follows)
+no parity claim follows), and again at `19a3ee8`
+(round 50: data/crates tests and gate-script zip
+CRC/deflate verification only, fork pin unchanged;
+nothing re-captured, no parity claim follows)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
