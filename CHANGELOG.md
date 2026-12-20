@@ -30,7 +30,8 @@ below is unreleased development, summarized from git history
   tidy offer, schedule/note/task editor). (M5–M8)
 - Transcript/composer polish: compact attachment chips, chip
   truncation with popover guards, search palette, transcript
-  export. (M9)
+  export, sampled design-token values and alpha hierarchy
+  (not parity-proven; re-capture still owed). (M9/M11)
 - Exact 3 migration: contract syntax, `app.json`, data/logic seam
   at framework pin `23ac7cd`, later moved to the `efrizalde/exact`
   fork rev `59458e6a98` for live topic-announce refresh
@@ -56,6 +57,7 @@ below is unreleased development, summarized from git history
   carrier, live daemon-event refresh, `data:`/`symbol:` image
   rendering, routed text fields, inline Svg + host commands,
   declared plan fetches, paste/selection/pan/drop handlers,
+  drag-over dispatch (fork `82036c8df3`, device-untested),
   end lists, percentage row insets, and decorations — degrade
   mode removed, fork `348a723a19`, and the MVP workflow
   requires `--check-plan` admission with only
@@ -89,7 +91,8 @@ below is unreleased development, summarized from git history
   inline Svg + host commands, declared plan fetches, and
   paste/selection/pan/drop handlers, end lists, percentage
   row insets, and decorations (degrade mode removed, fork
-  `348a723a19`); drag-over state does not light up, attachment
+  `348a723a19`), and drag-over dispatch (OLE drop target,
+  fork `82036c8df3`, device-untested); attachment
   `body_from` cannot cross the module seam, http(s) image
   sources and symbol tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
