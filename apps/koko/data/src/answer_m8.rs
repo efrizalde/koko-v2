@@ -74,7 +74,11 @@ impl Koko {
                     "working" => Some(ThreadFilterKind::Working),
                     _ => None,
                 };
-                if let (Some(kind), Some(agent)) = (kind, arg_str_opt(args, 1)) {
+                if let (Some(kind), Some(agent)) = (
+                    kind,
+                    arg_str_opt(args, 1)
+                        .filter(|agent| agent.is_empty() || !agent.trim().is_empty()),
+                ) {
                     self.filter.threads = kind;
                     self.filter.agent = if agent.is_empty() { None } else { Some(agent) };
                 }

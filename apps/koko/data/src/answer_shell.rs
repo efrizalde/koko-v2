@@ -153,7 +153,7 @@ impl Koko {
             "selectThread" => {
                 // As selectThreadShell: an empty/missing id
                 // names no thread and selects nothing.
-                let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) else {
+                let Some(id) = arg_str_opt(args, 0).filter(|id| !id.trim().is_empty()) else {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 };
                 let mut frames = self.shell_select_thread(&id);
@@ -166,7 +166,9 @@ impl Koko {
                 // A missing/non-string project is not the
                 // explicit "" free-chat form: reading it as
                 // "" would drop the open thread selection.
-                let Some(project) = arg_str_opt(args, 0) else {
+                let Some(project) = arg_str_opt(args, 0)
+                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                else {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 };
                 let frames = self.shell_open_draft(
@@ -183,7 +185,7 @@ impl Koko {
             "toggleDisclosure" => {
                 // args: disclosure key, current expanded state.
                 let key = arg_str(args, 0);
-                if key.is_empty() {
+                if key.trim().is_empty() {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
                 // A missing/non-bool state names no toggle:
