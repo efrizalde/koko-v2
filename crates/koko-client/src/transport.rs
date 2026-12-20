@@ -161,11 +161,13 @@ impl Transport {
                 return Err(ClientError::Protocol(e.into()));
             }
         };
-        // The deadline covers queueing the frame too: a full
-        // writer channel (wedged socket, reader already gone)
-        // must not hang the call past its timeout before the
-        // response wait even starts.
-        match tokio::time::timeout(timeout, self.out.send(frame)).await {
+        // One deadline covers queueing and the response
+        // wait together: a full writer channel (wedged
+        // socket, reader already gone) must not hang the
+        // call past its timeout, and a slow queue must not
+        // earn a second full timeout for the response.
+        let deadline = tokio::time::Instant::now() + timeout;
+        match tokio::time::timeout_at(deadline, self.out.send(frame)).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => {
                 self.pending.lock().await.remove(&id);
@@ -176,7 +178,7 @@ impl Transport {
                 return Err(ClientError::Timeout(method.to_string()));
             }
         }
-        match tokio::time::timeout(timeout, rx).await {
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ClientError::ConnectionLost),
             Err(_) => {
@@ -393,6 +395,46 @@ mod tests {
             result,
             Err(ClientError::Timeout(method)) if method == "daemon.info"
         ));
+        assert_eq!(transport.pending.lock().await.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn call_deadline_covers_queue_and_response_together() {
+        // The frame queues behind a full writer channel for
+        // most of the timeout, then no response ever comes:
+        // the call must still time out at the one deadline,
+        // not earn a second full timeout for the response.
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(1);
+        out_tx.send("stuck".to_string()).await.unwrap();
+        let (notif_tx, _) = broadcast::channel::<Notification>(4);
+        let transport = Transport {
+            out: out_tx,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next_id: Arc::new(AtomicI64::new(1)),
+            notifications: notif_tx,
+        };
+        let drain = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            // Free the queue slot, then hold the frame: the
+            // response wait runs with no reader resolving it.
+            let _ = out_rx.recv().await;
+            let _frame = out_rx.recv().await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let started = std::time::Instant::now();
+        let result = transport
+            .call_with_timeout("daemon.info", json!({}), Duration::from_millis(100))
+            .await;
+        let elapsed = started.elapsed();
+        drain.abort();
+        assert!(matches!(
+            result,
+            Err(ClientError::Timeout(method)) if method == "daemon.info"
+        ));
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "one 100ms deadline, not queue + response: {elapsed:?}"
+        );
         assert_eq!(transport.pending.lock().await.len(), 0);
     }
 

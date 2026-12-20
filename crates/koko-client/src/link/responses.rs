@@ -415,7 +415,9 @@ impl Link {
                     if !is_thread_sub && self.stage == Stage::AwaitingSubscribe && id_matches {
                         self.stage = Stage::Live;
                         self.subscription_id = Some(ready_id.to_string());
-                        self.head_seq = ready.head_seq.max(0);
+                        // Never rewind the head the list
+                        // already established (see subscribe).
+                        self.head_seq = self.head_seq.max(ready.head_seq.max(0));
                         self.last_seq = self.last_seq.max(self.head_seq);
                         out.events.push(LinkEvent::Live {
                             subscription_id: ready_id.to_string(),

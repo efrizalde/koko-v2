@@ -171,7 +171,12 @@ impl Link {
                     // daemon issued.
                     let subscription_id = sub.subscription_id.trim().to_string();
                     self.subscription_id = Some(subscription_id.clone());
-                    self.head_seq = sub.head_seq.max(0);
+                    // The cursor never rewinds: a subscribe
+                    // head behind the list head (raced or
+                    // malformed) must not move the reported
+                    // head backwards, as on threads refresh.
+                    self.head_seq = self.head_seq.max(sub.head_seq.max(0));
+                    self.last_seq = self.last_seq.max(self.head_seq);
                     if !sub.replay_ready && self.stage != Stage::Live {
                         self.stage = Stage::Live;
                         out.events.push(LinkEvent::Live {

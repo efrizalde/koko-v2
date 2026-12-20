@@ -2050,3 +2050,73 @@ fn changed_notification_deleted_ids_fold_canonical() {
         LinkEvent::TasksChanged(note) if note.deleted_id.as_deref() == Some("k1")
     ));
 }
+
+#[test]
+fn blank_target_kind_sends_nothing() {
+    let mut link = live_link();
+    // A blank provider kind names no harness to target, as
+    // on create/catalog: nothing goes out.
+    let target = koko_protocol::composer::ThreadTargetParams {
+        thread_id: "t1".to_string(),
+        target: koko_protocol::composer::SessionTarget {
+            provider: koko_protocol::model::ProviderInstance {
+                kind: "  ".to_string(),
+                instance: "default".to_string(),
+            },
+            model: None,
+            effort: None,
+        },
+        inherit_account: false,
+    };
+    assert_eq!(link.target_set(&target).send.len(), 0);
+    // Blank and unknown dock methods still send nothing.
+    assert_eq!(link.dock_call("  ", json!({}), None).send.len(), 0);
+    assert_eq!(
+        link.dock_call("threads.archive", json!({}), None)
+            .send
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn subscribe_and_ready_heads_never_rewind_the_list_head() {
+    // The list established head 41; a subscribe reply and an
+    // events.ready reporting older heads (raced/malformed)
+    // must not move the reported head or cursor backwards.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 41}}).to_string());
+    let out = link.on_frame(
+        &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 7, "replay_ready": true}})
+            .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    assert_eq!(link.last_seq(), 41);
+    let out = link.on_frame(
+        &json!({"method": "events.ready", "params": {"subscription_id": "s1", "head_seq": 9}})
+            .to_string(),
+    );
+    assert!(matches!(
+        out.events[0],
+        LinkEvent::Live { head_seq: 41, .. }
+    ));
+    assert_eq!(link.last_seq(), 41);
+    // The no-replay-ready path reports the same floor.
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 41}}).to_string());
+    let out = link.on_frame(
+        &json!({"id": 4, "result": {"subscription_id": "s1", "head_seq": 7, "replay_ready": false}})
+            .to_string(),
+    );
+    assert!(matches!(
+        out.events[0],
+        LinkEvent::Live { head_seq: 41, .. }
+    ));
+    assert_eq!(link.last_seq(), 41);
+}

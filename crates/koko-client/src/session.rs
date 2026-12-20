@@ -85,7 +85,9 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
             projects,
             threads,
             subscription_id,
-            head_seq: sub.head_seq.max(0),
+            // Never report a head behind the list head the
+            // subscribe cursor already used.
+            head_seq: head_seq.max(sub.head_seq.max(0)),
         },
     ))
 }

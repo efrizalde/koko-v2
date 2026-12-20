@@ -322,6 +322,9 @@ pub fn relative_label(updated_at: &str, now_ms: i64) -> String {
         format!("{}w", diff_s / (7 * 86_400))
     } else {
         // Short date from the timestamp itself (YYYY-MM-DD -> "Dec 3").
+        // Extract from the trimmed spelling the parser accepted:
+        // padding shifts every field offset in the raw string.
+        let updated_at = updated_at.trim();
         let month = updated_at.get(5..7).and_then(|m| m.parse::<usize>().ok());
         let day = updated_at.get(8..10).and_then(|d| d.parse::<u32>().ok());
         match (month, day) {
@@ -510,6 +513,9 @@ mod tests {
         assert_eq!(relative_label("2026-12-08T12:00:00Z", now), "1d");
         assert_eq!(relative_label("2026-12-02T12:00:00Z", now), "1w");
         assert_eq!(relative_label("2026-11-09T12:00:00Z", now), "Nov 9");
+        // Padding the parser trims must not shift the
+        // month/day extraction into an empty label.
+        assert_eq!(relative_label(" 2026-11-09T12:00:00Z ", now), "Nov 9");
         // Clock skew into the future reads as Now, not negative.
         assert_eq!(relative_label("2026-12-09T13:00:00Z", now), "Now");
     }

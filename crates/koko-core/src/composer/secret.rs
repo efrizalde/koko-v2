@@ -100,7 +100,11 @@ impl SecretMatch {
     #[must_use]
     pub fn replace_with_stored(&self, text: &str, name: &str) -> String {
         let start_byte = utf16_to_byte(text, self.start);
-        let end_byte = utf16_to_byte(text, self.end);
+        // An inverted range must not duplicate the text
+        // between end and start (the secret included) into
+        // the stored draft; it replaces nothing, like the
+        // completion trigger's clamped range.
+        let end_byte = utf16_to_byte(text, self.end).max(start_byte);
         let token = self.stored_token(name);
         let lead = if start_byte > 0 && !text[..start_byte].ends_with(|c: char| c.is_whitespace()) {
             " "
