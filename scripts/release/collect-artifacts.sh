@@ -617,6 +617,23 @@ collect_sidecars() { # <artifact-dir>
         echo "error: sidecar entry is a special file: $entry" >&2
         exit 1
       fi
+      # Payload files anywhere in the sidecar tree (the top
+      # .dll, a helper .exe/.dll nested in assets/) clear the
+      # same magic + 100 KiB floor as the artifact itself: a
+      # stub runtime.dll or garbage assets/evil.dll was copied
+      # and checksummed as part of the distributable while the
+      # verifier's extra-payload scan would reject the same
+      # tree. Symlinks are followed here; cp -RL dereferences.
+      if [ -f "$entry" ]; then
+        entry_lower=$(basename "$entry" | tr 'A-Z' 'a-z')
+        case "$entry_lower" in
+          *.exe|*.dll|*.msi|*.msix|*.apk|*.aab|*.so|*.so.*|\
+          *.dylib|*.dylib.*)
+            check_stem "$entry"
+            check_magic "$entry"
+            check_artifact_size "$entry" ;;
+        esac
+      fi
     done < <(find "$sidecar" -print0 2>/dev/null)
     cp -RL "$sidecar" "$out/"
     echo "collected sidecar: $sidecar"

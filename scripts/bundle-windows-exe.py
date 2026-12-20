@@ -157,11 +157,16 @@ def check_entry_name(name: str) -> None:
     # so fonts/a:b.ttf extracts as a stream of fonts/a, not a
     # face), trailing dots/spaces and reserved device stems do
     # not survive that round-trip under the bundled name.
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name) \
-            or any(c in '\\<>:"|?*' for c in name):
+    # Non-ASCII, a space, or a leading dot in the leaf bundled
+    # exit 0 into a koko.exe verify-mvp-artifact.sh then rejects
+    # as unsafe-entry-name: the bundler must not produce a
+    # bundle its own gate calls forged.
+    if any(ord(c) < 0x20 or ord(c) > 0x7E for c in name) \
+            or any(c in '\\<>:"|?* ' for c in name):
         raise BundleError(f"entry name has unsafe characters: {name!r}")
     leaf = name.rsplit("/", 1)[-1]
-    if leaf in ("", ".", "..") or leaf.endswith((".", " ")):
+    if leaf in ("", ".", "..") or leaf.startswith(".") \
+            or leaf.endswith((".", " ")):
         raise BundleError(f"entry name is not a plain file name: {name!r}")
     # "con .ttf": Windows strips the trailing space in the stem
     # and still resolves the reserved device name.

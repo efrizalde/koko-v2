@@ -325,6 +325,34 @@ mkdir -p "$d"
 verify windows-exact "$d"
 expect_status "windows-exact empty dir invalid (no refusal log)" 1
 
+# A refusal carrying the single-file build is stale staging
+# hiding a usable build behind NOT-A-BUILD: the workflow only
+# bundles koko.exe when app.plan staged, so koko.exe (or the
+# same bundle renamed) without app.plan must be invalid, never
+# a labelled refusal. The bare host exes beside it stay legal.
+cp -R "$TMP/win-real" "$TMP/win-refusal-bundle"
+rm "$TMP/win-refusal-bundle/app.plan"
+verify windows-exact "$TMP/win-refusal-bundle"
+expect_status "windows refusal carrying koko.exe invalid" 1
+expect_contains "refusal bundle named" "refusal-payload:koko.exe"
+cp -R "$TMP/win-real" "$TMP/win-refusal-renamed"
+rm "$TMP/win-refusal-renamed/app.plan"
+mv "$TMP/win-refusal-renamed/koko.exe" \
+  "$TMP/win-refusal-renamed/other.exe"
+verify windows-exact "$TMP/win-refusal-renamed"
+expect_status "windows refusal carrying renamed bundle invalid" 1
+expect_contains "renamed refusal bundle named" \
+  "refusal-payload:other.exe"
+# Extra faces beside the Geist set are payload the host loads:
+# a garbage .ttf rode checksummed but unchecked because the
+# extra-payload scan has no font extensions.
+cp -R "$TMP/win-real" "$TMP/win-extra-font"
+make_file "$TMP/win-extra-font/fonts/Extra.ttf" 130000
+verify windows-exact "$TMP/win-extra-font"
+expect_status "windows extra garbage font invalid" 1
+expect_contains "extra garbage font named" \
+  "bad-magic:fonts/Extra.ttf"
+
 echo "== verify-mvp-artifact: macos / web / windows-tauri / attempt =="
 d=$TMP/mac-real
 make_text "$d/macos-build.log" "built"
@@ -398,6 +426,32 @@ d=$TMP/attempt-invalid
 mkdir -p "$d"
 verify attempt "$d"
 expect_status "attempt without log invalid" 1
+
+# Refusals are log-only: payload under a name the kind does
+# not govern (random.zip, other.exe, a stray index.html with
+# site/ dropped) cleared the extra-payload scan and shipped
+# real bits inside a NOT-A-BUILD artifact.
+d=$TMP/mac-refusal-zip
+make_text "$d/macos-build.log" "refused"
+make_zip "$d/random.zip" 200000 "payload.bin"
+verify macos "$d"
+expect_status "macos refusal carrying other zip invalid" 1
+expect_contains "macos refusal payload named" \
+  "refusal-payload:random.zip"
+d=$TMP/tauri-refusal-exe
+make_text "$d/README.txt" "no site to embed"
+make_file "$d/other.exe" 1100000 MZ
+verify windows-tauri "$d"
+expect_status "tauri refusal carrying other exe invalid" 1
+expect_contains "tauri refusal payload named" \
+  "refusal-payload:other.exe"
+d=$TMP/web-refusal-html
+make_text "$d/web-build.log" "refused"
+make_file "$d/index.html" 20000 "<html>"
+verify web "$d"
+expect_status "web refusal carrying stray page invalid" 1
+expect_contains "web refusal payload named" \
+  "refusal-payload:index.html"
 
 echo "== verify-mvp-artifact: release-lib / usage =="
 d=$TMP/lib-real
@@ -507,6 +561,25 @@ expect_status "unwritable GITHUB_OUTPUT" 2
 GITHUB_STEP_SUMMARY="$TMP/no-such-dir/summary" \
   run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$TMP/mac-refusal"
 expect_status "unwritable GITHUB_STEP_SUMMARY" 2
+# Outputs appended after the manifest is written: pointing
+# GITHUB_OUTPUT/GITHUB_STEP_SUMMARY inside the artifact ships
+# an unchecksummed file, and pointing one at MANIFEST.txt
+# appends status= lines to the manifest, both exit 0. Relative
+# and symlinked spellings of the inside path count too.
+GITHUB_OUTPUT="$TMP/mac-refusal/gh-out.txt" \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$TMP/mac-refusal"
+expect_status "GITHUB_OUTPUT inside artifact rejected" 2
+expect_contains "GITHUB_OUTPUT inside named" "inside the artifact"
+expect_no_file "GITHUB_OUTPUT inside not written" \
+  "$TMP/mac-refusal/gh-out.txt"
+ln -s "$TMP/mac-refusal/MANIFEST.txt" "$TMP/gh-summary-link"
+GITHUB_STEP_SUMMARY="$TMP/gh-summary-link" \
+  run bash "$ROOT/scripts/verify-mvp-artifact.sh" macos "$TMP/mac-refusal"
+expect_status "GITHUB_STEP_SUMMARY symlinked into artifact rejected" 2
+run bash -c 'cd "$1" && GITHUB_OUTPUT=mac-refusal/gh-rel.txt \
+  bash "$2/scripts/verify-mvp-artifact.sh" macos mac-refusal' \
+  _ "$TMP" "$ROOT"
+expect_status "relative GITHUB_OUTPUT inside artifact rejected" 2
 
 # FIFO payload: omitted from MANIFEST/SHA256SUMS, must be invalid,
 # never ride along unchecksummed under a refusal label.
@@ -930,6 +1003,24 @@ cp "$bs/fonts/Geist-Regular.ttf" "$bs/reserved-fonts/CON.ttf"
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/reserved-fonts" "$bs/out.exe"
 expect_status "bundle reserved font name rejected" 2
+# Names the artifact verifier rejects as unsafe-entry-name
+# (space, leading dot, non-ASCII) bundled exit 0 into a
+# koko.exe its own gate then called forged.
+for bad_font in "My Font.ttf" ".hidden.ttf"; do
+  mkdir -p "$bs/badname-fonts"
+  cp "$bs/fonts/Geist-Regular.ttf" "$bs/badname-fonts/$bad_font"
+  bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+    "$bs/badname-fonts" "$bs/out.exe"
+  expect_status "bundle font name '$bad_font' rejected" 2
+  rm -rf "$bs/badname-fonts"
+done
+mkdir -p "$bs/badname-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" \
+  "$bs/badname-fonts/$(printf 'caf\303\251.ttf')"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/badname-fonts" "$bs/out.exe"
+expect_status "bundle non-ASCII font name rejected" 2
+rm -rf "$bs/badname-fonts"
 # Output aliasing the dll destroyed it after reading: the bundle
 # wearing the dll's name then passed MZ/PE checks as the module.
 dll_size_before=$(wc -c < "$bs/koko_logic.dll" | tr -d ' ')
@@ -1537,6 +1628,11 @@ expect_status "OSC-prefixed warning counted" 1
 # An explicitly empty ceiling is a caller bug, not the default.
 EXACT_WARNING_CEILING= run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log2"
 expect_status "empty ceiling rejected" 2
+# Set-but-empty EXACT_BIN is a caller bug, not the default
+# binary or a broken exact install (exit 127 before).
+EXACT_BIN= run bash "$ROOT/scripts/check-exact-warnings.sh"
+expect_status "empty EXACT_BIN rejected" 2
+expect_contains "empty EXACT_BIN named" "EXACT_BIN is set but empty"
 
 # Tool-prefixed and parenthesized diagnostics are the same
 # warnings under format drift; counting zero passes any ceiling.
@@ -1820,6 +1916,25 @@ make_text "$TMP/collect18/build/runtime.dll" "not a dll, just text padding"
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect18" "$ROOT"
 expect_status "collect garbage dll sidecar rejected" 1
 expect_contains "collect garbage dll named" "wrong magic"
+# A stub sidecar dll (valid PE, trivial size) and payload
+# nested in a sidecar tree cleared only the magic check: the
+# distributable shipped a runtime that cannot load, checksummed.
+mkdir -p "$TMP/collect18b/build"
+make_file "$TMP/collect18b/build/koko.exe" 200000 MZ
+make_file "$TMP/collect18b/build/runtime.dll" 2000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect18b" "$ROOT"
+expect_status "collect stub sidecar dll rejected" 1
+expect_contains "collect stub sidecar named" "trivially small"
+rm "$TMP/collect18b/build/runtime.dll"
+mkdir -p "$TMP/collect18b/build/assets"
+make_text "$TMP/collect18b/build/assets/evil.dll" "not a dll"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect18b" "$ROOT"
+expect_status "collect garbage nested sidecar dll rejected" 1
+expect_contains "collect nested garbage named" "wrong magic"
+rm "$TMP/collect18b/build/assets/evil.dll"
+make_file "$TMP/collect18b/build/assets/helper.exe" 2000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/collect18b" "$ROOT"
+expect_status "collect stub nested sidecar exe rejected" 1
 # A nested assets/SHA256SUMS.txt is payload: excluding it by
 # basename shipped it unchecksummed.
 mkdir -p "$TMP/collect19/build/assets"
@@ -2578,6 +2693,43 @@ expect_status "arithmetic idle reassignment caught" 1
 cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored after trigger round" 0
+# A custom shell neutralizes the exact run: lines while
+# exiting 0 ('shell: echo {0}' prints the script path), at
+# step level or for every step via defaults.run.shell.
+sed -i '/check-perf-medians/i\        shell: echo {0}' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "shell-neutralized perf step caught" 1
+expect_contains "shell override named" "shell: override"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    defaults:\n      run:\n        shell: echo {0}' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "defaults shell perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# Medians before perf_gate checks a stale perf-gate.log from
+# the tree; a duplicate gate step is a second spelling.
+python3 - "$covfix/.github/workflows/ci.yml" <<'PYEOF'
+import sys
+path = sys.argv[1]
+lines = open(path).readlines()
+gate = [i for i, l in enumerate(lines) if "perf_gate > perf-gate.log" in l]
+med = [i for i, l in enumerate(lines) if "check-perf-medians" in l]
+lines[gate[0]], lines[med[0]] = lines[med[0]], lines[gate[0]]
+open(path, "w").writelines(lines)
+PYEOF
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "medians before perf_gate caught" 1
+expect_contains "medians order named" "before perf_gate"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/check-perf-medians/a\        run: bash scripts/release/check-perf-medians.sh perf-gate.log' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "duplicate medians step caught" 1
+expect_contains "duplicate step named" "want x1 each"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after shell round" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
@@ -2714,6 +2866,65 @@ printf '  Koko-macos-unsigned-x.zip  2000 bytes  sha256:%s\n' \
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/refusal-with-zip"
 expect_status "dry-run refusal carrying payload" 1
 expect_contains "dry-run refusal payload named" "carries kind payload"
+# Refusal payload under a name the kind does not govern, and
+# a garbage extra font in a real tree: verify rejects both, so
+# a forged manifest claiming otherwise must fail here too.
+# regen_artifact rewrites SHA256SUMS + the manifest files:
+# list over the tree as-is, so only the payload checks can fail.
+regen_artifact() { # <dir>
+  python3 - "$1" <<'PYEOF'
+import hashlib, os, sys
+root = sys.argv[1]
+files = []
+for dp, _dn, fn in os.walk(root):
+    for f in fn:
+        rel = os.path.relpath(os.path.join(dp, f), root)
+        if rel not in ("MANIFEST.txt", "SHA256SUMS.txt"):
+            files.append(rel)
+files.sort()
+sums, entries = [], []
+for rel in files:
+    data = open(os.path.join(root, rel), "rb").read()
+    h = hashlib.sha256(data).hexdigest()
+    sums.append("%s  %s" % (h, rel))
+    entries.append("  %s  %d bytes  sha256:%s" % (rel, len(data), h))
+open(os.path.join(root, "SHA256SUMS.txt"), "w").write(
+    "\n".join(sums) + "\n")
+head = []
+for line in open(os.path.join(root, "MANIFEST.txt")):
+    head.append(line.rstrip("\n"))
+    if line.startswith("files:"):
+        break
+open(os.path.join(root, "MANIFEST.txt"), "w").write(
+    "\n".join(head + entries) + "\n")
+PYEOF
+}
+cp -R "$TMP/mac-refusal" "$TMP/dry-refusal-otherzip"
+make_zip "$TMP/dry-refusal-otherzip/random.zip" 200000 "payload.bin"
+regen_artifact "$TMP/dry-refusal-otherzip"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-refusal-otherzip"
+expect_status "dry-run refusal carrying other zip" 1
+expect_contains "dry-run other zip named" "carries kind payload"
+cp -R "$TMP/web-refusal" "$TMP/dry-refusal-html"
+make_file "$TMP/dry-refusal-html/index.html" 20000 "<html>"
+regen_artifact "$TMP/dry-refusal-html"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-refusal-html"
+expect_status "dry-run web refusal carrying stray page" 1
+cp -R "$TMP/win-real" "$TMP/dry-refusal-bundle"
+rm "$TMP/dry-refusal-bundle/app.plan"
+sed -i 's/^status: real/status: refusal/' \
+  "$TMP/dry-refusal-bundle/MANIFEST.txt"
+make_text "$TMP/dry-refusal-bundle/NOT-A-BUILD.txt" "NOT A BUILD"
+regen_artifact "$TMP/dry-refusal-bundle"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-refusal-bundle"
+expect_status "dry-run refusal carrying koko.exe" 1
+expect_contains "dry-run refusal bundle named" "carries kind payload"
+cp -R "$TMP/win-real" "$TMP/dry-extra-font"
+make_file "$TMP/dry-extra-font/fonts/Extra.ttf" 130000
+regen_artifact "$TMP/dry-extra-font"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-extra-font"
+expect_status "dry-run real carrying garbage extra font" 1
+expect_contains "dry-run extra font named" "kind payload is absent"
 # Full-shape manifest over stub payload files: presence alone
 # counted 2-byte stubs as a real windows-exact build. Size
 # floors/magic mirror the verifier.
