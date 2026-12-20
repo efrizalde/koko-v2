@@ -247,6 +247,12 @@ impl Koko {
                         // A failed detail/search/tidy ask must not
                         // leave a loading line up forever.
                         match method.as_str() {
+                            m if m == koko_protocol::projects::methods::NOTES_LIST => {
+                                // Settle the notes load so the
+                                // dock panel shows the failure,
+                                // not a loading line forever.
+                                self.m8.notes_list_failed(message.clone());
+                            }
                             m if m == koko_protocol::projects::methods::NOTES_SEARCH => {
                                 self.m8_note_search_pending = false;
                             }

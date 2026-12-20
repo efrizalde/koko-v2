@@ -1188,6 +1188,31 @@ fn org_effects_and_side_chat_folds() {
 }
 
 #[test]
+fn notes_load_state_settles_on_answer_or_failure() {
+    let mut state = ProjectsState::default();
+    assert!(!state.notes_loaded, "no list answer yet");
+    assert_eq!(state.notes_error, "");
+
+    // A changed notification is not a list answer.
+    state.fold_note_changed(NotesChangedNotification {
+        note: None,
+        purged_id: Some("gone".to_string()),
+    });
+    assert!(!state.notes_loaded);
+
+    // Failure settles the load and records the line.
+    state.notes_list_failed("daemon gone".to_string());
+    assert!(state.notes_loaded);
+    assert_eq!(state.notes_error, "daemon gone");
+
+    // An empty list is still an answer and clears the failure.
+    state.fold_notes(Vec::new());
+    assert!(state.notes_loaded);
+    assert_eq!(state.notes_error, "");
+    assert_eq!(state.notes.len(), 0);
+}
+
+#[test]
 fn state_folds_upsert_purge_and_attention() {
     let mut state = ProjectsState::default();
     // Org with no id never lands in the overlay.

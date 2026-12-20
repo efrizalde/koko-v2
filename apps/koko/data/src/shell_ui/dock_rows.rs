@@ -390,6 +390,10 @@ impl Koko {
     /// notes, pinned first then most recently updated. Other
     /// projects'/threads' notes, unknown-scope notes, and
     /// soft-deleted notes stay out; the Notes page lists all.
+    /// With nothing in scope, an unanswered `notes.list` reads
+    /// as one inert loading row and a failed one as an error
+    /// row; only a loaded-empty list returns no rows, which is
+    /// the contract's "No notes for this thread yet." copy.
     pub(crate) fn shell_dock_note_rows(&self, selected: &str) -> Vec<DockRow> {
         use koko_protocol::projects::NoteScope;
         let thread = self.shell_thread(selected);
@@ -420,6 +424,38 @@ impl Koko {
                 .filter(|note| note.thread_id.as_deref() == Some(selected)),
         );
         koko_core::projects::sort_notes(&mut notes, koko_core::projects::DeletedNotes::Exclude);
+        if notes.is_empty() {
+            // Status rows, settings-style: inert (no action),
+            // so a press dispatches nothing.
+            let status = |id: &str, test_id: &str, title: &str, detail: String| DockRow {
+                id: id.to_string(),
+                test_id: test_id.to_string(),
+                title: title.to_string(),
+                detail,
+                badge: String::new(),
+                kind: "status",
+                depth: 0,
+                action: String::new(),
+                value: String::new(),
+            };
+            if !self.m8.notes_error.is_empty() {
+                return vec![status(
+                    "notes-error",
+                    "dock-notes-error",
+                    "Couldn't load notes.",
+                    self.m8.notes_error.clone(),
+                )];
+            }
+            if !self.m8.notes_loaded {
+                return vec![status(
+                    "notes-loading",
+                    "dock-notes-loading",
+                    "Loading notes\u{2026}",
+                    String::new(),
+                )];
+            }
+            return Vec::new();
+        }
         notes
             .into_iter()
             .map(|note| {
@@ -556,6 +592,12 @@ impl Koko {
             title: format!("{project_name} brief"),
             detail: if brief_id.is_some() {
                 "Saved in the project notes.".to_string()
+            } else if !self.m8.notes_error.is_empty() {
+                "Couldn't load notes.".to_string()
+            } else if !self.m8.notes_loaded {
+                // No brief in the cache proves nothing until
+                // the first list answer folds.
+                "Loading notes\u{2026}".to_string()
             } else {
                 "No brief saved yet.".to_string()
             },

@@ -93,13 +93,102 @@ fn dock_notes_rows_scope_sort_and_labels() {
 #[test]
 fn dock_notes_empty_when_nothing_in_scope() {
     let mut koko = dock_koko();
-    koko.m8.notes = vec![note(
+    // Answered list, nothing in scope: no rows, so the
+    // contract renders its loaded-empty copy.
+    koko.m8.fold_notes(vec![note(
         "other",
         json!({"scope": "project", "project_id": "p9"}),
-    )];
+    )]);
     assert!(koko.shell_dock_rows().is_empty());
-    koko.m8.notes.clear();
+    koko.m8.fold_notes(Vec::new());
     assert!(koko.shell_dock_rows().is_empty());
+}
+
+fn fold_notes_answer(koko: &mut Koko, notes: serde_json::Value) {
+    koko.fold(
+        &mut Store::default(),
+        vec![LinkEvent::Notes(Box::new(
+            serde_json::from_value(json!({ "notes": notes })).unwrap(),
+        ))],
+    );
+}
+
+#[test]
+fn dock_notes_loading_until_first_list_answers() {
+    let mut koko = dock_koko();
+    // Pre-load: one inert loading row, never the empty copy.
+    let rows = koko.shell_dock_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "notes-loading");
+    assert_eq!(rows[0].test_id, "dock-notes-loading");
+    assert_eq!(rows[0].title, "Loading notes\u{2026}");
+    assert_eq!(rows[0].kind, "status");
+    assert_eq!(rows[0].action, "");
+    let mut store = Store::default();
+    koko.shell_dock_content_action(&mut store, &rows[0].id, &rows[0].action, &rows[0].value);
+    assert_eq!(koko.m8_editor.kind, "", "loading row opens nothing");
+    assert_ne!(koko.shell.rail_page, "notes");
+
+    // An empty answer settles the load: no rows, which is the
+    // contract's "No notes for this thread yet." state.
+    fold_notes_answer(&mut koko, json!([]));
+    assert!(koko.m8.notes_loaded);
+    assert!(koko.shell_dock_rows().is_empty());
+
+    // A later answer with notes shows the note rows.
+    fold_notes_answer(
+        &mut koko,
+        json!([{
+            "id": "n1", "scope": "global", "title": "Plan",
+            "preview": "body", "updated_at": "2026-12-19T00:00:00Z",
+            "revision": 2
+        }]),
+    );
+    let rows = koko.shell_dock_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "n1");
+    assert_eq!(rows[0].kind, "note");
+    assert_eq!(rows[0].action, "open");
+}
+
+#[test]
+fn dock_notes_failed_list_shows_error_until_a_list_answers() {
+    let mut koko = dock_koko();
+    koko.fold(
+        &mut Store::default(),
+        vec![LinkEvent::M8CallFailed {
+            method: "notes.list".to_string(),
+            message: "daemon gone".to_string(),
+        }],
+    );
+    let rows = koko.shell_dock_rows();
+    assert_eq!(rows.len(), 1, "failure settles, no loading line");
+    assert_eq!(rows[0].id, "notes-error");
+    assert_eq!(rows[0].test_id, "dock-notes-error");
+    assert_eq!(rows[0].title, "Couldn't load notes.");
+    assert_eq!(rows[0].detail, "daemon gone");
+    assert_eq!(rows[0].action, "");
+
+    // Notes already folded stay visible over a re-list failure.
+    fold_notes_answer(
+        &mut koko,
+        json!([{
+            "id": "n1", "scope": "global", "title": "Plan",
+            "preview": "body", "updated_at": "2026-12-19T00:00:00Z",
+            "revision": 2
+        }]),
+    );
+    assert_eq!(koko.m8.notes_error, "", "answer clears failure");
+    koko.fold(
+        &mut Store::default(),
+        vec![LinkEvent::M8CallFailed {
+            method: "notes.list".to_string(),
+            message: "daemon gone".to_string(),
+        }],
+    );
+    let rows = koko.shell_dock_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "n1");
 }
 
 #[test]
@@ -124,6 +213,14 @@ fn dock_note_open_loads_editor_and_bogus_id_opens_nothing() {
 fn dock_project_brief_row_opens_brief_or_stays_inert() {
     let mut koko = dock_koko();
     koko.shell.dock.active_panel = ShellPanel::Project;
+    // Pre-load, no brief in cache proves nothing yet.
+    let rows = koko.shell_dock_rows();
+    let brief = rows.iter().find(|r| r.id == "brief").unwrap();
+    assert_eq!(brief.detail, "Loading notes\u{2026}");
+    assert_eq!(brief.action, "");
+    assert_eq!(brief.value, "");
+
+    koko.m8.fold_notes(Vec::new());
     let rows = koko.shell_dock_rows();
     let brief = rows.iter().find(|r| r.id == "brief").unwrap();
     assert_eq!(brief.detail, "No brief saved yet.");
