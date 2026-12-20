@@ -919,6 +919,161 @@ require_bundle() {
   fi
 }
 
+# zip_entry_integrity_py: stdin lines from zip_cd_has_entry,
+# one per entry: local-offset name-len local-extra-len
+# comp-size uncomp-size method flags crc local-comp
+# local-uncomp; argv: path cd-offset. Exit 0 only when every
+# entry's data actually decompresses to the declared size
+# with the declared CRC32 (see zip_cd_has_entry). python3
+# stdlib only; the bundler these gates ship beside already
+# requires python3, and a missing python3 fails the check
+# closed rather than passing unverified bytes.
+zip_entry_integrity_py=$(cat <<'PYEOF'
+import struct
+import sys
+import zlib
+
+path = sys.argv[1]
+cd_offset = int(sys.argv[2])
+entries = []
+for line in sys.stdin:
+    fields = line.split()
+    if not fields:
+        continue
+    if len(fields) != 10:
+        sys.exit(1)
+    entries.append(tuple(int(f) for f in fields))
+if not entries:
+    sys.exit(1)
+
+ranges = []
+with open(path, "rb") as fh:
+    for (local_offset, name_len, local_extra, comp, uncomp,
+         method, flags, crc, local_comp,
+         local_uncomp) in entries:
+        data_start = local_offset + 30 + name_len + local_extra
+        data_end = data_start + comp
+        # Saturated local sizes must be backed by a zip64
+        # extra repeating the directory values; the header
+        # fields alone claim 4 GiB of nothing.
+        if local_comp == 0xFFFFFFFF or \
+                local_uncomp == 0xFFFFFFFF:
+            fh.seek(local_offset + 30 + name_len)
+            extra = fh.read(local_extra)
+            if len(extra) != local_extra:
+                sys.exit(1)
+            z64 = None
+            pos = 0
+            while pos + 4 <= len(extra):
+                tag, length = struct.unpack_from(
+                    "<HH", extra, pos)
+                if pos + 4 + length > len(extra):
+                    sys.exit(1)
+                if tag == 1:
+                    z64 = extra[pos + 4:pos + 4 + length]
+                    break
+                pos += 4 + length
+            if z64 is None:
+                sys.exit(1)
+            pos = 0
+            if local_uncomp == 0xFFFFFFFF:
+                if len(z64) < pos + 8 or struct.unpack_from(
+                        "<Q", z64, pos)[0] != uncomp:
+                    sys.exit(1)
+                pos += 8
+            if local_comp == 0xFFFFFFFF:
+                if len(z64) < pos + 8 or struct.unpack_from(
+                        "<Q", z64, pos)[0] != comp:
+                    sys.exit(1)
+        # Stream the data: stored bytes as-is, deflate through
+        # a raw inflater capped at uncomp + 1 produced bytes,
+        # so a size lie or zip bomb is rejected without
+        # materializing the entry.
+        fh.seek(data_start)
+        remaining = comp
+        produced = 0
+        actual_crc = 0
+        inflater = None
+        if method == 8:
+            inflater = zlib.decompressobj(-15)
+        while remaining > 0:
+            chunk = fh.read(min(1048576, remaining))
+            if not chunk:
+                sys.exit(1)
+            remaining -= len(chunk)
+            if inflater is None:
+                produced += len(chunk)
+                actual_crc = zlib.crc32(chunk, actual_crc)
+                continue
+            while chunk:
+                try:
+                    out = inflater.decompress(
+                        chunk, uncomp + 1 - produced)
+                except zlib.error:
+                    sys.exit(1)
+                produced += len(out)
+                actual_crc = zlib.crc32(out, actual_crc)
+                if produced > uncomp:
+                    sys.exit(1)
+                if not out and \
+                        inflater.unconsumed_tail == chunk:
+                    sys.exit(1)
+                chunk = inflater.unconsumed_tail
+        if inflater is not None:
+            # A truncated stream never reaches end-of-stream;
+            # bytes after it inside the compressed extent are
+            # trailing garbage no extractor reads as the entry.
+            if not inflater.eof or inflater.unused_data:
+                sys.exit(1)
+        if produced != uncomp or \
+                actual_crc & 0xFFFFFFFF != crc:
+            sys.exit(1)
+        # A flagged data descriptor must repeat the directory
+        # crc/sizes (signature optional, zip64 widths when
+        # saturated) and end before the central directory.
+        # Exactly one layout may match: an ambiguous parse
+        # lets the next entry start inside the descriptor.
+        desc_len = 0
+        if flags & 0x08:
+            fh.seek(data_end)
+            raw = fh.read(24)
+            matches = []
+            for signed in (True, False):
+                for width in (4, 8):
+                    off = 4 if signed else 0
+                    total = off + 4 + 2 * width
+                    if len(raw) < total:
+                        continue
+                    if signed and raw[:4] != b"PK\x07\x08":
+                        continue
+                    fmt = "<I" if width == 4 else "<Q"
+                    d_crc = struct.unpack_from(
+                        "<I", raw, off)[0]
+                    d_comp = struct.unpack_from(
+                        fmt, raw, off + 4)[0]
+                    d_uncomp = struct.unpack_from(
+                        fmt, raw, off + 4 + width)[0]
+                    if (d_crc, d_comp, d_uncomp) == \
+                            (crc, comp, uncomp):
+                        matches.append(total)
+            if len(matches) != 1:
+                sys.exit(1)
+            desc_len = matches[0]
+        end = data_end + desc_len
+        if end > cd_offset:
+            sys.exit(1)
+        ranges.append((local_offset, end))
+
+# Entry ranges (header + data + descriptor) must not overlap:
+# two records claiming the same bytes extract one payload
+# under two names.
+ranges.sort()
+for i in range(1, len(ranges)):
+    if ranges[i][0] < ranges[i - 1][1]:
+        sys.exit(1)
+PYEOF
+)
+
 # zip_cd_has_entry <path> <entry-name-or-empty>: the central
 # directory (not stored file data, not the archive comment)
 # lists an entry named <entry-name>, as a whole name, a path
@@ -930,12 +1085,16 @@ require_bundle() {
 # name: a directory forged over padding names files no unzip
 # could extract. Grepping the whole file for the entry string
 # counted it in stored data or a comment as the payload.
+# Structure is not integrity: every entry's data must also
+# decompress to its declared size with its declared CRC32,
+# and a flagged data descriptor must repeat the directory
+# values, or the directory is naming corrupt bytes.
 zip_cd_has_entry() {
   local path=$1 needle=$2 size tail_len meta cd_offset cd_size
   local count match local_offset name_len name_hex local_hex
   local comp_size uncomp_size nonempty local_extra
-  local entries entry method flags crc matched ranges range_start
-  local range_end prev_end local_method local_flags local_crc
+  local entries entry method flags crc matched spec range_start
+  local range_end local_method local_flags local_crc
   local local_comp local_uncomp
   size=$(size_of "$path")
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
@@ -1167,7 +1326,7 @@ zip_cd_has_entry() {
   # and its data must lie before the central directory. A
   # directory forged over padding -- or one real entry
   # beside forged siblings -- names bytes no unzip extracts.
-  ranges=""
+  spec=""
   while IFS=' ' read -r local_offset name_len name_hex comp_size \
         uncomp_size method flags crc matched; do
     [ $((local_offset + 30 + name_len)) -le "$cd_offset" ] || return 1
@@ -1181,10 +1340,17 @@ zip_cd_has_entry() {
     local_method=$(hex_u16le "$local_hex" 8)
     [ "$local_method" -eq "$method" ] || return 1
     [ $((local_flags % 2)) -eq 0 ] || return 1
+    # Descriptor and strong-encryption bits must agree between
+    # the local header and the directory: extractors follow
+    # the local header, so a directory claiming no descriptor
+    # over a local header that has one (or the reverse) names
+    # different data extents to different readers.
+    [ $((local_flags / 8 % 2)) -eq $((flags / 8 % 2)) ] || return 1
+    [ $((local_flags / 64 % 2)) -eq $((flags / 64 % 2)) ] || return 1
+    local_crc=$(hex_u32le "$local_hex" 14)
+    local_comp=$(hex_u32le "$local_hex" 18)
+    local_uncomp=$(hex_u32le "$local_hex" 22)
     if [ $((flags / 8 % 2)) -eq 0 ]; then
-      local_crc=$(hex_u32le "$local_hex" 14)
-      local_comp=$(hex_u32le "$local_hex" 18)
-      local_uncomp=$(hex_u32le "$local_hex" 22)
       [ "$local_crc" -eq "$crc" ] || return 1
       if [ "$local_comp" -ne 4294967295 ]; then
         [ "$local_comp" -eq "$comp_size" ] || return 1
@@ -1192,23 +1358,39 @@ zip_cd_has_entry() {
       if [ "$local_uncomp" -ne 4294967295 ]; then
         [ "$local_uncomp" -eq "$uncomp_size" ] || return 1
       fi
+    else
+      # With a data descriptor the local fields are zero,
+      # zip64-saturated, or the real values; a third value is
+      # a forged header no extractor agrees with. The
+      # descriptor itself is verified in the integrity pass.
+      if [ "$local_crc" -ne 0 ]; then
+        [ "$local_crc" -eq "$crc" ] || return 1
+      fi
+      if [ "$local_comp" -ne 0 ] &&
+         [ "$local_comp" -ne 4294967295 ]; then
+        [ "$local_comp" -eq "$comp_size" ] || return 1
+      fi
+      if [ "$local_uncomp" -ne 0 ] &&
+         [ "$local_uncomp" -ne 4294967295 ]; then
+        [ "$local_uncomp" -eq "$uncomp_size" ] || return 1
+      fi
     fi
     local_extra=$(hex_u16le "$local_hex" 28)
     range_start=$local_offset
     range_end=$((local_offset + 30 + name_len + local_extra + comp_size))
     [ "$range_end" -le "$cd_offset" ] || return 1
-    ranges="$ranges$range_start $range_end
+    spec="$spec$range_start $name_len $local_extra $comp_size $uncomp_size $method $flags $crc $local_comp $local_uncomp
 "
   done <<EOF
 $entries
 EOF
-  # Entry ranges (header + data) must not overlap: two
-  # records claiming the same bytes extract one payload
-  # under two names.
-  printf '%s' "$ranges" | sort -n | awk '
-    NR > 1 && $1 < prev_end { bad = 1 }
-    { if ($2 > prev_end) prev_end = $2 }
-    END { exit bad }' || return 1
+  # Integrity pass over the spec lines above: entry data
+  # CRC32/inflate, data-descriptor values, saturated local
+  # sizes backed by zip64 extras, and non-overlapping entry
+  # ranges. Unverifiable (no python3, unreadable data) is
+  # invalid, never a pass.
+  printf '%s' "$spec" | python3 -c "$zip_entry_integrity_py" \
+    "$path" "$cd_offset" 2>/dev/null || return 1
   return 0
 }
 
