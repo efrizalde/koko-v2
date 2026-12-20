@@ -64,13 +64,7 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
 
     let projects = transport.call(projects::LIST, json!({})).await?;
     let threads = transport.call(threads::LIST, json!({})).await?;
-    // Seqs start at 0: a malformed negative head clamps there
-    // instead of becoming a negative subscribe cursor.
-    let head_seq = threads
-        .get("head_seq")
-        .and_then(Value::as_i64)
-        .unwrap_or(0)
-        .max(0);
+    let head_seq = head_seq_of(&threads);
 
     let sub_params = serde_json::to_value(EventsSubscribeParams {
         thread_id: None,
@@ -95,6 +89,21 @@ pub async fn connect_shell_to(endpoint: &Endpoint) -> Result<(Transport, Session
     ))
 }
 
+/// Subscribe cursor from a raw `threads.list` result. Seqs
+/// start at 0: a malformed negative head clamps there instead
+/// of becoming a negative subscribe cursor, and a head past
+/// `i64::MAX` (a u64 JSON number) saturates instead of reading
+/// as absent and replaying from the beginning.
+fn head_seq_of(threads: &Value) -> i64 {
+    threads.get("head_seq").map_or(0, |value| {
+        value
+            .as_i64()
+            .or_else(|| value.as_u64().map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+            .unwrap_or(0)
+            .max(0)
+    })
+}
+
 /// Runs the 20s `daemon.info` heartbeat until the transport dies.
 /// The daemon sends no pings on client sockets, so liveness is ours.
 pub async fn heartbeat(transport: Transport, mut stop: broadcast::Receiver<()>) {
@@ -109,5 +118,22 @@ pub async fn heartbeat(transport: Transport, mut stop: broadcast::Receiver<()>) 
             }
             _ = stop.recv() => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::head_seq_of;
+    use serde_json::json;
+
+    #[test]
+    fn head_seq_clamps_and_saturates() {
+        assert_eq!(head_seq_of(&json!({"head_seq": 41})), 41);
+        assert_eq!(head_seq_of(&json!({"head_seq": -3})), 0);
+        assert_eq!(head_seq_of(&json!({"head_seq": "41"})), 0);
+        assert_eq!(head_seq_of(&json!({})), 0);
+        // Past i64::MAX the cursor saturates; reading it as
+        // absent would replay the whole event log.
+        assert_eq!(head_seq_of(&json!({"head_seq": u64::MAX})), i64::MAX);
     }
 }

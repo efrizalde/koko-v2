@@ -304,7 +304,7 @@ impl TranscriptEntry {
             | Self::SessionCleared { seq, .. }
             | Self::SettingsChanged { seq, .. }
             | Self::History { seq, .. } => *seq,
-            Self::Unknown { raw } => raw.get("seq").and_then(Value::as_i64).unwrap_or(0),
+            Self::Unknown { raw } => get_i64(raw, "seq"),
         }
     }
 
@@ -345,7 +345,28 @@ pub(super) fn get_str(v: &Value, key: &str) -> String {
 }
 
 pub(super) fn get_i64(v: &Value, key: &str) -> i64 {
-    v.get(key).and_then(Value::as_i64).unwrap_or(0)
+    // A seq past i64::MAX arrives as a u64 JSON number;
+    // `as_i64` alone would read it as absent (0, the oldest
+    // possible seq) instead of the newest.
+    match v.get(key) {
+        Some(value) => value
+            .as_i64()
+            .or_else(|| value.as_u64().map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+            .unwrap_or(0),
+        None => 0,
+    }
+}
+
+/// Unsigned count/duration field: the full u64 range is
+/// legitimate here, so decode through `as_u64` (negative or
+/// mistyped values read as 0).
+pub(super) fn get_u64(v: &Value, key: &str) -> u64 {
+    v.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Optional unsigned field; negative/mistyped reads as absent.
+pub(super) fn get_opt_u64(v: &Value, key: &str) -> Option<u64> {
+    v.get(key).and_then(Value::as_u64)
 }
 
 pub(super) fn get_bool(v: &Value, key: &str) -> bool {
@@ -446,7 +467,7 @@ pub fn decode_entry(v: &Value) -> TranscriptEntry {
             stop_reason: decode(v, "stop_reason"),
             usage: decode(v, "usage"),
             cost_usd: v.get("cost_usd").and_then(Value::as_f64),
-            duration_ms: u64::try_from(get_i64(v, "duration_ms")).unwrap_or(0),
+            duration_ms: get_u64(v, "duration_ms"),
             terminal_message_id: get_opt_str(v, "terminal_message_id"),
             error: get_opt_str(v, "error"),
             problem: decode_opt(v, "problem"),
@@ -516,11 +537,8 @@ fn decode_marker_entry(v: &Value, turn_id: String, seq: i64, at: String) -> Tran
             rotation_id: get_str(v, "rotation_id"),
             reason: get_str(v, "reason"),
             pending: get_bool(v, "pending"),
-            used_tokens: u64::try_from(get_i64(v, "used_tokens")).unwrap_or(0),
-            window_tokens: v
-                .get("window_tokens")
-                .and_then(Value::as_i64)
-                .and_then(|n| u64::try_from(n).ok()),
+            used_tokens: get_u64(v, "used_tokens"),
+            window_tokens: get_opt_u64(v, "window_tokens"),
             at,
         },
         "session_cleared" => TranscriptEntry::SessionCleared { turn_id, seq, at },
@@ -730,5 +748,42 @@ mod tests {
             TranscriptEntry::TurnSummary { cost_usd, .. } => assert_eq!(cost_usd, Some(0.0)),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn unsigned_fields_decode_full_u64_range() {
+        // duration/used/window are u64 fields: a value past
+        // i64::MAX is a legitimate JSON number, not absent.
+        match decode_entry(&json!({"role": "turn_summary", "duration_ms": u64::MAX})) {
+            TranscriptEntry::TurnSummary { duration_ms, .. } => {
+                assert_eq!(duration_ms, u64::MAX);
+            }
+            other => panic!("{other:?}"),
+        }
+        match decode_entry(&json!({
+            "role": "rotation", "used_tokens": u64::MAX, "window_tokens": u64::MAX
+        })) {
+            TranscriptEntry::Rotation {
+                used_tokens,
+                window_tokens,
+                ..
+            } => {
+                assert_eq!(used_tokens, u64::MAX);
+                assert_eq!(window_tokens, Some(u64::MAX));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn seq_past_i64_max_saturates_not_zero() {
+        // Ordering must see a huge seq as newest, never as the
+        // seq-0 oldest entry, known role or unknown.
+        for role in ["user", "future"] {
+            let e = decode_entry(&json!({"role": role, "seq": u64::MAX, "turn_id": "t"}));
+            assert_eq!(e.seq(), i64::MAX, "{role}");
+        }
+        let e = decode_entry(&json!({"role": "user", "seq": -7}));
+        assert_eq!(e.seq(), -7);
     }
 }

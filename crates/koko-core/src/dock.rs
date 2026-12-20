@@ -643,9 +643,17 @@ pub fn parse_patch_lines(patch: &str) -> Vec<PatchLine> {
                 };
                 Some((start.parse::<u32>().ok()?, count))
             };
+            // A zero start is only real with a zero count
+            // (new/deleted file: `-0,0` / `+0,0`); `-0,2`
+            // would number content lines 0, the file-level
+            // coordinate, so it is malformed like any other
+            // unparseable range.
+            let valid = |range: Option<(u32, u32)>| {
+                range.filter(|(start, count)| *start > 0 || *count == 0)
+            };
             match (
-                parse_range(parts.next(), '-'),
-                parse_range(parts.next(), '+'),
+                valid(parse_range(parts.next(), '-')),
+                valid(parse_range(parts.next(), '+')),
             ) {
                 (Some(old), Some(new)) => {
                     (old_line, old_left) = old;

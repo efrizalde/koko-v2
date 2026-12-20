@@ -273,7 +273,7 @@ fn launch_phase(state: &TranscriptState, member: WorkMember) -> &'static str {
                 .as_ref()
                 .and_then(|o| input_string(o, &["status", "phase", "state"]))
             {
-                return match status.to_lowercase().as_str() {
+                return match status.trim().to_lowercase().as_str() {
                     "failed" | "error" => "failed",
                     "stopped" | "cancelled" | "canceled" | "interrupted" => "stopped",
                     "completed" | "done" | "complete" => "done",
@@ -282,7 +282,7 @@ fn launch_phase(state: &TranscriptState, member: WorkMember) -> &'static str {
             }
             if *complete { "done" } else { "working" }
         }
-        Block::RuntimeTask { task, .. } => match task.status.to_lowercase().as_str() {
+        Block::RuntimeTask { task, .. } => match task.status.trim().to_lowercase().as_str() {
             "failed" | "error" => "failed",
             "stopped" | "cancelled" | "canceled" | "interrupted" => "stopped",
             "completed" | "done" | "complete" => "done",
@@ -611,6 +611,39 @@ pub(super) fn emit_work_chunks(
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transcript::RuntimeTask;
+
+    #[test]
+    fn launch_phase_trims_padded_status_words() {
+        // A padded status is still that status: " failed "
+        // must not read as still working forever.
+        for (status, phase) in [
+            (" failed ", "failed"),
+            ("\tCompleted\n", "done"),
+            (" cancelled", "stopped"),
+            ("running", "working"),
+        ] {
+            let mut state = TranscriptState::new("t1");
+            state.blocks = vec![Block::RuntimeTask {
+                turn_id: "turn1".to_string(),
+                seq: 1,
+                task: RuntimeTask {
+                    status: status.to_string(),
+                    ..Default::default()
+                },
+            }];
+            assert_eq!(
+                launch_phase(&state, WorkMember::Block(0)),
+                phase,
+                "{status:?}"
+            );
         }
     }
 }

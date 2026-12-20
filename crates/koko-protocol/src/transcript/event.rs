@@ -1,7 +1,7 @@
 use crate::model::{Problem, ProviderInstance};
 use serde_json::Value;
 
-use super::entry::{decode, decode_opt, get_bool, get_i64, get_opt_str, get_str};
+use super::entry::{decode, decode_opt, get_bool, get_opt_str, get_str, get_u64};
 use super::{
     ApprovalDecision, ApprovalRequest, EventOrigin, MediaRef, NoticeLevel, PullRequestLink,
     RuntimeTask, StopReason, ToolCall, Usage, UserMessage,
@@ -295,7 +295,7 @@ pub fn decode_event(body: &Value) -> TranscriptEvent {
             stop_reason: decode(body, "stop_reason"),
             usage: decode(body, "usage"),
             cost_usd: body.get("cost_usd").and_then(Value::as_f64),
-            duration_ms: u64::try_from(get_i64(body, "duration_ms")).unwrap_or(0),
+            duration_ms: get_u64(body, "duration_ms"),
             terminal_message_id: get_opt_str(body, "terminal_message_id"),
         },
         "turn_failed" => TranscriptEvent::TurnFailed {
@@ -778,6 +778,16 @@ mod tests {
                 let media = media.expect("media ref");
                 assert_eq!(media.hash, "abc");
                 assert_eq!(media.size, 99);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn turn_completed_duration_decodes_full_u64_range() {
+        match decode_event(&json!({"kind": "turn_completed", "duration_ms": u64::MAX})) {
+            TranscriptEvent::TurnCompleted { duration_ms, .. } => {
+                assert_eq!(duration_ms, u64::MAX);
             }
             other => panic!("{other:?}"),
         }
