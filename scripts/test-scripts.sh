@@ -5114,6 +5114,84 @@ expect_status "check-version root package inherits" 0
 printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' \
   > "$VFIX/Cargo.toml"
 
+echo "== silent-pass gates (round 60) =="
+# Summary counts wrapped, in another radix, as a lower bound
+# or repeat, or colon-less read as one diagnostic and passed
+# a ceiling of 1, exactly like the 0x spelling did.
+for summary60 in 'warnings: (5)' 'warnings: [5]' \
+    'warnings: "5"' 'warnings: 0b101' 'warnings: 0o10' \
+    '5+ warnings generated' 'warning *5' 'warning (5x)' \
+    'warnings total 5' 'warning count is 5' \
+    'errors: 0b10'; do
+  printf '%s\nok\n' "$summary60" > "$TMP/log-summary60"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" \
+    "$TMP/log-summary60"
+  expect_status "exact summary counted: $summary60" 1
+done
+for summary60 in 'warnings: (1)' 'warnings: 0b1'; do
+  printf '%s\nok\n' "$summary60" > "$TMP/log-summary60"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" \
+    "$TMP/log-summary60"
+  expect_status "exact summary at ceiling passes: $summary60" 0
+done
+# A timed line under an unknown label, with a long-form or
+# micro-sign unit, or with the unit dropped entirely was
+# ignored beside the canonical medians.
+for extra60 in 'render_frame: 999 ms' \
+    'build_rows: 999 milliseconds' \
+    'build_rows: 0.999 seconds' 'build_rows: 999' \
+    'p50: 999' 'mean 999' 'took 999' 'p95 budget 8.333'; do
+  cp "$perf_log" "$TMP/perf-extra60.log"
+  printf '%s\n' "$extra60" >> "$TMP/perf-extra60.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/perf-extra60.log"
+  expect_status "perf measurement spliced rejected: $extra60" 1
+done
+# Compiler/cargo env hooks beyond the wrapper spellings kept
+# every guarded step text while changing the perf build.
+for env60 in 'CARGO_BUILD_RUSTC: /tmp/evil' \
+    'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C opt-level=0"' \
+    'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: /tmp/evil' \
+    'RUSTC_BOOTSTRAP: "1"' 'CARGO_UNSTABLE_GITOXIDE: "true"'; do
+  cp "$ROOT/.github/workflows/ci.yml" \
+    "$covfix/.github/workflows/"
+  sed -i "/^    name: Perf gate/a\\    env:\\n      $env60" \
+    "$covfix/.github/workflows/ci.yml"
+  run bash "$ROOT/scripts/release/check-perf-coverage.sh" \
+    "$covfix"
+  expect_status "perf job env hook caught: ${env60%%:*}" 1
+done
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# ppm_to_png had no self-tests: a 0x0 header converted exit 0
+# into an invalid PNG, signed/extra dimensions tracebacked,
+# and OUT aliasing IN destroyed the capture.
+printf 'P6\n1 1\n255\nabc' > "$TMP/shot.ppm"
+run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
+  "$TMP/shot.ppm" "$TMP/shot.png"
+expect_status "ppm valid converts" 0
+expect_file "ppm png written" "$TMP/shot.png"
+for dims60 in '0 0' '0 1' '-1 -1' '+1 +1' '1 1 9'; do
+  printf 'P6\n%s\n255\nabc' "$dims60" > "$TMP/shot.ppm"
+  rm -f "$TMP/shot.png"
+  run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
+    "$TMP/shot.ppm" "$TMP/shot.png"
+  expect_status "ppm bad dimensions rejected: $dims60" 2
+  expect_no_file "ppm bad dimensions writes nothing: $dims60" \
+    "$TMP/shot.png"
+done
+printf 'P6\n1 1\n255\nabc' > "$TMP/shot.ppm"
+run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
+  "$TMP/shot.ppm" "$TMP/shot.ppm"
+expect_status "ppm output aliasing input rejected" 2
+expect_contains "ppm input survives alias attempt" "P6" \
+  "$(head -c 2 "$TMP/shot.ppm")"
+run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
+  "$TMP/shot.ppm" "$TMP/no-such-dir/shot.png"
+expect_status "ppm missing output dir rejected" 2
+run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
+  "$TMP/no-such.ppm" "$TMP/shot.png"
+expect_status "ppm missing input rejected" 2
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

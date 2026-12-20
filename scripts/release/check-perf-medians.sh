@@ -281,27 +281,31 @@ while IFS= read -r line || [ -n "$line" ]; do
       # alone. perf_gate prints medians only; any other
       # statistic carrying a timed value is drift, never
       # silence.
-      if [[ $lower =~ (^|[^a-z])(mean|avg|average|max|min|med|p[0-9]{1,3}|percentile)([^a-z]|$) ]] &&
-         [[ $lower =~ [0-9][[:space:]]*(ms|us|ns|s)([^a-z]|$) ||
-            $lower == *budget* ]]; then
-        echo "perf medians: unparseable measurement line: $line" >&2
-        fail=1
-        continue
-      fi
       # A canonical label carrying a timed value with no
       # statistic word at all ("build_rows: 999.000 ms"), or a
       # bare elapsed-time line ("took 999ms", "elapsed: 1.2
       # s"), was ignored outright beside the canonical
       # medians: an over-ceiling measurement in that spelling
       # passed on those alone, exactly like the p50 spelling.
-      if [[ $lower =~ (snapshot[[:space:]]fold|group_turns|scroll[[:space:]]window[[:space:]]derive|build_rows|prepend[[:space:]]40-turn[[:space:]]page) ]] &&
-         [[ $lower =~ [0-9][[:space:]]*(ms|us|ns|s)([^a-z]|$) ]]; then
-        echo "perf medians: unparseable measurement line: $line" >&2
-        fail=1
-        continue
-      fi
-      if [[ $lower =~ (^|[^a-z])(took|elapsed|duration|runtime|latency|timing)([^a-z]|$) ]] &&
-         [[ $lower =~ [0-9][[:space:]]*(ms|us|ns|s)([^a-z]|$) ]]; then
+      # The unit spellings lagged too: "999 milliseconds",
+      # "0.999 seconds" and a micro-sign unit matched no
+      # timed-value pattern, an unknown label's timed line
+      # ("render_frame: 999 ms") matched no label/statistic/
+      # elapsed word, and dropping the unit entirely
+      # ("build_rows: 999", "p50: 999", "took 999") matched
+      # nothing at all. perf_gate prints the five canonical
+      # medians, the fixture counts and the verdict; any
+      # other timed value, and any statistic/elapsed/
+      # canonical label carrying a bare number, is a
+      # measurement nobody calibrated.
+      mu=$(printf '\302\265'); mu_greek=$(printf '\316\274')
+      timed_re="[0-9][[:space:]]*(ms|us|ns|${mu}s|${mu_greek}s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|s)([^a-z]|\$)"
+      if [[ $lower =~ $timed_re ]] ||
+         [[ $lower == *budget* ]] ||
+         [[ $lower =~ (^|[^a-z])(mean|avg|average|max|min|med|p[0-9]{1,3}|percentile)([^a-z0-9]|$)[[:space:]]*[:=]?[[:space:]]*[0-9] ]] ||
+         [[ $lower =~ (^|[^a-z])(mean|avg|average|max|min|med|percentile)[[:space:]]+[0-9] ]] ||
+         [[ $lower =~ (^|[^a-z])(took|elapsed|duration|runtime|latency|timing)([^a-z]|$)[[:space:]]*[:=]?[[:space:]]*[0-9] ]] ||
+         [[ $lower =~ (snapshot[[:space:]]fold|group_turns|scroll[[:space:]]window[[:space:]]derive|build_rows|prepend[[:space:]]40-turn[[:space:]]page).*[:=][[:space:]]*[0-9] ]]; then
         echo "perf medians: unparseable measurement line: $line" >&2
         fail=1
         continue

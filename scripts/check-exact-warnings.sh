@@ -364,6 +364,15 @@ count_summary() { # <warning|error>
       }
       return v
     }
+    function radixval(s, base,   v, i, q) {
+      v = 0
+      for (i = 1; i <= length(s); i++) {
+        q = index("0123456789abcdef", substr(s, i, 1))
+        if (q == 0 || q - 1 >= base) return 0
+        v = v * base + q - 1
+      }
+      return v
+    }
     function parse_num(s,   n, tok, i, total, cur, started) {
       n = split(s, tok, /[^a-z]+/)
       total = 0; cur = 0; started = 0
@@ -569,6 +578,95 @@ count_summary() { # <warning|error>
                    "s?[ \t]+x([0-9]+)([^a-z0-9]|$)")) {
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # The same summary count wrapped or in another radix
+      # ("warnings: (5)", "warnings: [5]", "warnings: \"5\"",
+      # "warnings: 0b101", "warnings: 0o10") matched no
+      # decimal pattern and read as the one diagnostic the
+      # colon spelling counts, so five passed a ceiling of
+      # 1 exactly like the 0x spelling did. So did the
+      # lower-bound and repeat spellings "5+ warnings
+      # generated", "warning *5" and "warning (5x)", and
+      # the colon-less "warnings total 5" / "warning count
+      # is 5" beside the colon forms already counted.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*" \
+                   "[\\(\\[\\{\"\047]([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*0[bB]([01]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[01]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 30) ? 999999999 : radixval(num, 2)
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*0[oO]([0-7]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-7]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 10) ? 999999999 : radixval(num, 8)
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z0-9])([0-9]+)\\+[ \t]*" \
+                   word "s?([^a-z]|$)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]*\\*([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]*\\(([0-9]+)x\\)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]+(total|count|found)[ \t]+" \
+                   "(is[ \t]+)?([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
           num = substr(seg, RSTART, RLENGTH)
           v = (length(num) > 9) ? 999999999 : num + 0
           if (v > best) best = v
