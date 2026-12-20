@@ -4483,6 +4483,71 @@ expect_status "dry-run macos zip bad-crc rejected" 1
 expect_contains "dry-run bad-crc zip named" \
   "kind payload is absent"
 
+echo "== gate drift spellings (round 51) =="
+# Diagnostic separators/summaries/crash lines the exact-warning
+# ceiling counted as zero, and verdict spellings the perf
+# medians checker ignored beside a canonical PASS.
+printf 'warning. one\nwarning. two\n' > "$TMP/log-dot"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-dot"
+expect_status "warning-dot format counted" 1
+printf 'warning -- one\nwarning -- two\n' > "$TMP/log-dashdash"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-dashdash"
+expect_status "warning-dashdash format counted" 1
+printf 'panic: boom\n' > "$TMP/log-panic"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-panic"
+expect_status "panic log rejected" 1
+printf "thread 'main' panicked at src/main.rs:1:1\n" > "$TMP/log-panicked"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-panicked"
+expect_status "panicked-at log rejected" 1
+printf 'warnings (5)\n' > "$TMP/log-summary-paren"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-summary-paren"
+expect_status "warnings (5) summary counted as five" 1
+printf 'warning(s) found: 5\n' > "$TMP/log-summary-found"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-summary-found"
+expect_status "warning(s) found summary counted" 1
+printf 'warning\342\200\250: one\nwarning\342\200\250: two\n' \
+  > "$TMP/log-lsep"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-lsep"
+expect_status "U+2028-separated warnings counted" 1
+for verdict in 'perf_gate: FAIL' 'perf gate FAIL' 'FAIL'; do
+  cp "$perf_log" "$TMP/perf-drift-verdict.log"
+  printf '%s\n' "$verdict" >> "$TMP/perf-drift-verdict.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/perf-drift-verdict.log"
+  expect_status "perf medians drift verdict '$verdict' caught" 1
+done
+# Perf coverage: an extra uses: step is unguarded code, the
+# toolchain version is part of the calibration, and RUSTFLAGS
+# in env recompiles the gate under the same step text.
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's|      - name: Perf gate|      - uses: ./.github/actions/patch-gate\n      - name: Perf gate|' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage extra uses step rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's/toolchain: 1.100.1/toolchain: nightly/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage toolchain drift rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's|^  perf:|  perf:\n    env:\n      RUSTFLAGS: -C target-cpu=native|' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage job RUSTFLAGS rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i 's|^env:|env:\n  RUSTFLAGS: -C target-cpu=native|' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage workflow RUSTFLAGS rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# Mixed-case font suffix bundled into a koko.exe the artifact
+# verifier rejects as unexpected-entry.
+mkdir -p "$bs/mixed-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/mixed-fonts/Geist.TtF"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/mixed-fonts" "$bs/out.exe"
+expect_status "bundle mixed-case font suffix rejected" 2
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

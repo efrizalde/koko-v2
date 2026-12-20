@@ -161,6 +161,10 @@ if [ -f "$ci" ]; then
     echo "perf coverage: workflow env sets PATH; gate commands may be shadowed" >&2
     fail=1
   fi
+  # RUSTFLAGS/RUSTC in env recompile the gate with different
+  # codegen (opt-level/target-cpu) or a different compiler
+  # while every step text stays; ceilings calibrated on the
+  # pinned toolchain then measure another build.
   # BASH_ENV is sourced by the non-interactive bash running
   # the medians step (it can exit 0 before the script runs),
   # LD_PRELOAD/DYLD_* inject into cargo/bash, and a rustc
@@ -168,7 +172,7 @@ if [ -f "$ci" ]; then
   # of them in env keeps every guarded step text while
   # changing what executes.
   if top_block env |
-       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER)[\"']?[[:space:]]*:"; then
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR)[\"']?[[:space:]]*:"; then
     echo "perf coverage: workflow env sets a shell/loader/compiler hook; gate may not run" >&2
     fail=1
   fi
@@ -288,7 +292,7 @@ else
     fail=1
   fi
   if printf '%s\n' "$perf_job_code" |
-       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER)[\"']?[[:space:]]*:"; then
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR)[\"']?[[:space:]]*:"; then
     echo "perf coverage: perf job env sets a shell/loader/compiler hook; gate may not run" >&2
     fail=1
   fi
@@ -300,6 +304,27 @@ else
     grep -E "^[[:space:]]*[\"']?runs-on[\"']?[[:space:]]*:" || true)
   if [ "$runs_on" != "    runs-on: ubuntu-24.04" ]; then
     echo "perf coverage: perf job runs-on is not exactly ubuntu-24.04" >&2
+    fail=1
+  fi
+  # A uses: step is code too: a local action (or any extra
+  # action) can rewrite perf_gate.rs, the medians checker, or
+  # the toolchain before the guarded steps run, and the
+  # rust-toolchain step's version is part of the calibration
+  # (nightly/other codegen, same step text). Exactly the
+  # three pinned setup actions, toolchain 1.100.1.
+  uses_lines=$(printf '%s\n' "$perf_job_code" |
+    grep -E "^[[:space:]]*(-[[:space:]]*)?[\"']?uses[\"']?[[:space:]]*:" || true)
+  uses_count=$(printf '%s\n' "$uses_lines" | grep -c . || true)
+  uses_bad=$(printf '%s\n' "$uses_lines" |
+    grep -vE "^[[:space:]]*-[[:space:]]*uses:[[:space:]]*(actions/checkout@11d5960a326750d5838078e36cf38b85af677262|dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31|Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0)[[:space:]]*$" |
+    head -1)
+  if [ "$uses_count" -ne 3 ] || [ -n "$uses_bad" ]; then
+    echo "perf coverage: perf job uses steps are not exactly the three pinned setup actions" >&2
+    fail=1
+  fi
+  if ! printf '%s\n' "$perf_job_code" | grep -qE \
+      '^[[:space:]]*toolchain:[[:space:]]*1\.100\.1[[:space:]]*$'; then
+    echo "perf coverage: perf job toolchain is not pinned 1.100.1" >&2
     fail=1
   fi
   # Any other run step can rewrite perf_gate.rs, the medians
