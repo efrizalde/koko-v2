@@ -57,6 +57,11 @@ fn handoff_user_text(message: &UserMessage) -> String {
         out.clear();
         for part in &message.parts {
             if let ContentPart::ThreadMessage { body, .. } = part {
+                // A blank relayed body contributes no line:
+                // it must not prefix or trail the real ones.
+                if body.trim().is_empty() {
+                    continue;
+                }
                 if !out.is_empty() {
                     out.push('\n');
                 }
@@ -97,10 +102,14 @@ fn seed_line(block: &Block) -> Option<String> {
         }
         Block::Tool { call, .. } => {
             let input = tool_input_text(&call.input);
-            if input.is_empty() {
-                Some(format!("Tool {}:", call.name))
+            // Padding is not part of the tool name, and a
+            // whitespace-only input is no input (bare line,
+            // like null/empty) rather than trailing blanks.
+            let name = call.name.trim();
+            if input.trim().is_empty() {
+                Some(format!("Tool {name}:"))
             } else {
-                Some(format!("Tool {}: {input}", call.name))
+                Some(format!("Tool {name}: {input}"))
             }
         }
         _ => None,
@@ -458,5 +467,32 @@ mod tests {
             validate_handoff_target("codex", " codex ", &["codex", "cursor"]),
             Err(HandoffError::SameProvider)
         );
+    }
+
+    #[test]
+    fn blank_relayed_bodies_and_padded_tool_lines() {
+        // Blank relayed bodies contribute no line: they must
+        // not prefix or trail the real bodies with blanks.
+        let seed = build_handoff_seed(&[thread_message_block(
+            None,
+            &["  ", "first result", "", "second result", " "],
+        )]);
+        assert!(
+            seed.contains("\nUser: first result\nsecond result"),
+            "{seed}"
+        );
+        assert!(!seed.contains("second result\n"), "{seed}");
+        // All-blank bodies seed no user line at all.
+        let seed = build_handoff_seed(&[thread_message_block(None, &["", "  "])]);
+        assert!(!seed.contains("User:"), "{seed}");
+
+        // A padded tool name trims; a whitespace-only input
+        // is a bare tool line like null/empty.
+        let mut block = tool_block(json!("   "));
+        if let Block::Tool { call, .. } = &mut block {
+            call.name = " Bash ".to_string();
+        }
+        let seed = build_handoff_seed(&[block]);
+        assert!(seed.ends_with("\nTool Bash:"), "{seed}");
     }
 }

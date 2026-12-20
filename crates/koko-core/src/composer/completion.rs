@@ -636,6 +636,9 @@ pub fn mention_items(
         if path.trim().is_empty() {
             continue;
         }
+        // Padding is not part of the path: a padded ref
+        // toggles the trimmed token in the text, once.
+        let path = path.trim();
         let token = format!("@{path}");
         if !find_token(&draft.text, &token, CaseSensitivity::Sensitive).is_empty()
             && !attached_tokens.contains(&token)
@@ -643,7 +646,7 @@ pub fn mention_items(
             attached_tokens.push(token.clone());
             out.push(CompletionItem {
                 section: "Attached".to_string(),
-                title: path.clone(),
+                title: path.to_string(),
                 detail: String::new(),
                 trailing: String::new(),
                 icon: "file",
@@ -710,7 +713,7 @@ pub fn mention_items(
             .filter(|path| !path.trim().is_empty())
             .filter(|path| {
                 // A padded copy of a path is the same file
-                // row; the first spelling wins.
+                // row, offered under its trimmed spelling.
                 let key = path.trim();
                 if seen_files.contains(&key) {
                     false
@@ -723,11 +726,13 @@ pub fn mention_items(
         {
             out.push(CompletionItem {
                 section: "Files".to_string(),
-                title: path.clone(),
+                title: path.trim().to_string(),
                 detail: String::new(),
                 trailing: String::new(),
                 icon: "file",
-                action: CompletionAction::File { path: path.clone() },
+                action: CompletionAction::File {
+                    path: path.trim().to_string(),
+                },
                 attached: false,
             });
         }

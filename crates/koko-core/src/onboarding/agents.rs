@@ -254,6 +254,14 @@ pub fn agents_status_line(tiles: &[AgentTile], host: &str, default_kind: Option<
             .iter()
             .any(|tile| tile.state == AgentTileState::Checking)
         {
+            // A blank host names no machine; padding is
+            // not part of the name either.
+            let host = host.trim();
+            let host = if host.is_empty() {
+                "this machine"
+            } else {
+                host
+            };
             return format!("Looking for agents on {host}\u{2026}");
         }
         if tiles
@@ -337,15 +345,19 @@ pub fn agents_continue_label(tiles: &[AgentTile]) -> String {
 pub fn default_agent_kind(tiles: &[AgentTile], picked: Option<&str>) -> Option<String> {
     if let Some(picked) = picked
         && let Some(tile) = tiles.iter().find(|tile| {
-            kind_word(&tile.kind) == kind_word(picked) && tile.state == AgentTileState::Ready
+            // A blank kind names no agent: a blank pick must
+            // not match a blank tile and save as the default.
+            !kind_word(picked).is_empty()
+                && kind_word(&tile.kind) == kind_word(picked)
+                && tile.state == AgentTileState::Ready
         })
     {
-        return Some(tile.kind.clone());
+        return Some(tile.kind.trim().to_string());
     }
     tiles
         .iter()
-        .find(|tile| tile.state == AgentTileState::Ready)
-        .map(|tile| tile.kind.clone())
+        .find(|tile| tile.state == AgentTileState::Ready && !tile.kind.trim().is_empty())
+        .map(|tile| tile.kind.trim().to_string())
 }
 
 /// Toast when saving the default agent fails.
@@ -565,5 +577,33 @@ mod tests {
             default_agent_kind(&ready, Some(" Codex ")).as_deref(),
             Some("codex")
         );
+    }
+
+    #[test]
+    fn blank_host_and_blank_kind_name_nothing() {
+        // A blank/padded host falls back / trims in the
+        // checking line instead of "Looking for agents on \u{2026}".
+        let checking = [tile("codex", AgentTileState::Checking)];
+        assert_eq!(
+            agents_status_line(&checking, "  ", None),
+            "Looking for agents on this machine\u{2026}"
+        );
+        assert_eq!(
+            agents_status_line(&checking, " desk ", None),
+            "Looking for agents on desk\u{2026}"
+        );
+        // A blank ready tile is not a saveable default, and
+        // a blank pick does not match it; the first real
+        // ready kind wins, trimmed.
+        let tiles = [
+            tile("  ", AgentTileState::Ready),
+            tile(" codex ", AgentTileState::Ready),
+        ];
+        assert_eq!(
+            default_agent_kind(&tiles, Some("")).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(default_agent_kind(&tiles, None).as_deref(), Some("codex"));
+        assert_eq!(default_agent_kind(&tiles[..1], Some(" ")), None);
     }
 }

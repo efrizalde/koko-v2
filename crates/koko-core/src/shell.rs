@@ -126,7 +126,8 @@ pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
 pub fn banner(connection: &ConnectionState, inputs: &ShellInputs, failure: Option<&str>) -> Banner {
     if let Some(message) = failure {
         return Banner::Failed {
-            message: message.to_string(),
+            // Padding around a failure line is not copy.
+            message: message.trim().to_string(),
         };
     }
     if !inputs.ever_connected {
@@ -409,6 +410,22 @@ mod tests {
         );
         assert_eq!(
             banner(&ConnectionState::NeedsPairing, &i, Some("Pair it again.")),
+            Banner::Failed {
+                message: "Pair it again.".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn banner_failure_message_is_trimmed() {
+        // Padding around a recorded failure line is not
+        // copy the pill should render.
+        assert_eq!(
+            banner(
+                &ConnectionState::Connecting,
+                &ready_inputs(),
+                Some("  Pair it again.\n")
+            ),
             Banner::Failed {
                 message: "Pair it again.".to_string()
             }

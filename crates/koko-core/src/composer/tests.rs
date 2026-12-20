@@ -2583,3 +2583,42 @@ fn mention_items_padded_tokens_and_files_dedupe() {
     let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
     assert_eq!(titles, vec!["src/main.rs", "src/lib.rs"]);
 }
+
+#[test]
+fn mention_items_padded_file_paths_toggle_and_offer_trimmed() {
+    // A padded attached file ref toggles the trimmed token
+    // in the text (it previously matched nothing), once.
+    let draft = ComposerDraft {
+        text: "see @src/main.rs now".to_string(),
+        ..Default::default()
+    };
+    let mut refs = DraftRefs::default();
+    refs.file_paths.insert(" src/main.rs ".to_string());
+    refs.file_paths.insert("src/main.rs".to_string());
+    let items = mention_items("", AtFilter::All, &[], &[], &[], &draft, &refs);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].title, "src/main.rs");
+    assert!(matches!(
+        &items[0].action,
+        CompletionAction::RemoveToken { token } if token == "@src/main.rs"
+    ));
+
+    // A padded Files candidate is offered (and inserted)
+    // under its trimmed spelling, not the padded one.
+    let files = vec![" src/lib.rs ".to_string()];
+    let items = mention_items(
+        "",
+        AtFilter::Files,
+        &files,
+        &[],
+        &[],
+        &ComposerDraft::default(),
+        &DraftRefs::default(),
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "src/lib.rs");
+    assert!(matches!(
+        &items[0].action,
+        CompletionAction::File { path } if path == "src/lib.rs"
+    ));
+}

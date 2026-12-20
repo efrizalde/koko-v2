@@ -1494,3 +1494,25 @@ fn model_display_name_blank_names_no_catalog_row() {
     assert_eq!(model_display_name(&statuses, "", ""), "");
     assert_eq!(model_display_name(&statuses, " ", "  "), "");
 }
+
+#[test]
+fn padded_kind_and_project_name_fold_by_identity() {
+    // Padding is not part of the kind: a padded enforced
+    // harness shows no edits-not-blocked chip. Case stays
+    // significant (the wire spelling).
+    for kind in [" pi ", "claude-code\t", " omp"] {
+        assert!(edits_enforced(kind), "{kind:?}");
+        assert!(edits_not_blocked_chip(kind).is_none(), "{kind:?}");
+    }
+    assert!(!edits_enforced(" PI "));
+    // A padded project name does not double the spaces,
+    // and a blank one falls back like a missing project.
+    assert_eq!(
+        thread_placeholder(" Alpha "),
+        "What should we work on in Alpha?"
+    );
+    assert_eq!(
+        thread_placeholder("  "),
+        "What should we work on in this project?"
+    );
+}
