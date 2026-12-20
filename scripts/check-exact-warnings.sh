@@ -127,6 +127,24 @@ vs_lo=$(printf '\200'); vs_hi=$(printf '\217')
 comb1=$(printf '\314'); comb2=$(printf '\315')
 comb_lo=$(printf '\200'); comb_hi=$(printf '\277')
 comb2_hi=$(printf '\257')
+# C1 controls U+0080-U+009F (NEL above becomes a space first)
+# split the word like C0 controls do. Fullwidth ASCII
+# (U+FF01-U+FF5E, a CJK-exported log's whole alphabet, not
+# just its colon) folds to ASCII: "ｗａｒｎｉｎｇ：５" counted
+# zero warnings and its summary digit was invisible too.
+# The fold is a generated sed program (one s||| per
+# codepoint, literal UTF-8 bytes in the pattern).
+c1=$(printf '\302'); c1_lo=$(printf '\200'); c1_hi=$(printf '\237')
+fw_sed=""
+for ((fw_i=33; fw_i<=126; fw_i++)); do
+  fw_cp=$((0xFF01 + fw_i - 33))
+  printf -v fw_fmt '\\357\\%03o\\%03o' \
+    $((0x80 | ((fw_cp >> 6) & 0x3F))) $((0x80 | (fw_cp & 0x3F)))
+  printf -v fw_pat "$fw_fmt"
+  printf -v fw_oct '%03o' "$fw_i"; printf -v fw_ch "\\$fw_oct"
+  case "$fw_ch" in '|'|'&'|'\') fw_ch="\\$fw_ch" ;; esac
+  fw_sed="${fw_sed}s|$fw_pat|$fw_ch|g;"
+done
 # CR is a line separator too: a terminal log's progress line
 # overwritten by a warning ("building...\rwarning[a]: ...")
 # is one physical line, and '^warning' counted none of it.
@@ -162,9 +180,24 @@ clean=$(printf '%s\n' "$out" | tr '\r\013\014' '\n  ' \
         -e "s/$vs_prefix[$vs_lo-$vs_hi]//g" \
         -e "s/$comb1[$comb_lo-$comb_hi]//g" \
         -e "s/$comb2[$comb_lo-$comb2_hi]//g" \
+        -e "s/$c1[$c1_lo-$c1_hi]//g" \
         -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
         -e "s/$esc[()][A-Za-z0-9]//g" \
-        -e "s/$esc[@-Z\\\\-_]//g")
+        -e "s/$esc[@-Z\\\\-_]//g" \
+  | tr -d '\001-\010\016-\037\177')
+# C0 controls (except tab/VT/FF/CR, normalized above) and DEL
+# split the diagnostic word exactly like ZWSP: "warn<SOH>ing:"
+# and "warn<DEL>ing:" counted zero. Stripped last, after the
+# ANSI passes: deleting ESC first would strand "[31m" directly
+# before the word, where the count pattern needs a non-letter.
+# The fullwidth fold runs only when its EF BC/BD byte prefix
+# is present: 94 substitutions over every log is wasted work
+# on the canonical ASCII output.
+fw_a=$(printf '\357\274'); fw_b=$(printf '\357\275')
+case "$clean" in
+  *"$fw_a"*|*"$fw_b"*)
+    clean=$(printf '%s\n' "$clean" | LC_ALL=C sed -e "$fw_sed") ;;
+esac
 # Error diagnostics fail the gate even in logfile mode, where
 # there is no exit status to propagate: a saved log of a failed
 # check (errors, no warnings) would otherwise pass the ceiling
@@ -198,10 +231,20 @@ count_diag() { # <error|warning|fatal>
       # Parenthesized/curly-braced levels ("(warning) x",
       # "{error} x"), an en-dash separator ("warning – x")
       # and a pipe separator ("warning|x") counted zero too.
-      pat = "(^|[^a-z])(\\[[ \t]*|\\([ \t]*|\\{[ \t]*)?" word \
-            "[ \t]*(s|\\(s\\))?[ \t]*(\\]|\\[|\\)|\\}|:|;|!|\\.|,|\\||" \
+      # Slash/greater/equals/tilde separators ("warning/ x",
+      # "warning> x", "warning= x", "warning~ x"), a quoted
+      # level ("'warning': x") and a hash prefix ("#warning x",
+      # the preprocessor spelling) are the same diagnostic
+      # under format drift and counted zero.
+      # The hash spelling carries no separator at all
+      # ("#warning message"), so it is its own alternative;
+      # the hash stays in the main prefix for "#warning: x".
+      pat = "(^|[^a-z])(#" word "([ \t]|$)|" \
+            "(\\[[ \t]*|\\([ \t]*|\\{[ \t]*|#[ \t]*)?" word \
+            "[ \t]*(s|\\(s\\))?[ \t]*[\"\047]?[ \t]*" \
+            "(\\]|\\[|\\)|\\}|:|;|!|\\.|,|\\||/|>|=|~|" \
             "--|- |\342\200\224|\342\200\223[ \t]|" \
-            "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?)"
+            "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?))"
       while (match(line, pat)) {
         n++
         matched = substr(line, RSTART, RLENGTH)
@@ -346,19 +389,28 @@ errs=$(count_diag err)
 # exactly like a fatal-only log did.
 criticals=$(count_diag critical)
 crits=$(count_diag crit)
+# Severe (java.util.logging, above warning), alert/emergency
+# (syslog, above crit) and exception are the same failed-check
+# levels in other vocabularies: a log in only those spellings
+# passed the ceiling exactly like a critical-only log did.
+severes=$(count_diag severe)
+alerts=$(count_diag alert)
+emergencies=$(count_diag emergency)
+exceptions=$(count_diag exception)
 # A crashed check saved to a log ("panic: ...", "thread ...
 # panicked at ...") has no error diagnostic either and passed
 # the ceiling exactly like a fatal-only log.
 panics=$(printf '%s\n' "$clean" | awk '
   {
     line = tolower($0)
-    while (match(line, "(^|[^a-z])panic[ \t]*[:!.]|(^|[^a-z])panicked([ \t]+at([^a-z]|$)|[ \t]*[:!.])")) {
+    while (match(line, "(^|[^a-z])panic[ \t]*[:!.]|(^|[^a-z])panicked([ \t]+at([^a-z]|$)|[ \t]*[:!.])|(^|[^a-z])traceback([ \t]*[:!.]|[ \t]+\\()")) {
       n++
       line = substr(line, RSTART + RLENGTH)
     }
   }
   END { print n + 0 }')
-errors=$((errors + fatals + errs + criticals + crits + panics))
+errors=$((errors + fatals + errs + criticals + crits + severes \
+  + alerts + emergencies + exceptions + panics))
 error_summary=$(count_summary error)
 [ "$error_summary" -gt "$errors" ] && errors=$error_summary
 if [ "$errors" -gt 0 ]; then
