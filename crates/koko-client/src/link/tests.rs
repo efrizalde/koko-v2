@@ -1463,3 +1463,55 @@ fn blank_send_ack_and_terminal_notifications_name_nothing() {
     }
     assert!(link.is_live());
 }
+
+#[test]
+fn padded_subscription_ids_canonicalize_and_match_ready() {
+    let mut link = Link::new();
+    link.on_open();
+    link.on_frame(&info_frame(1));
+    link.on_frame(&json!({"id": 2, "result": {"projects": []}}).to_string());
+    link.on_frame(&json!({"id": 3, "result": {"threads": [], "head_seq": 5}}).to_string());
+    // The subscribe reply pads the id; events.ready pads it
+    // differently. They are the same subscription.
+    let out = link.on_frame(
+        &json!({"id": 4, "result": {"subscription_id": " s1 ", "head_seq": 5, "replay_ready": true}})
+            .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    let out = link.on_frame(
+        &json!({"method": "events.ready",
+                "params": {"subscription_id": "s1 ", "head_seq": 5}})
+        .to_string(),
+    );
+    assert!(
+        matches!(
+            &out.events[0],
+            LinkEvent::Live { subscription_id, .. } if subscription_id == "s1"
+        ),
+        "{:?}",
+        out.events
+    );
+    assert!(link.is_live());
+
+    // A padded thread-subscription id is stored and
+    // unsubscribed under its canonical spelling.
+    let out = link.open_thread("t1");
+    assert_eq!(out.send.len(), 2);
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"subscription_id": " sub-t1 ", "head_seq": 5,
+                                    "replay_ready": false}})
+        .to_string(),
+    );
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::ThreadSubscribed { subscription_id, .. }
+            if subscription_id == "sub-t1"
+    ));
+    let out = link.close_thread();
+    assert_eq!(out.send.len(), 1);
+    assert!(
+        out.send[0].contains("\"subscription_id\":\"sub-t1\""),
+        "{}",
+        out.send[0]
+    );
+}

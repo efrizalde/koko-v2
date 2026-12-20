@@ -76,13 +76,18 @@ impl Link {
                 if let Ok(sub) = serde_json::from_value::<EventsSubscribeResult>(result)
                     && !sub.subscription_id.trim().is_empty()
                 {
+                    // Canonical id only (see the global
+                    // subscribe fold): a padded spelling
+                    // stored verbatim would unsubscribe
+                    // nothing and never match events.ready.
+                    let subscription_id = sub.subscription_id.trim().to_string();
                     if self.thread_sub_intent.as_ref() == Some(&(thread_id.clone(), generation)) {
                         self.thread_sub_intent = None;
                         self.thread_subscription =
-                            Some((thread_id.clone(), sub.subscription_id.clone()));
+                            Some((thread_id.clone(), subscription_id.clone()));
                         out.events.push(LinkEvent::ThreadSubscribed {
                             thread_id,
-                            subscription_id: sub.subscription_id,
+                            subscription_id,
                             head_seq: sub.head_seq,
                             snapshot: sub.snapshot,
                         });
@@ -95,7 +100,7 @@ impl Link {
                             out,
                             Pending::FireAndForget,
                             methods::events::UNSUBSCRIBE,
-                            json!({ "subscription_id": sub.subscription_id }),
+                            json!({ "subscription_id": subscription_id }),
                         );
                     }
                 }
@@ -374,10 +379,13 @@ impl Link {
             }
             notifications::EVENTS_READY => {
                 if let Ok(ready) = serde_json::from_value::<EventsReady>(params) {
+                    // Padding is not part of the id on either
+                    // side of the match.
+                    let ready_id = ready.subscription_id.trim();
                     let is_thread_sub = self
                         .thread_subscription
                         .as_ref()
-                        .is_some_and(|(_, id)| *id == ready.subscription_id);
+                        .is_some_and(|(_, id)| id.trim() == ready_id);
                     // Only the global subscription we are
                     // awaiting may take the link Live: a stray,
                     // duplicate, or thread-subscription ready
@@ -386,18 +394,18 @@ impl Link {
                     // ahead of the subscribe response, so an
                     // as-yet-unknown id is accepted in
                     // AwaitingSubscribe; a known id must match.
-                    let id_matches = !ready.subscription_id.trim().is_empty()
+                    let id_matches = !ready_id.is_empty()
                         && self
                             .subscription_id
                             .as_ref()
-                            .is_none_or(|id| *id == ready.subscription_id);
+                            .is_none_or(|id| id.trim() == ready_id);
                     if !is_thread_sub && self.stage == Stage::AwaitingSubscribe && id_matches {
                         self.stage = Stage::Live;
-                        self.subscription_id = Some(ready.subscription_id.clone());
+                        self.subscription_id = Some(ready_id.to_string());
                         self.head_seq = ready.head_seq.max(0);
                         self.last_seq = self.last_seq.max(self.head_seq);
                         out.events.push(LinkEvent::Live {
-                            subscription_id: ready.subscription_id,
+                            subscription_id: ready_id.to_string(),
                             head_seq: self.head_seq,
                         });
                     }
