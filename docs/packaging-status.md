@@ -121,13 +121,15 @@ being refused by name — daemon HTTP ticket fetch, one two-way
 WebSocket stream, and storage payload files under
 `%LOCALAPPDATA%\exact-windows\<app-id>` (`EXACT_WINDOWS_DATA_DIR`
 overrides). Request/socket deadlines are host-owned; koko-data no
-longer sets them (they cannot cross the module seam). It needs a
+longer sets them (only the attachment-upload deadline crosses
+the seam, in the `body_from` wrapper below). It needs a
 daemon: `kokod` running (daemon token/port discovery) or
 `KOKO_URL` + `KOKO_TOKEN` set. Declared plan fetches now execute
 on the fork's FetchHttp carrier. Still refused by name on the
 fork: non-socket streams, surface/native/auth calls,
-continuations, listeners; attachment upload bodies cannot
-cross the seam yet.
+continuations, listeners. Attachment upload `body_from`
+now crosses the seam (fork `8b8171150e`: staged file read
+host-side under the module's 120 s deadline, device-untested).
 
 Verified 2026-12-19 (run 50458429468): `contract build
 --target windows` succeeds — app.plan 537 KB, 94 slots, 99
@@ -160,7 +162,9 @@ handlers, decorations, row insets, and window-policy all work.
 So this is not yet a usable-complete Windows app
 even with a daemon attached: device-untested, parity
 unproven, drag-over dispatch landed on fork 82036c8df3 but is device-untested, and attachment
-`body_from` cannot cross the module seam.
+upload `body_from` plus styled field paint landed on fork
+8b8171150e but are device-untested (a real pick/drop/paste
+upload against a live kokod is still owed).
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native
 text fields for form-shaped plans only. Tauri wrapper around the
