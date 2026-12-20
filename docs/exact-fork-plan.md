@@ -114,8 +114,9 @@ paste/selection/pan/drop -> 8 end lists/insets/decorations
 double-click build -> 11 styled field paint -> 12 attachment
 upload body_from -> 13 line-clamp -> 14 indeterminate
 progress paint -> 15 IME/mid-text editing -> 16 Geist/
-DirectWrite capture parity.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, and 16 have
+DirectWrite capture parity -> 17 symbol tint, http(s) images,
+multi-run measure.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, and 17 have
 landed, including live daemon-event refresh via the
 announce transport (koko-data/koko-logic now build
 against fork rev `a6be2ba2be`, slice 15): staged daemon
@@ -349,9 +350,9 @@ fork diff minimal for rebase.
     advance) pass in the MVP windows job fork-tests step,
     run 50643468023; fork Actions is disabled, so that job
     is the windows-latest verification route. Limits:
-    explicit line-height 0 reads as natural, multi-run
-    paragraphs collapse to the first run's face/spacing,
-    editor field text keeps its fixed pitch. Capture
+    explicit line-height 0 reads as natural, editor field
+    text keeps its fixed pitch (multi-run collapse has since
+    landed, slice 17). Capture
     re-score after this slice is still owed.
     (2) Baseline: single-line labels paint ~0–2px below the
     reference ink top depending on row geometry ("New chat"
@@ -363,3 +364,41 @@ fork diff minimal for rebase.
     (reference "Fix the flaky checkout test" 168px ink,
     170.0px advance), brand 15px/700, prose pitch authored
     23px. Device-untested; no parity claim follows.
+17. Symbol tint, http(s) images, multi-run measure: SLICE
+    LANDED on fork (6f9c0800a0 + d68d5e229b, head
+    d68d5e229b). Symbols painted in the provider's fixed
+    neutral ink whatever `color=` the contract authored
+    (rail/provider/status icons all mid-grey); the shared
+    painter now recolours a symbol to its node's colour —
+    the companion carries a symbol's authored-or-inherited
+    colour as its tint — and an authored tint paints a
+    raster silhouette, while untinted rasters keep their
+    pixels. http(s) image sources (transcript/user images)
+    were empty boxes; they now fetch off the window thread
+    with the carrier's agent shape (no redirects, 5s/15s
+    deadlines, 8 MiB cap, at most 8 in flight), decode by
+    the data-URL raster/SVG routes, cache hits and
+    failures, and wake the loop on landing so the next
+    settle paints them. DirectWrite measurement collapsed
+    a multi-run paragraph to its first run's face/spacing;
+    each run range is now re-faced (size, weight, slant,
+    family/collection, letter-spacing) over the same
+    whitespace collapsing. The form runner also measures
+    with the plan's shipped families instead of system
+    faces. Proven locally: exact-linux pictures 9/9
+    (symbol inherited/authored/paired colour, currentColor
+    change, untinted photo), exact-windows images 6/6
+    (local-server http PNG/SVG fetch, wake, cache, 404
+    cached empty); the MVP windows job fork-tests step now
+    also runs those three tests, and labels:: covers the
+    multi-run measure test on windows-latest. No data/logic
+    pin bump: host/engine paint only, the module ABI is
+    unchanged (pin stays a6be2ba2be; the host floats on
+    koko-windows-host). Still named: baseline delta
+    (slice 16 item 2, needs the owed capture re-score
+    first), editor field text bitmap/fixed pitch and the
+    TSF editor's Segoe UI 16px/22px pitch (caret/selection
+    metrics are coupled to the bitmap face; plan-font
+    plumbing into the editor is its own slice), inline
+    Svg bound paint in neutral ink, redirecting image URLs.
+    Device-untested; no parity claim follows.
