@@ -4348,6 +4348,141 @@ run bash "$ROOT/scripts/release/measure-idle.sh" "$q49_pid" 2 50
 expect_status "idle stopped mid-window rejected" 1
 kill "$q49_pid" 2>/dev/null || true
 
+echo "== q50 zip integrity gates =="
+# Zip structure was verified (central directory, local
+# headers, ranges) but entry data never was: a directory
+# over corrupt bytes counted as a payload in all three
+# gates. make_raw_zip hand-builds a deflated payload entry
+# plus a stored pad, one integrity lie per variant, with
+# local and directory fields lying consistently so only
+# decompressing the data can catch it.
+make_raw_zip() { # <path> <variant> <pad-bytes> <entry>
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$2" "$3" "$4" <<'PYEOF'
+import struct, sys, zlib
+path, variant, pad = sys.argv[1], sys.argv[2], int(sys.argv[3])
+payload = b"<plist>koko</plist>" * 64
+co = zlib.compressobj(6, zlib.DEFLATED, -15)
+stream = co.compress(payload) + co.flush()
+crc = zlib.crc32(payload) & 0xFFFFFFFF
+pad_data = b"\0" * pad
+pad_crc = zlib.crc32(pad_data) & 0xFFFFFFFF
+# name, method, flags, local-flags, crc, comp, uncomp,
+# local-fields-zero, descriptor
+main = [sys.argv[4].encode(), 8, 0, None, crc, stream,
+        len(payload), False, None]
+pad_e = [b"pad.bin", 0, 0, None, pad_crc, pad_data, pad,
+         False, None]
+if variant == "valid":
+    pass
+elif variant == "bad-crc":
+    main[4] = crc ^ 0xFF
+elif variant == "truncated-deflate":
+    main[5] = stream[:len(stream) // 2]
+elif variant == "corrupt-deflate":
+    bad = bytearray(stream)
+    bad[3] ^= 0xFF
+    main[5] = bytes(bad)
+elif variant == "size-under":
+    main[6] = len(payload) - 1
+elif variant == "size-over":
+    main[6] = len(payload) + 100
+elif variant == "trailing-garbage":
+    main[5] = stream + b"junkjunk"
+elif variant == "descriptor-valid":
+    main[2] = 0x08
+    main[7] = True
+    main[8] = b"PK\x07\x08" + struct.pack(
+        "<III", crc, len(stream), len(payload))
+elif variant == "descriptor-lying":
+    main[2] = 0x08
+    main[7] = True
+    main[8] = b"PK\x07\x08" + struct.pack(
+        "<III", crc ^ 0xFF, len(stream), len(payload))
+elif variant == "descriptor-missing":
+    main[2] = 0x08
+    main[7] = True
+elif variant == "flag-mismatch":
+    main[3] = 0x08
+elif variant == "stored-bad-crc":
+    pad_e[4] = pad_crc ^ 0xFF
+else:
+    sys.exit("unknown variant " + variant)
+out = bytearray()
+cd = []
+for (name, method, flags, lflags, ecrc, comp, uncomp,
+     lzero, desc) in (main, pad_e):
+    offset = len(out)
+    lf = flags if lflags is None else lflags
+    if lzero:
+        lcrc = lcomp = luncomp = 0
+    else:
+        lcrc, lcomp, luncomp = ecrc, len(comp), uncomp
+    out += struct.pack("<IHHHHHIIIHH", 0x04034b50, 20, lf,
+                       method, 0, 0, lcrc, lcomp, luncomp,
+                       len(name), 0) + name + comp
+    if desc:
+        out += desc
+    cd.append((name, method, flags, ecrc, len(comp), uncomp,
+               offset))
+cd_start = len(out)
+for name, method, flags, ecrc, csize, uncomp, offset in cd:
+    out += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014b50, 20,
+                       20, flags, method, 0, 0, ecrc, csize,
+                       uncomp, len(name), 0, 0, 0, 0, 0,
+                       offset) + name
+out += struct.pack("<IHHHHIIH", 0x06054b50, 0, 0, len(cd),
+                   len(cd), len(out) - cd_start, cd_start, 0)
+open(path, "wb").write(bytes(out))
+PYEOF
+}
+for variant in valid descriptor-valid; do
+  d=$TMP/q50-mac-$variant
+  make_text "$d/macos-build.log" "built"
+  make_raw_zip "$d/Koko-macos-unsigned-abc.zip" "$variant" \
+    1100000 "Koko.app/Contents/Info.plist"
+  verify macos "$d"
+  expect_status "macos zip $variant real" 0
+  expect_contains "macos zip $variant status" "status=real"
+done
+for variant in bad-crc truncated-deflate corrupt-deflate \
+    size-under size-over trailing-garbage descriptor-lying \
+    descriptor-missing flag-mismatch stored-bad-crc; do
+  d=$TMP/q50-mac-$variant
+  make_text "$d/macos-build.log" "built"
+  make_raw_zip "$d/Koko-macos-unsigned-abc.zip" "$variant" \
+    1100000 "Koko.app/Contents/Info.plist"
+  verify macos "$d"
+  expect_status "macos zip $variant invalid" 1
+  expect_contains "macos zip $variant named" "bad-zip:"
+done
+# The same integrity pass guards collect (apk/msix) and
+# dry-run (downloaded artifact dirs), not just the verifier.
+mkdir -p "$TMP/q50-collect/build"
+make_raw_zip "$TMP/q50-collect/build/koko.apk" valid 200000 \
+  "AndroidManifest.xml"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android build' _ "$TMP/q50-collect" "$ROOT"
+expect_status "collect deflated apk with manifest entry" 0
+for variant in bad-crc size-under; do
+  make_raw_zip "$TMP/q50-collect/build/koko.apk" "$variant" \
+    200000 "AndroidManifest.xml"
+  run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" android build' _ "$TMP/q50-collect" "$ROOT"
+  expect_status "collect apk $variant rejected" 1
+  expect_contains "collect apk $variant named" \
+    "AndroidManifest.xml"
+done
+cp -R "$TMP/q50-mac-valid" "$TMP/q50-dry-valid"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/q50-dry-valid"
+expect_status "dry-run deflated macos zip real" 0
+cp -R "$TMP/q50-mac-valid" "$TMP/q50-dry-bad-crc"
+make_raw_zip "$TMP/q50-dry-bad-crc/Koko-macos-unsigned-abc.zip" \
+  bad-crc 1100000 "Koko.app/Contents/Info.plist"
+regen_artifact "$TMP/q50-dry-bad-crc"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/q50-dry-bad-crc"
+expect_status "dry-run macos zip bad-crc rejected" 1
+expect_contains "dry-run bad-crc zip named" \
+  "kind payload is absent"
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
