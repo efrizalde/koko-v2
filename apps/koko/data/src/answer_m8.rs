@@ -225,25 +225,40 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "scheduleSetEnabled" => {
-                let req = projects::schedules_set_enabled(
-                    &arg_str(args, 0),
-                    if matches!(args.get(1), Some(Value::Bool(true))) {
-                        projects::ScheduleState::Enabled
-                    } else {
-                        projects::ScheduleState::Disabled
-                    },
-                );
-                self.send_m8(store, req);
+                // A missing/non-bool state arg names no state:
+                // defaulting to Disabled would pause a schedule
+                // nobody chose to pause. An empty id names no
+                // schedule either.
+                let id = arg_str(args, 0);
+                if !id.is_empty()
+                    && let Some(Value::Bool(enabled)) = args.get(1)
+                {
+                    let req = projects::schedules_set_enabled(
+                        &id,
+                        if *enabled {
+                            projects::ScheduleState::Enabled
+                        } else {
+                            projects::ScheduleState::Disabled
+                        },
+                    );
+                    self.send_m8(store, req);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "scheduleRun" => {
-                let req = projects::schedules_run(&arg_str(args, 0));
-                self.send_m8(store, req);
+                let id = arg_str(args, 0);
+                if !id.is_empty() {
+                    let req = projects::schedules_run(&id);
+                    self.send_m8(store, req);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "scheduleDelete" => {
-                let req = projects::schedules_delete(&arg_str(args, 0));
-                self.send_m8(store, req);
+                let id = arg_str(args, 0);
+                if !id.is_empty() {
+                    let req = projects::schedules_delete(&id);
+                    self.send_m8(store, req);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "scheduleRuns" => {
@@ -304,25 +319,38 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "notePin" => {
-                let req = projects::notes_pin(
-                    &arg_str(args, 0),
-                    if matches!(args.get(1), Some(Value::Bool(true))) {
-                        projects::NotePin::Pinned
-                    } else {
-                        projects::NotePin::Unpinned
-                    },
-                );
-                self.send_m8(store, req);
+                // As scheduleSetEnabled: a non-bool arg names
+                // no pin state, and an empty id names no note.
+                let id = arg_str(args, 0);
+                if !id.is_empty()
+                    && let Some(Value::Bool(pinned)) = args.get(1)
+                {
+                    let req = projects::notes_pin(
+                        &id,
+                        if *pinned {
+                            projects::NotePin::Pinned
+                        } else {
+                            projects::NotePin::Unpinned
+                        },
+                    );
+                    self.send_m8(store, req);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "noteDelete" => {
-                let req = projects::notes_delete(&arg_str(args, 0));
-                self.send_m8(store, req);
+                let id = arg_str(args, 0);
+                if !id.is_empty() {
+                    let req = projects::notes_delete(&id);
+                    self.send_m8(store, req);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "taskDelete" => {
-                let req = projects::tasks_delete(&arg_str(args, 0));
-                self.send_m8(store, req);
+                let id = arg_str(args, 0);
+                if !id.is_empty() {
+                    let req = projects::tasks_delete(&id);
+                    self.send_m8(store, req);
+                }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "noteCreate" => {

@@ -105,6 +105,8 @@ pub(crate) use shell_rows::RowEntry;
 #[cfg(test)]
 mod answer_arms_tests;
 #[cfg(test)]
+mod answer_edge_tests;
+#[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]
 mod edge_tests;

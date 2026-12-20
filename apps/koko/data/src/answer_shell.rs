@@ -174,6 +174,9 @@ impl Koko {
             "toggleDisclosure" => {
                 // args: disclosure key, current expanded state.
                 let key = arg_str(args, 0);
+                if key.is_empty() {
+                    return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
+                }
                 let expanded = matches!(args.get(1), Some(Value::Bool(true)));
                 let mut fetch_patch: Option<(String, String)> = None;
                 let mut fetch_tool: Option<(String, String)> = None;
@@ -183,6 +186,8 @@ impl Koko {
                     if !expanded
                         && let Some(rest) = key.strip_prefix("patch:")
                         && let Some((turn_id, path)) = rest.split_once(':')
+                        && !turn_id.is_empty()
+                        && !path.is_empty()
                     {
                         let patch_key = format!("{turn_id}:{path}");
                         if let std::collections::hash_map::Entry::Vacant(entry) =
@@ -315,7 +320,9 @@ impl Koko {
                     "undo" => {
                         if let (Some(thread_id), Some(turn_id)) = (
                             self.selected_id.clone(),
-                            key.strip_prefix("files:").map(str::to_string),
+                            key.strip_prefix("files:")
+                                .filter(|turn| !turn.is_empty())
+                                .map(str::to_string),
                         ) {
                             frames.extend(self.link.revert(&thread_id, &turn_id).send);
                         }
@@ -329,17 +336,22 @@ impl Koko {
                         ));
                     }
                     "pr-detail" => {
-                        let number = params;
-                        frames.extend(self.shell_dock_open_tab(
-                            shell_ui::TabKind::Pr,
-                            format!("#{number}"),
-                            number,
-                        ));
-                        frames.extend(self.request_pr_details());
+                        // A bogus number names no PR; opening a
+                        // "#" tab for it would fetch nothing
+                        // under a title nobody chose.
+                        if params.parse::<u64>().is_ok_and(|n| n > 0) {
+                            frames.extend(self.shell_dock_open_tab(
+                                shell_ui::TabKind::Pr,
+                                format!("#{params}"),
+                                params,
+                            ));
+                            frames.extend(self.request_pr_details());
+                        }
                     }
                     "merge" => {
                         if let (Some(thread), Ok(number)) =
                             (self.selected_thread(), params.parse::<u64>())
+                            && number > 0
                         {
                             self.shell.confirm = Some(shell_ui::Confirm::MergePr {
                                 project_id: thread.project_id.clone(),
@@ -348,7 +360,9 @@ impl Koko {
                         }
                     }
                     "open-browser" => {
-                        if let Some(thread_id) = self.selected_id.clone() {
+                        if let Some(thread_id) = self.selected_id.clone()
+                            && !params.is_empty()
+                        {
                             frames.extend(
                                 self.link
                                     .surface_call(
@@ -451,7 +465,10 @@ impl Koko {
                 // re-derive on the announce. The tick carries the
                 // framework clock's UTC offset so row times render in
                 // local time; an offset change re-renders the rows.
-                let offset = arg_f64(args, 0) as i64;
+                // Clamp to the real UTC-offset range: a bogus
+                // huge value casts to i64::MAX and the label
+                // math multiplies it by 60_000 (overflow).
+                let offset = (arg_f64(args, 0) as i64).clamp(-840, 840);
                 self.transcript_scroll_top = arg_f64(args, 1);
                 self.transcript_client_height = arg_f64(args, 2);
                 self.transcript_scroll_height = arg_f64(args, 3);
