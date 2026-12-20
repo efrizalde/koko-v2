@@ -277,10 +277,10 @@ status, sizes, and SHA-256; parity-seeded-geist MVP
 run 50663825220 succeeded and its seeded Geist capture
 and numbers landed on integration at `0fb2172`
 (`c5f6b64`/`f3136d6`); dwrite-baseline-proof `2f7ce11`
-MVP run 50671090184 and svg-bound-paint-proof
-`96e8a11` MVP run 50670956376 were still running at
-the round-40 audit, not landed, and no artifact is
-claimed from either yet; the exe/installer remain
+and svg-bound-paint-proof `96e8a11` are still in
+flight at the round-41 audit (integration `210c8c0`,
+CI run 50676646666 10/10), not landed, and no artifact
+is claimed from either yet; the exe/installer remain
 unsigned and device-untested).
 Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a

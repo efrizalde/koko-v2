@@ -1,19 +1,19 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `0fb2172`; CI is 10 jobs including `cargo-deny`
-> (last verified green on prior head `29ea313`: run
-> 50674615071, all 10 passing; round 67 merged — docs39
-> `6f787fa`, testscore41 `cc218e9` padded request and
-> subscription identities fold, tests51 `e924dd8` padded
-> identity picks act on nothing; then parity merge
+> HEAD `210c8c0`; CI is 10 jobs including `cargo-deny`
+> (last verified green on HEAD `210c8c0`: run
+> 50676646666, all 10 passing; round 68 merged — docs40
+> `37d8b2a`, tests52 `4da8998` padded compound ids and
+> blank names act on nothing (data 699 tests),
+> testscore42 `6525b0a` padded turn and ordering
+> identities fold (core 574 tests); parity merge
 > `0fb2172` landed the seeded Geist capture (`f3136d6`)
 > and numbers (`c5f6b64`) from MVP run 50663825220 on
 > integration; quality40 scripts slice still
 > dirty/in flight; dwrite-baseline-proof `2f7ce11` and
-> svg-bound-paint-proof `96e8a11` still in flight, MVP
-> runs 50671090184 / 50670956376 running, not landed,
-> no artifact claimed from either; honest estimate
+> svg-bound-paint-proof `96e8a11` still in flight, not
+> landed, no artifact claimed from either; honest estimate
 > ~89%, not 90%, device test still zero, unsigned
 > exe/installer, not release-ready), and
 > the Windows carrier preview ships `koko_logic.dll` with

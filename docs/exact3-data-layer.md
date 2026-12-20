@@ -1,9 +1,11 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `0fb2172` (round 67
-merged, then parity merge landed the seeded Geist capture
-and numbers from MVP run 50663825220; CI on prior head
-`29ea313` run 50674615071 success 10/10; quality40 scripts
+State as of 2026-12-21 at integration HEAD `210c8c0` (round 68
+merged — docs40 `37d8b2a`, tests52 `4da8998` (data 699
+tests), testscore42 `6525b0a` (core 574 tests); parity
+merge `0fb2172` landed the seeded Geist capture and
+numbers from MVP run 50663825220; CI on HEAD `210c8c0`
+run 50676646666 success 10/10; quality40 scripts
 slice still dirty/in flight; dwrite-baseline-proof and
 svg-bound-paint-proof still in flight, not landed), framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
