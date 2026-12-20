@@ -4,11 +4,15 @@ Audit 2026-12-19 against `feat/integration-m5-m11` at `cf81bee`;
 re-audited same day at `6030b64` and `a12fd75`, again
 2026-12-20 at `ed66d54`, at `cae2958`, and again at
 `1972bf9`, at `a34cfb1`, at `370dfdd`, and again at
-`a2cf9ff`, at `83cd52c`, and again at `04eb519` (rounds 34–38:
-tests/scripts/docs plus the Windows fetches/handlers,
-no-degrade and drag-over fork slices, and sampled
-design-token values/alpha hierarchy (`10b93ca`, token
-values only — no capture, no parity claim), no new surfaces)
+`a2cf9ff`, at `83cd52c`, at `04eb519`, and again at
+`25d4a8e` (rounds 34–39: tests/scripts/docs plus the
+Windows fetches/handlers, no-degrade and drag-over fork
+slices, sampled design-token values/alpha hierarchy
+(`10b93ca`, token values only — no capture, no parity
+claim), and Geist fonts staged in the MVP artifact
+(`b80e2f3`; a capture host must keep `fonts/` beside the
+exes or text falls back to Segoe UI/Consolas), no new
+surfaces)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

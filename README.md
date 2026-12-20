@@ -38,7 +38,10 @@ fork `348a723a19` landed the last three constructs
 `docs/packaging-status.md`, `docs/exact-fork-plan.md`).
 It is still not a usable build yet: untested by Grope on a
 real Windows machine (drag-over dispatch landed on fork 82036c8df3, device-untested), and
-attachment `body_from` cannot cross the module seam.
+attachment `body_from` cannot cross the module seam. The MVP
+artifact now also stages the five Geist TTFs + `OFL.txt` in
+`fonts/` beside the exes, which the host loads automatically
+(`EXACT_WINDOWS_FONTS` overrides).
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
 M5–M11 work (requests, settings, dock, projects, transcript polish,
