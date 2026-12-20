@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `452e884` (2026-12-20): M1–M4 done;
+Status at integration HEAD `f3aff17` (2026-12-20): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -26,8 +26,8 @@ exe, no signed APK, and human decisions still open on the
 version line, installer shape, and signing
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50571810216 at `452e884`, all passing). The Windows
-preview artifact is real and no-degrade (latest completed
+50581791559 at `f3aff17`, all passing). The Windows
+preview artifact is real and no-degrade (measured in
 MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only
 `EXACT_WINDOWS_MODULE` set, and now also carrying the
 single-file `koko.exe` double-click build with plan, dll,
