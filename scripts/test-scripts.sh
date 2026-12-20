@@ -98,6 +98,15 @@ make_file() {
           dd of="$1" bs=1 seek=88 conv=notrunc 2>/dev/null
         printf '\000\020\000\000' |
           dd of="$1" bs=1 seek=104 conv=notrunc 2>/dev/null
+        # Subsystem at optional header +68 (file offset 156):
+        # GUI (2) for an exe, console (3) for a dll, as the
+        # real linker writes; native/EFI images are refused.
+        case "$1" in
+          *.dll|*.DLL) pe_subsys='\003\000' ;;
+          *) pe_subsys='\002\000' ;;
+        esac
+        printf "$pe_subsys" |
+          dd of="$1" bs=1 seek=156 conv=notrunc 2>/dev/null
         # Section header at 328: .text, virtual size/address
         # at +8/+12, raw size/ptr at +16/+20, characteristics
         # CODE|EXECUTE|READ (0x60000020) at +36.
@@ -1156,6 +1165,7 @@ for spec in specs:
                              0, 0, 0, 240,
                              0x22 if exe_image else 0x2022)
             struct.pack_into("<H", data, 88, 0x20B)
+            struct.pack_into("<H", data, 156, 3)
             data[328:336] = b".text\0\0\0"
             struct.pack_into("<II", data, 344, len(data) - 512, 512)
     if name.endswith((".ttf", ".otf", ".ttc")):
@@ -4695,6 +4705,169 @@ for verdict in 'gate: FAIL' 'perf: FAIL' 'FAIL (2 measurements)'; do
     "$TMP/perf-drift-verdict.log"
   expect_status "perf medians drift verdict '$verdict' caught" 1
 done
+
+echo "== silent-pass gates (round 55) =="
+# PE subsystem: a native/EFI/WinCE image is structurally a
+# PE with an entry point in an executable section, and every
+# gate counted it as the Windows build; the loader refuses
+# it as a Win32 app. All four PE checks must refuse it.
+d=$(q47_lib pe-subsys-dll); make_file "$d/libkoko_logic.dll" 200000 MZ
+poke "$d/libkoko_logic.dll" 156 '\001\000'
+verify release-lib "$d"
+expect_status "release-lib native-subsystem dll rejected" 1
+expect_contains "native subsystem named" "bad-subsystem"
+d=$(q47_lib pe-subsys-exe); make_file "$d/koko.exe" 200000 MZ
+poke "$d/koko.exe" 156 '\012\000'
+verify release-lib "$d"
+expect_status "release-lib EFI-subsystem exe rejected" 1
+mkdir -p "$TMP/q55-bundle/fonts"
+make_file "$TMP/q55-bundle/host.exe" 1100000 MZ
+make_file "$TMP/q55-bundle/app.plan" 200000
+make_file "$TMP/q55-bundle/koko_logic.dll" 200000 MZ
+make_win_fonts "$TMP/q55-bundle"
+poke "$TMP/q55-bundle/host.exe" 156 '\012\000'
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q55-bundle/host.exe" "$TMP/q55-bundle/app.plan" \
+  "$TMP/q55-bundle/koko_logic.dll" "$TMP/q55-bundle/fonts" \
+  "$TMP/q55-bundle/koko.exe"
+expect_status "bundler EFI-subsystem host rejected" 2
+make_file "$TMP/q55-bundle/host.exe" 1100000 MZ
+poke "$TMP/q55-bundle/koko_logic.dll" 156 '\001\000'
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q55-bundle/host.exe" "$TMP/q55-bundle/app.plan" \
+  "$TMP/q55-bundle/koko_logic.dll" "$TMP/q55-bundle/fonts" \
+  "$TMP/q55-bundle/koko.exe"
+expect_status "bundler native-subsystem dll rejected" 2
+mkdir -p "$TMP/q55-collect/build"
+make_file "$TMP/q55-collect/build/koko.exe" 200000 MZ
+poke "$TMP/q55-collect/build/koko.exe" 156 '\011\000'
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q55-collect" "$ROOT"
+expect_status "collect WinCE-subsystem exe rejected" 1
+expect_contains "collect subsystem named" "subsystem"
+d=$(q47_lib dry-subsys); make_file "$d/libkoko_logic.dll" 200000 MZ
+verify release-lib "$d"
+expect_status "dry-run subsystem fixture verifies real" 0
+poke "$d/libkoko_logic.dll" 156 '\001\000'
+regen_sums "$d"; update_manifest_hash "$d" libkoko_logic.dll
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run native-subsystem dll forged real rejected" 1
+# Homoglyph diagnostics, unicode-digit summaries and
+# spelled-out counts counted zero (or one) warnings.
+printf 'w\320\260rning: x\nw\320\260rning: y\n' > "$TMP/log-homoglyph"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-homoglyph"
+expect_status "cyrillic homoglyph warnings counted" 1
+expect_contains "homoglyph warning count" "warnings: 2"
+printf 'err\320\276r: boom\n' > "$TMP/log-homoglyph-err"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-homoglyph-err"
+expect_status "cyrillic homoglyph error counted" 1
+printf 'warnin\311\241: x\nwarnin\311\241: y\n' > "$TMP/log-gamma"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-gamma"
+expect_status "script-g homoglyph warnings counted" 1
+printf 'warnings: \331\245\n' > "$TMP/log-arabic-digit"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-arabic-digit"
+expect_status "arabic-indic summary digit counted" 1
+expect_contains "arabic-indic warning count" "warnings: 5"
+printf 'warnings: \340\245\253\n' > "$TMP/log-devanagari-digit"
+run bash "$ROOT/scripts/check-exact-warnings.sh" \
+  "$TMP/log-devanagari-digit"
+expect_status "devanagari summary digit counted" 1
+printf 'warnings: \360\235\237\223\n' > "$TMP/log-math-digit"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-math-digit"
+expect_status "math-bold summary digit counted" 1
+printf 'five warnings generated\n' > "$TMP/log-spelled"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-spelled"
+expect_status "spelled-out warning count counted" 1
+expect_contains "spelled-out warning count" "warnings: 5"
+printf 'warnings: twenty-five\n' > "$TMP/log-spelled-compound"
+run bash "$ROOT/scripts/check-exact-warnings.sh" \
+  "$TMP/log-spelled-compound"
+expect_status "spelled-out compound count counted" 1
+expect_contains "spelled-out compound count" "warnings: 25"
+printf 'two hundred fifty warnings\n' > "$TMP/log-spelled-hundred"
+run bash "$ROOT/scripts/check-exact-warnings.sh" \
+  "$TMP/log-spelled-hundred"
+expect_status "spelled-out hundred count counted" 1
+expect_contains "spelled-out hundred count" "warnings: 250"
+printf 'errors: two\n' > "$TMP/log-spelled-errors"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-spelled-errors"
+expect_status "spelled-out error count counted" 1
+printf 'one warning generated\ncheck ok\n' > "$TMP/log-spelled-one"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-spelled-one"
+expect_status "spelled-out one warning within ceiling" 0
+printf 'no warnings\ncheck ok\n' > "$TMP/log-no-warnings"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/log-no-warnings"
+expect_status "no-warnings log passes" 0
+# Perf medians: homoglyph verdict, diagnostic lines and a
+# labelled failure with no median were ignored beside PASS.
+head -n 6 "$perf_log" > "$TMP/perf-homoglyph.log"
+printf 'perf g\320\260te: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/perf-homoglyph.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-homoglyph.log"
+expect_status "perf homoglyph FAIL spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/perf-error-line.log"
+printf 'error: perf_gate panicked after printing\nperf gate: PASS\n' \
+  >> "$TMP/perf-error-line.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-error-line.log"
+expect_status "perf error line spliced rejected" 1
+expect_contains "perf diagnostic named" "diagnostic line"
+head -n 6 "$perf_log" > "$TMP/perf-panicked.log"
+printf "thread 'main' panicked at perf_gate.rs:1\nperf gate: PASS\n" \
+  >> "$TMP/perf-panicked.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-panicked.log"
+expect_status "perf panicked line spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/perf-label-fail.log"
+printf 'build_rows (all blocks, live announce): FAIL\nperf gate: PASS\n' \
+  >> "$TMP/perf-label-fail.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-label-fail.log"
+expect_status "perf labelled FAIL spliced rejected" 1
+# Perf coverage: workflow-level concurrency cancels runs
+# like the job-level one; eval/source/nameref reassign the
+# guarded variables with no assignment text to count.
+printf '\nconcurrency:\n  group: perf\n  cancel-in-progress: true\n' \
+  >> "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "top-level concurrency caught" 1
+expect_contains "top-level concurrency named" "concurrency"
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+printf '\neval "seconds=1"\n' >> "$covfix/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "eval idle reassignment caught" 1
+expect_contains "eval reassignment named" "eval/source"
+cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+printf '\nsource ./evil.sh\n' \
+  >> "$covfix/scripts/release/check-perf-medians.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "source ceilings reassignment caught" 1
+cp "$ROOT/scripts/release/check-perf-medians.sh" "$covfix/scripts/release/"
+printf '\ndeclare -n r=seconds\nr=1\n' \
+  >> "$covfix/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "nameref idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$covfix/scripts/release/"
+# Measure-idle: an elapsed window far past the request
+# (suspend/clock step) dilutes any CPU under the budget,
+# and an absurd CLK_TCK does the same arithmetically.
+write_stat 100 555
+printf '1000.00 900.00\n' > "$procfix/uptime"
+( sleep 0.3; printf '4600.00 900.00\n' > "$procfix/uptime" ) &
+run env KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 1 50
+expect_status "idle diluted elapsed window rejected" 1
+expect_contains "diluted elapsed named" "far exceeds"
+wait
+rm -f "$procfix/uptime"
+mkdir -p "$TMP/fakebin"
+printf '#!/bin/sh\necho 999999999\n' > "$TMP/fakebin/getconf"
+chmod +x "$TMP/fakebin/getconf"
+write_stat 100 555
+run env PATH="$TMP/fakebin:$PATH" KOKO_PROC_ROOT="$procfix" \
+  bash "$ROOT/scripts/release/measure-idle.sh" 4242 0.2 50
+expect_status "idle absurd CLK_TCK rejected" 2
+expect_contains "absurd CLK_TCK named" "CLK_TCK"
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot

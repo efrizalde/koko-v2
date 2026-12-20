@@ -145,6 +145,62 @@ for ((fw_i=33; fw_i<=126; fw_i++)); do
   case "$fw_ch" in '|'|'&'|'\') fw_ch="\\$fw_ch" ;; esac
   fw_sed="${fw_sed}s|$fw_pat|$fw_ch|g;"
 done
+# Cyrillic/Greek homoglyphs respell the diagnostic word
+# itself: "w<U+0430>rning:" (Cyrillic a) and "warnin<U+0261>:"
+# counted zero warnings, and a spliced "err<U+043E>r:" passed
+# as no error at all. Fold the lookalikes to the ASCII letter
+# they imitate (generated sed program, octal UTF-8 bytes).
+# Unicode decimal digits do the same to the summary count:
+# "warnings: <U+0665>" read as one diagnostic, so five
+# passed a ceiling of 1. Fold every Nd digit block to ASCII.
+hg_sed=""
+for hg_pair in \
+  320260:a 320262:b 320265:e 320267:3 320272:k 320274:m \
+  320275:h 320276:o 320277:n 321200:p 321201:c 321202:t \
+  321203:y 321205:x 321225:s 321226:i 321230:j 322273:h \
+  320205:S 320206:I 320210:J 320220:A 320222:B 320225:E \
+  320232:K 320234:M 320235:H 320236:O 320240:P 320241:C \
+  320242:T 320245:X 322272:H \
+  316261:a 316265:e 316267:n 316271:i 316272:k \
+  316275:v \
+  316277:o 311241:g 317200:n 317201:p 317202:u 317204:t \
+  317205:u \
+  317207:x 317211:w \
+  316221:A 316222:B 316225:E 316226:Z 316227:H 316231:I \
+  316232:K 316234:M 316235:N 316237:O 316241:P 316244:T \
+  316245:Y 316247:X 316251:W; do
+  hg_bytes=${hg_pair%:*}; hg_ch=${hg_pair##*:}
+  printf -v hg_fmt '\\%s\\%s' "${hg_bytes:0:3}" "${hg_bytes:3:3}"
+  printf -v hg_pat "$hg_fmt"
+  hg_sed="${hg_sed}s|$hg_pat|$hg_ch|g;"
+done
+digit_sed=""
+for digit_base in 1632 1776 1984 2406 2534 2662 2790 2918 \
+    3046 3174 3302 3430 3664 3792 3872 4160 6112 6160 6470 \
+    6608 6784 6800 6992 7088 7232 7248 42528 43216 43264 \
+    43472 43504 43600 44016 120782 120792 120802 120812 \
+    120822; do
+  for ((digit_i = 0; digit_i < 10; digit_i++)); do
+    digit_cp=$((digit_base + digit_i))
+    if [ "$digit_cp" -lt 2048 ]; then
+      printf -v digit_fmt '\\%03o\\%03o' \
+        $((192 | (digit_cp >> 6))) $((128 | (digit_cp & 63)))
+    elif [ "$digit_cp" -lt 65536 ]; then
+      printf -v digit_fmt '\\%03o\\%03o\\%03o' \
+        $((224 | (digit_cp >> 12))) \
+        $((128 | ((digit_cp >> 6) & 63))) \
+        $((128 | (digit_cp & 63)))
+    else
+      printf -v digit_fmt '\\%03o\\%03o\\%03o\\%03o' \
+        $((240 | (digit_cp >> 18))) \
+        $((128 | ((digit_cp >> 12) & 63))) \
+        $((128 | ((digit_cp >> 6) & 63))) \
+        $((128 | (digit_cp & 63)))
+    fi
+    printf -v digit_pat "$digit_fmt"
+    digit_sed="${digit_sed}s|$digit_pat|$digit_i|g;"
+  done
+done
 # CR is a line separator too: a terminal log's progress line
 # overwritten by a warning ("building...\rwarning[a]: ...")
 # is one physical line, and '^warning' counted none of it.
@@ -184,6 +240,7 @@ clean=$(printf '%s\n' "$out" | tr '\r\013\014' '\n  ' \
         -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
         -e "s/$esc[()][A-Za-z0-9]//g" \
         -e "s/$esc[@-Z\\\\-_]//g" \
+  | LC_ALL=C sed -e "$hg_sed" -e "$digit_sed" \
   | tr -d '\001-\010\016-\037\177')
 # C0 controls (except tab/VT/FF/CR, normalized above) and DEL
 # split the diagnostic word exactly like ZWSP: "warn<SOH>ing:"
@@ -264,6 +321,42 @@ count_diag() { # <error|warning|fatal>
 # diagnostics and their summary must not double-count.
 count_summary() { # <warning|error>
   printf '%s\n' "$clean" | awk -v word="$1" '
+    BEGIN {
+      split("zero one two three four five six seven eight " \
+            "nine ten eleven twelve thirteen fourteen " \
+            "fifteen sixteen seventeen eighteen nineteen", \
+            ones, " ")
+      for (i in ones) val[ones[i]] = i - 1
+      split("twenty thirty forty fifty sixty seventy " \
+            "eighty ninety", tens, " ")
+      for (i in tens) val[tens[i]] = (i + 1) * 10
+      num_re = "(zero|one|two|three|four|five|six|seven|" \
+        "eight|nine|ten|eleven|twelve|thirteen|fourteen|" \
+        "fifteen|sixteen|seventeen|eighteen|nineteen|" \
+        "twenty|thirty|forty|fifty|sixty|seventy|eighty|" \
+        "ninety)([- ](one|two|three|four|five|six|seven|" \
+        "eight|nine))?([ \t]+hundred)?([ \t]+thousand)?" \
+        "([ \t]+(and[ \t]+)?(twenty|thirty|forty|fifty|" \
+        "sixty|seventy|eighty|ninety)([- ](one|two|three|" \
+        "four|five|six|seven|eight|nine))?)?"
+    }
+    # Value of the spelled-out number in a matched segment:
+    # tokens before the first number word are the label, the
+    # first non-number token after it ends the number.
+    function parse_num(s,   n, tok, i, total, cur, started) {
+      n = split(s, tok, /[^a-z]+/)
+      total = 0; cur = 0; started = 0
+      for (i = 1; i <= n; i++) {
+        if (tok[i] in val) { cur += val[tok[i]]; started = 1 }
+        else if (tok[i] == "hundred" && started) cur *= 100
+        else if (tok[i] == "thousand" && started) {
+          total += (cur ? cur : 1) * 1000; cur = 0
+        } else if (tok[i] == "and" && started) continue
+        else if (started) break
+      }
+      total += cur
+      return (total > 999999999) ? 999999999 : total
+    }
     {
       line = tolower($0)
       rest = line
@@ -370,6 +463,33 @@ count_summary() { # <warning|error>
           v = (length(num) > 9) ? 999999999 : num + 0
           if (v > best) best = v
         }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # Spelled-out counts ("five warnings generated",
+      # "warnings: five", "warnings found: twenty-five")
+      # carry the same summary with no digit to match; a log
+      # in that spelling passed the ceiling with zero.
+      rest = line
+      while (match(rest, "(^|[^a-z])" num_re "[ \t]+" word \
+                   "s?([^a-z]|$)")) {
+        v = parse_num(substr(rest, RSTART, RLENGTH))
+        if (v > best) best = v
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*\\(?[ \t]*" \
+                   num_re "([^a-z]|$)")) {
+        v = parse_num(substr(rest, RSTART, RLENGTH))
+        if (v > best) best = v
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]+found[ \t]*[:=][ \t]*" \
+                   "\\(?[ \t]*" num_re "([^a-z]|$)")) {
+        v = parse_num(substr(rest, RSTART, RLENGTH))
+        if (v > best) best = v
         rest = substr(rest, RSTART + RLENGTH)
       }
     }

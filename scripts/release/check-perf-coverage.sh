@@ -187,6 +187,15 @@ if [ -f "$ci" ]; then
     echo "perf coverage: ci.yml uses a YAML merge key; gate keys may be imported unseen" >&2
     fail=1
   fi
+  # A workflow-level concurrency group queues or cancels
+  # whole runs exactly like the job-level one guarded below:
+  # 'concurrency: {group: x, cancel-in-progress: true}' at
+  # the top level kept every perf-job key while a newer push
+  # could cancel the run the gate was in.
+  if [ -n "$(top_block concurrency)" ]; then
+    echo "perf coverage: workflow has a top-level concurrency group; gate run may be cancelled" >&2
+    fail=1
+  fi
 fi
 
 # CI must actually run the gate, in release mode (debug timings
@@ -534,6 +543,19 @@ for guarded in "$idle:seconds" "$idle:budget" "$medians:ceilings"; do
       echo "perf coverage: $gvar assigned $gcount times in ${gfile#"$root"/}, want 1" >&2
       fail=1
     fi
+  fi
+done
+
+# eval/source/dot/exec and namerefs reassign the guarded
+# variables with no 'var=' text at all: 'eval "seconds=1"'
+# appended to measure-idle.sh, or 'declare -n r=seconds;
+# r=1', shrank the window while every assignment count above
+# stayed 1. Neither guarded script needs any of them.
+for gfile in "$idle" "$medians"; do
+  if [ -f "$gfile" ] && strip_comments "$gfile" |
+       grep -qE '(^|[[:space:];|&])(eval|source|exec)([[:space:]]|$)|(^|[[:space:];|&])\.[[:space:]]|(declare|typeset|local)[[:space:]]+-[A-Za-z]*n([[:space:]]|=)'; then
+    echo "perf coverage: ${gfile#"$root"/} uses eval/source/exec/nameref; guarded values may be reassigned unseen" >&2
+    fail=1
   fi
 done
 

@@ -83,6 +83,34 @@ for ((fw_i=33; fw_i<=126; fw_i++)); do
   fw_sed="${fw_sed}s|$fw_pat|$fw_ch|g;"
 done
 
+# Cyrillic/Greek homoglyphs respell the verdict itself, as
+# in check-exact-warnings: "perf g<U+0430>te: FAIL" spliced
+# beside the canonical PASS matched no verdict spelling and
+# was ignored. Fold the lookalikes to ASCII (generated sed
+# program, octal UTF-8 bytes); applied per line only when a
+# Cyrillic/Greek lead byte is present.
+hg_sed=""
+for hg_pair in \
+  320260:a 320262:b 320265:e 320267:3 320272:k 320274:m \
+  320275:h 320276:o 320277:n 321200:p 321201:c 321202:t \
+  321203:y 321205:x 321225:s 321226:i 321230:j 322273:h \
+  320205:S 320206:I 320210:J 320220:A 320222:B 320225:E \
+  320232:K 320234:M 320235:H 320236:O 320240:P 320241:C \
+  320242:T 320245:X 322272:H \
+  316261:a 316265:e 316267:n 316271:i 316272:k \
+  316275:v 316277:o 311241:g 317200:n 317201:p 317202:u 317204:t \
+  317205:u 317207:x 317211:w \
+  316221:A 316222:B 316225:E 316226:Z 316227:H 316231:I \
+  316232:K 316234:M 316235:N 316237:O 316241:P 316244:T \
+  316245:Y 316247:X 316251:W; do
+  hg_bytes=${hg_pair%:*}; hg_ch=${hg_pair##*:}
+  printf -v hg_fmt '\\%s\\%s' "${hg_bytes:0:3}" "${hg_bytes:3:3}"
+  printf -v hg_pat "$hg_fmt"
+  hg_sed="${hg_sed}s|$hg_pat|$hg_ch|g;"
+done
+hg_a=$(printf '\320'); hg_b=$(printf '\321'); hg_c=$(printf '\322')
+hg_d=$(printf '\316'); hg_e=$(printf '\317')
+
 fail=0
 seen=""
 pass_line=0
@@ -165,6 +193,10 @@ while IFS= read -r line || [ -n "$line" ]; do
     *"$fw_a"*|*"$fw_b"*)
       line=$(printf '%s' "$line" | LC_ALL=C sed -e "$fw_sed") ;;
   esac
+  case "$line" in
+    *"$hg_a"*|*"$hg_b"*|*"$hg_c"*|*"$hg_d"*|*"$hg_e"*)
+      line=$(printf '%s' "$line" | LC_ALL=C sed -e "$hg_sed") ;;
+  esac
   # Drift detection is case-insensitive: an extra measurement
   # spelled 'Median' or a 'PERF GATE: FAIL' line was ignored
   # outright, so a spliced log carrying both still passed on
@@ -203,7 +235,31 @@ while IFS= read -r line || [ -n "$line" ]; do
         echo "perf medians: unparseable verdict line: $line" >&2
         fail=1
         continue
-      fi ;;
+      fi
+      # A diagnostic line spliced beside the canonical lines
+      # ('error: perf_gate panicked', 'thread ... panicked
+      # at ...', 'Traceback ...') was ignored outright, so a
+      # crashed run's log passed on the PASS alone; so was a
+      # labelled failure with no median in it ('build_rows:
+      # FAIL'). perf_gate prints neither: any fail word
+      # outside a canonical measurement/verdict line, and
+      # any error-level diagnostic, is drift, never silence.
+      if [[ $trimmed =~ ^(error|fatal|panic|exception|critical|severe|alert|emergency|crit|err)([[:space:]]*[:!.]|[[:space:]]+\() ]] ||
+         [[ $trimmed =~ ^traceback([[:space:]]*[:!.]|[[:space:]]+\() ]] ||
+         [[ $lower =~ (^|[^a-z])panicked([^a-z]|$) ]]; then
+        echo "perf medians: diagnostic line in perf log: $line" >&2
+        fail=1
+        continue
+      fi
+      case "$line" in
+        *": median "*" ms, budget "*" ms, "*) ;;
+        *)
+          if [[ $lower =~ (^|[^a-z])(fail|failed|failure|failures)([^a-z]|$) ]]; then
+            echo "perf medians: unparseable verdict line: $line" >&2
+            fail=1
+            continue
+          fi ;;
+      esac ;;
   esac
   case "$line" in
     *": median "*" ms, budget "*" ms, "*) ;;

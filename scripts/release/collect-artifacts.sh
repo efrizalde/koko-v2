@@ -633,7 +633,7 @@ check_magic() { # <path>
       local off_hex off sig size coff machine sections opt_size
       local opt_magic table_start table_end i sec raw_size raw_ptr
       local have_raw=0 entry_hex entry_rva entry_ok=0 vsize va
-      local sec_chars span
+      local sec_chars span subsystem_hex subsystem
       off_hex=$(dd if="$1" bs=1 skip=60 count=4 2>/dev/null |
         od -An -tx1 | tr -d ' \n')
       size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
@@ -714,6 +714,19 @@ check_magic() { # <path>
       [ "${#entry_hex}" -eq 8 ] || {
         echo "error: PE optional header is truncated: $1" >&2; exit 1; }
       entry_rva=$(hex_u32le "$entry_hex" 0)
+      # Subsystem must be Windows GUI (2) or console (3): a
+      # native/EFI image checksummed here as the distributable
+      # is a PE the loader refuses as a Win32 app.
+      subsystem_hex=$(dd if="$1" bs=1 skip=$((off + 92)) count=2 \
+        2>/dev/null | od -An -tx1 | tr -d ' \n')
+      [ "${#subsystem_hex}" -eq 4 ] || {
+        echo "error: PE optional header is truncated: $1" >&2; exit 1; }
+      subsystem=$(hex_u16le "$subsystem_hex" 0)
+      case "$subsystem" in
+        2|3) ;;
+        *) echo "error: PE subsystem $subsystem is not Windows GUI/console: $1" >&2
+           exit 1 ;;
+      esac
       table_start=$((off + 24 + opt_size))
       table_end=$((table_start + sections * 40))
       if [ "$table_end" -gt "$size" ]; then

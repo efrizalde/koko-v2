@@ -261,7 +261,7 @@ pe_at_ok() { # <path> <offset> <length> [exe|dll]
   local path=$1 base=$2 size=$3 kind=${4:-} off_hex off sig coff machine sections
   local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
   local characteristics entry_hex entry_rva have_raw=0 entry_ok=0
-  local vsize va sec_chars span
+  local vsize va sec_chars span subsystem_hex subsystem
   pe_reason=""
   pe_machine=""
   off_hex=$(dd if="$path" bs=1 skip=$((base + 60)) count=4 2>/dev/null |
@@ -339,6 +339,21 @@ pe_at_ok() { # <path> <offset> <length> [exe|dll]
     pe_reason=truncated-optional-header; return 1
   fi
   entry_rva=$(hex_u32le "$entry_hex" 0)
+  # Subsystem (optional header +68 in both PE32 and PE32+):
+  # a native (1), WinCE (9) or EFI (10-13) image is
+  # structurally a PE the Windows loader refuses as a Win32
+  # app; only GUI (2) and console (3) run on the tester's
+  # machine, however real the sections look.
+  subsystem_hex=$(dd if="$path" bs=1 skip=$((base + off + 92)) count=2 \
+    2>/dev/null | od -An -tx1 | tr -d ' \n')
+  if [ "${#subsystem_hex}" -ne 4 ]; then
+    pe_reason=truncated-optional-header; return 1
+  fi
+  subsystem=$(hex_u16le "$subsystem_hex" 0)
+  case "$subsystem" in
+    2|3) ;;
+    *) pe_reason=bad-subsystem; return 1 ;;
+  esac
   table_start=$((off + 24 + opt_size))
   table_end=$((table_start + sections * 40))
   if [ "$table_end" -gt "$size" ]; then
