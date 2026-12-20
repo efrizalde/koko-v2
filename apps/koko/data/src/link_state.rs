@@ -235,6 +235,29 @@ impl Koko {
         };
         thread.id = id;
         thread.project_id = thread.project_id.trim().to_string();
+        // Nested identities compare/send verbatim
+        // (provider kind/instance pick accounts and ride
+        // sends, model/effort select rows, parent and
+        // coordinator ids match other rows): padding
+        // twins or matches nothing, blank names none.
+        thread.provider.kind = thread.provider.kind.trim().to_string();
+        thread.provider.instance = thread.provider.instance.trim().to_string();
+        thread.model = thread.model.and_then(|model| canonical_id(&model));
+        thread.effort = thread.effort.and_then(|effort| canonical_id(&effort));
+        thread.cwd = thread.cwd.trim().to_string();
+        thread.provider_session_id = thread
+            .provider_session_id
+            .and_then(|session| canonical_id(&session));
+        thread.parent_thread_id = thread
+            .parent_thread_id
+            .and_then(|parent| canonical_id(&parent));
+        thread.coordinator_project_id = thread
+            .coordinator_project_id
+            .and_then(|project| canonical_id(&project));
+        if let Some(worktree) = &mut thread.worktree {
+            crate::trim_json_field(worktree, "path");
+            crate::trim_json_field(worktree, "branch");
+        }
         if thread.status == ThreadStatus::Archived {
             self.remove_thread(&thread.id);
             return frames;

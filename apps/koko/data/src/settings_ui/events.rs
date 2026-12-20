@@ -57,8 +57,22 @@ impl Koko {
                     // A padded kind twins the canonical row
                     // (and matches no harness/busy key); a
                     // blank kind names no provider.
-                    self.settings_page.providers =
-                        crate::dedupe_by_id(list.providers, |provider| &mut provider.kind);
+                    self.settings_page.providers = crate::dedupe_by_id(
+                        list.providers
+                            .into_iter()
+                            .map(|mut provider| {
+                                provider.display_name = provider.display_name.trim().to_string();
+                                provider.binary_path = provider
+                                    .binary_path
+                                    .and_then(|path| crate::canonical_id(&path));
+                                provider.version = provider
+                                    .version
+                                    .and_then(|version| crate::canonical_id(&version));
+                                provider
+                            })
+                            .collect(),
+                        |provider| &mut provider.kind,
+                    );
                     self.settings_page.providers_loaded = true;
                 }
                 if let Some(map) = result
@@ -102,6 +116,25 @@ impl Koko {
                         .accounts
                         .into_iter()
                         .filter_map(|mut account| {
+                            account.name = account.name.trim().to_string();
+                            account.color =
+                                account.color.and_then(|color| crate::canonical_id(&color));
+                            account.directory =
+                                account.directory.and_then(|dir| crate::canonical_id(&dir));
+                            if let Some(identity) = &mut account.identity {
+                                identity.email = identity
+                                    .email
+                                    .take()
+                                    .and_then(|email| crate::canonical_id(&email));
+                                identity.plan = identity
+                                    .plan
+                                    .take()
+                                    .and_then(|plan| crate::canonical_id(&plan));
+                                identity.organization = identity
+                                    .organization
+                                    .take()
+                                    .and_then(|org| crate::canonical_id(&org));
+                            }
                             account.provider.kind = crate::canonical_id(&account.provider.kind)?;
                             account.provider.instance =
                                 crate::canonical_id(&account.provider.instance)?;
@@ -126,9 +159,11 @@ impl Koko {
                         // Keyed by provider kind: a padded
                         // spelling matches no provider row.
                         if let Some(kind) = crate::canonical_id(&json_str(entry, "kind")) {
-                            self.settings_page
-                                .harness_updates
-                                .insert(kind, entry.clone());
+                            // The stored row's own kind reads
+                            // canonical too, not just its key.
+                            let mut entry = entry.clone();
+                            crate::trim_json_field(&mut entry, "kind");
+                            self.settings_page.harness_updates.insert(kind, entry);
                         }
                     }
                 }
@@ -156,16 +191,46 @@ impl Koko {
             }
             "settings.acp.agents" => {
                 if let Ok(list) = AcpAgentsListResult::deserialize(result) {
-                    self.settings_page.acp_agents =
-                        crate::dedupe_by_id(list.agents, |agent| &mut agent.instance);
+                    self.settings_page.acp_agents = crate::dedupe_by_id(
+                        list.agents
+                            .into_iter()
+                            .map(|mut agent| {
+                                agent.name = agent.name.trim().to_string();
+                                agent.latest_version = agent
+                                    .latest_version
+                                    .and_then(|version| crate::canonical_id(&version));
+                                // The raw definition's program/
+                                // version render verbatim.
+                                crate::trim_json_field(&mut agent.agent, "program");
+                                crate::trim_json_field(&mut agent.agent, "version");
+                                crate::trim_json_field(&mut agent.agent, "source");
+                                agent.permission_modes = agent
+                                    .permission_modes
+                                    .iter()
+                                    .filter_map(|mode| crate::canonical_id(mode))
+                                    .collect();
+                                agent
+                            })
+                            .collect(),
+                        |agent| &mut agent.instance,
+                    );
                     self.settings_page.acp_loaded = true;
                     self.settings_page.acp_problem.clear();
                 }
             }
             "settings.acp.registry" => {
                 if let Ok(list) = AcpRegistryResult::deserialize(result) {
-                    self.settings_page.acp_registry =
-                        crate::dedupe_by_id(list.agents, |agent| &mut agent.id);
+                    self.settings_page.acp_registry = crate::dedupe_by_id(
+                        list.agents
+                            .into_iter()
+                            .map(|mut agent| {
+                                agent.name = agent.name.trim().to_string();
+                                agent.version = agent.version.trim().to_string();
+                                agent
+                            })
+                            .collect(),
+                        |agent| &mut agent.id,
+                    );
                     self.settings_page.acp_registry_loaded = true;
                 }
                 if let Some(problem) = result.get("problem").and_then(Json::as_str) {
@@ -243,8 +308,27 @@ impl Koko {
             }
             "settings.tokens" => {
                 if let Ok(list) = AccessTokensResult::deserialize(result) {
-                    self.settings_page.tokens =
-                        crate::dedupe_by_id(list.tokens, |token| &mut token.id);
+                    // A padded `bootstrap` label slipped
+                    // past the hidden-token filter; role and
+                    // scopes render/compare verbatim.
+                    self.settings_page.tokens = crate::dedupe_by_id(
+                        list.tokens
+                            .into_iter()
+                            .map(|mut token| {
+                                token.label = token.label.trim().to_string();
+                                token.role = token.role.and_then(|role| crate::canonical_id(&role));
+                                let mut seen = std::collections::HashSet::new();
+                                token.scopes = token
+                                    .scopes
+                                    .iter()
+                                    .filter_map(|scope| crate::canonical_id(scope))
+                                    .filter(|scope| seen.insert(scope.clone()))
+                                    .collect();
+                                token
+                            })
+                            .collect(),
+                        |token| &mut token.id,
+                    );
                     self.settings_page.tokens_loaded = true;
                 }
             }
@@ -257,11 +341,18 @@ impl Koko {
                 );
             }
             "settings.exposure" => {
-                self.settings_page.exposure = Some(result.clone());
+                // The mode word picks its segmented option
+                // verbatim; padding matches no option.
+                let mut exposure = result.clone();
+                crate::trim_json_field(&mut exposure, "tailscale_mode");
+                self.settings_page.exposure = Some(exposure);
                 self.settings_page.exposure_problem.clear();
             }
             "settings.storage.stats" => {
-                if let Ok(stats) = StorageStats::deserialize(result) {
+                if let Ok(mut stats) = StorageStats::deserialize(result) {
+                    // Category ids key the size lookups
+                    // verbatim; padded reads as zero bytes.
+                    stats.categories = crate::canonical_json_rows(stats.categories, "id");
                     let moving = json_bool(result, "moving_images");
                     self.settings_page.storage = Some(stats);
                     self.settings_page.storage_phase = if moving {
@@ -285,7 +376,11 @@ impl Koko {
             }
             "settings.daemon_update.status" | "settings.daemon_update.check" => {
                 self.settings_page.daemon_update_busy = false;
-                if let Ok(status) = DaemonUpdateStatus::deserialize(result) {
+                if let Ok(mut status) = DaemonUpdateStatus::deserialize(result) {
+                    status.current = status.current.trim().to_string();
+                    status.available = status
+                        .available
+                        .and_then(|version| crate::canonical_id(&version));
                     self.settings_page.daemon_update = Some(status);
                     self.settings_page.daemon_update_problem.clear();
                 }
@@ -300,13 +395,29 @@ impl Koko {
                 );
             }
             "settings.daemon.info" => {
-                self.settings_page.daemon_info = Some(result.clone());
+                // Feature words gate sections verbatim (a
+                // padded `acp.agents.v1` hid ACP); the
+                // about rows render the rest as-is.
+                let mut info = result.clone();
+                crate::canonical_json_words(&mut info, "features");
+                for field in ["version", "hostname", "os", "arch", "data_dir"] {
+                    crate::trim_json_field(&mut info, field);
+                }
+                self.settings_page.daemon_info = Some(info);
             }
             "settings.activity" => {
                 self.settings_page.activity = Some(result.clone());
             }
             "settings.network.status" | "settings.network.changed" => {
-                self.settings_page.network_status = Some(result.clone());
+                // Member/found/outbox ids fire rename,
+                // pause, remove, merge, and retry verbatim:
+                // padded twins match no action arg check, a
+                // blank id names no machine or entry.
+                let mut status = result.clone();
+                crate::canonical_json_list(&mut status, "members", "machine_id");
+                crate::canonical_json_list(&mut status, "found", "found_id");
+                crate::canonical_json_list(&mut status, "outbox", "id");
+                self.settings_page.network_status = Some(status);
                 self.settings_page.machines_problem.clear();
                 self.settings_page.machine_code.clear();
             }
@@ -326,18 +437,26 @@ impl Koko {
             }
             "settings.network.doctor" => {
                 self.settings_page.doctor_busy = false;
-                self.settings_page.doctor_results = result
-                    .get("checks")
-                    .and_then(Json::as_array)
-                    .cloned()
-                    .unwrap_or_default();
+                self.settings_page.doctor_results = crate::canonical_json_rows(
+                    result
+                        .get("checks")
+                        .and_then(Json::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    "id",
+                );
             }
             "settings.integrations" => {
-                self.settings_page.integrations = result
-                    .get("integrations")
-                    .and_then(Json::as_array)
-                    .cloned()
-                    .unwrap_or_default();
+                // Row ids fire the change action and key
+                // the busy state verbatim.
+                self.settings_page.integrations = crate::canonical_json_rows(
+                    result
+                        .get("integrations")
+                        .and_then(Json::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    "id",
+                );
                 self.settings_page.integrations_loaded = true;
                 self.settings_page.integrations_problem.clear();
             }
@@ -346,19 +465,37 @@ impl Koko {
                 self.settings_fetch_tab(store);
             }
             "settings.skills" => {
-                self.settings_page.skills = Some(result.clone());
+                // Machine ids fire copy-missing, skill
+                // names fire copy, folder homes key rows:
+                // all verbatim, so padded twins and blank
+                // names must fold or drop here.
+                let mut skills = result.clone();
+                crate::canonical_json_list(&mut skills, "machines", "id");
+                crate::canonical_json_list(&mut skills, "skills", "name");
+                crate::canonical_json_list(&mut skills, "folders", "home");
+                self.settings_page.skills = Some(skills);
                 self.settings_page.skills_problem.clear();
             }
             "settings.plugins" => {
-                self.settings_page.plugins = Some(result.clone());
+                // Plugin keys fire copy verbatim; machine
+                // ids key their rows.
+                let mut plugins = result.clone();
+                crate::canonical_json_list(&mut plugins, "machines", "id");
+                crate::canonical_json_list(&mut plugins, "plugins", "key");
+                self.settings_page.plugins = Some(plugins);
                 self.settings_page.plugins_problem.clear();
             }
             "settings.worktrees" => {
-                self.settings_page.worktrees = result
-                    .get("worktrees")
-                    .and_then(Json::as_array)
-                    .cloned()
-                    .unwrap_or_default();
+                // Paths fire clean and key the usage/clean
+                // lines (already canonical) verbatim.
+                self.settings_page.worktrees = crate::canonical_json_rows(
+                    result
+                        .get("worktrees")
+                        .and_then(Json::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    "path",
+                );
                 self.settings_page.worktrees_loaded = true;
                 self.settings_page.worktrees_problem.clear();
             }
@@ -378,15 +515,34 @@ impl Koko {
                 self.settings_fetch_tab(store);
             }
             "settings.computer" => {
-                self.settings_page.computer = Some(result.clone());
+                // Driver/OS words compare verbatim (cursor
+                // switch, permission rows); driver options
+                // render and persist as chosen.
+                let mut computer = result.clone();
+                for field in ["driver", "os", "permission_holder", "display_session"] {
+                    crate::trim_json_field(&mut computer, field);
+                }
+                crate::canonical_json_words(&mut computer, "drivers");
+                self.settings_page.computer = Some(computer);
                 self.settings_page.computer_problem.clear();
             }
             "settings.computer.notes" => {
-                self.settings_page.computer_notes = result
-                    .get("notes")
-                    .and_then(Json::as_array)
-                    .cloned()
-                    .unwrap_or_default();
+                // Note ids fire edit/save/delete and key
+                // the editor; the app rides save/delete.
+                self.settings_page.computer_notes = crate::canonical_json_rows(
+                    result
+                        .get("notes")
+                        .and_then(Json::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                    "id",
+                )
+                .into_iter()
+                .map(|mut note| {
+                    crate::trim_json_field(&mut note, "app");
+                    note
+                })
+                .collect();
             }
             "settings.computer.changed" => {
                 self.surface_call(store, "settings.computer", "computer.status", json!({}));

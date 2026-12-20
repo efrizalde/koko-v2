@@ -217,6 +217,7 @@ impl Koko {
                         .find(|p| crate::same_id(&p.id, &id))
                 {
                     project.id = id;
+                    project.path = project.path.trim().to_string();
                     project.space_id = project
                         .space_id
                         .and_then(|space| crate::canonical_id(&space));
@@ -229,7 +230,17 @@ impl Koko {
             "spaces.list" => {
                 self.shell.spaces_loaded = true;
                 if let Ok(list) = SpacesListResult::deserialize(result) {
-                    let mut spaces = crate::dedupe_by_id(list.spaces, |space| &mut space.id);
+                    let mut spaces = crate::dedupe_by_id(
+                        list.spaces
+                            .into_iter()
+                            .map(|mut space| {
+                                space.name = space.name.trim().to_string();
+                                space.color = space.color.trim().to_string();
+                                space
+                            })
+                            .collect(),
+                        |space| &mut space.id,
+                    );
                     spaces.sort_by_key(|space| space.position);
                     self.shell.spaces = spaces;
                 }
@@ -291,7 +302,7 @@ impl Koko {
                     let title = if info.command.trim().is_empty() {
                         "Terminal".to_string()
                     } else {
-                        info.command
+                        info.command.trim().to_string()
                     };
                     if !self
                         .shell
@@ -343,7 +354,7 @@ impl Koko {
                                 title: if info.command.trim().is_empty() {
                                     "Terminal".to_string()
                                 } else {
-                                    info.command
+                                    info.command.trim().to_string()
                                 },
                                 lines: Vec::new(),
                                 partial: String::new(),
@@ -362,6 +373,8 @@ impl Koko {
                         .filter_map(|item| TaskSummary::deserialize(item).ok())
                         .map(|mut task| {
                             task.thread_id = task.thread_id.trim().to_string();
+                            task.kind = task.kind.trim().to_string();
+                            task.status = task.status.trim().to_string();
                             task
                         })
                         .collect();
@@ -374,7 +387,8 @@ impl Koko {
             "usage.summary" => {
                 self.shell.usage.loading = false;
                 if let Ok(summary) = UsageSummaryResult::deserialize(result) {
-                    self.shell.usage.buckets = summary.buckets;
+                    self.shell.usage.buckets =
+                        crate::dedupe_by_id(summary.buckets, |bucket| &mut bucket.key);
                 }
             }
             "usage.limits" | "usage.limits.changed" => {

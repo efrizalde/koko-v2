@@ -11,14 +11,23 @@ pub fn machines_from_json(result: &Json, local_name: &str) -> Vec<MachineChoice>
     let Some(items) = result.get("machines").and_then(Json::as_array) else {
         return Vec::new();
     };
+    let mut seen = std::collections::HashSet::new();
     items
         .iter()
-        .map(|item| {
+        .filter_map(|item| {
+            // Machine ids pick/route verbatim: a padded
+            // spelling twins the canonical machine, a
+            // blank id names none, repeats list once.
+            let id = crate::canonical_id(&json_str(item, "id"))?;
+            if !seen.insert(id.clone()) {
+                return None;
+            }
             let local = item.get("local").and_then(Json::as_bool).unwrap_or(false);
             let status = item
                 .get("status")
                 .and_then(Json::as_str)
                 .unwrap_or_default()
+                .trim()
                 .to_lowercase();
             let status_detail = if status.contains("offline") || status.contains("away") {
                 "Offline".to_string()
@@ -29,10 +38,10 @@ pub fn machines_from_json(result: &Json, local_name: &str) -> Vec<MachineChoice>
             } else {
                 "Online".to_string()
             };
-            MachineChoice {
-                id: json_str(item, "id"),
+            Some(MachineChoice {
+                id,
                 name: {
-                    let name = json_str(item, "name");
+                    let name = json_str(item, "name").trim().to_string();
                     if name.is_empty() && local {
                         local_name.to_string()
                     } else {
@@ -41,9 +50,8 @@ pub fn machines_from_json(result: &Json, local_name: &str) -> Vec<MachineChoice>
                 },
                 local,
                 status_detail,
-            }
+            })
         })
-        .filter(|machine| !machine.id.is_empty())
         .collect()
 }
 

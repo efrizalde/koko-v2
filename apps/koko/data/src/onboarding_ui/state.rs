@@ -485,7 +485,7 @@ pub enum ZeroImportOutcome {
 /// Maps one import-job project entry to a row state.
 #[must_use]
 pub fn import_row_state(entry: &Json, zero: ZeroImportOutcome) -> ImportRowState {
-    match json_str(entry, "state").as_str() {
+    match json_str(entry, "state").trim() {
         "running" => ImportRowState::Importing {
             done: json_u32(entry, "done"),
             total: json_u32(entry, "total"),
