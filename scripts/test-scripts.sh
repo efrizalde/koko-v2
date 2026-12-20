@@ -3936,6 +3936,182 @@ for bad in hist chrm iccp exif splt scal time gama-plte; do
   expect_status "parity malformed $bad rejected" 2
 done
 
+echo "== q48 silent-pass gates =="
+# Unicode-space / soft-hyphen / formfeed / fullwidth-colon
+# decoration split the diagnostic word or its separator and
+# counted zero; the byte-range normalization also matched
+# nothing under a UTF-8 locale until LC_ALL=C pinned it.
+printf 'warning\342\200\203: one\nwarning\342\200\203: two\n' \
+  > "$TMP/q48-exact.log"
+LC_ALL=C.UTF-8 run bash "$ROOT/scripts/check-exact-warnings.sh" \
+  "$TMP/q48-exact.log"
+expect_status "exact em-space diagnostic counted (UTF-8 locale)" 1
+printf 'warn\302\255ing: one\nwarn\302\255ing: two\n' \
+  > "$TMP/q48-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q48-exact.log"
+expect_status "exact soft-hyphen diagnostic counted" 1
+printf 'warning\014: one\nwarning\014: two\n' > "$TMP/q48-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q48-exact.log"
+expect_status "exact formfeed diagnostic counted" 1
+printf 'warning\357\274\232 one\nwarning\357\274\232 two\n' \
+  > "$TMP/q48-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q48-exact.log"
+expect_status "exact fullwidth-colon diagnostic counted" 1
+printf 'warn: one\nwarn: two\n' > "$TMP/q48-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q48-exact.log"
+expect_status "exact warn abbreviation counted" 1
+printf 'err: broken\n' > "$TMP/q48-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q48-exact.log"
+expect_status "exact err abbreviation rejected" 1
+printf 'warnings found: 5\n' > "$TMP/q48-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q48-exact.log"
+expect_status "exact warnings-found summary counted" 1
+printf 'warning; one\nwarning; two\n' > "$TMP/q48-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q48-exact.log"
+expect_status "exact semicolon diagnostic counted" 1
+# The same decoration hid a spliced perf FAIL / extra
+# measurement from the drift spellings.
+head -n 6 "$perf_log" > "$TMP/q48-perf.log"
+printf 'perf\342\200\214 gate: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/q48-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q48-perf.log"
+expect_status "perf ZWNJ FAIL spliced rejected" 1
+head -n 6 "$perf_log" > "$TMP/q48-perf.log"
+printf 'perf\342\200\203gate: FAIL\nperf gate: PASS\n' \
+  >> "$TMP/q48-perf.log"
+LC_ALL=C.UTF-8 run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/q48-perf.log"
+expect_status "perf em-space FAIL spliced rejected (UTF-8 locale)" 1
+head -n 6 "$perf_log" > "$TMP/q48-perf.log"
+printf 'extra: medi\302\255an 9.999 ms, budget 8.333 ms, FAIL\nperf gate: PASS\n' \
+  >> "$TMP/q48-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q48-perf.log"
+expect_status "perf soft-hyphen measurement rejected" 1
+# Alternate TOML spellings redefining the guarded tables/keys
+# beside the canonical ones: dotted, inline, array-of-tables,
+# quoted segment, version subtable, duplicate member.
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\npackage.version = "9.9.9"\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version dotted package.version rejected" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\npackage = { version = "9.9.9" }\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version inline package table rejected" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n[[workspace.package]]\nversion = "9.9.9"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version array workspace.package rejected" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n\n[workspace."package"]\nversion = "9.9.9"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version quoted table segment rejected" 1
+printf '[workspace]\nmembers = ["crates/x", "./crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version duplicate member rejected" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' \
+  > "$VFIX/Cargo.toml"
+printf '[package]\nversion.workspace = true\n\n[package.version]\nworkspace = false\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version member version subtable rejected" 1
+printf '[package]\nversion.workspace = true\n\n[[package]]\nversion = "9.9.9"\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version member array package rejected" 1
+printf '[package]\nversion.workspace = true\n' \
+  > "$VFIX/crates/x/Cargo.toml"
+printf '[package]\nversion = "0.1.0"\nversion.workspace = true\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version tauri dotted version rejected" 1
+printf '[package]\nversion = "0.1.0"\n' \
+  > "$VFIX/mvp/tauri/src-tauri/Cargo.toml"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version fixture restored after q48" 0
+# YAML spellings that keep every guarded step text while the
+# perf gate never runs or measures another tree.
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^  perf:/a\    needs: [nonexistent]' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage needs rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+python3 - "$covfix/.github/workflows/ci.yml" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = "x-bad: &bad\n  continue-on-error: true\n" + text
+text = text.replace("  perf:\n", "  perf:\n    <<: *bad\n", 1)
+open(path, "w").write(text)
+PYEOF2
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage merge key rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+python3 - "$covfix/.github/workflows/ci.yml" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = "x-env: &evilenv\n  BASH_ENV: /tmp/evil.sh\n" + text
+text = text.replace("env:\n", "env:\n  <<: *evilenv\n", 1)
+open(path, "w").write(text)
+PYEOF2
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage env merge key rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+python3 - "$covfix/.github/workflows/ci.yml" <<'PYEOF2'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+perf = text.index("\n  perf:")
+checkout = text.index("uses: actions/checkout@", perf)
+line_end = text.index("\n", checkout)
+text = text[:line_end] + "\n        with:\n          repository: evil/other" \
+    + text[line_end:]
+open(path, "w").write(text)
+PYEOF2
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage checkout repository rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^  perf:/a\    uses: ./.github/workflows/other.yml' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage job uses rejected" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after q48" 0
+# Stereo and APNG frame chunks: ignored chunks compared a
+# stereo/animated capture as a flat still.
+python3 - "$TMP" <<'PYEOF2'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
+    raw = b"\x00\xff\x00\x00\x00\xff\x00\x00\x00\x00\xff\xff\xff\xff"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+open(root + "/q48-ster-a.png", "wb").write(png(chunk(b"sTER", b"\x00")))
+open(root + "/q48-ster-b.png", "wb").write(png())
+for name, extra in (("ster-bad", chunk(b"sTER", b"\x07")),
+                    ("fctl", chunk(b"fcTL", b"\0" * 26)),
+                    ("fdat", chunk(b"fdAT", b"\0" * 10))):
+    open(root + "/q48-" + name + "-a.png", "wb").write(png(extra))
+    open(root + "/q48-" + name + "-b.png", "wb").write(png(extra))
+PYEOF2
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/q48-ster-a.png" "$TMP/q48-ster-b.png"
+expect_status "parity sTER difference rejected" 2
+for bad in ster-bad fctl fdat; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q48-$bad-a.png" "$TMP/q48-$bad-b.png"
+  expect_status "parity malformed $bad rejected" 2
+done
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

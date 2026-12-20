@@ -158,7 +158,7 @@ def _samples(row_bytes, count, bit_depth):
 # screenshots that display differently as 100% identical.
 RENDER_META = {b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"bKGD",
                b"pHYs", b"sBIT", b"eXIf", b"cICP", b"mDCv",
-               b"cLLi", b"hIST", b"oFFs", b"sCAL"}
+               b"cLLi", b"hIST", b"oFFs", b"sCAL", b"sTER"}
 KNOWN_CRITICAL = {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
 
 
@@ -279,7 +279,8 @@ def _decode_png(path):
                 raise PngError("%s: %s chunk after IDAT"
                                % (path, ctype.decode("latin-1")))
             if palette is not None and ctype in (
-                    b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT"):
+                    b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT",
+                    b"sTER"):
                 # Colour chunks precede PLTE; after it they
                 # are not the rendering the file claims.
                 raise PngError("%s: %s chunk after PLTE"
@@ -289,13 +290,19 @@ def _decode_png(path):
             # gAMA compared as identical rendering metadata.
             fixed = {b"gAMA": 4, b"cHRM": 32, b"sRGB": 1,
                      b"pHYs": 9, b"cICP": 4, b"mDCv": 24,
-                     b"cLLi": 8, b"oFFs": 9}
+                     b"cLLi": 8, b"oFFs": 9, b"sTER": 1}
             if ctype in fixed and length != fixed[ctype]:
                 raise PngError("%s: %s chunk is %d bytes, want %d"
                                % (path, ctype.decode("latin-1"),
                                   length, fixed[ctype]))
             if ctype == b"sRGB" and chunk[0] > 3:
                 raise PngError("%s: bad sRGB rendering intent %d"
+                               % (path, chunk[0]))
+            if ctype == b"sTER" and chunk[0] > 1:
+                # Stereo mode byte: 0 cross-fuse, 1 diverging.
+                # Ignoring sTER compared a stereo capture with
+                # a flat one as identical pixels.
+                raise PngError("%s: bad sTER mode %d"
                                % (path, chunk[0]))
             # Values, not just lengths: two copies of the same
             # malformed rendering chunk (zero gamma, a pHYs
@@ -452,10 +459,14 @@ def _decode_png(path):
             # timestamp difference is not a rendering diff,
             # so it is dropped from the compared metadata.
             meta[b"tIME"] = b""
-        elif ctype == b"acTL":
+        elif ctype in (b"acTL", b"fcTL", b"fdAT"):
             # APNG: only the first frame would compare; an
-            # animated capture is not a screenshot pair.
-            raise PngError("%s: animated PNG (acTL) unsupported" % path)
+            # animated capture is not a screenshot pair. fcTL/
+            # fdAT without acTL are the same animation frames
+            # wearing no header chunk; ignoring them compared
+            # the static frame as the whole capture.
+            raise PngError("%s: animated PNG (%s) unsupported"
+                           % (path, ctype.decode("latin-1")))
         elif 65 <= ctype[0] <= 90 and ctype not in KNOWN_CRITICAL:
             # Unknown critical chunk: PNG readers must refuse
             # the image, so comparing its pixels as if the

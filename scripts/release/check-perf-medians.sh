@@ -83,10 +83,30 @@ while IFS= read -r line || [ -n "$line" ]; do
   # does for diagnostics.
   esc=$(printf '\033'); bel=$(printf '\007')
   bom=$(printf '\357\273\277'); nbsp=$(printf '\302\240')
-  zwsp=$(printf '\342\200\213')
-  line=$(printf '%s' "$line" \
-    | sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
-    | sed -e "s/$bom//g" -e "s/$nbsp/ /g" -e "s/$zwsp//g" \
+  zwsp=$(printf '\342\200\213'); zwnj=$(printf '\342\200\214')
+  zwj=$(printf '\342\200\215'); wj=$(printf '\342\201\240')
+  # The rest of the decoration family, as check-exact-warnings
+  # normalizes it: Unicode spaces, soft hyphen and friends
+  # split 'perf gate'/'median' so a spliced FAIL or an extra
+  # measurement matched no drift spelling and was ignored
+  # while the canonical lines passed.
+  uspace=$(printf '\342\200'); uspace_lo=$(printf '\200')
+  uspace_hi=$(printf '\212'); nnbsp=$(printf '\342\200\257')
+  mmsp=$(printf '\342\201\237'); idsp=$(printf '\343\200\200')
+  ogham=$(printf '\341\232\200'); shy=$(printf '\302\255')
+  mvs=$(printf '\341\240\216'); cgj=$(printf '\314\217')
+  vs16=$(printf '\357\270\217'); fwcolon=$(printf '\357\274\232')
+  # LC_ALL=C: byte-range brackets match nothing in a UTF-8
+  # locale, where the U+2000-U+200A spaces survived intact.
+  line=$(printf '%s' "$line" | tr '\013\014' '  ' \
+    | LC_ALL=C sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
+    | LC_ALL=C sed -e "s/$bom//g" -e "s/$nbsp/ /g" -e "s/$zwsp//g" \
+          -e "s/$zwnj//g" -e "s/$zwj//g" -e "s/$wj//g" \
+          -e "s/$uspace[$uspace_lo-$uspace_hi]/ /g" \
+          -e "s/$nnbsp/ /g" -e "s/$mmsp/ /g" -e "s/$idsp/ /g" \
+          -e "s/$ogham/ /g" -e "s/$fwcolon/:/g" \
+          -e "s/$shy//g" -e "s/$mvs//g" -e "s/$cgj//g" \
+          -e "s/$vs16//g" \
           -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
           -e "s/$esc[()][A-Za-z0-9]//g" \
           -e "s/$esc[@-Z\\\\-_]//g")

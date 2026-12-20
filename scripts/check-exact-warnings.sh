@@ -87,6 +87,25 @@ zwsp=$(printf '\342\200\213')
 zwnj=$(printf '\342\200\214')
 zwj=$(printf '\342\200\215')
 wj=$(printf '\342\201\240')
+# The rest of the decoration family: Unicode spaces (U+2000-
+# U+200A, U+202F, U+205F, U+3000, U+1680) separate the word
+# from its colon exactly like NBSP, soft hyphen / Mongolian
+# vowel separator / combining grapheme joiner / variation
+# selector split the word itself like ZWSP, and a fullwidth
+# colon is the same separator in a CJK-exported log. Each
+# counted zero warnings before normalization.
+uspace=$(printf '\342\200')
+uspace_lo=$(printf '\200')
+uspace_hi=$(printf '\212')
+nnbsp=$(printf '\342\200\257')
+mmsp=$(printf '\342\201\237')
+idsp=$(printf '\343\200\200')
+ogham=$(printf '\341\232\200')
+shy=$(printf '\302\255')
+mvs=$(printf '\341\240\216')
+cgj=$(printf '\314\217')
+vs16=$(printf '\357\270\217')
+fwcolon=$(printf '\357\274\232')
 # CR is a line separator too: a terminal log's progress line
 # overwritten by a warning ("building...\rwarning[a]: ...")
 # is one physical line, and '^warning' counted none of it.
@@ -104,10 +123,17 @@ wj=$(printf '\342\201\240')
 # space ("warning<NBSP>: x" counted zero), zero-width
 # joiners/spaces and a mid-line BOM split the diagnostic word
 # itself; normalize all of them before counting.
-clean=$(printf '%s\n' "$out" | tr '\r' '\n' \
-  | sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
-  | sed -e "s/$bom//g" -e "s/$nbsp/ /g" \
+# LC_ALL=C: the byte-range bracket below is not a character
+# range in a UTF-8 locale, where sed silently matched none
+# of the U+2000-U+200A spaces (CI's C.UTF-8 included).
+clean=$(printf '%s\n' "$out" | tr '\r\013\014' '\n  ' \
+  | LC_ALL=C sed -E -e "s/$esc[]PX^_][^$bel$esc]*($bel|$esc\\\\)//g" \
+  | LC_ALL=C sed -e "s/$bom//g" -e "s/$nbsp/ /g" \
         -e "s/$zwsp//g" -e "s/$zwnj//g" -e "s/$zwj//g" -e "s/$wj//g" \
+        -e "s/$uspace[$uspace_lo-$uspace_hi]/ /g" \
+        -e "s/$nnbsp/ /g" -e "s/$mmsp/ /g" -e "s/$idsp/ /g" \
+        -e "s/$ogham/ /g" -e "s/$fwcolon/:/g" \
+        -e "s/$shy//g" -e "s/$mvs//g" -e "s/$cgj//g" -e "s/$vs16//g" \
         -e "s/$esc\[[0-?]*[ -\/]*[@-~]//g" \
         -e "s/$esc[()][A-Za-z0-9]//g" \
         -e "s/$esc[@-Z\\\\-_]//g")
@@ -135,7 +161,7 @@ count_diag() { # <error|warning|fatal>
       # are the same diagnostic under format drift; counting
       # zero of them passed any ceiling by construction.
       pat = "(^|[^a-z])(\\[[ \t]*)?" word \
-            "[ \t]*(\\]|\\[|:|!|-[ \t]|" \
+            "[ \t]*(\\]|\\[|:|;|!|-[ \t]|" \
             "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?)"
       while (match(line, pat)) {
         n++
@@ -224,15 +250,30 @@ count_summary() { # <warning|error>
         }
         rest = substr(rest, RSTART + RLENGTH)
       }
+      # "warnings found: 5" is the same summary with the count
+      # after a participle instead of directly after the word.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word "s?[ \t]+found[ \t]*[:=][ \t]*([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
     }
     END { print best + 0 }'
 }
 errors=$(count_diag error)
 # A fatal diagnostic is a failed check with no error line:
 # "fatal: ..." alone passed the ceiling exactly like an
-# error-only log did before errors were counted.
+# error-only log did before errors were counted. The
+# abbreviated spellings (warn:/err:) are the same diagnostics
+# under format drift and counted zero of either.
 fatals=$(count_diag fatal)
-errors=$((errors + fatals))
+errs=$(count_diag err)
+errors=$((errors + fatals + errs))
 error_summary=$(count_summary error)
 [ "$error_summary" -gt "$errors" ] && errors=$error_summary
 if [ "$errors" -gt 0 ]; then
@@ -240,6 +281,8 @@ if [ "$errors" -gt 0 ]; then
   exit 1
 fi
 count=$(count_diag warning)
+warns=$(count_diag warn)
+count=$((count + warns))
 warning_summary=$(count_summary warning)
 [ "$warning_summary" -gt "$count" ] && count=$warning_summary
 echo "exact check warnings: $count (ceiling $ceiling)"
