@@ -252,7 +252,9 @@ impl Koko {
                 // explicit "" all-projects form: reading it
                 // as "" would open the dialog and refetch
                 // unscoped, wiping query and cursor.
-                if let Some(project) = arg_str_opt(args, 0) {
+                if let Some(project) = arg_str_opt(args, 0)
+                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                {
                     frames.extend(self.shell_archived_open(if project.is_empty() {
                         None
                     } else {
@@ -347,9 +349,11 @@ impl Koko {
                     _ => None,
                 };
                 if let (Some(kind), Some(model), Some(effort), Some(mode)) = (
-                    arg_str_opt(args, 0),
-                    arg_str_opt(args, 1),
-                    arg_str_opt(args, 2),
+                    arg_str_opt(args, 0).filter(|kind| !kind.trim().is_empty()),
+                    arg_str_opt(args, 1)
+                        .filter(|model| model.is_empty() || !model.trim().is_empty()),
+                    arg_str_opt(args, 2)
+                        .filter(|effort| effort.is_empty() || !effort.trim().is_empty()),
                     mode,
                 ) {
                     frames.extend(self.shell_coordinator_switch(
@@ -386,7 +390,9 @@ impl Koko {
             "sessionsOpen" => {
                 // As archivedOpen: a bogus project arg opens
                 // no all-projects dialog and clears no filter.
-                if let Some(project) = arg_str_opt(args, 0) {
+                if let Some(project) = arg_str_opt(args, 0)
+                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                {
                     frames.extend(self.shell_sessions_open(if project.is_empty() {
                         None
                     } else {
@@ -405,13 +411,17 @@ impl Koko {
             // non-string arg names no filter and must not
             // clear the chosen one (or refetch unfiltered).
             "sessionsAgent" => {
-                if let Some(kind) = arg_str_opt(args, 0) {
+                if let Some(kind) =
+                    arg_str_opt(args, 0).filter(|kind| kind.is_empty() || !kind.trim().is_empty())
+                {
                     self.shell.sessions.agent = if kind.is_empty() { None } else { Some(kind) };
                     frames.extend(self.shell_sessions_fetch());
                 }
             }
             "sessionsProject" => {
-                if let Some(project) = arg_str_opt(args, 0) {
+                if let Some(project) = arg_str_opt(args, 0)
+                    .filter(|project| project.is_empty() || !project.trim().is_empty())
+                {
                     self.shell.sessions.project = if project.is_empty() {
                         None
                     } else {
@@ -543,7 +553,7 @@ impl Koko {
                 if let (Some(kind), Some(title), Some(ref_id)) = (
                     TabKind::from_id(&arg_str(args, 0)),
                     arg_str_opt(args, 1),
-                    arg_str_opt(args, 2).filter(|r| !r.is_empty()),
+                    arg_str_opt(args, 2).filter(|r| !r.trim().is_empty()),
                 ) {
                     frames.extend(self.shell_dock_open_tab(kind, title, ref_id));
                 }
@@ -658,7 +668,7 @@ impl Koko {
                 // No picker row names an empty harness kind.
                 if let (Some(fork), Some(kind)) = (
                     &mut self.shell.fork,
-                    arg_str_opt(args, 0).filter(|k| !k.is_empty()),
+                    arg_str_opt(args, 0).filter(|k| !k.trim().is_empty()),
                 ) {
                     fork.provider_kind = kind;
                 }
@@ -780,7 +790,7 @@ impl Koko {
             "selectThreadShell" => {
                 // An empty/missing id names no thread; selecting
                 // "" would wipe the open transcript and draft.
-                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.is_empty()) {
+                if let Some(id) = arg_str_opt(args, 0).filter(|id| !id.trim().is_empty()) {
                     frames.extend(self.shell_select_thread(&id));
                 }
             }

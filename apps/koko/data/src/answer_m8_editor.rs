@@ -196,7 +196,7 @@ impl Koko {
                     // No picker row names an empty project or
                     // provider; "" there is a bogus arg, not a
                     // choice (model "" is the default row).
-                    "project" if !value.is_empty() => self.m8_editor.project_id = value,
+                    "project" if !value.trim().is_empty() => self.m8_editor.project_id = value,
                     "timing"
                         if matches!(
                             value.as_str(),
@@ -217,7 +217,7 @@ impl Koko {
                         self.m8_editor.timing_kind = value;
                     }
                     "days" => self.m8_editor.days = value,
-                    "provider" if !value.is_empty() => {
+                    "provider" if !value.trim().is_empty() => {
                         self.m8_editor.provider_kind = value;
                         self.m8_editor.model.clear();
                         self.m8_editor.provider_instance = self
@@ -228,7 +228,9 @@ impl Koko {
                             .and_then(|p| p.instances.first().cloned())
                             .unwrap_or_else(|| "default".to_string());
                     }
-                    "model" => self.m8_editor.model = value,
+                    "model" if value.is_empty() || !value.trim().is_empty() => {
+                        self.m8_editor.model = value;
+                    }
                     _ => {}
                 }
                 self.announce();

@@ -220,7 +220,7 @@ impl Koko {
                 let (Some(kind), Some(model)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
                     return ok();
                 };
-                if kind.is_empty() {
+                if kind.trim().is_empty() || (!model.is_empty() && model.trim().is_empty()) {
                     return ok();
                 }
                 let frames = self.pick_model(&kind, &model);
@@ -231,7 +231,7 @@ impl Koko {
                 // An empty/missing kind names no agent: it
                 // would clear the chosen agent, reset the cap,
                 // and fetch a catalog for kind "".
-                let Some(kind) = arg_str_opt(args, 0).filter(|k| !k.is_empty()) else {
+                let Some(kind) = arg_str_opt(args, 0).filter(|k| !k.trim().is_empty()) else {
                     return ok();
                 };
                 self.composer.model_agent = kind;
@@ -270,7 +270,7 @@ impl Koko {
                 let (Some(kind), Some(model)) = (arg_str_opt(args, 0), arg_str_opt(args, 1)) else {
                     return ok();
                 };
-                if kind.is_empty() || model.is_empty() {
+                if kind.trim().is_empty() || model.trim().is_empty() {
                     return ok();
                 }
                 self.toggle_favorite(&kind, &model);
@@ -279,7 +279,9 @@ impl Koko {
             "pickEffort" => {
                 // Missing/non-string keeps the chosen effort;
                 // explicit "" is the default row and clears.
-                let Some(level) = arg_str_opt(args, 0) else {
+                let Some(level) = arg_str_opt(args, 0)
+                    .filter(|level| level.is_empty() || !level.trim().is_empty())
+                else {
                     return ok();
                 };
                 let frames = self.pick_effort(&level);
@@ -303,7 +305,9 @@ impl Koko {
             "pickBranch" => {
                 // Missing/non-string keeps the chosen branch;
                 // explicit "" is the default-branch row.
-                let Some(name) = arg_str_opt(args, 0) else {
+                let Some(name) =
+                    arg_str_opt(args, 0).filter(|name| name.is_empty() || !name.trim().is_empty())
+                else {
                     return ok();
                 };
                 self.composer.base_branch = if name.is_empty() { None } else { Some(name) };
