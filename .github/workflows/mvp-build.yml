@@ -341,7 +341,7 @@ jobs:
       # windows-latest proof rides this job: styled-field paint,
       # the upload seam codec, and the carrier posting a staged
       # file body to a local server.
-      - name: Fork slice tests (field paint, attachment upload)
+      - name: Fork slice tests (field paint, upload, editor, svg)
         shell: bash
         run: |
           cd "$RUNNER_TEMP/exact"
@@ -353,6 +353,11 @@ jobs:
           cargo test --locked --release -p exact-linux --test pictures symbol
           cargo test --locked --release -p exact-linux --test pictures current_color
           cargo test --locked --release -p exact-windows --lib images::tests::an_http_image_fetches_then_caches
+          cargo test --locked --release -p exact-linux --test pixels a_native_painter_is_offered
+          cargo test --locked --release -p exact-windows-editor authored_pitch
+          cargo test --locked --release -p exact-windows-editor caret_advance
+          cargo test --locked --release -p exact-linux --test pictures inline_svg
+          cargo test --locked --release -p exact-windows --lib inline_
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
