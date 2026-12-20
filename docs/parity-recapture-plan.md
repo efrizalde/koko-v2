@@ -191,3 +191,54 @@ The pure logic behind paste/drop/pick/diff-comments is covered
 at core level instead (`docs/m9-transcript-composer.md`,
 driver-test format-7 equivalents); the host constructs
 themselves remain untestable hostless.
+
+## Forma token disposition (2026-12-20, round 45)
+
+Every token in `apps/koko/app.forma` was checked against
+`app.contract` usage. Exactly four were defined but unused;
+disposition per token, measured against the committed reference
+captures (no invented values):
+
+- `button.primary` / `button.primaryText` — wired. The
+  onboarding hero CTA ("Get started") in
+  `parity/shell/reference/onboarding-{dark,light}-1280x820.png`
+  is an inverted pill (x 568–710, y 532–575): fill `#f1f0ea`
+  dark / `#151515` light, exactly `button.primary`, with the
+  inverse label. The contract painted it `accent.control` blue;
+  it now uses `button.primary` + `button.primaryText`. Other
+  primary-action buttons still use `accent.control`: no capture
+  covers those surfaces (settings/dock/projects/requests were
+  never captured, see table above), and the reference captures
+  that do exist show blue only in small control glyphs, never
+  as a button fill — so each remaining surface is a recapture
+  question, not a blanket swap. Decide per surface when its
+  pair is captured; do not flip them on inference.
+- `surface.under` — kept, unused. Its transcribed role
+  (`crates/koko-ui` tokens) is the window background behind the
+  workspace card, but the shell captures measure the
+  titlebar/rail/gutters as `surface.frame` (`#2a2a2a` dark,
+  `#deddd7` light) and the card as `surface.content`; no
+  visible surface measures `surface.under` (`#f1f0ea` /
+  `#141414`). The `#141414` pixels in dark captures form the
+  shadow band under the banner pill and composer popovers,
+  which the contract has no shadow construct for. Wiring it
+  anywhere today would diverge from the measured reference.
+  Revisit if a capture shows an under-surface or the contract
+  gains shadows.
+- `ring.focus` — kept, unused. No reference capture shows a
+  focus ring: the composer log records the reference textarea
+  explicitly ringless (platform ring suppressed), and the
+  search palette capture shows no ring on the focused field.
+  The contract also has no outline/focus-visible construct in
+  use (outline was removed as cosmetic, see driver tests
+  above). Rename inputs use a 1px `accent.control` border;
+  swapping in the 85%-alpha ring value without a capture would
+  be a guess. Revisit with a keyboard-focus capture (M2
+  focused state was never captured).
+
+Removal was considered for the two kept tokens and rejected:
+`app.forma` mirrors the transcribed reference palette in
+`crates/koko-ui/src/tokens.rs`, so deleting a token here alone
+desyncs the mirror, and both tokens name real reference roles
+whose surfaces are simply uncaptured. All other forma tokens
+are consumed by the contract.
