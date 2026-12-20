@@ -423,4 +423,26 @@ mod tests {
         assert_eq!(ResizeTarget::Dock.panned_width(100.0, 0.0), 416.0);
         assert_eq!(ResizeTarget::Sidebar.panned_width(999.0, 0.0), 480.0);
     }
+
+    #[test]
+    fn panned_width_negative_zero_and_subnormal_inputs() {
+        // Signed zero and subnormal widths/deltas are just
+        // tiny numbers: they clamp like any out-of-bounds
+        // width and never produce a negative or NaN layout.
+        assert_eq!(ResizeTarget::Sidebar.panned_width(-0.0, -0.0), 208.0);
+        assert_eq!(ResizeTarget::Dock.panned_width(-0.0, 0.0), 416.0);
+        assert_eq!(
+            ResizeTarget::Sidebar.panned_width(300.0, f64::MIN_POSITIVE),
+            300.0
+        );
+        assert_eq!(
+            ResizeTarget::Dock.panned_width(600.0, -f64::MIN_POSITIVE),
+            600.0
+        );
+        for target in [ResizeTarget::Sidebar, ResizeTarget::Dock] {
+            let (min, max) = target.width_bounds();
+            let width = target.panned_width(f64::MIN_POSITIVE, f64::MIN_POSITIVE);
+            assert!((min..=max).contains(&width), "{target:?} {width}");
+        }
+    }
 }

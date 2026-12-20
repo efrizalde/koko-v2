@@ -74,10 +74,15 @@ pub const TASK_COLUMNS: [TaskStatus; 6] = [
 pub fn tasks_in_column(tasks: &[TaskItem], status: TaskStatus) -> Vec<&TaskItem> {
     let mut out: Vec<&TaskItem> = tasks.iter().filter(|t| t.status == status).collect();
     out.sort_by(|a, b| {
-        a.rank
-            .partial_cmp(&b.rank)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.key.cmp(&b.key))
+        // `total_cmp` keeps the order total when a malformed
+        // rank is NaN (it sorts last) instead of comparing
+        // equal to everything; equal ranks (including -0.0
+        // vs 0.0) still tie-break by key.
+        if a.rank.partial_cmp(&b.rank) == Some(std::cmp::Ordering::Equal) {
+            a.key.cmp(&b.key)
+        } else {
+            a.rank.total_cmp(&b.rank).then_with(|| a.key.cmp(&b.key))
+        }
     });
     out
 }

@@ -34,8 +34,10 @@ below is unreleased development, summarized from git history
   (not parity-proven; re-capture still owed). (M9/M11)
 - Exact 3 migration: contract syntax, `app.json`, data/logic seam
   at framework pin `23ac7cd`, later moved to the `efrizalde/exact`
-  fork rev `59458e6a98` for live topic-announce refresh
-  (`docs/framework-pin.md`, `docs/exact-fork-plan.md`).
+  fork rev `59458e6a98` for live topic-announce refresh,
+  then `8b8171150e` for styled field paint and attachment
+  upload `body_from` (`docs/framework-pin.md`,
+  `docs/exact-fork-plan.md`).
 - Cross-machine login: request-card handoff
   (`requests.login.handoff` with paste-address fallback) and the
   remote account sign-in paste/device-code fallback; the true
@@ -99,8 +101,9 @@ below is unreleased development, summarized from git history
   paste/selection/pan/drop handlers, end lists, percentage
   row insets, and decorations (degrade mode removed, fork
   `348a723a19`), and drag-over dispatch (OLE drop target,
-  fork `82036c8df3`, device-untested); attachment
-  `body_from` cannot cross the module seam, http(s) image
+  fork `82036c8df3`, device-untested) and attachment upload
+  `body_from` plus styled field paint (fork `8b8171150e`,
+  device-untested); http(s) image
   sources and symbol tint do not render, and no run on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is

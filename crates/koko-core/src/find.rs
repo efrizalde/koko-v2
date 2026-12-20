@@ -112,11 +112,15 @@ impl FindState {
         self.error = None;
         let raw = u32::try_from(result.hits.len()).unwrap_or(u32::MAX);
         for hit in result.hits {
-            if !self
-                .hits
-                .iter()
-                .any(|h| h.seq == hit.seq && h.item_id == hit.item_id && h.offset == hit.offset)
-            {
+            // The part is part of the identity: one tool call
+            // can match in its input and its output at the
+            // same offset, and those are two hits, not a repeat.
+            if !self.hits.iter().any(|h| {
+                h.seq == hit.seq
+                    && h.part == hit.part
+                    && h.item_id == hit.item_id
+                    && h.offset == hit.offset
+            }) {
                 self.hits.push(hit);
             }
         }
@@ -636,5 +640,28 @@ mod tests {
             highlight_ranges("abcab", "abc", CaseSensitivity::Sensitive),
             vec![(0, 3)]
         );
+    }
+
+    #[test]
+    fn append_keeps_same_offset_hits_in_different_parts() {
+        // One tool call matching in its input and its output
+        // at the same offset is two hits; dedupe keyed without
+        // the part would drop the second as a repeat.
+        let part_hit = |part: &str| ThreadFindHit {
+            seq: 5,
+            part: part.to_string(),
+            item_id: "call-1".to_string(),
+            offset: 3,
+        };
+        let mut find = FindState::new();
+        find.begin_search("x");
+        find.apply_result(result(vec![part_hit("input")], true), None);
+        assert!(find.append_result(
+            result(vec![part_hit("input"), part_hit("output")], false),
+            1
+        ));
+        let parts: Vec<&str> = find.hits.iter().map(|h| h.part.as_str()).collect();
+        assert_eq!(parts, ["input", "output"]);
+        assert_eq!(find.fetched, 3, "raw count drives the offset");
     }
 }

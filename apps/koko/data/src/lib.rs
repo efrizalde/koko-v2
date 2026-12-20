@@ -107,6 +107,8 @@ mod answer_arms_tests;
 #[cfg(test)]
 mod answer_edge_tests;
 #[cfg(test)]
+mod bogus_arg_tests;
+#[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]
 mod edge_tests;

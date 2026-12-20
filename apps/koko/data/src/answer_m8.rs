@@ -13,18 +13,30 @@ impl Koko {
     ) -> Option<Result<Answer, DataError>> {
         let result = match source {
             "toggleProject" => {
+                // An empty id names no row; toggling it would
+                // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                Self::toggle(&mut self.collapsed, &id);
+                if !id.is_empty() {
+                    Self::toggle(&mut self.collapsed, &id);
+                }
                 Ok(self.persist_ui())
             }
             "toggleMore" => {
+                // An empty id names no row; toggling it would
+                // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                Self::toggle(&mut self.show_all, &id);
+                if !id.is_empty() {
+                    Self::toggle(&mut self.show_all, &id);
+                }
                 Ok(self.persist_ui())
             }
             "toggleOlder" => {
+                // An empty id names no row; toggling it would
+                // persist a junk "" entry in the UI state.
                 let id = arg_str(args, 0);
-                Self::toggle(&mut self.older_open, &id);
+                if !id.is_empty() {
+                    Self::toggle(&mut self.older_open, &id);
+                }
                 Ok(self.persist_ui())
             }
             "moveProject" => {

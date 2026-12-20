@@ -271,14 +271,28 @@ pub fn tailscale_mode_caption(exposure: &Json) -> &'static str {
     }
 }
 
-/// Reads a boolean argument (bool, number, or text).
+/// Reads a boolean argument (bool, number, or text). A
+/// non-finite number is not a switch reading: NaN != 0.0
+/// would read as on.
 #[must_use]
 pub fn arg_bool(args: &[Value], index: usize) -> bool {
     match args.get(index) {
         Some(Value::Bool(value)) => *value,
-        Some(Value::Number(value)) => *value != 0.0,
+        Some(Value::Number(value)) => value.is_finite() && *value != 0.0,
         Some(value) => value.text() == "true",
         None => false,
+    }
+}
+
+/// A switch argument, or `None` when it carries no reading:
+/// missing or not a bool. Arms that persist or send the
+/// value must act on nothing then, instead of reading a
+/// bogus arg as off (or NaN as on) and applying that.
+#[must_use]
+pub fn arg_bool_opt(args: &[Value], index: usize) -> Option<bool> {
+    match args.get(index) {
+        Some(Value::Bool(value)) => Some(*value),
+        _ => None,
     }
 }
 

@@ -1710,3 +1710,129 @@ fn notes_and_tasks_ordering_ties_are_deterministic() {
     assert_eq!(TASK_COLUMNS[0], TaskStatus::Inbox);
     assert_eq!(TASK_COLUMNS[5], TaskStatus::Canceled);
 }
+
+#[test]
+fn find_paging_keeps_same_offset_hits_in_different_parts() {
+    // One tool call matching in its input and its output at
+    // the same offset is two hits; dedupe keyed without the
+    // part would drop the second as a repeat.
+    let page = |parts: &[&str], truncated: bool| -> ThreadsFindResult {
+        serde_json::from_value(serde_json::json!({
+            "hits": parts.iter().map(|part| serde_json::json!({
+                "seq": 5, "part": part, "item_id": "call-1",
+                "offset": 3, "length": 1, "snippet": "x"
+            })).collect::<Vec<_>>(),
+            "truncated": truncated, "total": 2, "through_seq": 9
+        }))
+        .unwrap()
+    };
+    let mut find = FindState::default();
+    find.start(ThreadsFindParams {
+        thread_id: "t1".to_string(),
+        query: "x".to_string(),
+        case_sensitive: None,
+        limit: Some(1),
+        offset: None,
+        from_at: None,
+        to_at: None,
+    })
+    .unwrap();
+    assert!(find.fold_page(&page(&["tool_input"], true), 0));
+    assert!(find.next_page().is_some());
+    assert!(find.fold_page(&page(&["tool_input", "tool_output"], false), 1));
+    assert_eq!(find.hits.len(), 2);
+    assert_eq!(find.loaded, 3, "raw count drives the offset");
+}
+
+#[test]
+fn paging_blank_identities_do_not_collapse_rows() {
+    // History hits keep only the id, so a blank id is
+    // unopenable noise and drops; git-log rows still carry
+    // subject/author, so hashless commits list instead of
+    // collapsing into one.
+    let mut history = HistorySearchState::default();
+    history
+        .start(palette_params(PaletteTab::All, "bug"))
+        .unwrap();
+    let page = koko_protocol::projects::HistorySearchResult {
+        threads: ["", "  ", "a", "a"]
+            .iter()
+            .map(|id| ThreadSearchHit {
+                thread: thread(id, "p1", "2026-12-19T00:00:00Z"),
+                snippet: None,
+                matched_at: None,
+            })
+            .collect(),
+        next_cursor: None,
+    };
+    assert_eq!(history.fold_page(&page), ["a"]);
+    assert_eq!(history.hit_ids, ["a"]);
+
+    let mut graph = GitLogState::default();
+    graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: None,
+        })
+        .unwrap();
+    let commits = |hashes: &[&str], has_more: bool| GitLogResult {
+        commits: hashes
+            .iter()
+            .map(|h| GitLogEntry {
+                hash: (*h).to_string(),
+                subject: format!("subject {h}"),
+                ..GitLogEntry::default()
+            })
+            .collect(),
+        branch: None,
+        has_more,
+    };
+    assert!(graph.fold_page(commits(&["", "a"], true), 0));
+    assert!(graph.next_page().is_some());
+    // The repeated "a" dedupes; the second hashless commit
+    // is a different row and stays.
+    assert!(graph.fold_page(commits(&["", "a"], false), 2));
+    assert_eq!(graph.commits.len(), 3);
+}
+
+#[test]
+fn task_column_nan_and_infinite_ranks_sort_last() {
+    let task = |key: &str, rank: f64| -> TaskItem {
+        let mut item: TaskItem = serde_json::from_value(serde_json::json!({
+            "id": key, "key": key, "scope": "global", "title": key,
+            "status": "todo"
+        }))
+        .unwrap();
+        item.rank = rank;
+        item
+    };
+    let tasks = vec![
+        task("ADE-nan", f64::NAN),
+        task("ADE-inf", f64::INFINITY),
+        task("ADE-2", 2.0),
+        task("ADE-neg-inf", f64::NEG_INFINITY),
+        task("ADE-nan2", f64::NAN),
+        task("ADE-1", 1.0),
+    ];
+    let keys: Vec<&str> = tasks_in_column(&tasks, TaskStatus::Todo)
+        .iter()
+        .map(|t| t.key.as_str())
+        .collect();
+    // A NaN rank must not compare equal to everything and
+    // scramble the column; it sorts after infinity, with
+    // NaN ties broken by key.
+    assert_eq!(
+        keys,
+        [
+            "ADE-neg-inf",
+            "ADE-1",
+            "ADE-2",
+            "ADE-inf",
+            "ADE-nan",
+            "ADE-nan2"
+        ]
+    );
+}
