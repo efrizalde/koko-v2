@@ -273,7 +273,21 @@ while IFS= read -r line || [ -n "$line" ]; do
           echo "perf medians: unparseable median line: $line" >&2
           fail=1
           continue ;;
-      esac ;;
+      esac
+      # The same measurement under another statistic's name
+      # (p50/mean/avg/max/p95/med/percentile, known label or
+      # not) was ignored outright: an over-ceiling p50 line
+      # spliced beside the canonical medians passed on those
+      # alone. perf_gate prints medians only; any other
+      # statistic carrying a timed value is drift, never
+      # silence.
+      if [[ $lower =~ (^|[^a-z])(mean|avg|average|max|min|med|p[0-9]{1,3}|percentile)([^a-z]|$) ]] &&
+         [[ $lower =~ [0-9][[:space:]]*(ms|us|ns|s)([^a-z]|$) ||
+            $lower == *budget* ]]; then
+        echo "perf medians: unparseable measurement line: $line" >&2
+        fail=1
+        continue
+      fi ;;
   esac
   case "$line" in
     "perf gate: PASS")

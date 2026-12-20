@@ -4872,6 +4872,69 @@ run env PATH="$TMP/fakebin:$PATH" KOKO_PROC_ROOT="$procfix" \
 expect_status "idle absurd CLK_TCK rejected" 2
 expect_contains "absurd CLK_TCK named" "CLK_TCK"
 
+echo "== silent-pass gates (round 56) =="
+# A dotted code (the real check.warning shape) counted zero
+# in every wrapper but brackets, and caution/notice logs
+# passed the ceiling like warn-only logs once did.
+printf 'warning (check.x): one\nwarning <check.x>: two\nwarning {check.x}: three\nwarning check.x: four\nwarning @check.x: five\nwarning #123: six\n' \
+  > "$TMP/log-dotted-codes"
+run bash "$ROOT/scripts/check-exact-warnings.sh" \
+  "$TMP/log-dotted-codes"
+expect_status "dotted-code warnings counted" 1
+expect_contains "dotted-code warning count" "warnings: 6"
+for lvl in caution notice; do
+  printf '%s: one\n%s: two\n' "$lvl" "$lvl" > "$TMP/log-level56"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" \
+    "$TMP/log-level56"
+  expect_status "$lvl exact log counted" 1
+  printf '%ss: 5\n' "$lvl" > "$TMP/log-level56"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" \
+    "$TMP/log-level56"
+  expect_status "$lvl summary counted" 1
+done
+# The same perf measurement under another statistic's name
+# was ignored beside the canonical medians.
+for stat in p50 mean avg average max min med p95 \
+    '50th percentile'; do
+  cp "$perf_log" "$TMP/perf-stat.log"
+  printf 'build_rows (all blocks, live announce): %s 6.000 ms, budget 8.333 ms, PASS\n' \
+    "$stat" >> "$TMP/perf-stat.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/perf-stat.log"
+  expect_status "perf $stat measurement spliced rejected" 1
+done
+cp "$perf_log" "$TMP/perf-stat.log"
+printf 'new_thing: p99 6.000 ms, budget 8.333 ms, PASS\n' \
+  >> "$TMP/perf-stat.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-stat.log"
+expect_status "perf unknown p99 measurement rejected" 1
+# A duplicate YAML mapping key imports a second definition
+# every block extraction reads past: second env:/jobs:/on:
+# and a second perf job, quoted or not.
+for dup in 'env:
+  PATH: /tmp/evil' '"jobs":
+  perf:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hi' 'on:
+  workflow_dispatch:' '  perf:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hi' '  "perf":
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo hi'; do
+  cp "$ROOT/.github/workflows/ci.yml" \
+    "$covfix/.github/workflows/"
+  printf '\n%s\n' "$dup" >> "$covfix/.github/workflows/ci.yml"
+  run bash "$ROOT/scripts/release/check-perf-coverage.sh" \
+    "$covfix"
+  expect_status "duplicate yaml key caught: ${dup%%:*}" 1
+  expect_contains "duplicate yaml key named" "defines"
+done
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
