@@ -432,6 +432,41 @@ impl Koko {
         field: &str,
         value: &str,
     ) -> Vec<String> {
+        // An empty project, unknown field/role, or bogus
+        // value names no override: it used to clear the
+        // chosen override (unknown reads as None) and still
+        // send a real projects.update. Only rotation/role
+        // have a clear value ("default", role also "").
+        if project_id.is_empty() {
+            return Vec::new();
+        }
+        let role = field
+            .strip_prefix("role:")
+            .and_then(|role_id| match role_id {
+                "research" => Some(CoordinatorRole::Research),
+                "implementation" => Some(CoordinatorRole::Implementation),
+                "review" => Some(CoordinatorRole::Review),
+                "design" => Some(CoordinatorRole::Design),
+                "test" => Some(CoordinatorRole::Test),
+                _ => None,
+            });
+        let valid = match field {
+            "autonomy" => matches!(value, "act" | "propose-large" | "propose-all"),
+            "workspace" => matches!(value, "worktree" | "checkout"),
+            "rotation" => matches!(value, "default" | "off") || value.parse::<u64>().is_ok(),
+            "push" => matches!(value, "on" | "off"),
+            _ => {
+                role.is_some()
+                    && (value.is_empty()
+                        || value == "default"
+                        || value
+                            .split_once(':')
+                            .is_none_or(|(kind, model)| !kind.is_empty() && !model.is_empty()))
+            }
+        };
+        if !valid {
+            return Vec::new();
+        }
         let overrides = self
             .shell
             .coord_overrides
@@ -442,15 +477,13 @@ impl Koko {
                 overrides.lead_autonomy = match value {
                     "act" => Some(CoordinatorAutonomy::Act),
                     "propose-large" => Some(CoordinatorAutonomy::ProposeLarge),
-                    "propose-all" => Some(CoordinatorAutonomy::ProposeAll),
-                    _ => None,
+                    _ => Some(CoordinatorAutonomy::ProposeAll),
                 };
             }
             "workspace" => {
                 overrides.lead_workspace = match value {
                     "worktree" => Some(CoordinatorWorkspace::Worktree),
-                    "checkout" => Some(CoordinatorWorkspace::Shared),
-                    _ => None,
+                    _ => Some(CoordinatorWorkspace::Shared),
                 };
             }
             "rotation" => {
@@ -461,40 +494,26 @@ impl Koko {
                 };
             }
             "push" => {
-                overrides.lead_push_without_asking = match value {
-                    "on" => Some(true),
-                    "off" => Some(false),
-                    _ => None,
-                };
+                overrides.lead_push_without_asking = Some(value == "on");
             }
             _ => {
-                if let Some(role_id) = field.strip_prefix("role:") {
-                    let role = match role_id {
-                        "research" => Some(CoordinatorRole::Research),
-                        "implementation" => Some(CoordinatorRole::Implementation),
-                        "review" => Some(CoordinatorRole::Review),
-                        "design" => Some(CoordinatorRole::Design),
-                        "test" => Some(CoordinatorRole::Test),
-                        _ => None,
+                if let Some(role) = role {
+                    let next = if value.is_empty() || value == "default" {
+                        None
+                    } else {
+                        let mut parts = value.splitn(2, ':');
+                        let kind = parts.next().unwrap_or_default().to_string();
+                        let model = parts.next().map(str::to_string);
+                        Some(RoleDefault {
+                            provider: Some(ProviderInstance {
+                                kind,
+                                instance: "default".to_string(),
+                            }),
+                            model,
+                            effort: None,
+                        })
                     };
-                    if let Some(role) = role {
-                        let next = if value.is_empty() || value == "default" {
-                            None
-                        } else {
-                            let mut parts = value.splitn(2, ':');
-                            let kind = parts.next().unwrap_or_default().to_string();
-                            let model = parts.next().map(str::to_string);
-                            Some(RoleDefault {
-                                provider: Some(ProviderInstance {
-                                    kind,
-                                    instance: "default".to_string(),
-                                }),
-                                model,
-                                effort: None,
-                            })
-                        };
-                        *overrides = overrides.with_role(role, next);
-                    }
+                    *overrides = overrides.with_role(role, next);
                 }
             }
         }

@@ -186,13 +186,14 @@ fn editor_open_unknown_kind_closes_and_close_clears_scan() {
     let mut store = Store::default();
     koko.m8_editor.kind = "note".to_string();
     koko.m8_editor.title = "draft".to_string();
+    // An unknown kind keeps the open editor and its draft.
     koko.answer_m8_editor(
         &mut store,
         "m8EditorOpen",
         &[Value::str("bogus"), Value::str("x")],
     );
-    assert_eq!(koko.m8_editor.kind, "");
-    assert_eq!(koko.m8_editor.title, "");
+    assert_eq!(koko.m8_editor.kind, "note");
+    assert_eq!(koko.m8_editor.title, "draft");
     koko.m8_editor.kind = "roots".to_string();
     koko.m8_scan_selected = vec!["a".to_string()];
     koko.answer_m8_editor(&mut store, "m8EditorClose", &[]);
@@ -340,9 +341,17 @@ fn search_tab_switch_drops_cursor_and_bogus_tab_is_active() {
     assert_eq!(koko.search_tab, koko_core::projects::PaletteTab::Archived);
     assert_eq!(koko.search_cursor, None);
     assert!(!koko.search_append);
+    // A bogus tab (or missing query) keeps tab and query.
     koko.answer_m8(&mut store, "setSearchTab", &[Value::str("bogus")]);
+    assert_eq!(koko.search_tab, koko_core::projects::PaletteTab::Archived);
+    assert_eq!(koko.search, "rent", "missing query arg keeps the query");
+    koko.answer_m8(
+        &mut store,
+        "setSearchTab",
+        &[Value::str("active"), Value::str("")],
+    );
     assert_eq!(koko.search_tab, koko_core::projects::PaletteTab::Active);
-    assert_eq!(koko.search, "", "missing query arg clears the query");
+    assert_eq!(koko.search, "");
 }
 
 #[test]
