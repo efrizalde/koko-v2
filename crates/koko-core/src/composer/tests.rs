@@ -2384,3 +2384,158 @@ fn native_command_specs_dedupe_padded_and_cased_duplicates() {
     assert_eq!(names, ["Review", "ship"]);
     assert_eq!(specs[0].description, "Review the diff");
 }
+
+#[test]
+fn stash_preview_reads_past_blank_quotes_and_caps_names() {
+    let quote = |text: &str| QuoteChip {
+        id: "q".to_string(),
+        text: text.to_string(),
+        truncated: false,
+        source_thread_id: "t1".to_string(),
+        source_seq: 1,
+        comment: String::new(),
+    };
+    let entry = |attachments: Vec<DraftAttachment>, quotes: Vec<QuoteChip>| StashEntry {
+        id: "e".to_string(),
+        at: String::new(),
+        text: "  ".to_string(),
+        attachments,
+        quotes,
+        refs: DraftRefs::default(),
+        thread_id: None,
+        machine: String::new(),
+    };
+    // A blank first quote must not preview as empty when a
+    // later quote has words.
+    assert_eq!(
+        entry(Vec::new(), vec![quote("  "), quote("real words")]).preview(),
+        "real words"
+    );
+    // Attachment names get the same one-line cap as text.
+    let mut long = attachment("file1", "asset-1");
+    long.name = "a".repeat(120);
+    let preview = entry(vec![long], Vec::new()).preview();
+    assert_eq!(preview.chars().count(), 80);
+    assert!(preview.ends_with('\u{2026}'));
+}
+
+#[test]
+fn stash_blank_ids_never_strand_a_draft() {
+    let draft = ComposerDraft {
+        text: "keep me".to_string(),
+        ..ComposerDraft::default()
+    };
+    let mut stash = PromptStash::default();
+    // A blank id could never be restored or deleted, so the
+    // stash refuses and the composer keeps the draft.
+    assert_eq!(
+        stash.stash_draft(
+            "  ".to_string(),
+            String::new(),
+            &draft,
+            &DraftRefs::default(),
+            None,
+            String::new(),
+        ),
+        Err(STASH_BLANK_ID_ERROR)
+    );
+    assert!(stash.is_empty());
+
+    // Restoring over a live draft with a blank auto-stash id
+    // refuses untouched instead of stranding the live draft.
+    stash
+        .stash_draft(
+            "a".to_string(),
+            String::new(),
+            &draft,
+            &DraftRefs::default(),
+            None,
+            String::new(),
+        )
+        .unwrap();
+    let current = ComposerDraft {
+        text: "live work".to_string(),
+        ..ComposerDraft::default()
+    };
+    assert!(
+        stash
+            .restore(
+                "a",
+                &current,
+                &DraftRefs::default(),
+                StashRestoreContext {
+                    thread_id: None,
+                    machine: String::new(),
+                    auto_id: " ".to_string(),
+                    at: String::new(),
+                },
+            )
+            .is_none()
+    );
+    assert_eq!(stash.len(), 1, "entry stays put on refusal");
+    // A padded auto id reports the trimmed stored spelling.
+    let (_, _, auto) = stash
+        .restore(
+            "a",
+            &current,
+            &DraftRefs::default(),
+            StashRestoreContext {
+                thread_id: None,
+                machine: String::new(),
+                auto_id: " auto ".to_string(),
+                at: String::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(auto.as_deref(), Some("auto"));
+    assert!(stash.get("auto").is_some());
+}
+
+#[test]
+fn completion_duplicate_rows_collapse_to_one() {
+    // The same skill from the synthetic list and the catalog
+    // is one row; the same name at another path is distinct.
+    let synthetic = skill("deploy", "/skills/deploy");
+    let catalog = skill("deploy", "/skills/deploy");
+    let elsewhere = skill("deploy", "/other/deploy");
+    let items = skill_items("deploy", &[catalog, elsewhere], &[synthetic]);
+    assert_eq!(items.len(), 2);
+
+    // Duplicate thread/file candidates do not eat the
+    // capped rows under All, and duplicate attached tokens
+    // toggle once.
+    let candidate = |id: &str| ThreadCandidate {
+        thread_id: id.to_string(),
+        title: format!("Thread {id}"),
+        snippet: String::new(),
+        project_id: None,
+        project_name: "Koko".to_string(),
+    };
+    let draft = ComposerDraft {
+        text: "see @image1".to_string(),
+        attachments: vec![attachment("image1", "a1"), attachment("image1", "a2")],
+        quotes: Vec::new(),
+    };
+    let items = mention_items(
+        "",
+        AtFilter::All,
+        &[
+            "src/a.rs".to_string(),
+            "src/a.rs".to_string(),
+            "src/b.rs".to_string(),
+            "src/c.rs".to_string(),
+        ],
+        &[
+            candidate("t1"),
+            candidate("t1"),
+            candidate("t2"),
+            candidate("t3"),
+        ],
+        &[],
+        &draft,
+        &DraftRefs::default(),
+    );
+    assert_eq!(items.iter().filter(|i| i.section == "Attached").count(), 1);
+    assert_eq!(items.iter().filter(|i| i.section == "Threads").count(), 3);
+    assert_eq!(items.iter().filter(|i| i.section == "Files").count(), 3);
+}

@@ -55,11 +55,17 @@ pub fn settle_refusal(
         return Err(SettleRefusal::Running);
     }
     if thread.status == ThreadStatus::AwaitingApproval
-        || activity.is_some_and(|a| a.pending_request.is_some())
+        || activity
+            .is_some_and(|a| a.pending_request.is_some() || a.pending_child_request.is_some())
     {
         return Err(SettleRefusal::Waiting);
     }
-    if thread.older_at.is_some() {
+    // A blank older stamp settles nothing.
+    if thread
+        .older_at
+        .as_deref()
+        .is_some_and(|at| !at.trim().is_empty())
+    {
         return Err(SettleRefusal::AlreadySettled);
     }
     Ok(())

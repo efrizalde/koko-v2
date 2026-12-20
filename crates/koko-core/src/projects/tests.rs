@@ -2370,3 +2370,92 @@ fn activity_rows_and_tag_counts_dedupe_identities() {
     ));
     assert!(snooze_woke_unseen(Some(&woke), Some("  ")));
 }
+
+#[test]
+fn history_paging_ends_when_cursor_does_not_advance() {
+    // A daemon that hands back the cursor the page was
+    // fetched with would otherwise be re-queried forever:
+    // paging ends instead of looping on the same page.
+    let mut state = HistorySearchState::default();
+    state.start(palette_params(PaletteTab::All, "bug")).unwrap();
+    let page = |ids: &[&str], cursor: Option<&str>| koko_protocol::projects::HistorySearchResult {
+        threads: ids
+            .iter()
+            .map(|id| koko_protocol::model::ThreadSearchHit {
+                thread: thread(id, "p1", "2026-12-20T00:00:00Z"),
+                snippet: None,
+                matched_at: None,
+            })
+            .collect(),
+        next_cursor: cursor.map(str::to_string),
+    };
+    assert_eq!(state.fold_page(&page(&["a"], Some("c1"))), ["a"]);
+    state.next_page().unwrap();
+    assert_eq!(state.fold_page(&page(&["b"], Some("c1"))), ["b"]);
+    assert_eq!(state.next_cursor, None);
+    assert!(state.next_page().is_none());
+    // An advancing cursor still pages.
+    let mut state = HistorySearchState::default();
+    state.start(palette_params(PaletteTab::All, "bug")).unwrap();
+    state.fold_page(&page(&["a"], Some("c1")));
+    state.next_page().unwrap();
+    state.fold_page(&page(&["b"], Some("c2")));
+    assert_eq!(state.next_cursor.as_deref(), Some("c2"));
+}
+
+#[test]
+fn zero_page_limits_fall_back_to_defaults() {
+    // A zero limit fetches an empty page that cannot
+    // advance any pager; each start restores a real size.
+    let mut history = HistorySearchState::default();
+    let mut params = palette_params(PaletteTab::All, "bug");
+    params.limit = 0;
+    let effect = history.start(params).unwrap();
+    assert!(effect.params["limit"].as_u64().is_some_and(|n| n > 0));
+
+    let mut find = FindState::default();
+    let effect = find
+        .start(ThreadsFindParams {
+            thread_id: "t1".to_string(),
+            query: "x".to_string(),
+            case_sensitive: None,
+            limit: Some(0),
+            offset: None,
+            from_at: None,
+            to_at: None,
+        })
+        .unwrap();
+    assert!(effect.params.get("limit").is_none_or(Value::is_null));
+
+    let mut graph = GitLogState::default();
+    let effect = graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: Some(0),
+            offset: None,
+            all_branches: false,
+            query: None,
+        })
+        .unwrap();
+    assert_eq!(effect.params["limit"], GIT_LOG_PAGE_LIMIT);
+}
+
+#[test]
+fn settle_waiting_on_child_and_blank_older_stamp() {
+    let mut t = thread("t1", "p1", "2026-12-20T00:00:00Z");
+    // A delegated child's pending request waits on the
+    // reader too; settling would bury it.
+    let activity: ThreadActivitySummary = serde_json::from_value(serde_json::json!({
+        "thread_id": "t1", "pending_child_request": "approval"
+    }))
+    .unwrap();
+    assert_eq!(
+        settle_refusal(&t, Some(&activity)),
+        Err(SettleRefusal::Waiting)
+    );
+    // A blank older stamp is not already-settled.
+    t.older_at = Some("  ".to_string());
+    assert!(settle_refusal(&t, None).is_ok());
+    t.older_at = Some("2026-12-01T00:00:00Z".to_string());
+    assert_eq!(settle_refusal(&t, None), Err(SettleRefusal::AlreadySettled));
+}

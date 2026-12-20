@@ -1007,3 +1007,90 @@ fn attention_delegated_children_and_duplicate_rows_never_ring() {
     assert!(unread.contains("t1"));
     assert!(dismissals.is_empty());
 }
+
+#[test]
+fn attention_own_pending_blocks_before_status_flips() {
+    // The daemon can report a pending request before the
+    // thread status becomes awaiting-approval. The glyph
+    // already reads that as pending; the bell and badge must
+    // agree instead of staying quiet.
+    let t = thread("t1", "p1", "Work", "2026-12-20T10:00:00Z");
+    let activity: ThreadActivitySummary = serde_json::from_value(serde_json::json!({
+        "thread_id": "t1", "pending_request": "question"
+    }))
+    .unwrap();
+    assert_eq!(
+        attention_kind(&t, Some(&activity), ReadState::Read, None),
+        Some(AttentionKind::Blocked)
+    );
+    assert_eq!(pending_badge(&t, Some(&activity)), Some("Needs input"));
+    assert_eq!(
+        glyph_state(&t, Some(&activity), ReadState::Read),
+        GlyphState::Pending
+    );
+    // A present-but-blank own kind still blocks, unnamed.
+    let blank: ThreadActivitySummary = serde_json::from_value(serde_json::json!({
+        "thread_id": "t1", "pending_request": ""
+    }))
+    .unwrap();
+    assert_eq!(
+        attention_kind(&t, Some(&blank), ReadState::Read, None),
+        Some(AttentionKind::Blocked)
+    );
+    assert_eq!(pending_badge(&t, Some(&blank)), Some("Pending"));
+}
+
+#[test]
+fn attention_duplicate_quiet_copy_does_not_suppress_blocked() {
+    // Dedupe after classifying: a stale quiet copy listed
+    // first must not hide the blocked copy behind it, and
+    // between two asking copies the most urgent wins.
+    let quiet = thread("t1", "p1", "Stale", "2026-12-20T12:00:00Z");
+    let mut blocked = thread("t1", "p1", "Live", "2026-12-20T10:00:00Z");
+    blocked.status = ThreadStatus::AwaitingApproval;
+    blocked.last_seq = 7;
+    let mut failed = thread("t2", "p1", "Old failure", "2026-12-20T09:00:00Z");
+    failed.status = ThreadStatus::Failed;
+    let mut now_blocked = thread("t2", "p1", "Now blocked", "2026-12-20T08:00:00Z");
+    now_blocked.status = ThreadStatus::AwaitingApproval;
+    let items = attention_items(
+        &[quiet, blocked, failed, now_blocked],
+        &std::collections::HashMap::new(),
+        &HashSet::new(),
+        &std::collections::HashMap::new(),
+    );
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|i| i.kind == AttentionKind::Blocked));
+    let t1 = items.iter().find(|i| i.thread_id == "t1").unwrap();
+    assert_eq!(t1.last_seq, 7, "the live copy's seq is recorded");
+}
+
+#[test]
+fn attention_order_is_by_instant_not_stamp_string() {
+    // 12:00+09:00 is 03:00Z — earlier than 04:00Z, though
+    // the string sorts later. Newest first must use the
+    // instant; unparseable stamps sink within their rank.
+    let mut tokyo = thread("tokyo", "p1", "Tokyo", "2026-12-20T12:00:00+09:00");
+    tokyo.status = ThreadStatus::Failed;
+    let mut utc = thread("utc", "p1", "Utc", "2026-12-20T04:00:00Z");
+    utc.status = ThreadStatus::Failed;
+    let mut broken = thread("broken", "p1", "Broken", "not-a-stamp");
+    broken.status = ThreadStatus::Failed;
+    let items = attention_items(
+        &[tokyo, broken, utc],
+        &std::collections::HashMap::new(),
+        &HashSet::new(),
+        &std::collections::HashMap::new(),
+    );
+    let ids: Vec<&str> = items.iter().map(|i| i.thread_id.as_str()).collect();
+    assert_eq!(ids, vec!["utc", "tokyo", "broken"]);
+}
+
+#[test]
+fn blank_older_stamp_settles_nothing() {
+    let mut t = thread("t1", "p1", "Work", "2026-12-20T10:00:00Z");
+    t.older_at = Some("  ".to_string());
+    assert!(!in_older(&t, None, ReadState::Read, None));
+    t.older_at = Some("2026-12-01T00:00:00Z".to_string());
+    assert!(in_older(&t, None, ReadState::Read, None));
+}

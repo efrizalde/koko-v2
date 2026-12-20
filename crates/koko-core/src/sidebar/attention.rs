@@ -2,7 +2,7 @@
 //! signals behind the sidebar bell. Split from `sidebar.rs`
 //! verbatim; public paths are re-exported by the parent module.
 
-use super::classify::activity_state_is;
+use super::classify::{activity_state_is, parse_rfc3339_ms};
 use koko_protocol::model::{ThreadActivitySummary, ThreadStatus, ThreadSummary};
 use std::collections::{HashMap, HashSet};
 
@@ -146,8 +146,13 @@ pub fn attention_kind(
     {
         return None;
     }
+    // An own pending request blocks even before the status
+    // flips to awaiting-approval: the glyph, the Older
+    // exclusion, and settle refusal all read it that way, so
+    // the bell must not be the one surface that misses it.
     let kind = if thread.status == ThreadStatus::AwaitingApproval
-        || activity.is_some_and(|a| a.pending_child_request.is_some())
+        || activity
+            .is_some_and(|a| a.pending_request.is_some() || a.pending_child_request.is_some())
     {
         AttentionKind::Blocked
     } else if thread.status == ThreadStatus::Failed {
@@ -165,6 +170,12 @@ pub fn attention_kind(
     Some(kind)
 }
 
+/// Sortable instant of an RFC 3339 stamp; unparseable stamps
+/// sort before every real one (last, newest-first).
+fn instant(at: &str) -> i64 {
+    parse_rfc3339_ms(at).unwrap_or(i64::MIN)
+}
+
 /// Every thread that needs attention, most urgent first, then most
 /// recently updated.
 #[must_use]
@@ -177,39 +188,65 @@ pub fn attention_items(
 ) -> Vec<AttentionItem> {
     // One item per thread: a duplicated row (or a padded
     // copy) must not ring the bell twice, and a blank id
-    // names no thread to open.
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut items: Vec<AttentionItem> = threads
-        .iter()
-        .filter(|thread| {
-            let id = thread.id.trim();
-            !id.is_empty() && seen.insert(id.to_string())
-        })
-        .filter_map(|thread| {
-            attention_kind(
-                thread,
-                activity.get(&thread.id),
-                if unread.contains(&thread.id) {
-                    ReadState::Unread
-                } else {
-                    ReadState::Read
-                },
-                dismissals.get(&thread.id).copied(),
-            )
-            .map(|kind| AttentionItem {
-                thread_id: thread.id.trim().to_string(),
-                project_id: thread.project_id.trim().to_string(),
-                kind,
-                updated_at: thread.updated_at.clone(),
-                last_seq: thread.last_seq,
-            })
-        })
-        .collect();
+    // names no thread to open. Dedupe after classifying, not
+    // before: a quiet stale copy listed first must not
+    // suppress the blocked copy of the same thread behind
+    // it — the most urgent copy (then the newest) wins.
+    let mut items: Vec<AttentionItem> = Vec::new();
+    for thread in threads {
+        let id = thread.id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let Some(kind) = attention_kind(
+            thread,
+            activity.get(id).or_else(|| activity.get(&thread.id)),
+            if unread.contains(id) || unread.contains(&thread.id) {
+                ReadState::Unread
+            } else {
+                ReadState::Read
+            },
+            dismissals
+                .get(id)
+                .or_else(|| dismissals.get(&thread.id))
+                .copied(),
+        ) else {
+            continue;
+        };
+        let item = AttentionItem {
+            thread_id: id.to_string(),
+            project_id: thread.project_id.trim().to_string(),
+            kind,
+            updated_at: thread.updated_at.clone(),
+            last_seq: thread.last_seq,
+        };
+        match items
+            .iter_mut()
+            .find(|kept| kept.thread_id == item.thread_id)
+        {
+            Some(kept) => {
+                let wins = item.kind.rank() < kept.kind.rank()
+                    || (item.kind.rank() == kept.kind.rank()
+                        && instant(&item.updated_at) > instant(&kept.updated_at));
+                if wins {
+                    *kept = item;
+                }
+            }
+            None => items.push(item),
+        }
+    }
+    // Most recently updated first by instant, not by string:
+    // RFC 3339 offsets make lexical order lie
+    // ("12:00+09:00" is earlier than "04:00Z"). Unparseable
+    // stamps sort last within their rank, then lexically,
+    // so the order stays deterministic.
     items.sort_by(|a, b| {
         a.kind
             .rank()
             .cmp(&b.kind.rank())
+            .then_with(|| instant(&b.updated_at).cmp(&instant(&a.updated_at)))
             .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| a.thread_id.cmp(&b.thread_id))
     });
     items
 }
@@ -305,7 +342,15 @@ pub fn in_older(
     read: ReadState,
     dismissal: Option<i64>,
 ) -> bool {
-    if thread.older_at.is_none() || thread.pinned || thread.keep_out_of_older {
+    // A blank older stamp settles nothing, like a blank
+    // parent names no parent.
+    if thread
+        .older_at
+        .as_deref()
+        .is_none_or(|at| at.trim().is_empty())
+        || thread.pinned
+        || thread.keep_out_of_older
+    {
         return false;
     }
     if !matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed) {
@@ -358,7 +403,12 @@ pub fn pending_badge(
 ) -> Option<&'static str> {
     let own = activity.and_then(|a| PendingKind::parse(a.pending_request.as_deref()));
     let child = activity.and_then(|a| PendingKind::parse(a.pending_child_request.as_deref()));
-    if thread.status == ThreadStatus::AwaitingApproval {
+    // An own request badges even before the status flips to
+    // awaiting-approval (the glyph and bell read it the same
+    // way); a present-but-blank own kind is still "Pending".
+    if thread.status == ThreadStatus::AwaitingApproval
+        || activity.is_some_and(|a| a.pending_request.is_some())
+    {
         return Some(match own {
             Some(PendingKind::Question) => "Needs input",
             Some(PendingKind::Approval) => "Pending approval",

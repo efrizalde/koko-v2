@@ -1432,3 +1432,49 @@ fn effective_settings_invalid_counts_fall_through() {
     assert_eq!(project.cleaned(), None);
     assert_eq!(project.to_json(), Value::Null);
 }
+
+#[test]
+fn git_card_blank_parts_and_zero_pr_number_read_honestly() {
+    let push = git_card(&GitAction::Push {
+        remote: " ".to_string(),
+        branch: String::new(),
+        ahead: 1,
+    });
+    assert_eq!(push.title, "Push this branch?");
+    assert_eq!(push.detail, "1 commit to send.");
+
+    let open = git_card(&GitAction::OpenPr {
+        remote: String::new(),
+        branch: "feat/x".to_string(),
+        ahead: 2,
+        title: "X".to_string(),
+        base: "main".to_string(),
+    });
+    assert_eq!(open.detail, "2 commits ahead of main.");
+
+    // PR #0 names no pull request.
+    let merge = git_card(&GitAction::MergePr {
+        number: 0,
+        title: "Fix".to_string(),
+        squash: false,
+        checks: ChecksSummary::default(),
+    });
+    assert_eq!(merge.title, "Merge this pull request?");
+}
+
+#[test]
+fn accepted_paths_dedupe_and_drop_blank() {
+    // The accept count must match what applying sends: a
+    // duplicated path applies once, a blank path never.
+    let card = settings_card(vec![
+        change("lead_autonomy", true),
+        change("lead_autonomy", true),
+        change("  ", true),
+        change("lead_workspace", false),
+    ]);
+    assert_eq!(card.accepted_paths(), vec!["lead_autonomy".to_string()]);
+    assert_eq!(card.current_accept_label(), "Apply 1 change");
+    let blank_only = notes_card(vec![change("", true)]);
+    assert_eq!(blank_only.accepted_paths(), Vec::<String>::new());
+    assert!(!blank_only.accept_enabled());
+}
