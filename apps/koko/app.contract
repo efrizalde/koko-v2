@@ -4996,8 +4996,8 @@ component Koko
                     if onboardingState.scene == "hero"
                       column gap=10 padding="16px 0 0 0"
                         row display="flex" align-items="center" gap=10
-                          button press=onboardingStart testId="onboarding-start" height="36px" border-radius="999px" background-color="accent.control" border="none" padding="0 20px"
-                            text onboardingState.ctaLabel color="accent.controlText" font-size="14px" font-weight=600
+                          button press=onboardingStart testId="onboarding-start" height="36px" border-radius="999px" background-color="button.primary" border="none" padding="0 20px"
+                            text onboardingState.ctaLabel color="button.primaryText" font-size="14px" font-weight=600
                           button press=onboardingConnect testId="onboarding-connect" height="36px" border-radius="999px" background-color="transparent" border="1px solid" border-color="border.hairline" padding="0 16px"
                             text onboardingState.secondaryLabel font-size="14px"
                         if onboardingState.hint != ""
