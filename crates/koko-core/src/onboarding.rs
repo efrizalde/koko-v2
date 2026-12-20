@@ -308,7 +308,12 @@ impl ImportRowState {
     pub fn line(self) -> String {
         match self {
             Self::Waiting => "Waiting".to_string(),
-            Self::Importing { done, total } => format!("Importing {done} of {total}\u{2026}"),
+            // Clamp like the overall progress line: a done
+            // count past the total must not print more
+            // chats than exist.
+            Self::Importing { done, total } => {
+                format!("Importing {} of {total}\u{2026}", done.min(total))
+            }
             Self::Imported { count } => {
                 format!(
                     "Imported {count} {}",
@@ -1040,6 +1045,28 @@ mod tests {
         scene.candidates[0].imported_count = 99;
         assert_eq!(scene.chats_to_import(), 0);
         assert_eq!(scene.total_label(), "0 chats");
+    }
+
+    #[test]
+    fn import_row_line_clamps_done_to_total() {
+        assert_eq!(
+            ImportRowState::Importing { done: 3, total: 10 }.line(),
+            "Importing 3 of 10\u{2026}"
+        );
+        // A malformed done count never prints past the
+        // total, matching the overall progress line.
+        assert_eq!(
+            ImportRowState::Importing {
+                done: u32::MAX,
+                total: 10
+            }
+            .line(),
+            "Importing 10 of 10\u{2026}"
+        );
+        assert_eq!(
+            ImportRowState::Importing { done: 1, total: 0 }.line(),
+            "Importing 0 of 0\u{2026}"
+        );
     }
 
     #[test]

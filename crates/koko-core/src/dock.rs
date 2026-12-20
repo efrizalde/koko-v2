@@ -650,7 +650,11 @@ fn readiness_rank(pr: &PullRequest) -> u8 {
             .as_deref()
         {
             Some("CLEAN") => 1,
-            Some("DIRTY") => 3,
+            // Blocked/behind/conflicted pulls cannot merge:
+            // they rank with dirty, never ahead of an
+            // unknown state just because their word is not
+            // "DIRTY".
+            Some("DIRTY" | "BLOCKED" | "BEHIND") => 3,
             _ => 2,
         }
     }
