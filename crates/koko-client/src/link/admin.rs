@@ -1,4 +1,6 @@
-use super::{Link, LinkOutput, Pending, ProviderRefresh, Stage};
+use super::{
+    Link, LinkOutput, Pending, ProviderRefresh, Stage, canonical_id, canonical_opt, canonical_owned,
+};
 use koko_protocol::methods;
 use serde_json::json;
 
@@ -9,8 +11,13 @@ impl Link {
         params: &koko_protocol::composer::ThreadsUpdateParams,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(&params.thread_id) else {
+            return out;
+        };
+        let mut params = params.clone();
+        params.thread_id = thread_id.to_string();
         if self.stage == Stage::Live
-            && let Ok(value) = serde_json::to_value(params)
+            && let Ok(value) = serde_json::to_value(&params)
         {
             self.call(
                 &mut out,
@@ -27,6 +34,9 @@ impl Link {
     /// Reads the thread's next-message target state.
     pub fn target_get(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -46,8 +56,17 @@ impl Link {
         params: &koko_protocol::composer::ThreadTargetParams,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(&params.thread_id) else {
+            return out;
+        };
+        let mut params = params.clone();
+        params.thread_id = thread_id.to_string();
+        params.target.provider.kind = params.target.provider.kind.trim().to_string();
+        params.target.provider.instance = params.target.provider.instance.trim().to_string();
+        canonical_owned(&mut params.target.model);
+        canonical_owned(&mut params.target.effort);
         if self.stage == Stage::Live
-            && let Ok(value) = serde_json::to_value(params)
+            && let Ok(value) = serde_json::to_value(&params)
         {
             self.call(
                 &mut out,
@@ -64,6 +83,9 @@ impl Link {
     /// Applies a pending permission-mode change.
     pub fn permissions_apply(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -86,7 +108,7 @@ impl Link {
         let mut out = LinkOutput::default();
         if self.stage == Stage::Live {
             let params = koko_protocol::composer::ProvidersListParams {
-                project_id: project_id.map(str::to_string),
+                project_id: canonical_opt(project_id).map(str::to_string),
                 force_refresh: refresh == ProviderRefresh::Forced,
             };
             if let Ok(value) = serde_json::to_value(params) {
@@ -108,18 +130,25 @@ impl Link {
         project_id: Option<&str>,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        // A blank kind names no provider whose catalog
+        // could resolve; padding is not part of the kind
+        // or instance the answer is matched against.
+        let Some(kind) = canonical_id(&provider.kind) else {
+            return out;
+        };
+        let mut provider = provider.clone();
+        provider.kind = kind.to_string();
+        provider.instance = provider.instance.trim().to_string();
         if self.stage == Stage::Live {
             let params = koko_protocol::composer::AccountsCatalogParams {
                 provider: provider.clone(),
-                project_id: project_id.map(str::to_string),
+                project_id: canonical_opt(project_id).map(str::to_string),
                 force_refresh: false,
             };
             if let Ok(value) = serde_json::to_value(params) {
                 self.call(
                     &mut out,
-                    Pending::AccountsCatalog {
-                        provider: provider.clone(),
-                    },
+                    Pending::AccountsCatalog { provider },
                     methods::providers::ACCOUNTS_CATALOG,
                     value,
                 );
@@ -153,12 +182,15 @@ impl Link {
         thread_id: Option<&str>,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(project_id) = canonical_id(project_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             let params = koko_protocol::composer::FilesSearchParams {
                 project_id: project_id.to_string(),
                 query: query.to_string(),
                 limit: 30,
-                thread_id: thread_id.map(str::to_string),
+                thread_id: canonical_opt(thread_id).map(str::to_string),
             };
             if let Ok(value) = serde_json::to_value(params) {
                 self.call(
@@ -182,8 +214,19 @@ impl Link {
         params: &koko_protocol::composer::SkillsListParams,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let (Some(key), Some(project_id), Some(provider)) = (
+            canonical_id(key),
+            canonical_id(&params.project_id),
+            canonical_id(&params.provider),
+        ) else {
+            return out;
+        };
+        let mut params = params.clone();
+        params.project_id = project_id.to_string();
+        params.provider = provider.to_string();
+        canonical_owned(&mut params.instance);
         if self.stage == Stage::Live
-            && let Ok(value) = serde_json::to_value(params)
+            && let Ok(value) = serde_json::to_value(&params)
         {
             self.call(
                 &mut out,
@@ -200,6 +243,9 @@ impl Link {
     /// Project-scoped thread search for @mentions.
     pub fn search_threads_scoped(&mut self, project_id: &str, query: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(project_id) = canonical_id(project_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             let params = koko_protocol::model::ThreadsSearchParams {
                 project_id: Some(project_id.to_string()),
@@ -226,6 +272,9 @@ impl Link {
     /// Branch list for the draft checkout chip.
     pub fn git_branches(&mut self, project_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(project_id) = canonical_id(project_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             let params = koko_protocol::composer::GitBranchesParams {
                 project_id: project_id.to_string(),
@@ -250,6 +299,9 @@ impl Link {
     /// Skips the rest of a worktree seeding step.
     pub fn workspace_skip(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -266,6 +318,9 @@ impl Link {
     /// Compacts the thread's context (`/compact`).
     pub fn compact(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,
@@ -282,6 +337,9 @@ impl Link {
     /// Starts a fresh provider session (`/clear`).
     pub fn session_clear(&mut self, thread_id: &str) -> LinkOutput {
         let mut out = LinkOutput::default();
+        let Some(thread_id) = canonical_id(thread_id) else {
+            return out;
+        };
         if self.stage == Stage::Live {
             self.call(
                 &mut out,

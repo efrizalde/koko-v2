@@ -1515,3 +1515,345 @@ fn padded_subscription_ids_canonicalize_and_match_ready() {
         out.send[0]
     );
 }
+
+fn sent_params(out: &super::LinkOutput) -> Value {
+    assert_eq!(out.send.len(), 1, "{:?}", out.send);
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    frame["params"].clone()
+}
+
+#[test]
+fn padded_outbound_identities_fold_and_blank_acts_on_nothing() {
+    let mut link = live_link();
+    // Padding is not identity: every typed call reaches
+    // the daemon (and its pending entry) canonical.
+    assert_eq!(sent_params(&link.target_get(" t1 "))["thread_id"], "t1");
+    assert_eq!(
+        sent_params(&link.permissions_apply(" t1 "))["thread_id"],
+        "t1"
+    );
+    assert_eq!(sent_params(&link.compact(" t1 "))["thread_id"], "t1");
+    assert_eq!(sent_params(&link.session_clear(" t1 "))["thread_id"], "t1");
+    assert_eq!(sent_params(&link.workspace_skip(" t1 "))["thread_id"], "t1");
+    assert_eq!(sent_params(&link.interrupt(" t1 "))["thread_id"], "t1");
+    assert_eq!(
+        sent_params(&link.load_older(" t1 ", 9, 3))["thread_id"],
+        "t1"
+    );
+    let params = sent_params(&link.tool_output(" t1 ", " call-1 ", None));
+    assert_eq!(params["thread_id"], "t1");
+    assert_eq!(params["tool_call_id"], "call-1");
+    let params = sent_params(&link.turn_diff(" t1 ", " turn-1 ", PatchInclusion::Omit));
+    assert_eq!(
+        params,
+        json!({"thread_id": "t1", "turn_id": "turn-1", "include_patch": false})
+    );
+    let params = sent_params(&link.file_patch(" t1 ", " turn-1 ", " src/main.rs "));
+    assert_eq!(params["path"], "src/main.rs");
+    let params = sent_params(&link.revert(" t1 ", " turn-1 "));
+    assert_eq!(params, json!({"thread_id": "t1", "turn_id": "turn-1"}));
+    let params = sent_params(&link.thread_answer(" t1 ", " req-1 ", &[" yes ".to_string()]));
+    assert_eq!(params["request_id"], "req-1");
+    // Answers are user text and stay exact.
+    assert_eq!(params["answers"], json!([" yes "]));
+    assert_eq!(sent_params(&link.queue_list(" t1 "))["thread_id"], "t1");
+    let params = sent_params(&link.queue_remove(" t1 ", " msg-1 "));
+    assert_eq!(params, json!({"thread_id": "t1", "id": "msg-1"}));
+    assert_eq!(sent_params(&link.git_branches(" p1 "))["project_id"], "p1");
+    let params = sent_params(&link.files_search(" p1 ", " main ", Some(" t1 ")));
+    assert_eq!(params["project_id"], "p1");
+    assert_eq!(params["thread_id"], "t1");
+    // The search query is user text and stays exact.
+    assert_eq!(params["query"], " main ");
+    let params = sent_params(&link.files_search("p1", "main", Some("  ")));
+    assert_eq!(params.get("thread_id"), None);
+    assert_eq!(
+        sent_params(&link.search_threads_scoped(" p1 ", "work"))["project_id"],
+        "p1"
+    );
+
+    // A blank identity names nothing: no frame goes out
+    // asking the daemon about no thread/project/turn.
+    for out in [
+        link.target_get("  "),
+        link.permissions_apply(""),
+        link.compact(" "),
+        link.session_clear(""),
+        link.workspace_skip(" "),
+        link.interrupt(""),
+        link.load_older(" ", 9, 3),
+        link.tool_output("t1", " ", None),
+        link.turn_diff("t1", "", PatchInclusion::Omit),
+        link.file_patch("t1", "turn-1", " "),
+        link.revert("", "turn-1"),
+        link.thread_answer("t1", " ", &[]),
+        link.queue_list(""),
+        link.queue_remove("t1", " "),
+        link.git_branches(" "),
+        link.files_search("", "main", None),
+        link.search_threads_scoped(" ", "work"),
+    ] {
+        assert_eq!(out.send.len(), 0);
+    }
+}
+
+#[test]
+fn padded_message_identities_fold_and_blank_sends_nothing() {
+    let mut link = live_link();
+    let message = koko_protocol::transcript::UserMessage::default();
+    let params = sent_params(&link.send_message(" t1 ", &message, " msg-1 "));
+    assert_eq!(params["thread_id"], "t1");
+    assert_eq!(params["message_id"], "msg-1");
+    assert_eq!(link.send_message("t1", &message, " ").send.len(), 0);
+    assert_eq!(link.send_message(" ", &message, "msg-1").send.len(), 0);
+
+    let queued = koko_protocol::composer::QueuedMessage {
+        id: " msg-2 ".to_string(),
+        thread_id: " t1 ".to_string(),
+        message: message.clone(),
+    };
+    let params = sent_params(&link.steer_message(&queued));
+    assert_eq!(params["id"], "msg-2");
+    assert_eq!(params["thread_id"], "t1");
+    let params = sent_params(&link.queue_add(&queued));
+    assert_eq!(params["id"], "msg-2");
+    let params = sent_params(&link.queue_update(&queued));
+    assert_eq!(params["thread_id"], "t1");
+    let blank = koko_protocol::composer::QueuedMessage {
+        id: " ".to_string(),
+        ..queued.clone()
+    };
+    assert_eq!(link.steer_message(&blank).send.len(), 0);
+    assert_eq!(link.queue_add(&blank).send.len(), 0);
+    assert_eq!(link.queue_update(&blank).send.len(), 0);
+
+    // Create: blank client ids read as absent, padded
+    // members fold to one row each, and branch keys fold
+    // onto their member.
+    let create = koko_protocol::composer::ThreadsCreateParams {
+        project_id: Some(" p1 ".to_string()),
+        provider: koko_protocol::model::ProviderInstance {
+            kind: " codex ".to_string(),
+            instance: " default ".to_string(),
+        },
+        model: Some("  ".to_string()),
+        base_branch: Some(" main ".to_string()),
+        thread_id: Some(" ".to_string()),
+        message_id: Some(" msg-3 ".to_string()),
+        members: Some(vec![
+            " api ".to_string(),
+            "api".to_string(),
+            " ".to_string(),
+            "web".to_string(),
+        ]),
+        base_branches: Some(
+            [
+                (" api ".to_string(), " dev ".to_string()),
+                ("api".to_string(), "other".to_string()),
+                (" ".to_string(), "dev".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        ..Default::default()
+    };
+    let params = sent_params(&link.create_thread(&create));
+    assert_eq!(params["project_id"], "p1");
+    assert_eq!(params["provider"]["kind"], "codex");
+    assert_eq!(params["provider"]["instance"], "default");
+    assert_eq!(params.get("model"), None);
+    assert_eq!(params["base_branch"], "main");
+    assert_eq!(params.get("thread_id"), None);
+    assert_eq!(params["message_id"], "msg-3");
+    assert_eq!(params["members"], json!(["api", "web"]));
+    assert_eq!(params["base_branches"], json!({"api": "dev"}));
+
+    let mut blank_kind = create;
+    blank_kind.provider.kind = " ".to_string();
+    assert_eq!(link.create_thread(&blank_kind).send.len(), 0);
+}
+
+#[test]
+fn padded_params_struct_identities_fold() {
+    let mut link = live_link();
+    let update = koko_protocol::composer::ThreadsUpdateParams {
+        thread_id: " t1 ".to_string(),
+        title: Some(" padded title ".to_string()),
+        pinned: None,
+        permission_mode: None,
+        keep_out_of_older: None,
+        move_out_of_older: false,
+    };
+    let params = sent_params(&link.update_thread(&update));
+    assert_eq!(params["thread_id"], "t1");
+    // Titles are user text and stay exact.
+    assert_eq!(params["title"], " padded title ");
+    let blank = koko_protocol::composer::ThreadsUpdateParams {
+        thread_id: " ".to_string(),
+        ..update
+    };
+    assert_eq!(link.update_thread(&blank).send.len(), 0);
+
+    let target = koko_protocol::composer::ThreadTargetParams {
+        thread_id: " t1 ".to_string(),
+        target: koko_protocol::composer::SessionTarget {
+            provider: koko_protocol::model::ProviderInstance {
+                kind: " codex ".to_string(),
+                instance: " default ".to_string(),
+            },
+            model: Some(" gpt ".to_string()),
+            effort: Some(" ".to_string()),
+        },
+        inherit_account: false,
+    };
+    let params = sent_params(&link.target_set(&target));
+    assert_eq!(params["thread_id"], "t1");
+    assert_eq!(params["target"]["provider"]["kind"], "codex");
+    assert_eq!(params["target"]["model"], "gpt");
+    assert_eq!(params["target"].get("effort"), None);
+
+    // A blank optional project is an unscoped list, not
+    // a project spelled with spaces.
+    let params = sent_params(&link.providers_list(Some("  "), ProviderRefresh::Cached));
+    assert_eq!(params.get("project_id"), None);
+    let params = sent_params(&link.providers_list(Some(" p1 "), ProviderRefresh::Cached));
+    assert_eq!(params["project_id"], "p1");
+
+    let provider = koko_protocol::model::ProviderInstance {
+        kind: " codex ".to_string(),
+        instance: " default ".to_string(),
+    };
+    let params = sent_params(&link.accounts_catalog(&provider, Some(" p1 ")));
+    assert_eq!(params["provider"]["kind"], "codex");
+    assert_eq!(params["project_id"], "p1");
+    let blank_provider = koko_protocol::model::ProviderInstance {
+        kind: " ".to_string(),
+        instance: "default".to_string(),
+    };
+    assert_eq!(link.accounts_catalog(&blank_provider, None).send.len(), 0);
+}
+
+#[test]
+fn padded_catalog_and_approval_identities_fold() {
+    let mut link = live_link();
+    let skills = koko_protocol::composer::SkillsListParams {
+        instance: Some(" default ".to_string()),
+        project_id: " p1 ".to_string(),
+        provider: " codex ".to_string(),
+        include_other_agents: false,
+    };
+    let params = sent_params(&link.skills_list(" key-1 ", &skills));
+    assert_eq!(params["project_id"], "p1");
+    assert_eq!(params["provider"], "codex");
+    assert_eq!(params["instance"], "default");
+    assert_eq!(link.skills_list(" ", &skills).send.len(), 0);
+
+    let respond = koko_protocol::requests::ApprovalsRespondParams {
+        approval_id: " ap-1 ".to_string(),
+        decision: koko_protocol::transcript::ApprovalDecision::AllowOnce,
+    };
+    assert_eq!(
+        sent_params(&link.approval_respond(&respond))["approval_id"],
+        "ap-1"
+    );
+    let blank = koko_protocol::requests::ApprovalsRespondParams {
+        approval_id: " ".to_string(),
+        ..respond
+    };
+    assert_eq!(link.approval_respond(&blank).send.len(), 0);
+
+    let act = koko_protocol::requests::RequestsActParams {
+        approval_id: " ap-2 ".to_string(),
+        action: " paste ".to_string(),
+        value: Some(" code-123 ".to_string()),
+    };
+    let params = sent_params(&link.requests_act(&act));
+    assert_eq!(params["approval_id"], "ap-2");
+    assert_eq!(params["action"], "paste");
+    // The pasted value stays exact.
+    assert_eq!(params["value"], " code-123 ");
+    let blank = koko_protocol::requests::RequestsActParams {
+        action: " ".to_string(),
+        ..act
+    };
+    assert_eq!(link.requests_act(&blank).send.len(), 0);
+
+    // Optional thread filters: blank reads as unfiltered.
+    assert_eq!(
+        sent_params(&link.approvals_list(Some(" t1 ")))["thread_id"],
+        "t1"
+    );
+    assert_eq!(
+        sent_params(&link.approvals_list(Some(" ")))["thread_id"],
+        Value::Null
+    );
+    assert_eq!(
+        sent_params(&link.requests_progress(Some(" t1 ")))["thread_id"],
+        "t1"
+    );
+    assert_eq!(
+        sent_params(&link.requests_progress(Some("")))["thread_id"],
+        Value::Null
+    );
+}
+
+#[test]
+fn padded_methods_tags_and_open_thread_fold() {
+    let mut link = live_link();
+    let out = link.call_raw(" threads.list ", json!({}));
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("\"threads.list\""), "{}", out.send[0]);
+    assert_eq!(link.call_raw(" ", json!({})).send.len(), 0);
+
+    let out = link.surface_call(" settings.get ", " settings.get ", json!({}));
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("\"settings.get\""), "{}", out.send[0]);
+    assert_eq!(
+        link.surface_call(" ", "settings.get", json!({})).send.len(),
+        0
+    );
+    assert_eq!(
+        link.surface_call("settings.get", " ", json!({})).send.len(),
+        0
+    );
+
+    // A padded M8 method still registers for staleness
+    // and its thread id folds in params and pending.
+    let out = link.call_m8(" threads.find ", json!({"thread_id": " t1 ", "query": "x"}));
+    assert_eq!(sent_params(&out)["thread_id"], "t1");
+    let out = link.call_m8("threads.find", json!({"thread_id": " ", "query": "y"}));
+    assert_eq!(sent_params(&out).get("thread_id"), None);
+    assert_eq!(link.call_m8(" ", json!({})).send.len(), 0);
+
+    // Dock methods stay exact by design (a near-miss
+    // spelling is not silently canonicalized).
+    assert_eq!(
+        link.dock_call(" files.write ", json!({"path": "a.txt"}), None)
+            .send
+            .len(),
+        0
+    );
+
+    // Opening a padded thread fetches and subscribes
+    // canonical; opening a blank one neither fetches
+    // nor tears down the live subscription.
+    let out = link.open_thread(" t1 ");
+    assert_eq!(out.send.len(), 2);
+    assert!(out.send.iter().all(|frame| !frame.contains(" t1 ")));
+    let frame: Value = serde_json::from_str(&out.send[0]).unwrap();
+    let get_id = frame["id"].as_i64().unwrap();
+    link.on_frame(
+        &json!({"id": get_id, "result": {"thread": {"id": "t1"}, "transcript": []}}).to_string(),
+    );
+    let frame: Value = serde_json::from_str(&out.send[1]).unwrap();
+    let sub_id = frame["id"].as_i64().unwrap();
+    link.on_frame(
+        &json!({"id": sub_id, "result": {"subscription_id": "sub-t1", "head_seq": 5,
+                                         "replay_ready": false}})
+        .to_string(),
+    );
+    assert_eq!(link.open_thread("  ").send.len(), 0);
+    let out = link.close_thread();
+    assert_eq!(out.send.len(), 1);
+    assert!(out.send[0].contains("\"sub-t1\""), "{}", out.send[0]);
+}
