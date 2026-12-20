@@ -56,12 +56,18 @@ impl Link {
         params: &koko_protocol::composer::ThreadTargetParams,
     ) -> LinkOutput {
         let mut out = LinkOutput::default();
-        let Some(thread_id) = canonical_id(&params.thread_id) else {
+        // A blank kind names no harness to target, as on
+        // create/catalog; it must not reach the daemon as
+        // an empty provider the thread then resolves to.
+        let (Some(thread_id), Some(kind)) = (
+            canonical_id(&params.thread_id),
+            canonical_id(&params.target.provider.kind),
+        ) else {
             return out;
         };
         let mut params = params.clone();
         params.thread_id = thread_id.to_string();
-        params.target.provider.kind = params.target.provider.kind.trim().to_string();
+        params.target.provider.kind = kind.to_string();
         params.target.provider.instance = params.target.provider.instance.trim().to_string();
         canonical_owned(&mut params.target.model);
         canonical_owned(&mut params.target.effort);

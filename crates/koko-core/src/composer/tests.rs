@@ -1392,6 +1392,18 @@ fn secret_match_replacement_and_redaction() {
         at_start.replace_with_stored("supersecret rest", "API_KEY"),
         "$API_KEY rest"
     );
+    // An inverted range replaces nothing instead of
+    // duplicating the text (secret included) around the
+    // token.
+    let inverted = SecretMatch {
+        start: 15,
+        end: 4,
+        ..secret.clone()
+    };
+    assert_eq!(
+        inverted.replace_with_stored("use supersecretnow", "API_KEY"),
+        "use supersecret $API_KEY now"
+    );
     // UTF-16 ranges after an emoji (2 units) + space.
     let after_emoji = SecretMatch {
         start: 3,
