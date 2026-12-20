@@ -225,9 +225,12 @@ magic_is() { # <path> <two-char-magic>
 # MZ/PK stubs, garbage fonts, or a whitespace log must not count
 # as real here while the verifier calls the same tree invalid.
 nonblank() { [ -f "$1" ] && grep -aq '[^[:space:]]' "$1" 2>/dev/null; }
+pe_machine=""
 pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
   # verify's PE check (see pe_at_ok there for the rationale).
+  # Sets $pe_machine (COFF machine) like the verifier.
   local base=${2:-0} kind=${4:-} size off_hex off sig coff machine sections
+  pe_machine=""
   local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
   local characteristics entry_hex entry_rva have_raw=0 entry_ok=0
   local vsize va sec_chars span subsystem_hex subsystem
@@ -258,6 +261,7 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
     return 1
   fi
   machine=$(hex_u16le "$coff" 0)
+  pe_machine=$machine
   sections=$(hex_u16le "$coff" 2)
   opt_size=$(hex_u16le "$coff" 16)
   if [ "$machine" -eq 0 ] || [ "$sections" -lt 1 ] ||
@@ -1616,6 +1620,22 @@ EOF
       nonblank "$dir/windows-plan.log" &&
         nonblank "$dir/README.txt" || companion_real=0
       nonblank "$dir/windows-plan.log" || companion_refusal=0
+      # Machine consistency + installer identity mirror the
+      # verifier: an ARM64 form/koko/dll or a non-I386,
+      # non-host installer beside x64 hosts, and any padded
+      # exe (or byte copy of host/koko) renamed koko-setup.exe
+      # without Inno Setup's SetupID, must not count as real
+      # here while the verifier calls the tree invalid.
+      host_machine=""; pe_ok "$dir/exact-windows.exe" &&
+        host_machine=$pe_machine
+      form_machine=""; pe_ok "$dir/exact-windows-form.exe" &&
+        form_machine=$pe_machine
+      dll_machine=""; pe_ok "$dir/koko_logic.dll" &&
+        dll_machine=$pe_machine
+      koko_machine=""; pe_ok "$dir/koko.exe" &&
+        koko_machine=$pe_machine
+      setup_machine=""; pe_ok "$dir/koko-setup.exe" &&
+        setup_machine=$pe_machine
       if size_at_least "$dir/app.plan" 102400 &&
          size_at_least "$dir/exact-windows.exe" 1048576 &&
          magic_is "$dir/exact-windows.exe" MZ &&
@@ -1633,6 +1653,19 @@ EOF
          size_at_least "$dir/koko-setup.exe" 1048576 &&
          magic_is "$dir/koko-setup.exe" MZ &&
          pe_ok "$dir/koko-setup.exe" &&
+         [ -n "$host_machine" ] &&
+         [ "$form_machine" = "$host_machine" ] &&
+         [ "$dll_machine" = "$host_machine" ] &&
+         [ "$koko_machine" = "$host_machine" ] &&
+         { [ "$setup_machine" = 332 ] ||
+           [ "$setup_machine" = "$host_machine" ]; } &&
+         grep -aqF 'Inno Setup Setup Data (' \
+           "$dir/koko-setup.exe" &&
+         ! bundle_ok "$dir/koko-setup.exe" &&
+         ! cmp -s "$dir/koko-setup.exe" "$dir/koko.exe" &&
+         ! cmp -s "$dir/koko-setup.exe" "$dir/exact-windows.exe" &&
+         ! cmp -s "$dir/koko-setup.exe" \
+             "$dir/exact-windows-form.exe" &&
          size_at_least "$dir/hello.plan" 128; then
         payload=1
         # Geist faces in fonts/ beside the exes, same floor as

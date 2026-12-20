@@ -219,6 +219,15 @@ make_koko_exe() {
     "$1/exact-windows.exe" "$1/app.plan" "$1/koko_logic.dll" \
     "$1/fonts" "$1/koko.exe" >/dev/null
 }
+# make_setup <path>: an installer-shaped PE carrying Inno
+# Setup's SetupID, as the appended setup data of a real
+# koko-setup.exe does; a bare MZ fixture here encoded the
+# silent pass where any padded exe counted as the installer.
+make_setup() {
+  make_file "$1" 1100000 MZ
+  printf 'Inno Setup Setup Data (6.3.0)' |
+    dd of="$1" bs=1 seek=600000 conv=notrunc 2>/dev/null
+}
 
 VERIFY="bash $ROOT/scripts/verify-mvp-artifact.sh"
 # shellcheck disable=SC2086
@@ -240,7 +249,7 @@ make_text "$d/windows-plan.log" "built"
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
 make_koko_exe "$d"
-make_file "$d/koko-setup.exe" 1100000 MZ
+make_setup "$d/koko-setup.exe"
 GITHUB_OUTPUT=$TMP/gh-out GITHUB_STEP_SUMMARY=$TMP/gh-summary \
   run bash "$ROOT/scripts/verify-mvp-artifact.sh" windows-exact "$d" koko-mvp-windows-exact-preview
 expect_status "windows-exact real" 0
@@ -300,7 +309,7 @@ make_file "$d/hello.plan" 257
 make_text "$d/README.txt" "preview"
 make_win_fonts "$d"
 make_koko_exe "$d"
-make_file "$d/koko-setup.exe" 1100000 MZ
+make_setup "$d/koko-setup.exe"
 verify windows-exact "$d"
 expect_status "refusal dir restaged real" 0
 expect_no_file "stale NOT-A-BUILD removed" "$d/NOT-A-BUILD.txt"
@@ -415,6 +424,49 @@ verify windows-exact "$TMP/win-refusal-setup"
 expect_status "windows refusal carrying installer invalid" 1
 expect_contains "refusal installer named" \
   "refusal-payload:koko-setup.exe"
+# Size/MZ/PE alone counted any padded exe renamed
+# koko-setup.exe as the installer: a byte copy of the host,
+# and a copy of the bundled koko.exe itself, both passed.
+cp -R "$TMP/win-real" "$TMP/win-setup-host-copy"
+cp "$TMP/win-setup-host-copy/exact-windows.exe" \
+  "$TMP/win-setup-host-copy/koko-setup.exe"
+verify windows-exact "$TMP/win-setup-host-copy"
+expect_status "windows-exact host copy as installer invalid" 1
+expect_contains "host-copy installer named" \
+  "not-inno-setup:koko-setup.exe"
+expect_contains "host-copy installer copy named" \
+  "installer-copy-of-exact-windows.exe:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-koko-copy"
+cp "$TMP/win-setup-koko-copy/koko.exe" \
+  "$TMP/win-setup-koko-copy/koko-setup.exe"
+verify windows-exact "$TMP/win-setup-koko-copy"
+expect_status "windows-exact koko copy as installer invalid" 1
+expect_contains "koko-copy installer named" \
+  "bundled-installer:koko-setup.exe"
+# One machine for the whole set: only the dll was compared
+# to the host, so ARM64 form/koko/installer pieces beside
+# x64 hosts labelled real. ARM64 machine 0xAA64 at COFF+0.
+for piece in exact-windows-form.exe koko.exe koko-setup.exe; do
+  cp -R "$TMP/win-real" "$TMP/win-arm64-$piece"
+  printf '\144\252' |
+    dd of="$TMP/win-arm64-$piece/$piece" bs=1 seek=68 \
+      conv=notrunc 2>/dev/null
+  verify windows-exact "$TMP/win-arm64-$piece"
+  expect_status "windows-exact ARM64 $piece invalid" 1
+  expect_contains "ARM64 $piece named" "machine-mismatch:$piece"
+done
+# Inno Setup 6's loader is 32-bit I386: that installer (PE32
+# optional header to match) beside x64 hosts is the real
+# shape and must stay real.
+cp -R "$TMP/win-real" "$TMP/win-setup-i386"
+printf '\114\001' |
+  dd of="$TMP/win-setup-i386/koko-setup.exe" bs=1 seek=68 \
+    conv=notrunc 2>/dev/null
+printf '\013\001' |
+  dd of="$TMP/win-setup-i386/koko-setup.exe" bs=1 seek=88 \
+    conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-setup-i386"
+expect_status "windows-exact I386 installer real" 0
 
 echo "== verify-mvp-artifact: macos / web / windows-tauri / attempt =="
 d=$TMP/mac-real
@@ -3325,6 +3377,31 @@ update_manifest_hash "$TMP/dry-bare-koko" koko.exe
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-bare-koko"
 expect_status "dry-run bare host as koko.exe forged real" 1
 expect_contains "dry-run bare koko named" "kind payload is absent"
+# A host copy renamed koko-setup.exe (no Inno SetupID), and
+# an ARM64 form host, forged real with regenerated sums:
+# dry-run must mirror the verifier's installer-identity and
+# machine-consistency checks, not count either as real.
+cp -R "$TMP/win-real" "$TMP/dry-setup-host-copy"
+cp "$TMP/dry-setup-host-copy/exact-windows.exe" \
+  "$TMP/dry-setup-host-copy/koko-setup.exe"
+regen_sums "$TMP/dry-setup-host-copy"
+update_manifest_hash "$TMP/dry-setup-host-copy" koko-setup.exe
+run bash "$ROOT/scripts/release/dry-run.sh" \
+  "$TMP/dry-setup-host-copy"
+expect_status "dry-run host copy as installer forged real" 1
+expect_contains "dry-run host-copy installer named" \
+  "kind payload is absent"
+cp -R "$TMP/win-real" "$TMP/dry-form-arm64"
+printf '\144\252' |
+  dd of="$TMP/dry-form-arm64/exact-windows-form.exe" bs=1 \
+    seek=68 conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-form-arm64"
+update_manifest_hash "$TMP/dry-form-arm64" \
+  exact-windows-form.exe
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-form-arm64"
+expect_status "dry-run ARM64 form host forged real" 1
+expect_contains "dry-run ARM64 form named" \
+  "kind payload is absent"
 cp -R "$TMP/win-real" "$TMP/dry-font-garbage"
 head -c 130000 /dev/zero > "$TMP/dry-font-garbage/fonts/Geist-Bold.ttf"
 regen_sums "$TMP/dry-font-garbage"
