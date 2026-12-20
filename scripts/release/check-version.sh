@@ -52,6 +52,51 @@ toml_version() {
   ' "$1"
 }
 
+# toml_alt_defs <file> <root|member|tauri>: alternate TOML
+# spellings that define the guarded tables/keys a second time
+# -- dotted keys (package.version = ... under [workspace],
+# workspace.package.version at top level), inline tables
+# (package = { version = ... }), array-of-tables headers
+# ([[workspace.package]], [[package]]), a [package.version]
+# subtable, quoted table segments ([workspace."package"]) and
+# indented headers. Each is invalid TOML beside the canonical
+# spelling (or a second carrier cargo reads instead), and the
+# canonical-spelling counts above saw none of them: a drifted
+# 9.9.9 beside the checked 0.1.0 passed. Prints 1 if any.
+toml_alt_defs() {
+  awk -v mode="$2" '
+    /^[ \t]*\[/ {
+      line = $0; sub(/[ \t]#.*$/, "", line); gsub(/[ \t]/, "", line)
+      bare = line; gsub(/["'\'']/, "", bare)
+      if (mode == "root") {
+        if (line ~ /^\[\[workspace(\.package)?\]\]/) bad = 1
+        if (bare ~ /^\[\[?workspace\.package\.version(\.|\])/) bad = 1
+        if ((bare == "[workspace]" || bare == "[workspace.package]") \
+            && line != bare) bad = 1
+      } else {
+        if (line ~ /^\[\[package\]\]/) bad = 1
+        if (bare ~ /^\[\[?package\.version(\.|\])/) bad = 1
+        if (bare == "[package]" && line != bare) bad = 1
+      }
+      table = bare; next
+    }
+    mode == "root" && table == "" &&
+      /^[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*(\.|=)/ { bad = 1 }
+    mode == "root" && table == "[workspace]" &&
+      /^[ \t]*("package"|'\''package'\''|package)[ \t]*(\.|=)/ { bad = 1 }
+    mode == "root" && table == "[workspace.package]" &&
+      /^[ \t]*("version"|'\''version'\''|version)[ \t]*\./ { bad = 1 }
+    mode != "root" && table == "" &&
+      /^[ \t]*("package"|'\''package'\''|package)[ \t]*(\.|=)/ { bad = 1 }
+    mode == "tauri" && table == "[package]" &&
+      /^[ \t]*("version"|'\''version'\''|version)[ \t]*\./ { bad = 1 }
+    mode == "member" && table == "[package]" &&
+      /^[ \t]*("version"|'\''version'\''|version)[ \t]*\./ &&
+      $0 !~ /^[ \t]*("version"|'\''version'\''|version)[ \t]*\.[ \t]*("workspace"|'\''workspace'\''|workspace)[ \t]*=/ { bad = 1 }
+    END { print bad + 0 }
+  ' "$1" 2>/dev/null
+}
+
 ws=$(toml_version Cargo.toml workspace.package)
 [ -n "$ws" ] || { echo "error: no workspace.package version in Cargo.toml" >&2; exit 1; }
 # Consistency alone is not a version: "banana" in every carrier
@@ -79,6 +124,11 @@ ws_count=$(awk '
 if [ "$ws_count" != "1 1 1" ]; then
   echo "error: version/[workspace.package]/[workspace] counts" >&2
   echo "'$ws_count' in Cargo.toml, want '1 1 1'" >&2
+  exit 1
+fi
+if [ "$(toml_alt_defs Cargo.toml root)" != "0" ]; then
+  echo "error: Cargo.toml redefines workspace/package/version" >&2
+  echo "in a dotted, inline, array-table or quoted spelling" >&2
   exit 1
 fi
 echo "workspace version: $ws"
@@ -155,6 +205,7 @@ __BAD__
     echo "error: [workspace] members is not a single array of paths" >&2
     exit 1 ;;
 esac
+seen_members=""
 for member in $members; do
   case "$member" in
     /*|*..*)
@@ -163,6 +214,26 @@ for member in $members; do
       continue
       ;;
   esac
+  # The same member listed twice (./crates/x beside crates/x)
+  # is a workspace cargo rejects; checking it twice and
+  # passing proved nothing about the tree cargo would read.
+  member_norm=$member
+  while case "$member_norm" in ./*) true ;; *) false ;; esac; do
+    member_norm=${member_norm#./}
+  done
+  member_norm=${member_norm%/}
+  case "
+$seen_members
+" in
+    *"
+$member_norm
+"*)
+      echo "error: workspace member '$member' listed twice" >&2
+      bad=1
+      ;;
+  esac
+  seen_members="$seen_members
+$member_norm"
   f="$member/Cargo.toml"
   # Inheritance counts only inside [package]: the same line under
   # [dependencies] or in a comment is not this crate inheriting.
@@ -196,6 +267,11 @@ for member in $members; do
     echo "error: $f sets an explicit [package] version beside inheritance" >&2
     bad=1
   fi
+  if [ "$(toml_alt_defs "$f" member)" != "0" ]; then
+    echo "error: $f redefines package/version in a dotted," >&2
+    echo "inline, array-table or quoted spelling" >&2
+    bad=1
+  fi
 done
 
 tauri_cargo=mvp/tauri/src-tauri/Cargo.toml
@@ -217,6 +293,11 @@ tauri_count=$(awk '
 ' "$tauri_cargo" 2>/dev/null)
 if [ "$tauri_count" != "1 1" ]; then
   echo "error: $tauri_cargo has version/table count '$tauri_count', want '1 1'" >&2
+  bad=1
+fi
+if [ "$(toml_alt_defs "$tauri_cargo" tauri)" != "0" ]; then
+  echo "error: $tauri_cargo redefines package/version in a" >&2
+  echo "dotted, inline, array-table or quoted spelling" >&2
   bad=1
 fi
 # Top-level "version" value in a JSON file only. Matching the

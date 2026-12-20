@@ -171,6 +171,17 @@ if [ -f "$ci" ]; then
     echo "perf coverage: workflow env sets a shell/loader/compiler hook; gate may not run" >&2
     fail=1
   fi
+  # A YAML merge key imports an anchored mapping wholesale:
+  # '<<: *bad' under the perf job (or top env/defaults) brings
+  # continue-on-error/BASH_ENV/shell in with none of those
+  # keys spelled where the greps above look. Anchors defined
+  # for other jobs are fine; merging one anywhere in this
+  # workflow is not a spelling this guard can see through.
+  if grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
+       grep -qE "(^|[[:space:]{,])[\"']?<<[\"']?[[:space:]]*:"; then
+    echo "perf coverage: ci.yml uses a YAML merge key; gate keys may be imported unseen" >&2
+    fail=1
+  fi
 fi
 
 # CI must actually run the gate, in release mode (debug timings
@@ -292,10 +303,24 @@ else
   fi
   # A checkout ref/path pins or relocates the tree the gate
   # measures: old code, or a subdirectory, under the same
-  # step text.
+  # step text. A checkout repository: swaps the whole tree
+  # for another repo's default branch the same way.
   if printf '%s\n' "$perf_job_code" |
-       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(ref|path)[\"']?[[:space:]]*:"; then
-    echo "perf coverage: perf job sets a checkout ref/path; gate may measure another tree" >&2
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(ref|path|repository)[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job sets a checkout ref/path/repository; gate may measure another tree" >&2
+    fail=1
+  fi
+  # needs: makes the gate wait on another job: a failed,
+  # skipped or never-scheduled need skips the perf job while
+  # every step text stays. A job-level uses: turns it into a
+  # reusable-workflow call whose steps are elsewhere, and a
+  # job concurrency group can cancel it in favour of a newer
+  # run. The perf job is one unconditional job.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE "^[[:space:]]*[\"']?(needs|concurrency)[\"']?[[:space:]]*:" ||
+     printf '%s\n' "$perf_job_code" |
+       grep -qE "^    [\"']?uses[\"']?[[:space:]]*:"; then
+    echo "perf coverage: perf job has needs/uses/concurrency; gate may not run" >&2
     fail=1
   fi
   # Exactly one of each gate step, medians after perf_gate: a
