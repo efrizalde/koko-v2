@@ -88,9 +88,20 @@ impl Koko {
                             self.m8_editor.timing_kind = kind.to_string();
                             self.m8_editor.time = value;
                             self.m8_editor.days = days;
-                            self.m8_editor.provider_kind = sc.provider.kind.clone();
-                            self.m8_editor.provider_instance = sc.provider.instance.clone();
-                            self.m8_editor.model = sc.model.clone().unwrap_or_default();
+                            // Nested wire identities fold
+                            // canonical like top-level ids: a
+                            // padded provider/model matches no
+                            // picker row yet would ride the
+                            // save verbatim.
+                            self.m8_editor.provider_kind =
+                                canonical_id(&sc.provider.kind).unwrap_or_default();
+                            self.m8_editor.provider_instance =
+                                canonical_id(&sc.provider.instance).unwrap_or_default();
+                            self.m8_editor.model = sc
+                                .model
+                                .as_deref()
+                                .and_then(canonical_id)
+                                .unwrap_or_default();
                             self.m8_editor.schedule_base =
                                 Some(koko_protocol::projects::ScheduleDraft {
                                     name: sc.name.clone(),
@@ -124,11 +135,12 @@ impl Koko {
                             .unwrap_or_default();
                         self.m8_editor.timing_kind = "daily".to_string();
                         if let Some(p) = self.composer.providers.iter().find(|p| p.available) {
-                            self.m8_editor.provider_kind = p.kind.clone();
+                            self.m8_editor.provider_kind =
+                                canonical_id(&p.kind).unwrap_or_default();
                             self.m8_editor.provider_instance = p
                                 .instances
                                 .first()
-                                .cloned()
+                                .and_then(|instance| canonical_id(instance))
                                 .unwrap_or_else(|| "default".to_string());
                         }
                     }
@@ -143,14 +155,27 @@ impl Koko {
                     "roots" => {
                         if let Some(project) = self.m8.projects.iter().find(|p| p.id == id) {
                             self.m8_editor.roots_revision = project.roots_revision;
+                            // Nested root identities fold
+                            // canonical: a blank id serializes
+                            // as a junk Some(""), and a padded
+                            // path/alias twins the real root
+                            // on save. First mention wins.
+                            let mut seen_paths: Vec<String> = Vec::new();
                             self.m8_editor.roots = project
                                 .roots
                                 .iter()
-                                .map(|r| koko_protocol::projects::RootDraft {
-                                    id: Some(r.id.clone()),
-                                    path: r.path.clone(),
-                                    alias: Some(r.alias.clone()),
-                                    access: r.access,
+                                .filter_map(|r| {
+                                    let path = r.path.trim().to_string();
+                                    if path.is_empty() || seen_paths.contains(&path) {
+                                        return None;
+                                    }
+                                    seen_paths.push(path.clone());
+                                    Some(koko_protocol::projects::RootDraft {
+                                        id: canonical_id(&r.id),
+                                        path,
+                                        alias: canonical_id(&r.alias),
+                                        access: r.access,
+                                    })
                                 })
                                 .collect();
                         }
@@ -348,9 +373,15 @@ impl Koko {
                 // joining it would replace the typed path with
                 // the scan root plus a stray slash.
                 let rel = arg_str(args, 0);
+                // Only a listed candidate (or "." for the
+                // scan root) names a pick: a bogus or padded
+                // relative path would replace the typed path
+                // with a folder nobody chose and clear its
+                // problems (member toggle checks membership
+                // the same way).
                 if self.m8_editor.kind == "roots"
-                    && !rel.trim().is_empty()
                     && let Some(scan) = &self.m8_scan
+                    && (rel == "." || scan.candidates.iter().any(|c| c.path == rel))
                 {
                     self.m8_editor.body = if rel == "." {
                         scan.path.clone()

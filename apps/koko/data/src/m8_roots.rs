@@ -56,12 +56,31 @@ impl Koko {
         self.m8_editor.roots_revision = preview.revision;
         match preview.candidates.first() {
             Some(c) if c.problem.is_none() => {
-                let path = c.canonical.clone().unwrap_or_else(|| c.path.clone());
+                // Nested candidate identities fold canonical:
+                // a padded path twins the drafted root and
+                // appends a second draft at the suggested
+                // (possibly wider) access; a blank path
+                // names no folder and drafts nothing.
+                let path = c
+                    .canonical
+                    .as_deref()
+                    .and_then(canonical_id)
+                    .or_else(|| canonical_id(&c.path));
+                let Some(path) = path else {
+                    self.m8_editor.preview.clear();
+                    self.m8_editor.problems =
+                        "The daemon returned no folder candidate.".to_string();
+                    return;
+                };
+                let existing_id = c.existing_root_id.as_deref().and_then(canonical_id);
+                let alias = canonical_id(&c.alias);
                 // Already drafted (by saved id or path): keep the
                 // draft row, whose access may already be narrower
                 // than the preview suggests. Never widen silently.
                 let drafted = self.m8_editor.roots.iter().any(|r| {
-                    r.path == path || (c.existing_root_id.is_some() && r.id == c.existing_root_id)
+                    r.path.trim() == path
+                        || (existing_id.is_some()
+                            && r.id.as_deref().and_then(canonical_id) == existing_id)
                 });
                 if drafted {
                     self.m8_editor.preview = format!("{} is already in the folder list.", c.alias);
@@ -69,9 +88,9 @@ impl Koko {
                     self.m8_editor
                         .roots
                         .push(koko_protocol::projects::RootDraft {
-                            id: c.existing_root_id.clone(),
+                            id: existing_id,
                             path,
-                            alias: Some(c.alias.clone()),
+                            alias,
                             access: c.access,
                         });
                     self.m8_editor.preview = format!(
@@ -377,14 +396,17 @@ impl Koko {
         mut project: koko_protocol::projects::ProjectDetail,
     ) {
         // A blank id names no project and lists no junk row;
-        // a padded spelling updates the canonical row.
-        if let Some(id) = canonical_id(&project.id) {
-            project.id = id.clone();
-            if let Some(existing) = self.m8.projects.iter_mut().find(|p| same_id(&p.id, &id)) {
-                *existing = project;
-            } else {
-                self.m8.projects.push(project);
-            }
+        // a padded spelling updates the canonical row. A
+        // junk answer also confirms nothing: it must not
+        // clear the scan selection it never created.
+        let Some(id) = canonical_id(&project.id) else {
+            return;
+        };
+        project.id = id.clone();
+        if let Some(existing) = self.m8.projects.iter_mut().find(|p| same_id(&p.id, &id)) {
+            *existing = project;
+        } else {
+            self.m8.projects.push(project);
         }
         self.m8_scan = None;
         self.m8_scan_selected.clear();

@@ -147,16 +147,26 @@ impl Koko {
         draft.name = self.m8_editor.title.trim().to_string();
         draft.prompt = self.m8_editor.body.clone();
         draft.project_id = self.m8_editor.project_id.trim().to_string();
-        if !self.m8_editor.provider_kind.is_empty() {
-            draft.provider = koko_protocol::model::ProviderInstance {
-                kind: self.m8_editor.provider_kind.clone(),
-                instance: if self.m8_editor.provider_instance.is_empty() {
-                    "default".to_string()
-                } else {
-                    self.m8_editor.provider_instance.clone()
-                },
-            };
-            draft.model = (!self.m8_editor.model.is_empty()).then(|| self.m8_editor.model.clone());
+        // The editor owns provider/model: a blank kind is
+        // the daemon default (empty provider, no model),
+        // never the base draft's padded spelling riding
+        // through untouched.
+        match canonical_id(&self.m8_editor.provider_kind) {
+            Some(kind) => {
+                draft.provider = koko_protocol::model::ProviderInstance {
+                    kind,
+                    instance: canonical_id(&self.m8_editor.provider_instance)
+                        .unwrap_or_else(|| "default".to_string()),
+                };
+                draft.model = canonical_id(&self.m8_editor.model);
+            }
+            None => {
+                draft.provider = koko_protocol::model::ProviderInstance {
+                    kind: String::new(),
+                    instance: String::new(),
+                };
+                draft.model = None;
+            }
         }
         let value = self.m8_editor.time.trim().to_string();
         draft.timing = match self.m8_editor.timing_kind.as_str() {
