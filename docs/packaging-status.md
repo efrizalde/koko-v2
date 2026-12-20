@@ -126,7 +126,11 @@ Geist faces; before that fix the job built `exact-windows`
 without the feature, the shipped exe painted the bitmap
 strike at every font size, and the bundled Geist fonts were
 never loaded (only `exact-windows-form` carried the
-feature). Keep the `fonts/` folder with the unbundled exes
+feature). Since `ee0caa9` the MVP fork step also runs
+the DirectWrite label unit tests
+(`-p exact-windows --features directwrite --lib
+labels::`) alongside the `labels` integration test.
+Keep the `fonts/` folder with the unbundled exes
 (`EXACT_WINDOWS_FONTS` overrides; `koko.exe` carries its
 own copy). The same slice adds a headless boot-shell parity
 capture to the windows-latest MVP job (real `app.plan` at

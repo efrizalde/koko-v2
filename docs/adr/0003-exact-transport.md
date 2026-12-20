@@ -2,7 +2,7 @@
 
 Status: accepted (M1); mechanics partly superseded by Exact 3
 
-> Re-audit note (2026-12-20, HEAD `9a71111`): the decision
+> Re-audit note (2026-12-20, HEAD `822eaf4`): the decision
 > (host-mediated socket, ticket exchange, pure protocol/client
 > logic) stands, but Exact 3 changed the mechanics — there is
 > no kept `store.socket()` handle or `changed.topic(...)`;
