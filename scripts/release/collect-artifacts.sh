@@ -580,6 +580,58 @@ check_magic() { # <path>
         esac
       fi
       ;;
+    *.msi)
+      # Four OLE bytes plus zeros collected as an installer:
+      # the full 8-byte signature, a sane CFB header (major
+      # 3/4 with its sector shift, mini shift, 4096 cutoff),
+      # FAT/directory sectors inside the file, and a root
+      # directory entry are the structure every real MSI
+      # carries, as PE/zip got in earlier rounds.
+      local hdr size major shift sector total num_fat first_dir
+      local dir_hex name_len obj_type fat0
+      hdr=$(head -c 512 "$1" 2>/dev/null | od -v -An -tx1 | tr -d ' \n')
+      size=$(wc -c < "$1" 2>/dev/null | tr -d ' ')
+      case "$size" in ''|*[!0-9]*) size=0 ;; esac
+      if [ "${#hdr}" -ne 1024 ] ||
+         [ "${hdr:0:16}" != d0cf11e0a1b11ae1 ] ||
+         [ "${hdr:56:4}" != feff ]; then
+        echo "error: msi has no OLE compound-file header: $1" >&2
+        exit 1
+      fi
+      major=$(hex_u16le "$hdr" 26)
+      shift=$(hex_u16le "$hdr" 30)
+      case "$major:$shift" in
+        3:9|4:12) ;;
+        *)
+          echo "error: msi CFB major/sector-shift is not 3/9 or 4/12: $1" >&2
+          exit 1 ;;
+      esac
+      sector=$((1 << shift))
+      total=$(((size - 512) / sector))
+      num_fat=$(hex_u32le "$hdr" 44)
+      first_dir=$(hex_u32le "$hdr" 48)
+      fat0=$(hex_u32le "$hdr" 76)
+      if [ "$(hex_u16le "$hdr" 32)" -ne 6 ] ||
+         [ "$(hex_u32le "$hdr" 56)" -ne 4096 ] ||
+         [ $((size - 512)) -lt "$sector" ] ||
+         [ $(((size - 512) % sector)) -ne 0 ] ||
+         [ "$num_fat" -lt 1 ] || [ "$num_fat" -gt "$total" ] ||
+         [ "$first_dir" -ge "$total" ] ||
+         [ "$fat0" -ge "$total" ]; then
+        echo "error: msi CFB header sectors lie outside the file: $1" >&2
+        exit 1
+      fi
+      dir_hex=$(dd if="$1" bs=1 skip=$((512 + first_dir * sector)) \
+        count=128 2>/dev/null | od -v -An -tx1 | tr -d ' \n')
+      name_len=$(hex_u16le "$dir_hex" 64)
+      obj_type=$(hex_u16le "$dir_hex" 66)
+      if [ "${#dir_hex}" -ne 256 ] || [ "$name_len" -lt 2 ] ||
+         [ "$name_len" -gt 64 ] || [ $((name_len % 2)) -ne 0 ] ||
+         [ $((obj_type % 256)) -ne 5 ]; then
+        echo "error: msi CFB directory has no root entry: $1" >&2
+        exit 1
+      fi
+      ;;
     *.msix|*.apk|*.aab)
       if ! tail -c 65558 "$1" 2>/dev/null |
            grep -aqF "$(printf 'PK\005\006')"; then
@@ -757,6 +809,16 @@ collect_sidecars() { # <artifact-dir>
     # Symlinks to real files/dirs are dereferenced by cp -RL
     # below so the artifact is self-contained and checksummed;
     # anything else (broken link, FIFO, socket) is an error.
+    # find -L, not find: a symlinked sidecar tree (assets ->
+    # elsewhere) yielded only the link itself to a plain find,
+    # so every inner check below saw nothing while cp -RL
+    # copied the whole target tree unchecked. A symlink loop
+    # or unreadable subtree makes find fail; that failure must
+    # not vanish into the process substitution either.
+    if ! find -L "$sidecar" -print0 >/dev/null 2>&1; then
+      echo "error: sidecar tree cannot be walked (loop/unreadable): $sidecar" >&2
+      exit 1
+    fi
     seen_entry_lower=""
     while IFS= read -r -d '' entry; do
       case "${entry#"$dir"/}" in
@@ -801,7 +863,7 @@ collect_sidecars() { # <artifact-dir>
             check_artifact_size "$entry" ;;
         esac
       fi
-    done < <(find "$sidecar" -print0 2>/dev/null)
+    done < <(find -L "$sidecar" -print0 2>/dev/null)
     cp -RL "$sidecar" "$out/"
     echo "collected sidecar: $sidecar"
     collected_sidecar_sources="$collected_sidecar_sources"$'\n'"$sidecar"

@@ -146,6 +146,18 @@ for ci_var in GITHUB_OUTPUT GITHUB_STEP_SUMMARY; do
       echo "error: $ci_var is inside the artifact directory: ${!ci_var}" >&2
       exit 2 ;;
   esac
+  # A hardlink outside the tree to a payload file has an
+  # outside canonical path but the same inode: appending
+  # status lines after checksumming mutates the shipped
+  # file and its SHA256SUMS entry stops verifying.
+  if [ -f "${!ci_var}" ]; then
+    while IFS= read -r -d '' tree_file; do
+      if [ "${!ci_var}" -ef "$tree_file" ]; then
+        echo "error: $ci_var is a hardlink to artifact file: $tree_file" >&2
+        exit 2
+      fi
+    done < <(find "$dir" -type f -print0 2>/dev/null)
+  fi
 done
 
 # Without a SHA-256 tool every file would record 'unreadable'
@@ -244,12 +256,14 @@ hex_u32le() { # <hex> <byte-offset>
 # inside the range, and section raw data inside the range.
 # Sets $pe_reason on failure.
 pe_reason=""
+pe_machine=""
 pe_at_ok() { # <path> <offset> <length> [exe|dll]
   local path=$1 base=$2 size=$3 kind=${4:-} off_hex off sig coff machine sections
   local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
   local characteristics entry_hex entry_rva have_raw=0 entry_ok=0
   local vsize va sec_chars span
   pe_reason=""
+  pe_machine=""
   off_hex=$(dd if="$path" bs=1 skip=$((base + 60)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
   if [ "${#off_hex}" -ne 8 ]; then
@@ -268,6 +282,7 @@ pe_at_ok() { # <path> <offset> <length> [exe|dll]
     pe_reason=no-coff-header; return 1
   fi
   machine=$(hex_u16le "$coff" 0)
+  pe_machine=$machine
   sections=$(hex_u16le "$coff" 2)
   opt_size=$(hex_u16le "$coff" 16)
   if [ "$machine" -eq 0 ] || [ "$sections" -lt 1 ] ||
@@ -739,6 +754,7 @@ bundle_check() {
   # data ran into the appended payload count as the exe.
   pe_at_ok "$path" 0 "$pos" exe ||
     { bundle_reason=bad-host-pe; return 1; }
+  local host_machine=$pe_machine
   # The footer's FNV-1a checksum over the payload is the only
   # integrity evidence for the bundled bytes: structure alone
   # counted a bit-flipped plan/dll/font (or a payload spliced
@@ -823,6 +839,20 @@ bundle_check() {
         bundle_reason=duplicate-entry; return 1 ;;
     esac
     seen="$seen $name_lower"
+    # Reserved device stems (fonts/CON.ttf, fonts/com1.txt)
+    # cannot be created on Windows extraction; the bundler
+    # rejects them and whole-tree scans reject them, so a
+    # forged bundle entry must not pass either.
+    local leaf stem
+    leaf=${name##*/}
+    stem=${leaf%%.*}
+    while case "$stem" in *' '|*.) true ;; *) false ;; esac; do
+      stem=${stem%?}
+    done
+    case "$(printf '%s' "$stem" | tr 'A-Z' 'a-z')" in
+      con|prn|aux|nul|com[1-9]|lpt[1-9])
+        bundle_reason=reserved-entry-name; return 1 ;;
+    esac
     case "$name" in
       app.plan)
         have_plan=1
@@ -833,7 +863,12 @@ bundle_check() {
         [ "$data_len" -ge "$MIN_LIB" ] ||
           { bundle_reason=trivial-koko_logic.dll; return 1; }
         pe_at_ok "$path" "$data_start" "$data_len" dll ||
-          { bundle_reason=bad-dll-pe; return 1; } ;;
+          { bundle_reason=bad-dll-pe; return 1; }
+        # An ARM64 module in an x64 host (or the reverse) is a
+        # PE the loader refuses in-process; the bundler rejects
+        # it, so a forged/stale bundle must not pass here.
+        [ "$pe_machine" = "$host_machine" ] ||
+          { bundle_reason=dll-machine-mismatch; return 1; } ;;
       fonts/*.ttf|fonts/*.otf|fonts/*.ttc|fonts/*.TTF|fonts/*.OTF|fonts/*.TTC)
         case "${name#fonts/}" in
           */*|.*|*' '*|*.)
@@ -1434,6 +1469,7 @@ case "$kind" in
       require_magic "$dir/exact-windows.exe" MZ exact-windows.exe
       require_pe "$dir/exact-windows-form.exe" exact-windows-form.exe
       require_pe "$dir/exact-windows.exe" exact-windows.exe
+      host_machine=$pe_machine
       # Single-file double-click build: host + plan + dll +
       # fonts appended (scripts/bundle-windows-exe.py). It is
       # the file a tester actually opens, so it must be present
@@ -1451,6 +1487,13 @@ case "$kind" in
       require_file "$dir/koko_logic.dll" "$MIN_LIB" koko_logic.dll
       require_magic "$dir/koko_logic.dll" MZ koko_logic.dll
       require_pe "$dir/koko_logic.dll" koko_logic.dll
+      # Same machine as the host that loads it: an ARM64
+      # module beside x64 hosts labelled real is a preview
+      # that cannot start (bundled copy checked in bundle).
+      if [ -n "$host_machine" ] && [ -n "$pe_machine" ] &&
+         [ "$pe_machine" != "$host_machine" ]; then
+        problems="$problems dll-machine-mismatch:koko_logic.dll"
+      fi
       status=real
       detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 02147f8d00, device-untested); untested on a real device, not a usable app claim yet)"
     else

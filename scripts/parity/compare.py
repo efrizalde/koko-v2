@@ -255,6 +255,12 @@ def _decode_png(path):
                     "%s: PLTE has %d entries at bit depth %d"
                     % (path, len(chunk) // 3, ihdr[2]))
             palette = chunk
+            if ihdr[3] in (2, 6):
+                # Suggested palette for quantizing displays:
+                # same rendering role as sPLT (compared), but
+                # stored only in `palette` it never reached
+                # the compared metadata for RGB/RGBA.
+                meta[b"PLTE"] = chunk
         elif ctype == b"tRNS":
             if trns is not None:
                 raise PngError("%s: duplicate tRNS chunk" % path)

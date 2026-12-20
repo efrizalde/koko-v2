@@ -111,9 +111,10 @@ need_count() { # <file> <fixed-string> <count> <what>
 # the gate never runs on the changes it exists to gate.
 # Block form ('  pull_request:') and inline form
 # ('on: [push, pull_request]') both count; a commented trigger
-# does not.
+# does not -- including a trailing comment ('on: push #
+# pull_request' is push-only and satisfied the grep before).
 if [ -f "$ci" ] &&
-   ! grep -vE '^[[:space:]]*#' "$ci" |
+   ! grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
      grep -qE '^[[:space:]]*["'\'']?pull_request["'\'']?[[:space:]]*:|^on:.*pull_request'; then
   echo "perf coverage: ci.yml has no pull_request trigger; gate never runs on PRs" >&2
   fail=1
@@ -206,6 +207,15 @@ else
   # Strip YAML comments (full-line and trailing, e.g. a step
   # neutralized to 'run: # cargo run ...') before matching.
   perf_job_code=$(printf '%s\n' "$perf_job" | sed 's/[[:space:]]#.*$//')
+  # A YAML block scalar (env: NOTES: |) holds plain text, not
+  # steps: the two gate 'run:' lines inside one counted as
+  # steps line-wise while CI ran neither. No block scalar is
+  # legitimate in this job.
+  if printf '%s\n' "$perf_job_code" |
+       grep -qE ':[[:space:]]*[|>][+-]?[0-9]*[[:space:]]*$'; then
+    echo "perf coverage: perf job has a block scalar; gate steps may be plain text" >&2
+    fail=1
+  fi
   # The step must be exactly the command, not a substring of
   # one: 'run: echo cargo run ... > perf-gate.log' kept every
   # guarded character while running nothing but echo.
@@ -488,6 +498,13 @@ for guarded in "$idle:seconds" "$idle:budget" "$medians:ceilings"; do
     gcount=$(strip_comments "$gfile" |
       grep -vE -- "-v[[:space:]]+$gvar\+?=" |
       grep -cE "(^|[[:space:];(])(export[[:space:]]+|readonly[[:space:]]+|local[[:space:]]+|declare[[:space:]]+(-[A-Za-z]+[[:space:]]+)?|typeset[[:space:]]+(-[A-Za-z]+[[:space:]]+)?)?$gvar\+?=([^=]|$)" || true)
+    # printf -v / read / mapfile / for-in / array-element
+    # spellings reassign with no 'var=' text at all: a
+    # 'printf -v ceilings ...' after the guarded block raised
+    # every ceiling while this count stayed 1.
+    gextra=$(strip_comments "$gfile" |
+      grep -cE "(^|[[:space:];|])(printf[[:space:]]+-v[[:space:]]+$gvar([[:space:]]|$)|read([[:space:]]+-[A-Za-z]+)*[[:space:]][^;|]*([[:space:]]|^)$gvar([[:space:]]|$|;)|(mapfile|readarray)([[:space:]]+-[A-Za-z]+)*[[:space:]]+$gvar([[:space:]]|$)|for[[:space:]]+$gvar[[:space:]]+in([[:space:]]|$))|(^|[[:space:];(])$gvar\[" || true)
+    gcount=$((gcount + gextra))
     if [ "$gcount" -ne 1 ]; then
       echo "perf coverage: $gvar assigned $gcount times in ${gfile#"$root"/}, want 1" >&2
       fail=1

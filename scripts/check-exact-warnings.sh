@@ -160,8 +160,12 @@ count_diag() { # <error|warning|fatal>
       # colon ("warning - x", "warning! x", "warning (E123) x")
       # are the same diagnostic under format drift; counting
       # zero of them passed any ceiling by construction.
+      # Plural / "(s)" per-diagnostic spellings ("warnings: x",
+      # "error(s): boom") counted zero: only the summary forms
+      # ("warnings: 5") were handled, so an error-only log in
+      # that spelling passed any ceiling.
       pat = "(^|[^a-z])(\\[[ \t]*)?" word \
-            "[ \t]*(\\]|\\[|:|;|!|-[ \t]|" \
+            "[ \t]*(s|\\(s\\))?[ \t]*(\\]|\\[|:|;|!|-[ \t]|" \
             "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?)"
       while (match(line, pat)) {
         n++

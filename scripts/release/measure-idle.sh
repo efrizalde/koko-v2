@@ -80,7 +80,7 @@ if ! LC_ALL=C awk -v s="$seconds" -v b="$budget" \
   exit 2
 fi
 
-# Prints "<utime+stime ticks> <starttime> <state>" for $pid.
+# Prints "<utime+stime ticks> <starttime> <state> <comm>" for $pid.
 # Starttime (field 22, process start in ticks since boot)
 # identifies the process instance: if it changes across the
 # window the pid was reused and the tick delta belongs to a
@@ -106,7 +106,12 @@ sample() {
      [ "${#20}" -gt 15 ]; then
     return 1
   fi
-  echo "$(( ${12} + ${13} )) ${20} $1"
+  # comm (between the first '(' and last ')') is the identity
+  # an exec changes while starttime stays put: a process that
+  # execs 'sleep' mid-window is not the app idling.
+  local comm=${stat#*(}
+  comm=${comm%)*}
+  echo "$(( ${12} + ${13} )) ${20} $1 $comm"
 }
 
 # A zombie (Z), dead (X/x), or stopped (T/t) process burns no
@@ -183,13 +188,43 @@ start_sample=$(sample) || {
 start=${start_sample%% *}
 start_rest=${start_sample#* }
 start_time=${start_rest%% *}
-check_state "${start_rest#* }" "already"
+start_state_comm=${start_rest#* }
+check_state "${start_state_comm%% *}" "already"
+start_comm=${start_state_comm#* }
 rss_start=$(rss_kib)
 # Denominator is the actual elapsed window, not the requested
 # one: sleep overshoots on a loaded host, and dividing by the
 # requested seconds would inflate the percentage.
 t0=$(monotonic_now)
-sleep "$seconds"
+# Sample through the window, not only at its ends: a process
+# stopped (SIGSTOP) for most of the window and resumed before
+# the end sample, or one that execs another program (comm
+# changes, starttime does not), proved nothing about the app
+# idling while passing both endpoint checks.
+remaining=$seconds
+while LC_ALL=C awk -v r="$remaining" 'BEGIN { exit !(r > 0) }'; do
+  slice=$(LC_ALL=C awk -v r="$remaining" \
+    'BEGIN { print (r < 0.5) ? r : 0.5 }')
+  sleep "$slice"
+  remaining=$(LC_ALL=C awk -v r="$remaining" -v s="$slice" \
+    'BEGIN { d = r - s; print (d > 0) ? d : 0 }')
+  mid_sample=$(sample) || {
+    echo "error: process $pid exited during the measurement window" >&2
+    exit 1
+  }
+  mid_rest=${mid_sample#* }
+  mid_time=${mid_rest%% *}
+  mid_state_comm=${mid_rest#* }
+  check_state "${mid_state_comm%% *}" "during the window"
+  if [ "$mid_time" != "$start_time" ]; then
+    echo "error: pid $pid was reused during the window (starttime changed)" >&2
+    exit 1
+  fi
+  if [ "${mid_state_comm#* }" != "$start_comm" ]; then
+    echo "error: pid $pid changed identity during the window (exec)" >&2
+    exit 1
+  fi
+done
 t1=$(monotonic_now)
 end_sample=$(sample) || {
   echo "error: process $pid exited during the measurement window" >&2
@@ -198,10 +233,15 @@ end_sample=$(sample) || {
 end=${end_sample%% *}
 end_rest=${end_sample#* }
 end_time=${end_rest%% *}
-check_state "${end_rest#* }" "now"
+end_state_comm=${end_rest#* }
+check_state "${end_state_comm%% *}" "now"
 rss_end=$(rss_kib)
 if [ "$end_time" != "$start_time" ]; then
   echo "error: pid $pid was reused during the window (starttime changed)" >&2
+  exit 1
+fi
+if [ "${end_state_comm#* }" != "$start_comm" ]; then
+  echo "error: pid $pid changed identity during the window (exec/reuse)" >&2
   exit 1
 fi
 if [ "$end" -lt "$start" ]; then
