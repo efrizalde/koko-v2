@@ -152,8 +152,9 @@ the staged Geist faces in `fonts/` are loaded by the host from
 beside the exe (without them the plan silently falls back to
 Segoe UI/Consolas, which is why the verifier requires them).
 Text fields type in the routed host (fork
-0c4f4db4cc: click focus, WM_CHAR, Backspace, Ctrl+V; caret at
-text end, single-line field paint, no IME). Images render for
+0c4f4db4cc: click focus, WM_CHAR, Backspace, Ctrl+V;
+single-line field paint; IME/mid-text editing landed on
+fork a6be2ba2be, device-untested). Images render for
 data:/symbol: sources (fork 51c82860d2; http(s) sources and
 symbol tint do not), and daemon events refresh the UI live via
 topic announce. No degrade flag is needed or exists (fork
@@ -165,8 +166,9 @@ unproven, drag-over dispatch landed on fork 82036c8df3 but is device-untested, a
 upload `body_from` plus styled field paint landed on fork
 8b8171150e, line-clamp on fork 02147f8d00, and the form
 label clamp field on fork 09018564b8, and indeterminate
-progress paint on fork 3576fac7e3, but are
-device-untested (a real pick/drop/paste
+progress paint on fork 3576fac7e3, and IME/mid-text
+editing on fork a6be2ba2be, but are device-untested (a
+real pick/drop/paste
 upload against a live kokod is still owed).
 A separate forms
 runner (`exact-windows-form`, host/windows README) adds native

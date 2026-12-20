@@ -1,6 +1,6 @@
 # Release checklist (M11)
 
-State at 2026-12-20, integration HEAD `4e2c896`, Exact pin
+State at 2026-12-20, integration HEAD `6bfa1e8`, Exact pin
 `23ac7cd` with data/logic on the fork rev (`docs/framework-pin.md`).
 **Not release-ready.** No tag has been cut, no installer exists, and
 nothing is signed. This file replaces the earlier checklist written
@@ -99,7 +99,8 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    (topic announce across the logic ABI), image rendering
    (`data:`/`symbol:` sources, fork `51c82860d2`; http(s) sources
    and symbol tint still empty), and routed text fields (fork
-   `0c4f4db4cc`; caret-at-end, single-line paint, no IME), and
+   `0c4f4db4cc`; single-line paint, IME/mid-text editing
+   landed on fork `a6be2ba2be`, device-untested), and
    inline Svg + host commands (fork `4515e5c130`) have
    all landed, and MVP run 50550362680 produced a real
    17.9MB windows-exact-preview artifact admitted with no
@@ -111,7 +112,8 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    and styled field paint landed on fork `8b8171150e` and
    line-clamp on fork `02147f8d00` and the form label clamp
    field on fork `09018564b8` and indeterminate progress
-   paint on fork `3576fac7e3`, all device-untested,
+   paint on fork `3576fac7e3` and IME/mid-text editing on
+   fork `a6be2ba2be`, all device-untested,
    `docs/exact-fork-plan.md`; the five Geist TTFs +
    `OFL.txt` are staged in the artifact's `fonts/`, and the
    artifact now also carries the single-file `koko.exe`
@@ -124,7 +126,7 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    floating `koko-windows-host` branch: CI records its HEAD in
    the artifact (`FORK.txt`) and keys the host cache on it, but
    the branch itself is not pinned to a SHA; the data/logic
-   crates are pinned to fork rev `3576fac7e3` in their
+   crates are pinned to fork rev `a6be2ba2be` in their
    `Cargo.toml`s.
 2. **macOS**: `exact build macos` refuses — `Use
    host.macos.store with store.rs to call koko-logic on the Mac,

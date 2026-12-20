@@ -53,7 +53,8 @@ drag-over dispatch landed on fork `82036c8df3` (OLE drop target, device-untested
 `body_from` plus styled field paint landed on fork
 `8b8171150e`, line-clamp on fork `02147f8d00`, and the
 form label clamp field on fork `09018564b8`, and
-indeterminate progress paint on fork `3576fac7e3` (all
+indeterminate progress paint on fork `3576fac7e3`, and
+IME/mid-text editing on fork `a6be2ba2be` (all
 device-untested), so it is not a usable build yet.
 Still owed: hostless driver tests (blocked
 on format-7 constructs — paste/drop/decorations/file picker)

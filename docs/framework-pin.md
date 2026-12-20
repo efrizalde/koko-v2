@@ -8,15 +8,17 @@
   (`.github/workflows/ci.yml`), so keep the upstream pin above any
   other full rev mentioned here.
 - Fork exception (Windows live refresh, attachment upload,
-  line-clamp, indeterminate progress paint):
+  line-clamp, indeterminate progress paint, IME/mid-text
+  editing):
   `koko-data` (`exact-data-seam`) and `koko-logic`
   (`exact-logic-abi`) depend on `efrizalde/exact` rev
-  `3576fac7e35fb0c36d37957b29a8cb3de7e8cc39`, not the upstream
+  `a6be2ba2be8155300f524942e062f48400f59897`, not the upstream
   pin, because announced topics, a file body with its deadline
   crossing the logic ABI, line-clamp honoured in measure
-  and paint, the form label clamp field, and indeterminate
-  progress paint exist only on the fork
-  (`docs/exact-fork-plan.md` slices 3, 12, 13, and 14). The module must be
+  and paint, the form label clamp field, indeterminate
+  progress paint, and IME/mid-text editing exist only on
+  the fork (`docs/exact-fork-plan.md` slices 3, 12, 13, 14,
+  and 15). The module must be
   built at this rev or its uploads encode the old refusal.
   The `exact` CLI, contract check, and macOS/web/Linux plan builds
   still use the upstream pin; the Windows preview host builds from

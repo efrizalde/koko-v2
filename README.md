@@ -26,7 +26,8 @@ HTTP/WebSocket carrier, and live refresh from the `efrizalde/exact`
 fork), is untested on a real Windows machine. `data:`/`symbol:`
 images render (fork `51c82860d2`; http(s) sources and symbol
 tint do not) and routed text fields type (fork `0c4f4db4cc`;
-caret at text end, single-line paint, no IME), inline Svg
+single-line paint; IME/mid-text editing landed on fork
+`a6be2ba2be`, device-untested), inline Svg
 plus host commands render/run (fork `4515e5c130`), and declared
 plan fetches plus paste/selection/pan/drop handlers landed
 (fork `5f79a9b51d` + `2ef6bd2e5c`), and degrade mode is gone:
@@ -48,7 +49,8 @@ real Windows machine (drag-over dispatch landed on fork 82036c8df3 and
 attachment upload `body_from` plus styled field paint on
 fork `8b8171150e`, line-clamp on fork `02147f8d00`, and
 the form label clamp field on fork `09018564b8`, and
-indeterminate progress paint on fork `3576fac7e3`, all
+indeterminate progress paint on fork `3576fac7e3`, and
+IME/mid-text editing on fork `a6be2ba2be`, all
 device-untested). The MVP
 artifact now also stages the five Geist TTFs + `OFL.txt` in
 `fonts/` beside the exes, which the host loads automatically
