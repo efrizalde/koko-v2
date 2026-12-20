@@ -946,4 +946,56 @@ mod tests {
         let wire = serde_json::to_value(&clear).unwrap();
         assert_eq!(wire["bearer"], "");
     }
+
+    #[test]
+    fn typed_view_of_malformed_document_falls_back_wholesale() {
+        // One mistyped known field makes the typed view read
+        // as defaults (documented tolerant decode), but the
+        // document itself — the wire truth — keeps every
+        // field verbatim, including the mistyped one.
+        let doc = SettingsDocument::from_value(json!({
+            "default_provider": "codex",
+            "notifications": "yes",
+            "future_field": {"nested": true}
+        }));
+        let typed = doc.typed();
+        assert_eq!(typed.default_provider, "claude-code");
+        assert!(typed.notifications);
+        assert_eq!(doc.get_path("default_provider"), Some(&json!("codex")));
+        assert_eq!(doc.get_path("notifications"), Some(&json!("yes")));
+        assert_eq!(doc.get_path("future_field.nested"), Some(&json!(true)));
+        // A nested mistype behaves the same way.
+        let doc = SettingsDocument::from_value(json!({
+            "background": {"session_idle_minutes": -1}
+        }));
+        assert_eq!(doc.typed().background, BackgroundSettings::default());
+        // Non-object documents wrap as empty, never error.
+        for value in [json!(null), json!([1]), json!("x"), json!(42)] {
+            let doc = SettingsDocument::from_value(value);
+            assert_eq!(doc.to_value(), json!({}));
+            assert_eq!(doc.typed(), Settings::default());
+        }
+    }
+
+    #[test]
+    fn settings_update_params_base_null_and_missing_settings() {
+        // An explicit null base is the same as no base.
+        let params: SettingsUpdateParams =
+            serde_json::from_value(json!({"settings": {"a": 1}, "base": null})).unwrap();
+        assert_eq!(params.base, None);
+        assert_eq!(params.settings.get_path("a"), Some(&json!(1)));
+        // Unknown params fields are ignored; a present base
+        // round-trips verbatim.
+        let params: SettingsUpdateParams = serde_json::from_value(json!({
+            "settings": {}, "base": {"old": [1, 2]}, "future": true
+        }))
+        .unwrap();
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["base"], json!({"old": [1, 2]}));
+        assert!(wire.get("future").is_none());
+        // Without a settings document there is nothing to
+        // apply: that frame must not decode as an empty edit.
+        assert!(serde_json::from_value::<SettingsUpdateParams>(json!({})).is_err());
+        assert!(serde_json::from_value::<SettingsUpdateParams>(json!({"settings": null})).is_err());
+    }
 }

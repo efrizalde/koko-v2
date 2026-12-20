@@ -1395,6 +1395,19 @@ fn utf16_offsets_clamp_and_round_trip() {
     }
     assert_eq!(byte_to_utf16("", 5), 0);
     assert_eq!(utf16_to_byte("", 5), 0);
+    // Offsets inside a surrogate pair / multi-byte char round
+    // forward to just after it in both directions, so a range
+    // converted either way never splits the char.
+    assert_eq!(utf16_to_byte(text, 2), 5);
+    for byte in [2, 3, 4] {
+        assert_eq!(byte_to_utf16(text, byte), 3, "byte {byte}");
+    }
+    // Combining marks are their own scalar: no grapheme magic.
+    let combining = "e\u{301}";
+    assert_eq!(utf16_len(combining), 2);
+    assert_eq!(utf16_to_byte(combining, 1), 1);
+    assert_eq!(byte_to_utf16(combining, 1), 1);
+    assert_eq!(utf16_to_byte(combining, 2), combining.len());
 }
 
 #[test]

@@ -164,7 +164,9 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
             let mut fx = Vec::new();
             for tab in &mut state.editor_tabs {
                 if tab.save == SaveState::Dirty {
-                    tab.idle_ticks += 1;
+                    // Saturate: a restored/corrupt tick count at
+                    // u32::MAX must still autosave, not overflow.
+                    tab.idle_ticks = tab.idle_ticks.saturating_add(1);
                     if tab.idle_ticks >= AUTOSAVE_IDLE_TICKS {
                         tab.save = SaveState::Saving;
                         fx.push(DockEffect::SaveEditor {

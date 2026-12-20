@@ -709,3 +709,34 @@ fn terminals_loaded_active_falls_back_when_removed() {
     reduce(&mut s, DockIntent::TerminalsLoaded(vec![]));
     assert_eq!(s.active_terminal, None);
 }
+
+#[test]
+fn autosave_tick_at_max_idle_ticks_saturates_and_saves() {
+    // A restored/corrupt tick count must not overflow-panic
+    // the tick; the tab is long past the debounce, so it saves.
+    let mut s = DockState::default();
+    reduce(
+        &mut s,
+        DockIntent::EditorOpened(EditorTab {
+            path: "a.rs".into(),
+            content: "x".into(),
+            save: SaveState::Dirty,
+            idle_ticks: u32::MAX,
+            ..Default::default()
+        }),
+    );
+    assert_eq!(
+        reduce(&mut s, DockIntent::EditorTick),
+        vec![DockEffect::SaveEditor {
+            path: "a.rs".into()
+        }]
+    );
+    assert_eq!(s.editor_tabs[0].idle_ticks, u32::MAX);
+    assert_eq!(s.editor_tabs[0].save, SaveState::Saving);
+    // A clean tab never ticks or saves, however stale its count.
+    s.editor_tabs[0].save = SaveState::Clean;
+    assert_eq!(
+        reduce(&mut s, DockIntent::EditorTick),
+        Vec::<DockEffect>::new()
+    );
+}

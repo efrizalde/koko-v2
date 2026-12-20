@@ -339,7 +339,7 @@ impl Link {
     }
 
     pub(super) fn list_done(&mut self, out: &mut LinkOutput) {
-        self.lists_done += 1;
+        self.lists_done = self.lists_done.saturating_add(1);
         if self.lists_done >= 2 && self.stage == Stage::AwaitingLists {
             self.stage = Stage::AwaitingSubscribe;
             let params = EventsSubscribeParams {

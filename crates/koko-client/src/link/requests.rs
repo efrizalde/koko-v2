@@ -120,7 +120,10 @@ impl Link {
                 .get("thread_id")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            self.m8_next_seq += 1;
+            // Wrapping: staleness checks compare for equality
+            // with the latest seq, so a wrapped seq still
+            // distinguishes the newest call from older ones.
+            self.m8_next_seq = self.m8_next_seq.wrapping_add(1);
             let seq = self.m8_next_seq;
             if method == koko_protocol::projects::methods::THREADS_SEARCH {
                 self.latest_search_seq = seq;
