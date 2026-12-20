@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `0fb2172` (2026-12-21): M1–M4 done;
+Status at integration HEAD `e651e2a` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,14 +29,17 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
-50676646666 on HEAD `210c8c0`, all 10 passing;
-round 68 merged — docs40 `37d8b2a`, tests52 `4da8998`
-(data 699 tests), testscore42 `6525b0a` (core 574
+50679182885 on HEAD `e651e2a`, all 10 passing;
+round 69 merged — docs41 `6867dd2`, tests53 `f36a21e`
+(data 709 tests), testscore43 `57f0526` (core 579
 tests); parity merge `0fb2172` landed the seeded Geist
 capture and numbers from MVP run 50663825220 on
-integration; dwrite-baseline-proof `2f7ce11` and
-svg-bound-paint-proof `96e8a11` still in flight, not
-landed, no artifact claimed from either;
+integration; fork slice 18 landed (editor authored
+fonts `db770b5e98`, inline Svg bound paint
+`51c85e30e5`, baseline verdict `0462d21671`, merged
+fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
+fork-tests wired `5dfaffa`; MVP run 50679161379 in
+progress at audit spawn, no result claimed);
 quality40 scripts slice still dirty/in flight; honest
 estimate ~89%, not 90%, device test still zero,
 unsigned exe/installer). The Windows preview

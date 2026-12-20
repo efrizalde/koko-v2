@@ -1,16 +1,19 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `210c8c0`
-(last verified green CI on HEAD `210c8c0`, run
-50676646666, 10/10; round 68 merged — docs40
-`37d8b2a`, tests52 `4da8998` (data 699 tests),
-testscore42 `6525b0a` (core 574 tests); parity merge
+State at 2026-12-21, integration HEAD `e651e2a`
+(last verified green CI on HEAD `e651e2a`, run
+50679182885, 10/10; round 69 merged — docs41
+`6867dd2`, tests53 `f36a21e` (data 709 tests),
+testscore43 `57f0526` (core 579 tests); parity merge
 `0fb2172` landed the seeded Geist capture and numbers
 from MVP run 50663825220 on integration; quality40
-scripts slice still dirty/in flight;
-dwrite-baseline-proof `2f7ce11` and
-svg-bound-paint-proof `96e8a11` still in flight, not
-landed, no artifact claimed from either; honest estimate
+scripts slice still dirty/in flight; fork slice 18
+landed (editor authored fonts `db770b5e98`, inline Svg
+bound paint `51c85e30e5`, baseline verdict
+`0462d21671`, merged fork head `7e8893f2a3`; recorded
+`7dbdf76`, MVP fork-tests wired `5dfaffa`; MVP run
+50679161379 in progress at audit spawn, no result
+claimed); honest estimate
 ~89%, not 90%, device test still zero, unsigned
 exe/installer;
 windows-installer `4d3db02` merged in `fc2cd5f`), Exact pin
