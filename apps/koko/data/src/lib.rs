@@ -118,6 +118,8 @@ mod rows_ui_state_tests;
 mod shell_dock_tests;
 #[cfg(test)]
 mod shell_rows_tests;
+#[cfg(test)]
+mod value_rows_tests;
 
 /// Topic the view resources observe; announced when daemon data changes.
 const TOPIC: &str = "daemon";

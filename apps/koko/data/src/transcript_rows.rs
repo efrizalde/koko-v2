@@ -215,6 +215,27 @@ impl Koko {
         let rows = build_transcript_rows(state, &ctx)
             .into_iter()
             .map(|r| {
+                // Substitute the PR detail row before extracting
+                // detail/icon/extra, or its state word and URL
+                // are shadowed by the marker row's.
+                let r = if r.kind == "pr" {
+                    match r
+                        .action_params
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|number| self.pr_details.get(&number))
+                    {
+                        Some(detail) => {
+                            let mut detail_row =
+                                koko_core::transcript::pull_request_detail_row(detail);
+                            detail_row.key = r.key;
+                            detail_row
+                        }
+                        None => r,
+                    }
+                } else {
+                    r
+                };
                 let mut extra = r.extra.clone();
                 let mut icon = r.icon.to_string();
                 let mut detail = r.detail.clone();
@@ -250,24 +271,6 @@ impl Koko {
                         }
                     }
                 }
-                let r = if r.kind == "pr" {
-                    match r
-                        .action_params
-                        .parse::<u64>()
-                        .ok()
-                        .and_then(|number| self.pr_details.get(&number))
-                    {
-                        Some(detail) => {
-                            let mut detail_row =
-                                koko_core::transcript::pull_request_detail_row(detail);
-                            detail_row.key = r.key;
-                            detail_row
-                        }
-                        None => r,
-                    }
-                } else {
-                    r
-                };
                 if r.kind == "visual"
                     && let Some(url) = self.visual_urls.get(&r.action_params)
                 {
