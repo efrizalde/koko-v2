@@ -1707,3 +1707,37 @@ fn structured_tokens_case_and_boundary_rules() {
     assert!(structured_tokens("$deploy", &draft, &refs, &[disabled]).is_empty());
     assert!(structured_tokens("$", &draft, &refs, &[skill("  ", "/skills/x")]).is_empty());
 }
+
+#[test]
+fn stash_preview_fallbacks_truncate_like_text() {
+    let entry = |text: &str, quotes: Vec<QuoteChip>| StashEntry {
+        id: "e".to_string(),
+        at: String::new(),
+        text: text.to_string(),
+        attachments: Vec::new(),
+        quotes,
+        refs: DraftRefs::default(),
+        thread_id: None,
+        machine: String::new(),
+    };
+    // A quote-only draft previews the quote, capped at the
+    // same 80 chars as draft text (a quote chip can hold
+    // thousands of chars; the list row must not).
+    let long_quote =
+        QuoteChip::new("q".to_string(), &"word ".repeat(40), "t".to_string(), 1).expect("quote");
+    let preview = entry("   ", vec![long_quote]).preview();
+    assert_eq!(preview.chars().count(), 80);
+    assert!(preview.ends_with('\u{2026}'));
+    // Exactly 80 chars is not truncated; 81 is.
+    assert_eq!(entry(&"x".repeat(80), Vec::new()).preview().len(), 80);
+    let preview = entry(&"x".repeat(81), Vec::new()).preview();
+    assert_eq!(preview.chars().count(), 80);
+    assert!(preview.ends_with('\u{2026}'));
+    // Nothing to show at all.
+    assert_eq!(entry(" \n ", Vec::new()).preview(), "Empty prompt");
+    assert_eq!(stash_list_label(0), "Stashed prompts");
+    assert_eq!(
+        stash_empty_feedback("Ctrl+S"),
+        "No stashed prompts yet \u{2014} Ctrl+S stashes the current draft"
+    );
+}

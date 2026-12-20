@@ -723,3 +723,52 @@ fn search_multi_token_case_and_ranking() {
         assert_eq!(SettingsTab::from_id(info.id), Some(info.tab));
     }
 }
+
+#[test]
+fn mixed_ignores_number_form_and_key_order() {
+    let entry = |name: &str, value: Option<serde_json::Value>| NetworkFieldValue {
+        machine_id: name.to_string(),
+        machine_name: name.to_string(),
+        is_self: false,
+        value,
+    };
+    // 1 vs 1.0 and reordered object keys are agreement, not
+    // a Mixed field; the menu offers one item for both.
+    let field = NetworkField {
+        path: "ask_deadlines".to_string(),
+        values: vec![
+            entry("Desk", Some(json!({"cap": 900, "on": true}))),
+            entry("Laptop", Some(json!({"on": true, "cap": 900.0}))),
+        ],
+        pending_machines: Vec::new(),
+    };
+    assert!(!is_mixed(&field));
+    assert!(mixed_mark(&field).is_none());
+    let items = mixed_use_items(&field);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].machines, vec!["Desk", "Laptop"]);
+    // Unset against an explicit null still disagrees: one
+    // machine never wrote the field, the other wrote null.
+    let field = NetworkField {
+        values: vec![entry("Desk", None), entry("Laptop", Some(json!(null)))],
+        ..field
+    };
+    assert!(is_mixed(&field));
+    assert_eq!(mixed_use_items(&field).len(), 2);
+    // No values at all cannot disagree.
+    let empty = NetworkField {
+        path: "notifications".to_string(),
+        values: Vec::new(),
+        pending_machines: vec!["Desk".to_string()],
+    };
+    assert!(!is_mixed(&empty));
+    assert!(mixed_mark(&empty).is_none());
+}
+
+#[test]
+fn background_value_label_singular_units() {
+    assert_eq!(BackgroundField::SessionIdle.value_label(1), "1 minute");
+    assert_eq!(BackgroundField::MaxIdleSessions.value_label(1), "1 session");
+    assert_eq!(BackgroundField::TerminalIdle.value_label(2), "2 minutes");
+    assert_eq!(BackgroundField::DaemonIdleExit.value_label(1), "1 minute");
+}

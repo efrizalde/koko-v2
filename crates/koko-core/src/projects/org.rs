@@ -36,7 +36,11 @@ pub fn settle_refusal(
     if thread.status == ThreadStatus::Archived {
         return Err(SettleRefusal::Archived);
     }
-    if thread.coordinator_project_id.is_some() {
+    if thread
+        .coordinator_project_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+    {
         return Err(SettleRefusal::Coordinator);
     }
     if thread.status == ThreadStatus::Running
@@ -83,7 +87,10 @@ pub fn org_effect(
         OrgAction::NeverAutoSettle(on) => params.keep_out_of_older = Some(on),
         OrgAction::SetTags(tags) => params.tags = Some(normalize_thread_tags(&tags)),
         OrgAction::SnoozeUntil => {
-            params.snoozed_until = Some(Some(deadline_rfc3339?.to_string()));
+            // A blank deadline is no deadline: refuse rather
+            // than send an instant the daemon cannot parse.
+            let deadline = deadline_rfc3339.filter(|d| !d.trim().is_empty())?;
+            params.snoozed_until = Some(Some(deadline.to_string()));
         }
         OrgAction::SnoozeIndefinitely => params.snooze_indefinitely = Some(true),
         OrgAction::Wake => {

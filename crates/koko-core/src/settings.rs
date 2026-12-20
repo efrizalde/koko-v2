@@ -229,9 +229,30 @@ pub fn is_customized(value: &Value, fallback: &Value) -> bool {
                 || a.iter()
                     .any(|(k, v)| b.get(k).is_none_or(|f| is_customized(v, f)))
         }
-        (Value::Number(a), Value::Number(b)) => a.as_f64() != b.as_f64(),
+        (Value::Number(a), Value::Number(b)) => !numbers_equal(a, b),
         _ => value != fallback,
     }
+}
+
+/// JSON numbers compare by value (`1` == `1.0`), but integers
+/// past f64's exact range still compare exactly: two distinct
+/// large counts must not read as the same value.
+fn numbers_equal(a: &serde_json::Number, b: &serde_json::Number) -> bool {
+    if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
+        return x == y;
+    }
+    // One side is fractional (or a negative against a huge
+    // unsigned): f64 decides, and a huge unsigned against a
+    // negative is never equal whatever f64 rounding says.
+    if (a.as_u64().is_some() && b.as_i64().is_some_and(|y| y < 0))
+        || (b.as_u64().is_some() && a.as_i64().is_some_and(|x| x < 0))
+    {
+        return false;
+    }
+    a.as_f64() == b.as_f64()
 }
 
 /// One settings row's value state: current, default, and whether the
@@ -632,6 +653,19 @@ mod tests {
         assert!(is_customized(&json!({"a": 2}), &json!({"a": 1})));
         assert!(is_customized(&json!([1, 2]), &json!([1])));
         assert!(!is_customized(&json!("x"), &json!("x")));
+    }
+
+    #[test]
+    fn customized_large_integers_compare_exactly() {
+        // Past 2^53, neighbouring integers share one f64; they
+        // must still count as different values.
+        let a = json!(9_007_199_254_740_993_u64);
+        let b = json!(9_007_199_254_740_992_u64);
+        assert!(is_customized(&a, &b));
+        assert!(!is_customized(&a, &a.clone()));
+        assert!(is_customized(&json!(u64::MAX), &json!(-1)));
+        assert!(!is_customized(&json!(-5), &json!(-5.0)));
+        assert!(is_customized(&json!(-5), &json!(5)));
     }
 
     #[test]

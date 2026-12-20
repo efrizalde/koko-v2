@@ -353,4 +353,48 @@ mod tests {
             assert_eq!(target.panned_width(max, 0.0), max);
         }
     }
+
+    #[test]
+    fn linux_plan_blocker_truth_table() {
+        // Blocked exactly when a Rust module is declared and
+        // something (clipboard writer or local package) needs
+        // the query worker; every other combination admits.
+        for module in [false, true] {
+            for clipboard in [false, true] {
+                for local in [false, true] {
+                    let inputs = LinuxPlanInputs {
+                        rust_module_declared: module,
+                        clipboard_writer_required: clipboard,
+                        local_package_declared: local,
+                    };
+                    let expected = (module && (clipboard || local))
+                        .then_some(LinuxPlanBlocker::ModuleWithQueryWorker);
+                    assert_eq!(
+                        inputs.blocker(),
+                        expected,
+                        "module={module} clipboard={clipboard} local={local}"
+                    );
+                }
+            }
+        }
+        // Deriving from interactions: duplicate clipboard
+        // writers still just require the worker once, and a
+        // shell with only transfers other than clipboard
+        // write admits with a module.
+        let inputs = LinuxPlanInputs::from_interactions(
+            ModuleDeclarations {
+                rust_module: true,
+                local_package: false,
+            },
+            &[
+                HostInteraction::ClipboardWrite,
+                HostInteraction::ClipboardWrite,
+            ],
+        );
+        assert!(inputs.clipboard_writer_required);
+        assert_eq!(
+            inputs.blocker(),
+            Some(LinuxPlanBlocker::ModuleWithQueryWorker)
+        );
+    }
 }

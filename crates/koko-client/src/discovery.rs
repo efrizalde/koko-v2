@@ -61,10 +61,7 @@ fn resolve_with(
         // unusable as a blank one: fall through to the files
         // instead of emitting an endpoint no socket accepts.
         let ws_url = normalize_ws_url(url);
-        let host = ws_url
-            .split_once("://")
-            .map(|(_, rest)| rest.split('/').next().unwrap_or_default());
-        if !token.is_empty() && host.is_some_and(|host| !host.is_empty()) {
+        if !token.is_empty() && has_host(&ws_url) {
             return Ok(Endpoint {
                 ws_url,
                 token: token.to_string(),
@@ -81,11 +78,11 @@ fn resolve_with(
     let listen = read_trimmed(&dir.join("daemon.listen"));
     let port = read_trimmed(&dir.join("daemon.port"));
     let ws_url = match (listen, port) {
-        // A listen value carrying its own scheme is a full
-        // address, not an authority: normalize it instead of
-        // nesting it inside another `ws://.../ws`.
-        (Some(listen), _) if listen.contains("://") => normalize_ws_url(&listen),
-        (Some(listen), _) => format!("ws://{listen}/ws"),
+        // Normalize every listen spelling (full address or
+        // bare authority): a trailing slash or a missing
+        // port must not produce `ws://host:9//ws` or a
+        // portless authority no socket accepts.
+        (Some(listen), _) => normalize_ws_url(&listen),
         (None, Some(port)) => {
             // A garbage port file is a discovery error here,
             // not a confusing connect failure later.
@@ -105,6 +102,25 @@ fn resolve_with(
         }
     };
     Ok(Endpoint { ws_url, token })
+}
+
+/// Whether a normalized URL names a host: an authority of
+/// `:4173` or `user@:4173` carries a port/userinfo but no
+/// host, and no socket can dial it.
+fn has_host(ws_url: &str) -> bool {
+    let Some((_, rest)) = ws_url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    if let Some(bracketed) = host.strip_prefix('[') {
+        return bracketed
+            .split_once(']')
+            .is_some_and(|(inside, _)| !inside.is_empty());
+    }
+    !host.split(':').next().unwrap_or_default().is_empty()
 }
 
 /// Normalizes a user-supplied daemon address to a `/ws` WebSocket URL:
@@ -395,5 +411,51 @@ mod tests {
             let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
             assert_eq!(ep.ws_url, format!("ws://127.0.0.1:{port}/ws"));
         }
+    }
+
+    #[test]
+    fn resolve_listen_bare_authority_is_normalized() {
+        let dir = ScratchDir::new("listen-bare");
+        dir.write("daemon.token", "tok");
+        // Trailing slash: no doubled `//ws`.
+        dir.write("daemon.listen", "192.168.1.5:5000/");
+        let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
+        assert_eq!(ep.ws_url, "ws://192.168.1.5:5000/ws");
+        // Bare host without a port gets the default port.
+        dir.write("daemon.listen", "daemon.test");
+        let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
+        assert_eq!(ep.ws_url, "ws://daemon.test:4173/ws");
+        // Bracketed IPv6 authority keeps its brackets.
+        dir.write("daemon.listen", "[::1]:5000");
+        let ep = resolve_with(None, None, Some(&dir.0)).unwrap();
+        assert_eq!(ep.ws_url, "ws://[::1]:5000/ws");
+    }
+
+    #[test]
+    fn resolve_env_url_without_host_name_falls_through() {
+        let dir = ScratchDir::new("env-no-host");
+        dir.write("daemon.token", "file-token");
+        dir.write("daemon.port", "4321");
+        // A port or userinfo alone names no host to dial.
+        for url in [
+            "ws://:4173",
+            "ws://user@:4173",
+            "ws://@/path",
+            "ws://[]:4173",
+        ] {
+            let ep =
+                resolve_with(Some(url.into()), Some("env-token".into()), Some(&dir.0)).unwrap();
+            assert_eq!(ep.ws_url, "ws://127.0.0.1:4321/ws", "{url}");
+            assert_eq!(ep.token, "file-token", "{url}");
+        }
+        // Userinfo with a real host still wins over files.
+        let ep = resolve_with(
+            Some("ws://user@daemon.test:5000".into()),
+            Some("env-token".into()),
+            Some(&dir.0),
+        )
+        .unwrap();
+        assert_eq!(ep.ws_url, "ws://user@daemon.test:5000/ws");
+        assert_eq!(ep.token, "env-token");
     }
 }
