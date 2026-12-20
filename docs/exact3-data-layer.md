@@ -1,19 +1,19 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `8069e20` (round 72
-merged — docs44 `10afc73`, tests56 `2f36946` persisted
-nested state canonical on restore (data 735 tests),
-testscore46 `e041e79` padded notifications route and fold
-their ids; parity
+State as of 2026-12-21 at integration HEAD `3642192` (round 73
+merged — docs45 `c1d2660`, tests57 `b26580c` list and
+detail folds canonicalize nested ids (data 741 tests),
+testscore47 `144dd13` fold session ids, clamp seqs, sign
+rounded cost; parity
 merge `0fb2172` landed the seeded Geist capture and
-numbers from MVP run 50663825220; CI on HEAD `8069e20`
-run 50686475245 success 10/10; quality40 scripts
+numbers from MVP run 50663825220; CI on HEAD `3642192`
+run 50689386097 success 10/10; quality40 scripts
 slice still dirty/in flight; fork slice 18 landed
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; MVP run 50685023175 in
-progress on `feat/editor-svg-integration-proof`, no
+fork-tests wired `5dfaffa`; MVP run 50689079130 in
+progress on integration `8069e20`, no
 result claimed from it in this audit)), framework
 pin `23ac7cdcbe918dff76a00f08fe04482780d008e8` for the CLI/
 contract/platform plans, with the data/logic crates on the
