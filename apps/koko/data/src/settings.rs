@@ -572,11 +572,26 @@ impl Koko {
             usage_summary_call(offset),
             accounts_list_call(mode),
         ];
+        // Each read tags its own slot by generation: a
+        // refresh supersedes the open's still-in-flight
+        // reads, whose answers must not repaint the
+        // panel (or settle its loading) with older data.
+        // Summary/accounts tag panel slots, not the
+        // method names: the shell usage page's summary
+        // (period buckets) and the settings page's
+        // accounts list are different reads of the same
+        // methods and must neither supersede nor paint
+        // this panel. Limits share the usage page's
+        // slot, as their answers already paint both.
+        let tags = [
+            methods::USAGE_LIMITS,
+            "settings.panel.summary",
+            "settings.panel.accounts",
+        ];
         let mut frames = Vec::new();
-        for call in calls {
-            let out = self
-                .link
-                .surface_call(call.method, call.method, call.params);
+        for (call, base) in calls.into_iter().zip(tags) {
+            let tag = self.tagged_surface(base);
+            let out = self.link.surface_call(&tag, call.method, call.params);
             frames.extend(out.send);
         }
         frames
@@ -587,17 +602,20 @@ impl Koko {
     pub(crate) fn fold_settings(&mut self, event: &LinkEvent) {
         match event {
             LinkEvent::Surface { tag, result } => {
-                // The usage page tags its limits fetch by
-                // generation; a superseded fetch drops here
-                // too instead of repainting the panel (and
-                // settling its loading) with older limits.
-                // The panel's own untagged fetch and the
-                // changed push fold as before.
-                let base = match self.surface_tag_current(tag) {
-                    Some(base) if base == methods::USAGE_LIMITS => base,
-                    Some(_) => tag.clone(),
-                    None => return,
+                // The panel's reads and the usage page's
+                // limits fetch tag by generation; a
+                // superseded fetch drops here too instead
+                // of repainting the panel (and settling
+                // its loading) with older data. The
+                // changed push folds as before. A tagged
+                // `usage.summary` is the shell usage
+                // page's period read, not the panel's:
+                // only the panel slot (or a legacy
+                // untagged tag) paints the summary.
+                let Some(base) = self.surface_tag_current(tag) else {
+                    return;
                 };
+                let untagged = tag == &base;
                 let ui = &mut self.settings_panel;
                 match base.as_str() {
                     methods::USAGE_LIMITS | methods::USAGE_LIMITS_CHANGED => {
@@ -605,12 +623,22 @@ impl Koko {
                             ui.limits = Some(limits);
                         }
                     }
-                    methods::USAGE_SUMMARY => {
+                    "settings.panel.summary" => {
                         if let Ok(summary) = UsageSummaryResult::deserialize(result) {
                             ui.summary = Some(summary);
                         }
                     }
-                    methods::ACCOUNTS_LIST => {
+                    methods::USAGE_SUMMARY if untagged => {
+                        if let Ok(summary) = UsageSummaryResult::deserialize(result) {
+                            ui.summary = Some(summary);
+                        }
+                    }
+                    "settings.panel.accounts" => {
+                        if let Ok(accounts) = AccountsListResult::deserialize(result) {
+                            ui.accounts = Some(accounts);
+                        }
+                    }
+                    methods::ACCOUNTS_LIST if untagged => {
                         if let Ok(accounts) = AccountsListResult::deserialize(result) {
                             ui.accounts = Some(accounts);
                         }
@@ -623,17 +651,22 @@ impl Koko {
             LinkEvent::SurfaceFailed { tag, message } => {
                 // Only failures from calls this surface issued; other
                 // surfaces report on their own pages. A
-                // superseded usage-page limits fetch paints
-                // no error over the panel either.
-                let base = match self.surface_tag_current(tag) {
-                    Some(base) if base == methods::USAGE_LIMITS => base,
-                    Some(_) => tag.clone(),
-                    None => return,
+                // superseded panel/usage-page fetch paints
+                // no error over the panel either, and the
+                // shell usage page's tagged summary failure
+                // is its own.
+                let Some(base) = self.surface_tag_current(tag) else {
+                    return;
                 };
-                if !matches!(
+                let panel_slot = matches!(
                     base.as_str(),
-                    methods::USAGE_SUMMARY | methods::USAGE_LIMITS | methods::ACCOUNTS_LIST
-                ) {
+                    "settings.panel.summary" | "settings.panel.accounts" | methods::USAGE_LIMITS
+                ) || (tag == &base
+                    && matches!(
+                        base.as_str(),
+                        methods::USAGE_SUMMARY | methods::ACCOUNTS_LIST
+                    ));
+                if !panel_slot {
                     return;
                 }
                 let ui = &mut self.settings_panel;

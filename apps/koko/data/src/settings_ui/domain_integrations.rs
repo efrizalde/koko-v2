@@ -181,9 +181,12 @@ impl Koko {
                 // An empty path named no worktree to
                 // measure or clean.
                 if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.trim().is_empty()) {
-                    self.surface_call(
+                    // Tagged per path, like the clean
+                    // below: re-measuring one worktree
+                    // supersedes its older line only.
+                    self.surface_call_tagged(
                         store,
-                        "settings.worktree.usage",
+                        &format!("settings.worktree.usage:{path}"),
                         "cleanup.worktree.usage",
                         json!({ "project_id": self.settings_page.projects_selected, "path": path }),
                     );
@@ -194,9 +197,9 @@ impl Koko {
                 // An empty path named no worktree to
                 // measure or clean.
                 if let Some(path) = arg_str_opt(args, 0).filter(|path| !path.trim().is_empty()) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
-                        "settings.worktree.clean",
+                        &format!("settings.worktree.clean:{path}"),
                         "cleanup.worktree.clean",
                         json!({ "project_id": self.settings_page.projects_selected, "path": path }),
                     );

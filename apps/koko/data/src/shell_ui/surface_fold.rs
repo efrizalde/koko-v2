@@ -110,7 +110,15 @@ impl Koko {
         let Some(base) = self.surface_tag_current(tag) else {
             return frames;
         };
-        let tag = base.as_str();
+        // A project update tags its project
+        // (`projects.update:<id>`): updates of different
+        // projects supersede only their own slot.
+        let update_project = base.strip_prefix("projects.update:").map(str::to_string);
+        let tag = if update_project.is_some() {
+            "projects.update"
+        } else {
+            base.as_str()
+        };
         match tag {
             "threads.archive" => {
                 // A padded id is the canonical thread, not
@@ -305,6 +313,12 @@ impl Koko {
             "projects.update" => {
                 if let Ok(mut project) = ProjectSummary::deserialize(result)
                     && let Some(id) = crate::canonical_id(&project.id)
+                    // The answer must name the project the
+                    // ask named: a mismatched id would paint
+                    // one project's row over another's slot.
+                    && update_project
+                        .as_deref()
+                        .is_none_or(|asked| crate::same_id(asked, &id))
                     && let Some(existing) = self
                         .projects
                         .iter_mut()
