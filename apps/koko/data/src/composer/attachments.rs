@@ -181,8 +181,15 @@ impl Koko {
             _ => {
                 let resolved = match outcome {
                     Outcome::Response(resp) if resp.status == 200 || resp.status == 201 => {
+                        // A blank asset id names no upload:
+                        // Ready over it sends a junk id and
+                        // restores as stale. Padded folds.
                         serde_json::from_slice::<koko_protocol::composer::AssetInfo>(&resp.body)
                             .ok()
+                            .and_then(|mut asset| {
+                                asset.id = canonical_id(&asset.id)?;
+                                Some(asset)
+                            })
                     }
                     Outcome::Response(resp) if resp.status == 413 => None,
                     _ => None,
