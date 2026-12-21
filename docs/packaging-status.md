@@ -284,10 +284,12 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-75 audit at
-integration `40a206a` (CI run 50833734044 (9/10
-pass, macOS job failed with no runner/steps after
-15m queue, rerun requested); earlier round-74
+fork-tests wired `5dfaffa`; round-76 audit at
+integration `aa73c17` (CI run 50843183185 success
+all 10 jobs); earlier round-75 audit at `40a206a`,
+CI run 50833734044 (9/10 pass, macOS job failed
+with no runner/steps after 15m queue, rerun
+requested); earlier round-74
 audit at `9a114dd`, CI run 50826809351 success
 all 10 jobs; earlier round-73 audit at `7b5af4e`,
 CI run 50819233440 success all 10 jobs;
@@ -306,6 +308,23 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 103 merged at `aa73c17` — docs75 `eb1385a`,
+tests87 `7866b5f` (uploads settle by copy path, not
+reused label; data 902->907 on its branch),
+testscore77 `e133fff` (mask define, char-array,
+passphrase, hash secret forms; core 659),
+quality49 `d6a7d1c` (perf fixture line gated in
+check-perf-medians; test-scripts 1356);
+transcript-delta `ce2e290` landed just before
+(`373199a` spacer, bubble pitch, icon size/colour;
+`be9c696` composer chip falls back to thread
+provider), transcript parity not re-captured after
+it (last seeded ~85.5% remains the largest gap);
+CI run 50843183185 success all 10 jobs at
+`aa73c17`; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 102 merged at `40a206a` — docs74 `6107ad5`,
 tests86 `8aa2ac8` (settle wrong-slot map, split
 shared problem lines; data 902 tests),

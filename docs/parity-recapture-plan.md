@@ -779,6 +779,23 @@ picker ~90.5-91.3), transcript ~85.5% largest
 gap, nothing re-captured; device test still zero,
 unsigned exe/installer device-untested, not
 release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `aa73c17` (round 103
+merged — docs75 `eb1385a`, tests87 `7866b5f`
+uploads settle by copy path, data 902->907 on its
+branch; testscore77 `e133fff` mask define,
+char-array, passphrase, hash secret forms, core
+659; quality49 `d6a7d1c` perf fixture line gated,
+test-scripts 1356; transcript-delta `ce2e290`
+landed just before — `373199a` spacer, bubble
+pitch, icon size/colour, `be9c696` composer chip
+provider fallback — with no re-capture after it;
+CI run 50843183185 success all 10 jobs at
+`aa73c17`; latest seeded Geist numbers are the
+pre-delta ones (sidebar ~94.6, transcript ~85.5,
+composer ~93.5, model picker ~90.5-91.3),
+transcript ~85.5% largest gap; device test still
+zero, unsigned exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
