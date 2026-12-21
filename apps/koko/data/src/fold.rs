@@ -21,6 +21,15 @@ impl Koko {
             if self.fold_m8_detail(&event) {
                 continue;
             }
+            // A superseded detail read's failure settles
+            // nothing and paints no error over the newer
+            // ask's surface.
+            if let LinkEvent::M8CallFailed { method, .. } = &event
+                && let Some(slot) = Self::m8_detail_slot(method)
+                && !self.m8_detail_answer_current(slot)
+            {
+                continue;
+            }
             frames.extend(self.fold_composer(&event));
             self.fold_settings(&event);
             frames.extend(self.fold_dock(store, &event));
@@ -191,7 +200,9 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::SchedulePreview(preview) => {
-                    if self.m8_editor.kind == "schedule" {
+                    if self.m8_detail_answer_current("schedules.preview")
+                        && self.m8_editor.kind == "schedule"
+                    {
                         // A blank error is no error, and blank or
                         // repeated times are not runs to list.
                         let error = preview
@@ -215,7 +226,13 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::NoteDetail(result) => {
-                    if self.m8_editor.kind == "note"
+                    // A superseded note's detail (or its
+                    // "gone" answer) must not paint over, or
+                    // settle as missing, the note since
+                    // opened.
+                    let current = self.m8_detail_answer_current("notes.get");
+                    if current
+                        && self.m8_editor.kind == "note"
                         && let Some(note) = &result.note
                         && same_id(&note.summary.id, &self.m8_editor.id)
                     {
@@ -223,7 +240,7 @@ impl Koko {
                         self.m8_editor.body = note.body.clone();
                         self.m8_editor.revision = note.summary.revision;
                         self.m8_editor.loading = false;
-                    } else if self.m8_editor.kind == "note" && result.note.is_none() {
+                    } else if current && self.m8_editor.kind == "note" && result.note.is_none() {
                         // The note is gone (deleted under the
                         // editor): no detail will ever match, so
                         // the loading line must not stick, and
@@ -252,6 +269,7 @@ impl Koko {
                             | "projects.roots.apply"
                     ) {
                         self.m8_editor = M8Editor::default();
+                        self.invalidate_m8_editor_asks();
                         self.m8_browse = None;
                         self.m8_scan = None;
                         self.m8_scan_selected.clear();
@@ -263,6 +281,7 @@ impl Koko {
                         let id = self.m8_detail_project.clone();
                         self.m8_members_project = id.clone();
                         if let Some(req) = projects::projects_members_status(&id) {
+                            self.note_m8_detail_ask(req.method);
                             frames.extend(self.link.call_m8(req.method, req.params).send);
                         }
                     }
@@ -278,6 +297,7 @@ impl Koko {
                     }
                     if method == "threads.update" && self.m8_editor.kind == "tags" {
                         self.m8_editor = M8Editor::default();
+                        self.invalidate_m8_editor_asks();
                     }
                     self.m8_error.clear();
                     // Re-list the mutated surface for exactness.
@@ -761,6 +781,7 @@ impl Koko {
                         && is_canonical_id(&self.m8_editor.id)
                         && let Some(req) = projects::notes_get(&self.m8_editor.id.clone())
                     {
+                        self.note_m8_detail_ask(req.method);
                         frames.extend(self.link.call_m8(req.method, req.params).send);
                     }
                     self.announce();

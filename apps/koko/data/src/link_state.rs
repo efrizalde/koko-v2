@@ -118,6 +118,83 @@ impl Koko {
         self.socket_open = false;
     }
 
+    /// The slot a typed M8 detail read folds into, when it
+    /// is one of the single-slot reads whose answer must
+    /// not fold over a newer ask. Tidy offer and snooze
+    /// share the offer slot. Search/find/graph answers
+    /// already drop stale in the link; list answers
+    /// replace wholesale and mutations answer done.
+    pub(crate) fn m8_detail_slot(method: &str) -> Option<&'static str> {
+        use koko_protocol::projects::methods as m8;
+        Some(match method {
+            m8::SCHEDULES_GET => "schedules.get",
+            m8::SCHEDULES_PREVIEW => "schedules.preview",
+            m8::NOTES_GET => "notes.get",
+            m8::NOTES_TIDY_OFFER | m8::NOTES_TIDY_SNOOZE => "notes.tidy",
+            m8::PROJECTS_BROWSE => "projects.browse",
+            m8::PROJECTS_SCAN_REPOS => "projects.scan_repos",
+            m8::PROJECTS_MEMBERS_STATUS => "projects.members.status",
+            m8::PROJECTS_MAP => "projects.map",
+            m8::PROJECTS_ROOTS_PREVIEW => "projects.roots.preview",
+            _ => return None,
+        })
+    }
+
+    /// Counts one detail read as issued. A call the link
+    /// drops unsent (not live) never answers, so it must
+    /// not count: the next real answer would read stale.
+    pub(crate) fn note_m8_detail_ask(&mut self, method: &str) {
+        if !self.link.is_live() {
+            return;
+        }
+        if let Some(slot) = Self::m8_detail_slot(method) {
+            let asks = self.m8_detail_asks.entry(slot).or_insert((0, 0, 0));
+            asks.0 = asks.0.saturating_add(1);
+        }
+    }
+
+    /// Whether the detail answer now arriving is the
+    /// latest ask's: answers settle in issue order, so an
+    /// answer arriving while a newer ask is outstanding
+    /// (or after its slot was invalidated) is the
+    /// superseded ask's and drops. Untracked answers (no
+    /// ask counted) fold as before.
+    pub(crate) fn m8_detail_answer_current(&mut self, slot: &str) -> bool {
+        let Some(asks) = self.m8_detail_asks.get_mut(slot) else {
+            return true;
+        };
+        if asks.0 == 0 {
+            return true;
+        }
+        asks.1 = asks.1.saturating_add(1);
+        asks.1 == asks.0 && asks.1 > asks.2
+    }
+
+    /// Invalidates detail answers still in flight for the
+    /// slots (their surface closed or its context moved
+    /// on), without issuing a new ask.
+    pub(crate) fn invalidate_m8_detail(&mut self, slots: &[&'static str]) {
+        for slot in slots {
+            if let Some(asks) = self.m8_detail_asks.get_mut(slot) {
+                asks.2 = asks.0;
+            }
+        }
+    }
+
+    /// The editor's detail reads: closing or switching
+    /// the editor invalidates them all, so a browse/scan/
+    /// preview/note answer for the old editor cannot fold
+    /// into the new one.
+    pub(crate) fn invalidate_m8_editor_asks(&mut self) {
+        self.invalidate_m8_detail(&[
+            "projects.browse",
+            "projects.scan_repos",
+            "projects.roots.preview",
+            "notes.get",
+            "schedules.preview",
+        ]);
+    }
+
     /// The socket died (or a fresh one replaced the link):
     /// every call that was in flight on it will never answer,
     /// and no failure event names them. Settle the loading /
@@ -128,6 +205,10 @@ impl Koko {
     /// pending stay: their outcome is unknown, not failed,
     /// and the reconnect snapshot/list sync settles them.
     pub(crate) fn unwedge_in_flight(&mut self) {
+        // Detail reads in flight died with the socket and
+        // never answer; their counts must not stale the
+        // first ask after reconnect.
+        self.m8_detail_asks.clear();
         self.refresh_in_flight = false;
         self.git_graph_loading = false;
         self.m8.git_log_page_failed();
@@ -567,6 +648,12 @@ impl Koko {
     pub(crate) fn fold_m8_detail(&mut self, event: &LinkEvent) -> bool {
         match event {
             LinkEvent::ScheduleDetail(detail) => {
+                // The schedule row upserts either way, but
+                // only the latest ask's history may become
+                // the open panel's: a superseded answer
+                // flipping the owner back leaves the open
+                // schedule loading forever.
+                let current = self.m8_detail_answer_current("schedules.get");
                 // A blank id names no schedule: pushing it
                 // would list a junk row and key the runs to
                 // nothing the detail pane can match.
@@ -580,21 +667,23 @@ impl Koko {
                     } else {
                         self.m8.schedules.push(schedule);
                     }
-                    self.m8_schedule_runs = dedupe_by_id(
-                        detail
-                            .runs
-                            .iter()
-                            .cloned()
-                            .map(|mut run| {
-                                run.schedule_id = run.schedule_id.trim().to_string();
-                                run.machine_id = run.machine_id.trim().to_string();
-                                run.thread_id = run.thread_id.and_then(|id| canonical_id(&id));
-                                run
-                            })
-                            .collect(),
-                        |run| &mut run.id,
-                    );
-                    self.m8_schedule_runs_for = id;
+                    if current {
+                        self.m8_schedule_runs = dedupe_by_id(
+                            detail
+                                .runs
+                                .iter()
+                                .cloned()
+                                .map(|mut run| {
+                                    run.schedule_id = run.schedule_id.trim().to_string();
+                                    run.machine_id = run.machine_id.trim().to_string();
+                                    run.thread_id = run.thread_id.and_then(|id| canonical_id(&id));
+                                    run
+                                })
+                                .collect(),
+                            |run| &mut run.id,
+                        );
+                        self.m8_schedule_runs_for = id;
+                    }
                 }
             }
             LinkEvent::TaskDetail(detail) => {
@@ -615,15 +704,29 @@ impl Koko {
                 self.m8_note_search_pending = false;
             }
             LinkEvent::NotesTidyOffer(offer) => {
-                self.m8_tidy_offer = Some(canonical_tidy((**offer).clone()));
+                // The offer carries no project id: a
+                // superseded check's offer must not show
+                // (or start/snooze) under the project
+                // since switched.
+                if self.m8_detail_answer_current("notes.tidy") {
+                    self.m8_tidy_offer = Some(canonical_tidy((**offer).clone()));
+                }
             }
             LinkEvent::RootsPreview(preview) => {
-                self.fold_roots_preview(preview);
+                if self.m8_detail_answer_current("projects.roots.preview") {
+                    self.fold_roots_preview(preview);
+                }
             }
             LinkEvent::ProjectsBrowse(browse) => {
-                self.m8_browse = Some(canonical_browse((**browse).clone()));
+                if self.m8_detail_answer_current("projects.browse") {
+                    self.m8_browse = Some(canonical_browse((**browse).clone()));
+                }
             }
             LinkEvent::ScanRepos(scan) => {
+                if !self.m8_detail_answer_current("projects.scan_repos") {
+                    self.announce();
+                    return true;
+                }
                 self.m8_scan = Some(canonical_scan((**scan).clone()));
                 // Preselect current members when this scan can
                 // replace them; any other scan clears selection
@@ -634,10 +737,18 @@ impl Koko {
                     .unwrap_or_default();
             }
             LinkEvent::MembersStatus(status) => {
-                self.m8_members = Some(canonical_members((**status).clone()));
+                // No project id rides the answer: a
+                // superseded panel's members must not
+                // paint (or arm retry) under the project
+                // since opened.
+                if self.m8_detail_answer_current("projects.members.status") {
+                    self.m8_members = Some(canonical_members((**status).clone()));
+                }
             }
             LinkEvent::ProjectMap(map) => {
-                self.m8_project_map = Some(canonical_map((**map).clone()));
+                if self.m8_detail_answer_current("projects.map") {
+                    self.m8_project_map = Some(canonical_map((**map).clone()));
+                }
             }
             _ => return false,
         }

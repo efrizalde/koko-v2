@@ -152,16 +152,16 @@ pub fn timing_label(timing: &ScheduleTiming) -> String {
         ScheduleTiming::Daily { time } if text(time).is_empty() => "Daily".to_string(),
         ScheduleTiming::Daily { time } => format!("Daily {}", text(time)),
         ScheduleTiming::Weekly { days, time } => {
-            // A day listed twice is still one weekday.
-            let mut names: Vec<&str> = Vec::new();
-            for name in days
+            // A day listed twice is still one weekday, and
+            // weekdays label in week order however the
+            // daemon listed them.
+            let mut valid: Vec<u8> = days.iter().copied().filter(|d| *d < 7).collect();
+            valid.sort_unstable();
+            valid.dedup();
+            let names: Vec<&str> = valid
                 .iter()
                 .filter_map(|d| DAYS.get(usize::from(*d)).copied())
-            {
-                if !names.contains(&name) {
-                    names.push(name);
-                }
-            }
+                .collect();
             let time = text(time);
             if names.is_empty() {
                 // Every day out of range: name the cadence

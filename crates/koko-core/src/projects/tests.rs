@@ -3086,3 +3086,32 @@ fn search_starts_canonicalize_and_paging_stops_at_saturation() {
     assert!(graph.fold_page(commits("c", None), 0));
     assert_eq!(graph.branch, None, "fresh graph clears the branch");
 }
+
+#[test]
+fn task_column_ties_break_by_id_and_weekly_days_sort() {
+    // Equal rank and key: the card identity left is the
+    // id, so tied cards cannot flip with daemon order.
+    let task = |id: &str| -> TaskItem {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "key": "ADE-1", "scope": "global", "title": id,
+            "status": "todo", "rank": 1.0
+        }))
+        .unwrap()
+    };
+    let tasks = vec![task("t-b"), task("t-a")];
+    let ids: Vec<&str> = tasks_in_column(&tasks, TaskStatus::Todo)
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["t-a", "t-b"]);
+
+    // Weekdays label in week order however the daemon
+    // listed them (duplicates still collapse).
+    assert_eq!(
+        timing_label(&ScheduleTiming::Weekly {
+            days: vec![5, 1, 5, 0],
+            time: "08:30".to_string()
+        }),
+        "Sun Mon Fri 08:30"
+    );
+}

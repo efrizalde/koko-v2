@@ -28,11 +28,23 @@ impl TranscriptState {
 
     /// Seeds from a first-page snapshot.
     pub fn seed(&mut self, snapshot: &koko_protocol::transcript::ThreadsGetResult) {
-        self.blocks = snapshot
+        // One row per identified block, as in
+        // `prepend_page`: a snapshot listing a block twice
+        // (padded copy included) still shows it once, the
+        // later copy winning. Blank-id blocks have no
+        // identity to collapse on and always list.
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut blocks: Vec<Block> = snapshot
             .transcript
             .iter()
             .filter_map(entry_to_block)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .filter(|block| !block.has_identity() || seen.insert(block.id()))
             .collect();
+        blocks.reverse();
+        self.blocks = blocks;
         // Equal seqs tie-break by block id, matching
         // `prepend_page`, so the same set orders the same
         // however it was paged in.

@@ -218,11 +218,15 @@ pub fn structured_tokens(
             });
         }
     }
-    // Picked files, longest path first.
-    let mut paths: Vec<&String> = refs.file_paths.iter().collect();
+    // Picked files, longest path first. Padding is not
+    // part of a picked path (the mention menu offers it
+    // trimmed): a padded copy tokenizes the trimmed token
+    // and carries the trimmed path, and its padding does
+    // not inflate its length in the longest-first order.
+    let mut paths: Vec<&str> = refs.file_paths.iter().map(|p| p.trim()).collect();
     paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
     for path in paths {
-        if path.trim().is_empty() {
+        if path.is_empty() {
             continue; // a blank path would tokenize every `@`
         }
         for (start, end) in find_token(text, &format!("@{path}"), CaseSensitivity::Sensitive) {
@@ -230,7 +234,9 @@ pub fn structured_tokens(
                 start,
                 end,
                 kind: TokenKind::File,
-                part: ContentPart::FileMention { path: path.clone() },
+                part: ContentPart::FileMention {
+                    path: path.to_string(),
+                },
             });
         }
     }
@@ -278,7 +284,7 @@ pub fn structured_tokens(
         }
     }
     let mut ordered_skills: Vec<&SkillInfo> = skill_map.values().copied().collect();
-    ordered_skills.sort_by_key(|s| std::cmp::Reverse(s.name.len()));
+    ordered_skills.sort_by_key(|s| std::cmp::Reverse(s.name.trim().len()));
     for item in ordered_skills {
         for (start, end) in find_token(
             text,
