@@ -38,10 +38,11 @@ impl Koko {
             LocalCommandAction::ReleaseAgent => {
                 if let Some(id) = thread_id {
                     self.shell.pending_release = true;
+                    let tag = self.tagged_surface("threads.release");
                     frames.extend(
                         self.link
                             .surface_call(
-                                "threads.release",
+                                &tag,
                                 methods::threads::RELEASE,
                                 json!({ "thread_id": id }),
                             )
@@ -65,10 +66,11 @@ impl Koko {
             }
             LocalCommandAction::CreatePullRequest => {
                 if let Some(id) = thread_id {
+                    let tag = self.tagged_surface("github.pr.create");
                     frames.extend(
                         self.link
                             .surface_call(
-                                "github.pr.create",
+                                &tag,
                                 methods::github::PR_CREATE,
                                 json!({ "thread_id": id }),
                             )
@@ -101,6 +103,10 @@ impl Koko {
 
     /// Opens the space name entry (create or rename).
     pub fn shell_new_space_open(&mut self, project_id: String, rename: Option<(String, String)>) {
+        // Opening an entry abandons the previous entry's
+        // ask: its answer must not take this entry (moving
+        // its project into the old space) or clear it.
+        self.invalidate_surface("spaces.create");
         self.shell.new_space = Some(NewSpaceUi {
             project_id,
             name: rename
@@ -119,26 +125,28 @@ impl Koko {
             return Vec::new();
         };
         let name = entry.name.trim().to_string();
-        if name.is_empty() {
+        // A second commit while the first is in flight
+        // would create a twin space whose answer then
+        // takes (or clears) whatever entry is current.
+        if name.is_empty() || entry.sending {
             return Vec::new();
         }
         entry.sending = true;
-        if let Some(space_id) = entry.rename_space_id.as_deref() {
+        let rename_space_id = entry.rename_space_id.clone();
+        if let Some(space_id) = rename_space_id {
+            let tag = self.tagged_surface("spaces.update");
             return self
                 .link
                 .surface_call(
-                    "spaces.update",
+                    &tag,
                     "spaces.update",
                     json!({ "space_id": space_id, "name": name }),
                 )
                 .send;
         }
+        let tag = self.tagged_surface("spaces.create");
         self.link
-            .surface_call(
-                "spaces.create",
-                methods::spaces::CREATE,
-                json!({ "name": name }),
-            )
+            .surface_call(&tag, methods::spaces::CREATE, json!({ "name": name }))
             .send
     }
 
@@ -185,6 +193,11 @@ impl Koko {
         if thread_id.is_empty() {
             return;
         }
+        // A fresh sheet abandons the previous sheet's note
+        // fetch and confirm: neither answer may paint into
+        // or close this sheet.
+        self.invalidate_surface("fork.note");
+        self.invalidate_surface("fork.confirm");
         let kind = self
             .shell_thread(thread_id)
             .map(|thread| thread.provider.kind.clone())
@@ -250,6 +263,7 @@ impl Koko {
             "push_origin": fork.push_origin,
             "provision": fork.provision,
         });
-        self.link.surface_call("fork.confirm", method, params).send
+        let tag = self.tagged_surface("fork.confirm");
+        self.link.surface_call(&tag, method, params).send
     }
 }

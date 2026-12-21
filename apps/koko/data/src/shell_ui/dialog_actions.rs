@@ -380,10 +380,11 @@ impl Koko {
                     self.shell.coord_error =
                         "Wait for the Coordinator to finish, then try again.".to_string();
                 } else {
+                    let tag = self.tagged_surface("coordinator.setup");
                     frames.extend(
                         self.link
                             .surface_call(
-                                "coordinator.setup",
+                                &tag,
                                 methods::coordinator::SETUP,
                                 json!({ "project_id": project_id }),
                             )

@@ -76,6 +76,11 @@ impl Koko {
             self.shell.coord_context_tokens = None;
             self.shell.coord_refreshing = false;
             self.invalidate_surface("coordinator.refresh");
+            // A harness switch / redo-setup still in flight
+            // answers the thread since left: its answer must
+            // not select the coordinator over this selection
+            // or paint its error here.
+            self.invalidate_surface("coordinator.switch");
         }
         self.unread.remove(thread_id);
         self.shell.toasts.retain(|toast| {
@@ -523,10 +528,11 @@ impl Koko {
         let Some(thread) = self.shell_thread(thread_id).cloned() else {
             return frames;
         };
+        let tag = self.tagged_surface("threads.archive");
         frames.extend(
             self.link
                 .surface_call(
-                    "threads.archive",
+                    &tag,
                     methods::threads::ARCHIVE,
                     json!({ "thread_id": thread_id }),
                 )
@@ -563,10 +569,11 @@ impl Koko {
         if !crate::is_canonical_id(thread_id) {
             return Vec::new();
         }
+        let tag = self.tagged_surface("threads.unarchive");
         let frames = self
             .link
             .surface_call(
-                "threads.unarchive",
+                &tag,
                 methods::threads::UNARCHIVE,
                 json!({ "thread_id": thread_id }),
             )
