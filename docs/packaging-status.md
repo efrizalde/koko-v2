@@ -284,9 +284,21 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-64 audit at
-integration `0d94ce7` (CI run 50753219214 success
-10/10; round 91 merged at `0d94ce7` — docs63 `711fa8e`,
+fork-tests wired `5dfaffa`; round-65 audit at
+integration `d73ced7` (CI run 50757086124 success
+10/10; round 92 merged at `d73ced7` — docs64 `f433459`,
+tests76 `d46bd8e` (terminals failure surfacing landed:
+`terminals.create`/`input`/`subscribe` failures now
+toast, input line restored/named unsent, subscribe
+marks its buffer; superseding the round-91 error-
+surface-owed note), testscore66 `e1c5c19`
+(signature/session-id/form/name-value privacy leaks);
+transcript ~85.5% remains the largest parity gap;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test
+zero);
+round 91 merged at `0d94ce7` — docs63 `711fa8e`,
 tests75 `66df0fc` (archive/undo per-thread generation
 slots, `projects.update` failure resync, onboarding
 sign-in tagged + toast; `terminals.create`/`input`/

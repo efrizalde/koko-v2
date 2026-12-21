@@ -181,6 +181,7 @@ fn terminal_exited_marks_the_terminal_not_running() {
         lines: Vec::new(),
         partial: String::new(),
         running: true,
+        subscribed: false,
         input: String::new(),
     }];
     // An exit naming no known terminal changes nothing.
@@ -388,6 +389,7 @@ fn terminal(id: &str) -> shell_ui::TerminalUi {
         lines: Vec::new(),
         partial: String::new(),
         running: true,
+        subscribed: false,
         input: String::new(),
     }
 }
@@ -572,4 +574,231 @@ fn terminal_list_and_close_failures_toast_and_keep_cache() {
     assert_eq!(koko.shell.toasts.len(), 2);
     assert_eq!(koko.shell.toasts[1].title, "Unable to close terminal");
     assert_eq!(koko.shell.toasts[1].body, "still running");
+}
+
+#[test]
+fn terminal_list_subscribes_new_and_unsubscribed_once() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    // A known terminal already subscribed (created here)
+    // is not re-asked; a known unsubscribed one is.
+    let mut subscribed = terminal("term1");
+    subscribed.subscribed = true;
+    koko.shell.terminals = vec![subscribed, terminal("term2")];
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true},
+            {"id": " term2 ", "thread_id": "t1", "command": "sh", "running": true},
+            {"id": "term2", "thread_id": "t1", "command": "sh", "running": true},
+            {"id": " term3 ", "thread_id": " t1 ", "command": " top ", "running": false},
+            {"id": " ", "thread_id": "t1", "command": "sh", "running": true},
+            {"id": "term3", "thread_id": "t1", "command": "top", "running": false}
+        ]}),
+    );
+    // term2 (unsubscribed) and term3 (new, exited but
+    // listed) subscribe once each, under canonical ids;
+    // term1, the repeats, and the blank id ask nothing.
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.contains("terminals.subscribe")),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains("\"terminal_id\":\"term2\"")),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|frame| frame.contains("\"terminal_id\":\"term3\"")),
+        "{frames:?}"
+    );
+    assert_eq!(koko.shell.terminals.len(), 3);
+    assert!(koko.shell.terminals.iter().all(|t| t.subscribed));
+    assert!(!koko.shell.terminals[2].running);
+    assert_eq!(koko.shell.terminals[2].title, "top");
+    // A second list re-asks nobody.
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true},
+            {"id": "term2", "thread_id": "t1", "command": "sh", "running": true},
+            {"id": "term3", "thread_id": "t1", "command": "top", "running": false}
+        ]}),
+    );
+    assert!(frames.is_empty(), "{frames:?}");
+}
+
+#[test]
+fn terminal_list_retries_after_subscribe_refusal() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true}
+        ]}),
+    );
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(koko.shell.terminals[0].subscribed);
+    // The refusal surfaces and clears the flag: the tab
+    // is not trusted as subscribed.
+    let subscribe = koko.tagged_surface("terminals.subscribe:term1");
+    koko.shell_on_surface_failed(&store, &subscribe, "unknown terminal");
+    assert!(!koko.shell.terminals[0].subscribed);
+    assert!(koko.shell.terminals[0].running);
+    assert_eq!(koko.shell.toasts.len(), 1);
+    // The next list re-asks; its success confirms.
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true}
+        ]}),
+    );
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(frames[0].contains("terminals.subscribe"), "{frames:?}");
+    assert!(koko.shell.terminals[0].subscribed);
+    let subscribe = koko.tagged_surface("terminals.subscribe:term1");
+    koko.shell.terminals[0].subscribed = false;
+    koko.shell_on_surface(&store, &subscribe, &json!({}));
+    assert!(koko.shell.terminals[0].subscribed);
+}
+
+#[test]
+fn terminal_list_settles_running_without_resurrecting() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    let mut exited = terminal("term2");
+    exited.running = false;
+    exited.subscribed = true;
+    let mut live = terminal("term1");
+    live.subscribed = true;
+    koko.shell.terminals = vec![live, exited];
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": " ", "command": " ", "running": false},
+            {"id": "term2", "thread_id": "t9", "command": "vim", "running": true}
+        ]}),
+    );
+    assert!(frames.is_empty(), "{frames:?}");
+    // Stopped elsewhere settles; blank fields clobber
+    // nothing. An exited terminal is never resurrected
+    // by a list that predates its exit.
+    assert!(!koko.shell.terminals[0].running);
+    assert_eq!(koko.shell.terminals[0].thread_id, "t1");
+    assert_eq!(koko.shell.terminals[0].title, "Terminal");
+    assert!(!koko.shell.terminals[1].running);
+    assert_eq!(koko.shell.terminals[1].thread_id, "t9");
+    assert_eq!(koko.shell.terminals[1].title, "vim");
+}
+
+#[test]
+fn terminal_list_without_a_list_toasts_and_keeps_cache() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    koko.shell.terminals = vec![terminal("term1")];
+    for result in [json!({}), json!({"terminals": "term1"}), json!([])] {
+        let list = koko.tagged_surface("terminals.list");
+        let frames = koko.shell_on_surface(&store, &list, &result);
+        assert!(frames.is_empty(), "{frames:?}");
+    }
+    assert_eq!(koko.shell.terminals.len(), 1);
+    assert!(!koko.shell.terminals[0].subscribed);
+    assert_eq!(koko.shell.toasts.len(), 3);
+    assert!(
+        koko.shell
+            .toasts
+            .iter()
+            .all(|toast| toast.title == "Unable to load terminals")
+    );
+}
+
+#[test]
+fn terminal_subscriptions_reask_after_disconnect() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    let list = koko.tagged_surface("terminals.list");
+    koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true}
+        ]}),
+    );
+    assert!(koko.shell.terminals[0].subscribed);
+    let subscribe = koko.tagged_surface("terminals.subscribe:term1");
+    // The socket drops: the subscription died with it,
+    // and its late failure names the old socket only.
+    koko.unwedge_in_flight();
+    assert!(!koko.shell.terminals[0].subscribed);
+    koko.shell_on_surface_failed(&store, &subscribe, "boom");
+    assert!(koko.shell.toasts.is_empty());
+    assert!(koko.shell.terminals[0].lines.is_empty());
+    // The next list after reconnect re-subscribes.
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true}
+        ]}),
+    );
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(frames[0].contains("terminals.subscribe"), "{frames:?}");
+    assert!(koko.shell.terminals[0].subscribed);
+}
+
+#[test]
+fn terminal_close_stales_its_in_flight_subscribe() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    let list = koko.tagged_surface("terminals.list");
+    koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true}
+        ]}),
+    );
+    let subscribe = koko.tagged_surface("terminals.subscribe:term1");
+    koko.shell_terminal_close("term1");
+    assert!(koko.shell.terminals.is_empty());
+    // A later list re-registers the same id and asks
+    // afresh; the closed incarnation's late refusal
+    // must not mark or toast the new one.
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface(
+        &store,
+        &list,
+        &json!({"terminals": [
+            {"id": "term1", "thread_id": "t1", "command": "sh", "running": true}
+        ]}),
+    );
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    koko.shell_on_surface_failed(&store, &subscribe, "boom");
+    assert!(koko.shell.terminals[0].subscribed);
+    assert!(koko.shell.terminals[0].lines.is_empty());
+    assert!(koko.shell.toasts.is_empty());
 }
