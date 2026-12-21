@@ -705,6 +705,21 @@ picker ~90.5-91.3), transcript ~85.5% largest
 gap, nothing re-captured; device test still zero,
 unsigned exe/installer device-untested, not
 release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `81b98fa` (round 98
+merged — docs70 `f261e72`, tests82 `ce0c2ea`
+settle malformed visual, schedule, catalog
+answers, data 875 tests; testscore72 `f8a997b`
+mask command-led and nmcli credential forms,
+core 638; quality44 `e5334af` ELF/Mach-O/
+installer identity silent passes closed,
+test-scripts 1271; CI run 50801989420 success
+10/10 at `81b98fa`; latest seeded Geist numbers
+unchanged (sidebar ~94.6, transcript ~85.5,
+composer ~93.5, model picker ~90.5-91.3),
+transcript ~85.5% largest gap, nothing
+re-captured; device test still zero, unsigned
+exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

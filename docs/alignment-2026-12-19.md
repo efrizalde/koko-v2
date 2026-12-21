@@ -1,9 +1,23 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `bf01c88`; CI is 10 jobs including `cargo-deny`
+> HEAD `81b98fa`; CI is 10 jobs including `cargo-deny`
 > (CI run 50764847410 failed only the measure-idle
 > D-state flake, fix pushed, re-verify pending;
+> round 98 merged at `81b98fa` — docs70 `f261e72`,
+> tests82 `ce0c2ea` (settle malformed visual,
+> schedule, catalog answers; data 875 tests),
+> testscore72 `f8a997b` (mask command-led and
+> nmcli credential forms; core 638),
+> quality44 `e5334af` (ELF/Mach-O/installer
+> identity silent passes closed; test-scripts
+> 1271); CI run 50801989420 success all 10 jobs
+> at `81b98fa`;
+> transcript ~85.5% remains the largest
+> parity gap; honest estimate ~89-90%, not verified
+> 90++, not release-ready, single-file `koko.exe` +
+> unsigned installer device-untested by Grope
+> (device test zero);
 > round 97 merged at `bf01c88` — docs69 `2b76043`,
 > tests81 `7d38b1c` (settle malformed onboarding
 > answers like failures; data 868 tests),
