@@ -5,17 +5,20 @@ use crate::composer::PermissionMode;
 use crate::model::ProviderInstance;
 
 /// Where a task lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskScope {
     /// Everywhere.
     Global,
     /// One project.
     Project,
     /// A scope this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(TaskScope {
+    "global" => Global,
+    "project" => Project
+});
 
 // A future scope has no safe word to send back (widening it
 // would move the item), so serialization fails instead of
@@ -399,8 +402,7 @@ pub struct TaskItemsSendResult {
 }
 
 /// How a batch send groups tasks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum TaskBatchMode {
     /// One thread per task.
     #[default]
@@ -408,9 +410,13 @@ pub enum TaskBatchMode {
     /// All tasks in one thread.
     Combined,
     /// A mode this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(TaskBatchMode {
+    "separate" => Separate,
+    "combined" => Combined
+});
 
 impl TaskBatchMode {
     /// Wire string. `Unknown` reads as the separate default, so

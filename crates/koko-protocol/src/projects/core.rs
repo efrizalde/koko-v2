@@ -8,8 +8,7 @@ pub struct Empty {}
 // ---- projects ----
 
 /// Whether a project is one folder or a group of repositories.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ProjectKind {
     /// One folder.
     #[default]
@@ -17,9 +16,13 @@ pub enum ProjectKind {
     /// A parent folder whose members are git repositories inside it.
     Group,
     /// A kind this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ProjectKind {
+    "single" => Single,
+    "group" => Group
+});
 
 impl ProjectKind {
     /// Wire string.
@@ -46,8 +49,7 @@ impl Serialize for ProjectKind {
 }
 
 /// What an agent may do in an additional folder.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RootAccess {
     /// Read only (the default for new folders).
     #[default]
@@ -55,9 +57,13 @@ pub enum RootAccess {
     /// Read and write.
     ReadWrite,
     /// An access level this client predates; treat as read-only.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(RootAccess {
+    "read_only" => ReadOnly,
+    "read_write" => ReadWrite
+});
 
 impl RootAccess {
     /// Wire string.

@@ -85,8 +85,7 @@ pub struct Federation {
 }
 
 /// Where a note lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NoteScope {
     /// Everywhere.
     Global,
@@ -95,9 +94,14 @@ pub enum NoteScope {
     /// One thread.
     Thread,
     /// A scope this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(NoteScope {
+    "global" => Global,
+    "project" => Project,
+    "thread" => Thread
+});
 
 /// Serde skip for an optional category: a future category
 /// copied into create/update params omits it (no category /

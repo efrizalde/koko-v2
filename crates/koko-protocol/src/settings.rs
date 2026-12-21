@@ -216,8 +216,7 @@ impl SettingsDocument {
 // sites, which switch to [`SettingsUpdateParams::from_typed`].
 
 /// Which releases the app and daemon move to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UpdateTrack {
     /// Stable releases.
     #[default]
@@ -225,9 +224,13 @@ pub enum UpdateTrack {
     /// Development releases.
     Dev,
     /// A track this client does not know.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(UpdateTrack {
+    "stable" => Stable,
+    "dev" => Dev
+});
 
 impl UpdateTrack {
     /// Wire string. `Unknown` reads as the stable default, so it
@@ -249,8 +252,7 @@ impl Serialize for UpdateTrack {
 }
 
 /// How long a thread goes without a turn before it moves to Older.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OlderAfter {
     /// Never move to Older.
     Never,
@@ -262,9 +264,15 @@ pub enum OlderAfter {
     /// After thirty days.
     ThirtyDays,
     /// A value this client does not know.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(OlderAfter {
+    "never" => Never,
+    "three_days" => ThreeDays,
+    "seven_days" => SevenDays,
+    "thirty_days" => ThirtyDays
+});
 
 impl OlderAfter {
     /// Wire string. `Unknown` reads as the seven-day default
