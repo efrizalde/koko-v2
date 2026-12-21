@@ -163,6 +163,23 @@ const KEY_PREFIXES: &[&str] = &[
     "figd_",
     "rnd_",
     "HRKU-",
+    // Tailscale auth/api/client keys, Contentful
+    // personal access tokens, Plaid access tokens,
+    // and Doppler service/personal/config tokens:
+    // each prefix names its provider and purpose.
+    "tskey-api-",
+    "tskey-auth-",
+    "tskey-client-",
+    "CFPAT-",
+    "access-production-",
+    "access-sandbox-",
+    "access-development-",
+    "dp.st.",
+    "dp.pt.",
+    "dp.ct.",
+    "dp.scim.",
+    "dp.audit.",
+    "dp.sa.",
 ];
 
 /// Prefixes that collide with ordinary identifiers at a
@@ -184,6 +201,12 @@ const KEY_PREFIXES_LONG: &[(&str, usize)] = &[
     // characters of ordinary identifier, so only the
     // full-length body counts.
     ("r8_", 30),
+    // 1Password service-account tokens (`ops_eyJ…`)
+    // and Square access tokens (`EAAA…`): the
+    // prefixes are ordinary letter runs, so only a
+    // full-length body is the credential.
+    ("ops_", 30),
+    ("EAAA", 56),
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -215,6 +238,8 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     cli_user_ranges(text, &mut ranges);
     cli_secret_ranges(text, &mut ranges);
     webhook_ranges(text, &mut ranges);
+    hash_ranges(text, &mut ranges);
+    path_token_ranges(text, &mut ranges);
     jwt_ranges(text, &mut ranges);
     pem_ranges(text, &mut ranges);
     xml_ranges(text, &mut ranges);
@@ -341,6 +366,181 @@ fn provider_shape_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         } else {
             at += 1;
         }
+    }
+    provider_exact_ranges(text, ranges);
+}
+
+/// Exact-shape provider tokens: Twilio/Mailgun hex
+/// bodies, Mailchimp datacenter suffixes, Asana and
+/// `HubSpot` tokens, Resend and legacy Notion secrets,
+/// and Firebase server keys.
+fn provider_exact_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // Exact-shape provider tokens: a fixed-length hex
+    // body is the credential, so a shorter or longer
+    // run is an ordinary identifier and stays.
+    let hex_run = |from: usize| {
+        text[from..]
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_hexdigit())
+            .map_or(text.len() - from, |(i, _)| i)
+    };
+    let exact_hex = |start: usize, body_at: usize, len: usize, ranges: &mut Vec<SensitiveRange>| {
+        if hex_run(body_at) == len {
+            ranges.push(SensitiveRange {
+                start,
+                end: body_at + len,
+            });
+        }
+    };
+    // Twilio API key SIDs (`SK` + 32 hex) and Mailgun
+    // keys (`key-` + 32 hex; `pubkey-` is public and
+    // its boundary keeps it out).
+    for prefix in ["SK", "key-"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            if boundary(start) {
+                exact_hex(start, start + prefix.len(), 32, ranges);
+            }
+            from = start + prefix.len();
+        }
+    }
+    // Mailchimp keys: 32 hex, then the datacenter
+    // suffix (`-us14`) that no bare hex digest carries.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("-us") {
+        let suffix = from + at;
+        let digits = text[suffix + 3..]
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_digit())
+            .map_or(text.len() - suffix - 3, |(i, _)| i);
+        if (1..=2).contains(&digits) && suffix >= 32 {
+            let start = suffix - 32;
+            // `start` is arithmetic, not a found index:
+            // it can land inside a multibyte character.
+            if text.is_char_boundary(start) && boundary(start) && hex_run(start) == 32 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: suffix + 3 + digits,
+                });
+            }
+        }
+        from = suffix + 3;
+    }
+    // Asana personal access tokens (`1/<id>:<32 hex>`).
+    let mut from = 0;
+    while let Some(at) = text[from..].find("1/") {
+        let start = from + at;
+        let id_len = text[start + 2..]
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_digit())
+            .map_or(text.len() - start - 2, |(i, _)| i);
+        if boundary(start) && id_len >= 10 && text[start + 2 + id_len..].starts_with(':') {
+            exact_hex(start, start + 3 + id_len, 32, ranges);
+        }
+        from = start + 2;
+    }
+    provider_named_ranges(text, ranges);
+}
+
+/// Named provider tokens: `HubSpot` private-app,
+/// Resend, legacy Notion, and Firebase server keys.
+fn provider_named_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // HubSpot private-app tokens (`pat-na1-<uuid>`):
+    // `pat` alone is an ordinary word start, the
+    // region component plus a uuid body is the shape.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("pat-") {
+        let start = from + at;
+        let region = text.get(start + 4..start + 8);
+        if boundary(start)
+            && region.is_some_and(|region| {
+                let region = region.as_bytes();
+                region[0].is_ascii_lowercase()
+                    && region[1].is_ascii_lowercase()
+                    && region[2].is_ascii_digit()
+                    && region[3] == b'-'
+            })
+        {
+            let body = &text[start + 8..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-'))
+                .map_or(body.len(), |(i, _)| i);
+            if len >= 20 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + 8 + len,
+                });
+            }
+        }
+        from = start + 4;
+    }
+    // Resend keys (`re_` + 32 alphanumeric) and legacy
+    // Notion secrets (`secret_` + 43 alphanumeric):
+    // both prefixes open ordinary identifiers, so the
+    // body must be full-length with no underscore in
+    // it (`re_compile_the_pattern…` stays readable).
+    for (prefix, min_body) in [("re_", 30), ("secret_", 40)] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !c.is_ascii_alphanumeric())
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && len >= min_body {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    // Firebase Cloud Messaging server keys
+    // (`AAAA…:APA91b…`): the `APA91b` marker names
+    // the shape, and the head before the colon is
+    // part of the same credential.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("APA91b") {
+        let marker = from + at;
+        let body = &text[marker..];
+        let len = body
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .map_or(body.len(), |(i, _)| i);
+        if len >= 26 {
+            let mut start = marker;
+            if text[..marker].ends_with(':') {
+                let head = text[..marker - 1]
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                    .map_or(0, |(i, c)| i + c.len_utf8());
+                if marker - 1 - head >= 4 {
+                    start = head;
+                }
+            }
+            ranges.push(SensitiveRange {
+                start,
+                end: marker + len,
+            });
+        }
+        from = marker + 6;
     }
 }
 
@@ -2276,12 +2476,180 @@ fn webhook_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Password hashes: bcrypt, argon2, the `crypt(3)`
+/// family (`$6$…` sha512crypt, `$apr1$…` Apache,
+/// `$y$…` yescrypt), MySQL's `*` + 40 hex, and
+/// PostgreSQL's `md5` + 32 hex. A hash is credential
+/// material (offline-crackable), yet no assignment
+/// name or key prefix claims a bare one in a shadow
+/// file, htpasswd line, or database dump. Each shape
+/// is exact enough that a price (`$5$sale`), a shell
+/// variable (`$y$`), or a bare checksum stays.
+fn hash_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // bcrypt: `$2b$12$` then 53 chars of the bcrypt
+    // base64 alphabet (22 salt + 31 hash).
+    for prefix in ["$2a$", "$2b$", "$2x$", "$2y$"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let cost_ok = body.len() > 3
+                && body.as_bytes()[..2].iter().all(u8::is_ascii_digit)
+                && body.as_bytes()[2] == b'$';
+            let len = if cost_ok {
+                body[3..]
+                    .char_indices()
+                    .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '/')))
+                    .map_or(body.len() - 3, |(i, _)| i)
+            } else {
+                0
+            };
+            if boundary(start) && len == 53 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + 3 + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    // argon2 and crypt(3): `$argon2id$v=19$m=…,t=…,p=…$`
+    // salt `$` hash, `$6$rounds=5000$salt$hash`. The
+    // run must carry at least two more `$` fields and
+    // a plausible total length, so `$6$` in prose or a
+    // lone `$apr1$salt` fragment stays readable.
+    for prefix in [
+        "$argon2id$",
+        "$argon2i$",
+        "$argon2d$",
+        "$apr1$",
+        "$md5$",
+        "$sha1$",
+        "$1$",
+        "$5$",
+        "$6$",
+        "$7$",
+        "$y$",
+    ] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| {
+                    !(c.is_ascii_alphanumeric()
+                        || matches!(c, '.' | '/' | '+' | '=' | ',' | '-' | '_' | '$'))
+                })
+                .map_or(body.len(), |(i, _)| i);
+            let fields = body[..len].matches('$').count();
+            if boundary(start) && fields >= 1 && prefix.len() + len >= 30 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    // MySQL password hashes (`*` + 40 uppercase hex)
+    // and PostgreSQL md5 hashes (`md5` + 32 hex): the
+    // marker plus the exact hex length is the shape.
+    for (marker, hex_len, upper_only) in [("*", 40, true), ("md5", 32, false)] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(marker) {
+            let start = from + at;
+            let body = &text[start + marker.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !c.is_ascii_hexdigit() || (upper_only && c.is_ascii_lowercase()))
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && len == hex_len {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + marker.len() + len,
+                });
+            }
+            from = start + marker.len();
+        }
+    }
+}
+
+/// Credential tokens carried as a URL path segment:
+/// `/reset-password/<token>`, `/invite/<token>`,
+/// `/auth/magic/<token>`. No query parameter or
+/// assignment names them, yet whoever holds the link
+/// holds the account. The segment after a credential
+/// label counts only when it is token-shaped (long,
+/// letters and digits, not a hyphenated slug), so
+/// `/invite/team-name` and `/verify/email` stay.
+fn path_token_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for label in [
+        "reset-password",
+        "password-reset",
+        "reset",
+        "invite",
+        "invitation",
+        "verify-email",
+        "email-verify",
+        "verify",
+        "magic-link",
+        "magic",
+        "confirm",
+        "confirmation",
+        "activate",
+        "activation",
+        "unsubscribe",
+        "access-token",
+        "refresh-token",
+        "token",
+    ] {
+        let needle = format!("/{label}/");
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(&needle) {
+            let start = from + at + needle.len();
+            let token = &text[start..];
+            let len = token
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '~' | '%')))
+                .map_or(token.len(), |(i, _)| i);
+            let token = &token[..len];
+            let token_shaped = len >= 24
+                && token.chars().any(|c| c.is_ascii_digit())
+                && token.chars().any(|c| c.is_ascii_alphabetic())
+                && token.matches('-').count() <= 2
+                && token.matches('_').count() <= 2;
+            if token_shaped {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + len,
+                });
+            }
+            from = start;
+        }
+    }
+}
+
 /// JSON Web Tokens: three base64url segments, the first two
-/// starting `eyJ` (a JSON object header/claims).
+/// starting `eyJ` (a JSON object header/claims). The
+/// encrypted form (JWE) has five segments and only the
+/// header starts `eyJ` — the encrypted key, IV,
+/// ciphertext, and tag are opaque — so requiring the
+/// second segment to start `eyJ` left a whole JWE
+/// showing. Its second segment may be empty (`dir`
+/// key management), hence the `..`.
 fn jwt_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     for (index, _) in text.match_indices("eyJ") {
+        // Collect the dotted base64url run as segments.
+        let mut segments: Vec<(usize, usize)> = Vec::new();
         let mut cursor = index;
-        let mut segments = 0;
         loop {
             let start = cursor;
             while cursor < text.len()
@@ -2292,19 +2660,40 @@ fn jwt_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             {
                 cursor += 1;
             }
-            if cursor - start < 10 || (segments < 2 && !text[start..].starts_with("eyJ")) {
-                break;
-            }
-            segments += 1;
-            if segments == 3 || !text[cursor..].starts_with('.') {
+            segments.push((start, cursor));
+            if segments.len() == 5 || !text[cursor..].starts_with('.') {
                 break;
             }
             cursor += 1;
         }
-        if segments == 3 {
+        let lens: Vec<usize> = segments.iter().map(|(start, end)| end - start).collect();
+        // A five-segment run is judged as a JWE first:
+        // its encrypted key could start `eyJ` by chance,
+        // and masking only the first three segments
+        // would leave the ciphertext and tag showing.
+        // Otherwise the first three segments are judged
+        // as a JWS, so a trailing `.json` or sentence
+        // period does not unmask a plain JWT.
+        let jwe = segments.len() == 5
+            && lens[0] >= 10
+            && (lens[1] == 0 || lens[1] >= 8)
+            && lens[2] >= 8
+            && lens[3] >= 8
+            && lens[4] >= 8;
+        let jws = segments.len() >= 3
+            && lens[0] >= 10
+            && lens[1] >= 10
+            && lens[2] >= 10
+            && text[segments[1].0..].starts_with("eyJ");
+        if jwe {
             ranges.push(SensitiveRange {
                 start: index,
                 end: cursor,
+            });
+        } else if jws {
+            ranges.push(SensitiveRange {
+                start: index,
+                end: segments[2].1,
             });
         }
     }
@@ -3730,6 +4119,115 @@ mod tests {
             mask_sensitive_text("https://x.test/?policy=privacy"),
             "https://x.test/?policy=privacy"
         );
+    }
+
+    #[test]
+    fn hash_jwe_provider_and_path_leaks_mask() {
+        // Password hashes in shadow/htpasswd/dump shapes.
+        for secret in [
+            "$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+            "$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+            "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0$RdescudvJCsgt3ub+b+dWRWJTmaaJObG",
+            "$6$rounds=5000$saltstring$stuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd",
+            "$apr1$salt1234$abcdefghijklmnopqrstuv",
+            "$1$salt1234$abcdefghijklmnopqrstuv",
+            "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19",
+            "md52470c0c06dee42fd1618bb99005adca2",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        // The shadow line masks the hash, keeps the rest.
+        let masked = mask_sensitive_text(
+            "root:$6$rounds=5000$saltstring$stuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd:19000:0:99999:7:::",
+        );
+        assert_eq!(masked, format!("root:{MASK}:19000:0:99999:7:::"));
+        for text in [
+            "price $5$sale ends soon today",
+            "shell $y$ and $1$ are variables here",
+            "checksum md5sum of the file is ready",
+            "star *2470c0c06dee42fd1618bb99005adca2ec9d1e19 lower",
+            "short $2b$12$abcdefghijklmnopqrstuu end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // JWE: five segments, only the header is `eyJ`;
+        // the `dir` spelling has an empty second segment.
+        // A plain JWT with a trailing suffix still masks.
+        for text in [
+            "jwe eyJhbGciOiJSU0EtT0FFUCJ9.abcdefgh12345678.abcdefgh12345678.abcdefgh12345678.abcdefgh12345678 end",
+            "jwe eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4R0NNIn0..abcdefgh12345678.abcdefgh12345678.abcdefgh12345678 end",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert_eq!(masked, format!("jwe {MASK} end"), "{text}");
+        }
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefgh12345678abcdefgh";
+        assert_eq!(
+            mask_sensitive_text(&format!("file {jwt}.json end")),
+            format!("file {MASK}.json end")
+        );
+        // Provider prefixes and exact-shape tokens.
+        // The concat! spellings keep fake fixtures from
+        // tripping GitHub push protection as real keys.
+        for secret in [
+            "tskey-auth-k123456CNTRL-abcdefgh12345678abcdefgh",
+            "tskey-api-abcdefgh12345678abcdefgh",
+            "dp.st.heroku.abcdefgh12345678abcdefgh12345678",
+            "dp.pt.abcdefgh12345678abcdefgh12345678",
+            "ops_eyJabcdefgh12345678abcdefgh12345678",
+            "CFPAT-abcdefgh12345678abcdefgh",
+            "access-production-12345678-1234-1234-1234-1234567890ab",
+            concat!("pat-", "na1-12345678-1234-1234-1234-1234567890ab"),
+            "secret_abcdefgh12345678abcdefgh12345678abcdefgh1",
+            "re_abcdefgh12345678abcdefgh12345678",
+            concat!("S", "K0123456789abcdef0123456789abcdef"),
+            concat!("key", "-0123456789abcdef0123456789abcdef"),
+            concat!("abcdef0123456789abcdef0123456789", "-us14"),
+            concat!("1/1234567890123456", ":0123456789abcdef0123456789abcdef"),
+            "AAAAabcdefgh:APA91babcdefgh12345678abcdefgh12345678",
+            "EAAAabcdefgh12345678abcdefgh12345678abcdefgh12345678abcdefgh12",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        for text in [
+            "re_compile_the_pattern_for_the_parser end",
+            "secret_rotation_schedule_is_documented_here end",
+            "monkey-0123456789abcdef0123456789abcdef end",
+            "SK0123456789abcdef end",
+            "pattern matching is documented here ok",
+            "pubkey-0123456789abcdef0123456789abcdef end",
+            "cafécafécafécafécafécafécafé-us14 end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Credential tokens as URL path segments; slugs
+        // and short segments under the same labels stay.
+        for text in [
+            "link https://example.com/reset-password/abcdefgh12345678abcdefgh12345678 end",
+            "link https://example.com/invite/abcdefgh12345678abcdefgh end",
+            "link https://example.com/auth/magic/abcdefgh12345678abcdefgh end",
+            "link https://example.com/verify-email/0123456789abcdef0123456789abcdef end",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(masked.contains(MASK), "{text} -> {masked}");
+            assert!(!masked.contains("abcdefgh12345678"), "{masked}");
+            assert!(!masked.contains("0123456789abcdef"), "{masked}");
+        }
+        for text in [
+            "link https://example.com/invite/team-name end",
+            "link https://example.com/verify/email end",
+            "link https://example.com/reset/getting-started-guide-2026 end",
+            "link https://example.com/blog/abcdefgh12345678abcdefgh end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
     }
 
     #[test]
