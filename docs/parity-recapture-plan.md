@@ -610,6 +610,22 @@ gap), composer 93.45% / 93.57%, model-picker
 re-captured; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested,
 not release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `d73ced7` (round 92
+merged — docs64 `f433459`, tests76 `d46bd8e`
+terminals failure surfacing landed:
+`terminals.create`/`input`/`subscribe` failures now
+toast, input line restored/named unsent, subscribe
+marks its buffer, superseding the round-91 error-
+surface-owed note; testscore66 `e1c5c19`
+signature/session-id/form/name-value privacy leaks;
+CI run 50757086124 success 10/10; latest seeded
+Geist numbers unchanged — sidebar 94.65% / 94.58%,
+transcript 85.48% / 85.40% (~85.5%, largest parity
+gap), composer 93.45% / 93.57%, model-picker
+90.45% / 91.34% light/dark, no parity claim, nothing
+re-captured; device test still zero, single-file
+`koko.exe` and unsigned installer device-untested,
+not release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
