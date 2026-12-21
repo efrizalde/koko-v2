@@ -289,6 +289,11 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     stdin_secret_ranges(text, &mut ranges);
     terraform_block_ranges(text, &mut ranges);
     encoded_separator_ranges(text, &mut ranges);
+    obfuscated_name_ranges(text, &mut ranges);
+    setter_call_ranges(text, &mut ranges);
+    labelled_identifier_ranges(text, &mut ranges);
+    pgpass_ranges(text, &mut ranges);
+    ansible_vault_ranges(text, &mut ranges);
     ranges.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
     let mut merged: Vec<SensitiveRange> = Vec::new();
     for range in ranges {
@@ -946,6 +951,7 @@ fn assignment_word_inside(text: &str, upper: &str, name: &str, name_start: usize
             | "OTP"
             | "CSRF"
             | "BEARER"
+            | "CREDS"
             | "PIN"
             | "PINCODE"
             | "TOTP"
@@ -980,6 +986,69 @@ fn assignment_word_inside(text: &str, upper: &str, name: &str, name_start: usize
             .next()
             .is_some_and(|c| c.is_ascii_uppercase());
     run != name && !camel_suffix && !(name == "AUTH" && run == "OAUTH")
+}
+
+/// Separator length after a secret name in `rest`.
+fn assignment_sep_len(rest: &str) -> usize {
+    // Shell append (`TOKEN+=…`), make conditional
+    // (`TOKEN?=…`), and walrus/make-immediate
+    // (`token := …`, `TOKEN ::= …`) assignments
+    // carry the same value; reading `:=` as a bare
+    // `:` left the value after `=` showing. The
+    // hash rocket (`password => …`), LDIF's
+    // base64 marker (`userPassword:: …`), and
+    // fullwidth separators from CJK input
+    // (`password＝…`, `password：…`) assign the
+    // same way.
+    match rest {
+        rest if rest.starts_with("::=") => 3,
+        rest if rest.starts_with("+=")
+            || rest.starts_with("?=")
+            || rest.starts_with(":=")
+            || rest.starts_with("=>")
+            || (rest.starts_with("::") && !rest.starts_with("://")) =>
+        {
+            2
+        }
+        rest if rest.starts_with(['=', ':', '\u{ff1d}', '\u{ff1a}']) => {
+            rest.chars().next().map_or(0, char::len_utf8)
+        }
+        // A typed declaration with no colon
+        // (`var password string = …`,
+        // `token []byte = …`): the type word
+        // sits where the separator would.
+        // Only a known primitive, a capitalized
+        // type, or type punctuation counts, so
+        // `token count = 12345` stays readable.
+        rest => match rest.find('=') {
+            Some(eq)
+                if eq <= 64
+                    && !rest[eq..].starts_with("==")
+                    && !rest[..eq].contains(['\n', '"', '\'', ';', '{', '}']) =>
+            {
+                let annotation = rest[..eq].trim();
+                let type_shaped = !annotation.is_empty()
+                    && annotation
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || " _<>,&'[]|.:()*".contains(c))
+                    && annotation
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '&' | '*' | '['))
+                    && (matches!(
+                        annotation,
+                        "string" | "str" | "bytes" | "byte" | "rune" | "char" | "key"
+                            | "value"
+                    ) || annotation
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+                        || annotation.contains(['[', '*', '&', '<']));
+                if type_shaped { eq + 1 } else { 0 }
+            }
+            _ => 0,
+        },
+    }
 }
 
 /// `NAME=value` / `NAME: value` assignments with a secret-y name.
@@ -1029,6 +1098,10 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         // secret as `wpa_passphrase=`; component-only so
         // an ordinary identifier containing it stays.
         "PSK",
+        // `creds = ("alice", "…")` names the pair the
+        // same way `credentials` does; component-only
+        // so an ordinary identifier containing it stays.
+        "CREDS",
     ] {
         let upper = text.to_ascii_uppercase();
         let mut from = 0;
@@ -1040,7 +1113,17 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let consumed = assignment_suffix_len(rest);
             let trimmed = &rest[consumed..];
             let sep_at = after + consumed;
-            let rest = trimmed.trim_start();
+            // Invisible format characters between the
+            // name and its separator (`password\u{200b}=…`,
+            // a soft hyphen from a copied config) name
+            // the same assignment.
+            let rest = trimmed.trim_start_matches(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}' | '\u{00ad}'
+                    )
+            });
             // A quoted key (`{"password": "…"}`) puts its
             // closing quote between the name and the
             // separator; without stepping over it the whole
@@ -1048,22 +1131,22 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let rest = rest
                 .strip_prefix(['"', '\''])
                 .map_or(rest, |rest| rest.trim_start());
-            // Shell append (`TOKEN+=…`), make conditional
-            // (`TOKEN?=…`), and walrus/make-immediate
-            // (`token := …`, `TOKEN ::= …`) assignments
-            // carry the same value; reading `:=` as a bare
-            // `:` left the value after `=` showing.
-            let sep_len = match rest {
-                rest if rest.starts_with("::=") => 3,
-                rest if rest.starts_with("+=")
-                    || rest.starts_with("?=")
-                    || rest.starts_with(":=") =>
-                {
-                    2
+            // A qualifier between name and separator
+            // (`password (base64): …`, `api_key [prod]:
+            // …`) describes the value, it is not it.
+            let rest = match rest.chars().next() {
+                Some(open @ ('(' | '[')) => {
+                    let close = if open == '(' { ')' } else { ']' };
+                    match rest[open.len_utf8()..].find(close) {
+                        Some(at) if at <= 32 && !rest[..at].contains('\n') => {
+                            rest[open.len_utf8() + at + close.len_utf8()..].trim_start()
+                        }
+                        _ => rest,
+                    }
                 }
-                rest if rest.starts_with('=') || rest.starts_with(':') => 1,
-                _ => 0,
+                _ => rest,
             };
+            let sep_len = assignment_sep_len(rest);
             // `--key-file=<path>` / `password_file=…`
             // name where the secret lives, not the
             // secret; the space spelling already stayed
@@ -1071,8 +1154,13 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             // (`session_id=` still masks: the id is the
             // credential there.)
             let locator_suffix = locator_suffix(&text[after..after + consumed]);
+            // LDIF's `unicodePwd:: <base64>` carries the
+            // name as a camelCase tail; the `::` base64
+            // marker is distinctive enough to claim it.
+            let word_inside = word_inside
+                && !(name == "PWD" && &text[name_start..after] == "Pwd" && rest.starts_with("::"));
             if !word_inside && sep_len > 0 && !locator_suffix {
-                let colon = sep_len == 1 && rest.starts_with(':');
+                let colon = rest.starts_with([':', '\u{ff1a}']);
                 assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
             }
             from = sep_at.max(name_start + name.len());
@@ -1708,6 +1796,71 @@ fn call_head_value_ranges(
     ))
 }
 
+/// Mask a credential pair's secret half; returns
+/// whether the pair claimed the whole value.
+fn credential_pair_ranges(
+    text: &str,
+    name_start: usize,
+    after_sep: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    // A credential pair (`auth = ("alice", "…")`,
+    // `creds = 'alice', '…'`, `credentials: alice /
+    // …`): the second element is the secret. The
+    // scalar scan masked the username and left the
+    // password showing.
+    let ident_start = text[..name_start]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let ident_end = text[name_start..]
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+        .map_or(text.len(), |(i, _)| name_start + i);
+    let ident = text[ident_start..ident_end].to_ascii_lowercase();
+    if ident.contains("auth") || ident.contains("cred") {
+        let pair = after_sep
+            .strip_prefix('(')
+            .map_or(after_sep, str::trim_start);
+        let pair_at = text.len() - pair.len();
+        if let Some((_, _, after_first)) = quoted_segment(text, pair_at) {
+            let rest = text[after_first..].trim_start();
+            if let Some(rest) = rest.strip_prefix(',') {
+                let second = rest.trim_start();
+                let second_at = text.len() - second.len();
+                if let Some((start, end, _)) = quoted_segment(text, second_at)
+                    && end - start >= 4
+                {
+                    ranges.push(SensitiveRange { start, end });
+                    return true;
+                }
+            }
+        } else if let Some(slash) = pair.find(" / ") {
+            let user = &pair[..slash];
+            let secret = pair[slash + 3..].trim_start();
+            let secret_len = secret
+                .char_indices()
+                .find(|(_, c)| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+                })
+                .map_or(secret.len(), |(i, _)| i);
+            if !user.is_empty()
+                && !user.contains(char::is_whitespace)
+                && secret_len >= 4
+                && !secret.starts_with(['<', '$', '*'])
+            {
+                let start = text.len() - secret.len();
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + secret_len,
+                });
+            }
+        }
+    }
+    false
+}
+
 /// Mask an assignment's value: scalar, quoted, collection,
 /// or block, as written after the separator.
 fn assignment_value_ranges(
@@ -1736,6 +1889,9 @@ fn assignment_value_ranges(
     }
     if colon {
         after_sep = strip_type_annotation(after_sep);
+    }
+    if credential_pair_ranges(text, name_start, after_sep, ranges) {
+        return;
     }
     // A parenthesized literal (`password = ("a" "b")`)
     // is still the value; the paren only lets the
@@ -1881,7 +2037,13 @@ fn strip_yaml_prefix(value: &str) -> &str {
     };
     if token_len > 1 {
         let rest = value[token_len..].trim_start_matches([' ', '\t']);
-        if rest.len() < value.len() - token_len && !rest.is_empty() && !rest.starts_with('\n') {
+        // `token: &str = …` is a Rust type, not an
+        // anchor: stripping it left `= …` as the value
+        // and the secret after it showing.
+        if rest.len() < value.len() - token_len
+            && !rest.is_empty()
+            && !rest.starts_with(['\n', '='])
+        {
             return rest;
         }
     }
@@ -3158,6 +3320,19 @@ fn quoted_credential_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveR
         let window = &lower[after..(after + 200).min(lower.len())];
         if window.contains("-asplaintext") {
             let rest = text[after..].trim_start_matches([' ', '\t', '(']);
+            // The `-String` parameter name is not the
+            // value (`ConvertTo-SecureString -String
+            // <password> -AsPlainText` masked the flag
+            // and left the password showing).
+            let rest = if rest
+                .get(..7)
+                .is_some_and(|flag| flag.eq_ignore_ascii_case("-string"))
+                && rest[7..].chars().next().is_some_and(char::is_whitespace)
+            {
+                rest[7..].trim_start_matches([' ', '\t'])
+            } else {
+                rest
+            };
             cli_value_range(text, text.len() - rest.len(), ranges);
         }
         from = after;
@@ -3502,6 +3677,20 @@ fn net_mask_value(
     let Some(token) = tokens.get(idx) else {
         return;
     };
+    // A parenthesized qualifier (`password (base64):
+    // …`, `api_key [prod]: …`) describes the value
+    // after it; masking it left the value showing.
+    let raw = &text[token.start..token.end];
+    let qualifier =
+        (raw.starts_with('(') && raw.contains(')')) || (raw.starts_with('[') && raw.contains(']'));
+    if qualifier
+        && (raw.ends_with([':', '='])
+            || tokens
+                .get(idx + 1)
+                .is_some_and(|next| text[next.start..next.end].starts_with([':', '='])))
+    {
+        return;
+    }
     let claimed = force
         || idx + 1 == tokens.len()
         || net_trailing(text, tokens, idx + 1)
@@ -3699,6 +3888,44 @@ fn network_mode_ranges(
     false
 }
 
+/// Prose claims under the short names (`pwd is …`,
+/// `token is …`, `pin is 1234`): only a
+/// secret-shaped value masks.
+fn prose_is_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    kw: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match kw {
+        // The same prose claim under the short
+        // names (`pwd is …`, `token is …`,
+        // `api-key is …`): only a secret-shaped
+        // value masks, and a bare `pwd`/`token`
+        // with no `is` is a command or a word.
+        "pwd" | "passwd" | "passcode" | "token" | "api-key" | "apikey" => {
+            if net_is(text, tokens, i + 1, "is") {
+                net_is_value(text, tokens, i + 2, ranges);
+            }
+        }
+        "pin" => {
+            // `pin is 1234`: the digit run is too
+            // short for the secret-shaped guard.
+            if net_is(text, tokens, i + 1, "is")
+                && let Some(token) = tokens.get(i + 2)
+                && let Some((start, end)) = net_value_span(text, *token)
+                && (4..=8).contains(&(end - start))
+                && text[start..end].bytes().all(|b| b.is_ascii_digit())
+            {
+                ranges.push(SensitiveRange { start, end });
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Keyword-led network-device secrets on one line:
 /// `enable secret/password`, `username … secret`,
 /// bare `password`/`passphrase`/`psk` values, SNMP
@@ -3716,6 +3943,9 @@ fn network_keyword_ranges(
     for i in 0..tokens.len() {
         let kw = net_kw(text, tokens[i]);
         if network_mode_ranges(text, tokens, i, &kw, ranges) {
+            continue;
+        }
+        if prose_is_ranges(text, tokens, i, &kw, ranges) {
             continue;
         }
         match kw.as_str() {
@@ -3849,6 +4079,17 @@ fn network_key_ranges(
     ranges: &mut Vec<SensitiveRange>,
 ) {
     if net_is(text, tokens, i + 2, "{") {
+        return;
+    }
+    // `api key is …` / `secret key is …` in prose.
+    if i > 0
+        && matches!(
+            net_kw(text, tokens[i - 1]).as_str(),
+            "api" | "secret" | "private" | "access"
+        )
+        && net_is(text, tokens, i + 1, "is")
+    {
+        net_is_value(text, tokens, i + 2, ranges);
         return;
     }
     // WEP key commands: Cisco `encryption key 1 size
@@ -4208,6 +4449,89 @@ fn account_command_ranges(
                 }
             }
         }
+        _ => return account_extra_ranges(text, tokens, i, cmd, ranges),
+    }
+    true
+}
+
+/// Windows/Bitwarden account commands: `net use`
+/// positional, `bw unlock`/`bw login`, `ktpass
+/// /pass`.
+fn account_extra_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "net" if net_is(text, tokens, i + 1, "use") => {
+            // `net use \\share /user:alice <password>`
+            // (or the password before `/user:`): the
+            // bare token that is neither the share,
+            // a drive letter, nor a `/`-switch.
+            if (i + 2..tokens.len()).any(|j| {
+                let kw = net_kw(text, tokens[j]);
+                kw.starts_with("/user:") || kw.starts_with("/u:")
+            }) {
+                for j in i + 2..tokens.len() {
+                    let raw = &text[tokens[j].start..tokens[j].end];
+                    if !raw.starts_with('/')
+                        && !raw.starts_with('\\')
+                        && !raw.contains(":\\")
+                        && !raw.ends_with(':')
+                    {
+                        mask_cli_token(text, tokens, j, ranges);
+                        break;
+                    }
+                }
+            }
+        }
+        "bw" if net_is(text, tokens, i + 1, "unlock") || net_is(text, tokens, i + 1, "login") => {
+            // Bitwarden CLI: `bw unlock <password>`,
+            // `bw login <email> <password>`; the
+            // `--passwordenv`/`--passwordfile` values
+            // name where the password lives and stay.
+            let login = net_is(text, tokens, i + 1, "login");
+            let mut pos: Vec<usize> = Vec::new();
+            let mut j = i + 2;
+            while j < tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if matches!(
+                    raw,
+                    "--passwordenv" | "--passwordfile" | "--method" | "--code" | "--sso"
+                ) {
+                    j += 2;
+                    continue;
+                }
+                if !raw.starts_with('-') {
+                    pos.push(j);
+                }
+                j += 1;
+            }
+            let target = if login { pos.get(1) } else { pos.first() };
+            if let Some(target) = target {
+                mask_cli_token(text, tokens, *target, ranges);
+            }
+        }
+        "ktpass" => {
+            // `ktpass /princ alice@EXAMPLE /pass
+            // <password> /out alice.keytab`.
+            for j in i + 1..tokens.len() {
+                let kw = net_kw(text, tokens[j]);
+                if kw == "/pass" {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                } else if let Some(value) = kw.strip_prefix("/pass:")
+                    && value.len() >= 4
+                {
+                    let token = tokens[j];
+                    ranges.push(SensitiveRange {
+                        start: token.end - value.len(),
+                        end: token.end,
+                    });
+                }
+            }
+        }
         _ => return false,
     }
     true
@@ -4488,6 +4812,41 @@ fn single_dash_command_ranges(
             // `-w` simple-bind password; `-W` prompts
             // and `-y <file>` names a file, both stay.
             flag_value("-w", ranges);
+        }
+        "ssh-keygen" => {
+            // `-P` old passphrase, `-N` new one; a
+            // bare `-p` only switches mode and the
+            // `-f` file path stays.
+            flag_value("-P", ranges);
+            flag_value("-N", ranges);
+        }
+        "certutil" => {
+            // `certutil -p <password> -importpfx …`;
+            // attached only beside a PFX verb, so
+            // `-ping`/`-policy` stay readable.
+            let pfx = (i + 1..tokens.len()).any(|j| {
+                matches!(
+                    net_kw(text, tokens[j]).as_str(),
+                    "-importpfx" | "-exportpfx" | "-mergepfx" | "-verifyctl"
+                )
+            });
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw == "-p" {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                } else if pfx && raw.starts_with("-p") && raw.len() > 2 {
+                    mask_attached(text, tokens[j], 2, ranges);
+                }
+            }
+        }
+        "signtool" => {
+            // `signtool sign /f cert.pfx /p <password>`.
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw.eq_ignore_ascii_case("/p") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
         }
         _ => return positional_command_ranges(text, tokens, i, cmd, ranges),
     }
@@ -5874,8 +6233,12 @@ fn terraform_block_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 /// separators (`%26`/`%23`) end it.
 fn encoded_separator_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     const SEPARATORS: &[&str] = &[
-        "%3d", "%3a", "%253d", "%253a", "\\u003d", "\\u003a", "&#61;", "&#x3d;", "&#58;", "&#x3a;",
-        "&equals;", "&colon;",
+        "%3d", "%3a", "%253d", "%253a", "\\u003d", "\\u003a", "\\x3d", "\\x3a", "&#61;", "&#x3d;",
+        "&#58;", "&#x3a;", "&equals;", "&colon;",
+        // Semicolon-less numeric references (`password
+        // &#61hunter`): HTML parsers still decode them
+        // when no digit follows.
+        "&#61", "&#58",
     ];
     let lower = text.to_ascii_lowercase();
     for name in [
@@ -5936,50 +6299,509 @@ fn encoded_separator_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let consumed = assignment_suffix_len(&text[after..]);
             let rest = &lower[after + consumed..];
             // A quoted key (`"password"%3A…`) steps
-            // over its closing quote first.
-            let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+            // over its closing quote first, and encoded
+            // spacing rides on either side of the
+            // separator (`password%20%3D%20…`,
+            // `password %3D …`).
+            let mut rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+            loop {
+                let stripped = rest
+                    .strip_prefix("%20")
+                    .or_else(|| rest.strip_prefix("%09"))
+                    .or_else(|| rest.strip_prefix([' ', '\t']));
+                match stripped {
+                    Some(next) => rest = next,
+                    None => break,
+                }
+            }
             let Some(sep_len) = SEPARATORS
                 .iter()
-                .find(|sep| rest.starts_with(*sep))
+                .find(|sep| {
+                    rest.starts_with(*sep)
+                        && !(matches!(**sep, "&#61" | "&#58")
+                            && rest[sep.len()..]
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_digit()))
+                })
                 .map(|sep| sep.len())
             else {
                 continue;
             };
-            let value = &text[text.len() - rest.len() + sep_len..];
-            // A space after an encoded colon
-            // (`password\u003a …`, `password%3A%20…`)
-            // is still the separator's spacing.
-            let value = value.trim_start_matches([' ', '\t']);
-            let value = value.strip_prefix("%20").unwrap_or(value);
-            // An encoded quote wraps the value
-            // (`password%3d%22…%22`).
-            let value = value
-                .strip_prefix("%22")
-                .or_else(|| value.strip_prefix("%27"))
-                .or_else(|| value.strip_prefix(['"', '\'']))
-                .unwrap_or(value);
-            let value_at = text.len() - value.len();
-            let lower_value = &lower[value_at..];
-            let mut end = value_at;
-            for (i, c) in value.char_indices() {
-                if c.is_whitespace()
-                    || matches!(c, '"' | '\'' | '<' | '>' | '&' | '#' | ';' | ',' | '}')
-                        && !lower_value[i..].starts_with("&#")
-                    || ["%26", "%23", "%22", "%27", "%3c", "%2526"]
-                        .iter()
-                        .any(|sep| lower_value[i..].starts_with(sep))
-                {
+            mask_encoded_value(
+                text,
+                &lower,
+                &text[text.len() - rest.len() + sep_len..],
+                ranges,
+            );
+        }
+    }
+}
+
+/// Mask an encoded assignment's value: encoded
+/// spacing/quotes stepped over, the value runs
+/// to the next parameter or delimiter.
+fn mask_encoded_value(text: &str, lower: &str, value: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut value = value;
+    // A space after an encoded colon
+    // (`password\u003a …`, `password%3A%20…`)
+    // is still the separator's spacing.
+    loop {
+        let stripped = value
+            .strip_prefix("%20")
+            .or_else(|| value.strip_prefix("%09"))
+            .or_else(|| value.strip_prefix([' ', '\t']));
+        match stripped {
+            Some(next) => value = next,
+            None => break,
+        }
+    }
+    // An encoded quote wraps the value
+    // (`password%3d%22…%22`).
+    let value = value
+        .strip_prefix("%22")
+        .or_else(|| value.strip_prefix("%27"))
+        .or_else(|| value.strip_prefix(['"', '\'']))
+        .unwrap_or(value);
+    let value_at = text.len() - value.len();
+    let lower_value = &lower[value_at..];
+    let mut end = value_at;
+    for (i, c) in value.char_indices() {
+        if c.is_whitespace()
+            || matches!(c, '"' | '\'' | '<' | '>' | '&' | '#' | ';' | ',' | '}')
+                && !lower_value[i..].starts_with("&#")
+            || ["%26", "%23", "%22", "%27", "%3c", "%2526"]
+                .iter()
+                .any(|sep| lower_value[i..].starts_with(sep))
+        {
+            break;
+        }
+        end = value_at + i + c.len_utf8();
+    }
+    let shown = &text[value_at..end];
+    if end - value_at >= 4
+        && !shown.starts_with(['$', '<', '*'])
+        && !matches!(
+            shown.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null" | "none"
+        )
+    {
+        ranges.push(SensitiveRange {
+            start: value_at,
+            end,
+        });
+    }
+}
+
+/// One escape at the start of `rest` decoding to a
+/// character: `\uXXXX`, `\xXX`, `%XX`, `&#NN;`,
+/// `&#xNN;`. Returns the character and byte length.
+fn decode_escape(rest: &str) -> Option<(char, usize)> {
+    let bytes = rest.as_bytes();
+    let hex = |s: &str| u32::from_str_radix(s, 16).ok().and_then(char::from_u32);
+    if rest.starts_with("\\u") && rest.len() >= 6 {
+        return hex(&rest[2..6]).map(|c| (c, 6));
+    }
+    if (rest.starts_with("\\x") || rest.starts_with('%')) && rest.len() >= 3 {
+        let at = if rest.starts_with('%') { 1 } else { 2 };
+        return rest.get(at..at + 2).and_then(hex).map(|c| (c, at + 2));
+    }
+    if rest.starts_with("&#") {
+        let end = rest.find(';')?;
+        if end > 10 {
+            return None;
+        }
+        let body = &rest[2..end];
+        let value = body.strip_prefix(['x', 'X']).map_or_else(
+            || body.parse::<u32>().ok(),
+            |h| u32::from_str_radix(h, 16).ok(),
+        );
+        return value.and_then(char::from_u32).map(|c| (c, end + 1));
+    }
+    let _ = bytes;
+    None
+}
+
+/// Secret names with a letter escape-encoded or
+/// split by invisible format characters
+/// (`"pass\u0077ord": "…"`, `pass\u{200b}word=…`,
+/// `\u0070assword=…`): the decoded name assigns the
+/// same value the plain spelling does, and no plain
+/// scan sees the name at all.
+fn obfuscated_name_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    const INVISIBLE: &[char] = &['\u{200b}', '\u{200c}', '\u{200d}', '\u{feff}', '\u{00ad}'];
+    let lower = text.to_ascii_lowercase();
+    for name in [
+        "passphrase",
+        "password",
+        "passcode",
+        "credential",
+        "privatekey",
+        "private_key",
+        "signature",
+        "passwd",
+        "secret",
+        "apikey",
+        "api_key",
+        "api-key",
+        "session",
+        "bearer",
+        "token",
+        "oauth",
+        "auth",
+        "csrf",
+        "otp",
+        "psk",
+        "pwd",
+        "pass",
+    ] {
+        let mut candidates: Vec<usize> = lower
+            .match_indices(&name[..1])
+            .map(|(at, _)| at)
+            .chain(text.match_indices('\\').map(|(at, _)| at))
+            .chain(text.match_indices('%').map(|(at, _)| at))
+            .chain(text.match_indices('&').map(|(at, _)| at))
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        for start in candidates {
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if !boundary {
+                continue;
+            }
+            let mut cursor = start;
+            let mut obfuscated = false;
+            let mut matched = true;
+            for want in name.chars() {
+                while text[cursor..].starts_with(INVISIBLE) {
+                    obfuscated = true;
+                    cursor += text[cursor..].chars().next().map_or(0, char::len_utf8);
+                }
+                if lower[cursor..].starts_with(want) {
+                    cursor += want.len_utf8();
+                } else if let Some((decoded, len)) = decode_escape(&text[cursor..]) {
+                    if decoded.to_ascii_lowercase() == want {
+                        obfuscated = true;
+                        cursor += len;
+                    } else {
+                        matched = false;
+                        break;
+                    }
+                } else {
+                    matched = false;
                     break;
                 }
-                end = value_at + i + c.len_utf8();
             }
-            let shown = &text[value_at..end];
-            if end - value_at >= 4
-                && !shown.starts_with(['$', '<', '*'])
-                && !matches!(
-                    shown.to_ascii_lowercase().as_str(),
-                    "true" | "false" | "null" | "none"
-                )
+            if !matched {
+                continue;
+            }
+            while text[cursor..].starts_with(INVISIBLE) {
+                obfuscated = true;
+                cursor += text[cursor..].chars().next().map_or(0, char::len_utf8);
+            }
+            if !obfuscated
+                || text[cursor..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+            {
+                continue;
+            }
+            cursor += assignment_suffix_len(&text[cursor..]);
+            let rest = text[cursor..].trim_start_matches([' ', '\t']);
+            let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+            let rest = rest.trim_start_matches([' ', '\t']);
+            let sep_len = [
+                "::=", ":=", "=>", "::", "=", ":", "\u{ff1d}", "\u{ff1a}", "%3d", "%3a", "\\u003d",
+                "\\u003a", "\\x3d", "\\x3a", "&#61;", "&#58;",
+            ]
+            .iter()
+            .find(|sep| rest.to_ascii_lowercase().starts_with(*sep))
+            .map(|sep| sep.len());
+            let Some(sep_len) = sep_len else { continue };
+            mask_encoded_value(text, &lower, &rest[sep_len..], ranges);
+        }
+    }
+}
+
+fn setter_secret_name(name: &str) -> bool {
+    xml_secret_name(name)
+        || name.to_ascii_lowercase().contains("authorization")
+        || name.eq_ignore_ascii_case("cookie")
+}
+// One argument at `at`: quoted inner range or a
+// bare token, plus the offset just past it.
+fn setter_argument(text: &str, at: usize) -> Option<(usize, usize, usize)> {
+    let rest = text[at..].trim_start_matches([' ', '\t']);
+    let at = text.len() - rest.len();
+    if let Some((start, end, after)) = quoted_segment(text, at) {
+        return Some((start, end, after));
+    }
+    let len = rest
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace() || matches!(c, ',' | ')' | ';' | ']'))
+        .map_or(rest.len(), |(i, _)| i);
+    (len > 0).then_some((at, at + len, at + len))
+}
+fn mask_setter_value(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    if let Some((start, end, _)) = setter_argument(text, at) {
+        let value = &text[start..end];
+        if end - start >= 4
+            && !value.starts_with(['$', '<', '*'])
+            && !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "true" | "false" | "null" | "none"
+            )
+        {
+            ranges.push(SensitiveRange { start, end });
+        }
+    }
+}
+
+/// Setter calls and index assignments naming the
+/// secret one argument over (`os.environ["PASSWORD"]
+/// = "…"`, `config.set("db.password", "…")`,
+/// `req.setHeader("x-api-key", "…")`,
+/// `db.changeUserPassword("alice", "…")`): no
+/// assignment separator touches the value itself.
+/// A non-secret name (`config.set("theme", "dark")`)
+/// leaves its value readable.
+fn setter_call_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    for (open, _) in text.match_indices('(') {
+        let before = text[..open].trim_end_matches([' ', '\t']);
+        let name_start = before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let callee = before[name_start..].to_ascii_lowercase();
+        let last = callee.rsplit('.').next().unwrap_or(&callee);
+        let setter = matches!(
+            last,
+            "set"
+                | "put"
+                | "putenv"
+                | "setenv"
+                | "setdefault"
+                | "setproperty"
+                | "setenvironmentvariable"
+                | "setheader"
+                | "addheader"
+                | "set_header"
+                | "add_header"
+        );
+        let squashed = last.replace('_', "");
+        let password_change = squashed.contains("password")
+            && ["change", "set", "reset", "update", "create"]
+                .iter()
+                .any(|word| squashed.contains(word));
+        if !setter && !password_change {
+            continue;
+        }
+        let Some((name_at, name_end, after_name)) = setter_argument(text, open + 1) else {
+            continue;
+        };
+        let rest = text[after_name..].trim_start_matches([' ', '\t']);
+        let Some(rest) = rest.strip_prefix(',') else {
+            continue;
+        };
+        let value_at = text.len() - rest.len();
+        if password_change || setter_secret_name(&text[name_at..name_end]) {
+            mask_setter_value(text, value_at, ranges);
+        }
+    }
+    index_assignment_ranges(text, ranges);
+    curl_constant_ranges(text, ranges);
+}
+
+/// Index assignment into an env/config/headers map.
+fn index_assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    // Index assignment into an env/config/headers
+    // map: `environ["API_TOKEN"] = "…"`.
+    for (open, _) in text.match_indices('[') {
+        let before = text[..open].trim_end_matches([' ', '\t']);
+        let name_start = before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$')))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let receiver = before[name_start..].to_ascii_lowercase();
+        if !["env", "config", "setting", "secret", "header", "credential"]
+            .iter()
+            .any(|word| receiver.contains(word))
+        {
+            continue;
+        }
+        let Some((name_at, name_end, after_name)) = setter_argument(text, open + 1) else {
+            continue;
+        };
+        if !setter_secret_name(&text[name_at..name_end]) {
+            continue;
+        }
+        let rest = text[after_name..].trim_start_matches([' ', '\t']);
+        let Some(rest) = rest.strip_prefix(']') else {
+            continue;
+        };
+        let rest = rest.trim_start_matches([' ', '\t']);
+        if let Some(rest) = rest.strip_prefix('=')
+            && !rest.starts_with('=')
+        {
+            mask_setter_value(text, text.len() - rest.len(), ranges);
+        }
+    }
+}
+
+/// libcurl credential constants.
+fn curl_constant_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    // libcurl's credential constants name the value
+    // one argument over (`CURLOPT_USERPWD,
+    // "alice:…"`, `CURLOPT_PASSWORD, "…"`).
+    for needle in ["CURLOPT_USERPWD", "CURLOPT_PASSWORD"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(needle) {
+            let after = from + at + needle.len();
+            let rest = text[after..].trim_start_matches([' ', '\t']);
+            if let Some(rest) = rest.strip_prefix(',') {
+                let value_at = text.len() - rest.len();
+                if let Some((start, end, _)) = setter_argument(text, value_at) {
+                    let value = &text[start..end];
+                    let secret_at = if needle == "CURLOPT_USERPWD" {
+                        value.find(':').map(|colon| start + colon + 1)
+                    } else {
+                        Some(start)
+                    };
+                    if let Some(secret_at) = secret_at
+                        && end - secret_at >= 4
+                    {
+                        ranges.push(SensitiveRange {
+                            start: secret_at,
+                            end,
+                        });
+                    }
+                }
+            }
+            from = after;
+        }
+    }
+}
+
+/// Labelled identifiers whose value shape alone is
+/// an ordinary number or token (`passport number:
+/// X12345678`, `dob: 1990-01-15`, `routing number:
+/// 021000021`, `session id: …`): the label plus a
+/// value of the right shape is the claim, so prose
+/// (`account number is required`) stays readable.
+#[derive(Clone, Copy, PartialEq)]
+enum LabelKind {
+    Passport,
+    Dob,
+    Ssn,
+    Tax,
+    Routing,
+    Account,
+    SortCode,
+    DriverLicense,
+    Aadhaar,
+    SessionId,
+}
+
+fn labelled_identifier_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for (label, kind) in [
+        ("social security number", LabelKind::Ssn),
+        ("employer identification number", LabelKind::Tax),
+        ("driver's license", LabelKind::DriverLicense),
+        ("drivers license", LabelKind::DriverLicense),
+        ("driver license", LabelKind::DriverLicense),
+        ("driver's licence", LabelKind::DriverLicense),
+        ("drivers licence", LabelKind::DriverLicense),
+        ("driver licence", LabelKind::DriverLicense),
+        ("driving license", LabelKind::DriverLicense),
+        ("driving licence", LabelKind::DriverLicense),
+        ("date of birth", LabelKind::Dob),
+        ("date-of-birth", LabelKind::Dob),
+        ("birth date", LabelKind::Dob),
+        ("birthdate", LabelKind::Dob),
+        ("passport", LabelKind::Passport),
+        ("social security", LabelKind::Ssn),
+        ("routing number", LabelKind::Routing),
+        ("account number", LabelKind::Account),
+        ("acct number", LabelKind::Account),
+        ("bank account", LabelKind::Account),
+        ("account no", LabelKind::Account),
+        ("acct no", LabelKind::Account),
+        ("sort code", LabelKind::SortCode),
+        ("session id", LabelKind::SessionId),
+        ("session-id", LabelKind::SessionId),
+        ("taxpayer id", LabelKind::Tax),
+        ("tax id", LabelKind::Tax),
+        ("aadhaar", LabelKind::Aadhaar),
+        ("aadhar", LabelKind::Aadhaar),
+        ("routing", LabelKind::Routing),
+        ("dob", LabelKind::Dob),
+        ("ssn", LabelKind::Ssn),
+        ("ein", LabelKind::Tax),
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(label) {
+            let start = from + at;
+            let after = start + label.len();
+            from = after;
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
+                && text[after..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if !boundary {
+                continue;
+            }
+            // Filler (`passport number:`, `passport_no
+            // =`), an optional separator, and a filler
+            // `is` sit between label and value.
+            let mut cursor = after;
+            for _ in 0..2 {
+                let rest = text[cursor..].trim_start_matches([' ', '\t', '_', '-', '#', '.']);
+                cursor = text.len() - rest.len();
+                let word_len = rest
+                    .char_indices()
+                    .find(|(_, c)| !c.is_ascii_alphabetic())
+                    .map_or(rest.len(), |(i, _)| i);
+                if matches!(
+                    rest[..word_len].to_ascii_lowercase().as_str(),
+                    "number" | "no" | "num" | "id"
+                ) {
+                    cursor += word_len;
+                } else {
+                    break;
+                }
+            }
+            let rest = text[cursor..].trim_start_matches([' ', '\t']);
+            let rest = rest
+                .strip_prefix([':', '=', '\u{ff1a}', '\u{ff1d}'])
+                .unwrap_or(rest)
+                .trim_start_matches([' ', '\t']);
+            let rest = if rest
+                .get(..2)
+                .is_some_and(|word| word.eq_ignore_ascii_case("is"))
+                && rest[2..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_ascii_alphanumeric())
+            {
+                rest[2..].trim_start_matches([' ', '\t'])
+            } else {
+                rest
+            };
+            let value_at = text.len() - rest.len();
+            let end = labelled_value_end(text, rest, value_at, kind);
+            if let Some(end) = end
+                && end > value_at
             {
                 ranges.push(SensitiveRange {
                     start: value_at,
@@ -5987,6 +6809,208 @@ fn encoded_separator_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 });
             }
         }
+    }
+}
+
+/// End of a labelled identifier's value when it
+/// has the shape its label claims.
+fn labelled_value_end(text: &str, rest: &str, value_at: usize, kind: LabelKind) -> Option<usize> {
+    // A run of digits with group separators.
+    let digit_run = |seps: &[char]| -> (usize, usize) {
+        let mut end = value_at;
+        let mut digits = 0;
+        for (i, c) in rest.char_indices() {
+            if c.is_ascii_digit() {
+                digits += 1;
+            } else if !seps.contains(&c) {
+                break;
+            }
+            end = value_at + i + c.len_utf8();
+        }
+        while end > value_at && !text[end - 1..end].chars().all(|c| c.is_ascii_digit()) {
+            end -= 1;
+        }
+        (end, digits)
+    };
+    let token = |ok: &dyn Fn(char) -> bool| -> usize {
+        rest.char_indices()
+            .find(|(_, c)| !ok(*c))
+            .map_or(rest.len(), |(i, _)| i)
+    };
+    match kind {
+        LabelKind::Passport => {
+            let len = token(&|c| c.is_ascii_alphanumeric());
+            let value = &rest[..len];
+            ((6..=12).contains(&len)
+                && value.chars().any(|c| c.is_ascii_digit())
+                && value.chars().any(|c| c.is_ascii_alphabetic()))
+            .then_some(value_at + len)
+        }
+        LabelKind::Dob => {
+            let (end, digits) = digit_run(&['-', '/']);
+            let value = &text[value_at..end];
+            (digits >= 6
+                && value.matches(['-', '/']).count() == 2
+                && value
+                    .split(['-', '/'])
+                    .all(|part| (1..=4).contains(&part.len())))
+            .then_some(end)
+        }
+        LabelKind::Ssn => {
+            // An impossible area/group/serial is
+            // a placeholder, labelled or not
+            // (`ssn 000-45-6789` stays).
+            let (end, digits) = digit_run(&['-', ' ']);
+            let only_digits: String = text[value_at..end]
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect();
+            let area: u32 = only_digits
+                .get(..3)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            (digits == 9
+                && area != 0
+                && area != 666
+                && area < 900
+                && &only_digits[3..5] != "00"
+                && &only_digits[5..] != "0000")
+                .then_some(end)
+        }
+        LabelKind::Tax | LabelKind::Routing => {
+            let (end, digits) = digit_run(&['-', ' ']);
+            (digits == 9).then_some(end)
+        }
+        LabelKind::Account => {
+            let (end, digits) = digit_run(&['-', ' ']);
+            ((6..=17).contains(&digits)).then_some(end)
+        }
+        LabelKind::SortCode => {
+            let (end, digits) = digit_run(&['-', ' ']);
+            (digits == 6).then_some(end)
+        }
+        LabelKind::Aadhaar => {
+            let (end, digits) = digit_run(&['-', ' ']);
+            (digits == 12).then_some(end)
+        }
+        LabelKind::DriverLicense => {
+            let len = token(&|c| c.is_ascii_alphanumeric() || c == '-');
+            let value = &rest[..len];
+            ((5..=15).contains(&len) && value.chars().any(|c| c.is_ascii_digit()))
+                .then_some(value_at + len)
+        }
+        LabelKind::SessionId => {
+            let len =
+                token(&|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '~' | '%'));
+            let value = &rest[..len];
+            (len >= 8
+                && !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "required" | "unknown" | "missing" | "expired" | "invalid" | "none" | "null"
+                ))
+            .then_some(value_at + len)
+        }
+    }
+}
+
+/// `.pgpass` lines (`host:port:database:user:
+/// password`): five colon fields with a numeric
+/// port name the password in the last field, and
+/// no separator or label claims it. A log line of
+/// the same shape without a host-shaped first
+/// field stays readable.
+fn pgpass_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let line_start = offset;
+        offset += line.len();
+        let trimmed = body.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // Field ranges split on unescaped colons;
+        // `\:` and `\\` are field content.
+        let mut fields: Vec<(usize, usize)> = Vec::new();
+        let mut field_start = 0;
+        let mut chars = trimmed.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => {
+                    let _ = chars.next();
+                }
+                ':' => {
+                    fields.push((field_start, i));
+                    field_start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        fields.push((field_start, trimmed.len()));
+        if fields.len() < 5 {
+            continue;
+        }
+        let field = |idx: usize| &trimmed[fields[idx].0..fields[idx].1];
+        let host = field(0);
+        let port = field(1);
+        let host_shaped = host == "*"
+            || host.eq_ignore_ascii_case("localhost")
+            || (host.contains('.')
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')));
+        let port_shaped = port == "*"
+            || (!port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()));
+        let plain = |value: &str| {
+            !value.is_empty() && !value.contains(char::is_whitespace) && !value.contains('/')
+        };
+        let password_at = fields[4].0;
+        let password = trimmed[password_at..].trim_end_matches([' ', '\t']);
+        if host_shaped
+            && port_shaped
+            && plain(field(2))
+            && plain(field(3))
+            && password.len() >= 4
+            && password != "*"
+            && !password.starts_with(['<', '$'])
+        {
+            let start = line_start + (body.len() - trimmed.len()) + password_at;
+            ranges.push(SensitiveRange {
+                start,
+                end: start + password.len(),
+            });
+        }
+    }
+}
+
+/// Ansible Vault payloads: the `$ANSIBLE_VAULT;…`
+/// header names the hex lines under it as an
+/// encrypted secret. The header itself is public;
+/// a following line that is not hex ends the block.
+fn ansible_vault_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find("$ANSIBLE_VAULT;") {
+        let header = from + at;
+        let mut cursor = text[header..]
+            .find('\n')
+            .map_or(text.len(), |nl| header + nl + 1);
+        while cursor < text.len() {
+            let line_end = text[cursor..]
+                .find('\n')
+                .map_or(text.len(), |nl| cursor + nl);
+            let line = &text[cursor..line_end];
+            let trimmed = line.trim_matches([' ', '\t', '\r']);
+            if trimmed.len() < 16 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                break;
+            }
+            let start = cursor + (line.len() - line.trim_start_matches([' ', '\t']).len());
+            ranges.push(SensitiveRange {
+                start,
+                end: start + trimmed.len(),
+            });
+            cursor = line_end + 1;
+        }
+        from = header + "$ANSIBLE_VAULT;".len();
     }
 }
 
@@ -8556,6 +9580,342 @@ mod tests {
             "author%3Dbob99",
             "tokens%3Dcount99",
             "monkey%3Dbanana99",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn obfuscated_and_qualified_assignments_mask() {
+        for (text, expected) in [
+            // Fullwidth separators, hash rocket, LDIF
+            // base64 marker, invisible format chars.
+            (
+                "password\u{ff1d}hunter2secret",
+                format!("password\u{ff1d}{MASK}"),
+            ),
+            (
+                "api_token\u{ff1a}hunter2secret",
+                format!("api_token\u{ff1a}{MASK}"),
+            ),
+            (
+                "password => 'hunter2secret'",
+                format!("password => '{MASK}'"),
+            ),
+            (
+                "unicodePwd:: IgBoAHUAbgB0AGUAcg==",
+                format!("unicodePwd:: {MASK}"),
+            ),
+            (
+                "userPassword:: aHVudGVyMnNlY3JldA==",
+                format!("userPassword:: {MASK}"),
+            ),
+            (
+                "password\u{200b}=hunter2secret",
+                format!("password\u{200b}={MASK}"),
+            ),
+            (
+                "pass\u{200b}word=hunter2secret",
+                format!("pass\u{200b}word={MASK}"),
+            ),
+            // Escape-encoded name letters and
+            // separators, encoded spacing.
+            (
+                "\"pass\\u0077ord\": \"hunter2secret\"",
+                format!("\"pass\\u0077ord\": \"{MASK}\""),
+            ),
+            (
+                "\"\\u0070assword\": \"hunter2secret\"",
+                format!("\"\\u0070assword\": \"{MASK}\""),
+            ),
+            (
+                "\"api\\u005ftoken\": \"hunter2secret\"",
+                format!("\"api\\u005ftoken\": \"{MASK}\""),
+            ),
+            (
+                "pass\\u0077ord=hunter2secret",
+                format!("pass\\u0077ord={MASK}"),
+            ),
+            ("password\\x3dhunter2secret", format!("password\\x3d{MASK}")),
+            ("password&#61hunter2secret", format!("password&#61{MASK}")),
+            (
+                "password%20%3D%20hunter2secret",
+                format!("password%20%3D%20{MASK}"),
+            ),
+            ("password %3D hunter2secret", format!("password %3D {MASK}")),
+            // Qualifiers describe the value; typed
+            // declarations put the type where the
+            // separator would.
+            (
+                "password (base64): aHVudGVyMnNlY3JldA==",
+                format!("password (base64): {MASK}"),
+            ),
+            (
+                "api_key [prod]: hunter2secret",
+                format!("api_key [prod]: {MASK}"),
+            ),
+            (
+                "const PASSWORD: &str = \"hunter2secret\";",
+                format!("const PASSWORD: &str = \"{MASK}\";"),
+            ),
+            (
+                "let token: &'static str = \"hunter2secret\";",
+                format!("let token: &'static str = \"{MASK}\";"),
+            ),
+            (
+                "var password string = \"hunter2secret\"",
+                format!("var password string = \"{MASK}\""),
+            ),
+            (
+                "token []byte = \"hunter2secret\"",
+                format!("token []byte = \"{MASK}\""),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "token count = 12345",
+            "secret ingredient = love",
+            "password string theory is fun",
+            "password %3D is the encoded form",
+            "author%3Dbob99",
+            "monkey%3Dbanana99",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn credential_pairs_mask_the_secret_half() {
+        for (text, expected) in [
+            // Credential pairs: the second element is
+            // the secret, not the username.
+            (
+                "creds = (\"alice\", \"hunter2secret\")",
+                format!("creds = (\"alice\", \"{MASK}\")"),
+            ),
+            (
+                "auth = ('alice', 'hunter2secret')",
+                format!("auth = ('alice', '{MASK}')"),
+            ),
+            (
+                "requests.get(url, auth=(\"alice\", \"hunter2secret\"))",
+                format!("requests.get(url, auth=(\"alice\", \"{MASK}\"))"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // The slash pair masks both halves, as the
+        // scalar scan already claimed the username.
+        assert_eq!(
+            mask_sensitive_text("credentials: alice / hunter2secret"),
+            format!("credentials: {MASK} / {MASK}")
+        );
+    }
+
+    #[test]
+    fn setter_calls_and_index_assignments_mask() {
+        for (text, expected) in [
+            (
+                "os.environ[\"PASSWORD\"] = \"hunter2secret\"",
+                format!("os.environ[\"PASSWORD\"] = \"{MASK}\""),
+            ),
+            (
+                "ENV['API_TOKEN'] = 'hunter2secret'",
+                format!("ENV['API_TOKEN'] = '{MASK}'"),
+            ),
+            (
+                "process.env[\"PASSWORD\"] = \"hunter2secret\"",
+                format!("process.env[\"PASSWORD\"] = \"{MASK}\""),
+            ),
+            (
+                "os.putenv(\"PASSWORD\", \"hunter2secret\")",
+                format!("os.putenv(\"PASSWORD\", \"{MASK}\")"),
+            ),
+            (
+                "os.environ.setdefault(\"PASSWORD\", \"hunter2secret\")",
+                format!("os.environ.setdefault(\"PASSWORD\", \"{MASK}\")"),
+            ),
+            (
+                "[Environment]::SetEnvironmentVariable(\"PASSWORD\", \"hunter2secret\")",
+                format!("[Environment]::SetEnvironmentVariable(\"PASSWORD\", \"{MASK}\")"),
+            ),
+            (
+                "System.setProperty(\"db.password\", \"hunter2secret\")",
+                format!("System.setProperty(\"db.password\", \"{MASK}\")"),
+            ),
+            (
+                "Deno.env.set(\"PASSWORD\", \"hunter2secret\")",
+                format!("Deno.env.set(\"PASSWORD\", \"{MASK}\")"),
+            ),
+            (
+                "config.set(\"db.password\", \"hunter2secret\")",
+                format!("config.set(\"db.password\", \"{MASK}\")"),
+            ),
+            (
+                "settings.set('api_key', 'hunter2secret')",
+                format!("settings.set('api_key', '{MASK}')"),
+            ),
+            (
+                "req.setHeader(\"x-api-key\", \"hunter2secret\")",
+                format!("req.setHeader(\"x-api-key\", \"{MASK}\")"),
+            ),
+            (
+                "db.changeUserPassword(\"alice\", \"hunter2secret\")",
+                format!("db.changeUserPassword(\"alice\", \"{MASK}\")"),
+            ),
+            (
+                "curl_setopt($ch, CURLOPT_USERPWD, \"alice:hunter2secret\")",
+                format!("curl_setopt($ch, CURLOPT_USERPWD, \"alice:{MASK}\")"),
+            ),
+            (
+                "curl_setopt($ch, CURLOPT_PASSWORD, \"hunter2secret\")",
+                format!("curl_setopt($ch, CURLOPT_PASSWORD, \"{MASK}\")"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "config.set(\"theme\", \"dark\")",
+            "headers.set(\"Content-Type\", \"text/html\")",
+            "cache.set(\"username\", \"alice\")",
+            "os.environ[\"HOME\"] = \"/home/alice\"",
+            "labels[\"token\"] = \"Token\"",
+            "System.getenv(\"PASSWORD\")",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn labelled_identifiers_pgpass_and_vault_mask() {
+        for (text, expected) in [
+            (
+                "passport number: X12345678",
+                format!("passport number: {MASK}"),
+            ),
+            ("Passport No: X12345678", format!("Passport No: {MASK}")),
+            (
+                "passport_number=X12345678",
+                format!("passport_number={MASK}"),
+            ),
+            (
+                "date of birth: 1990-01-15",
+                format!("date of birth: {MASK}"),
+            ),
+            ("dob: 15/01/1990", format!("dob: {MASK}")),
+            ("ssn: 123456789", format!("ssn: {MASK}")),
+            ("SSN 123 45 6789", format!("SSN {MASK}")),
+            ("tax id: 12-3456789", format!("tax id: {MASK}")),
+            ("ein: 12-3456789", format!("ein: {MASK}")),
+            (
+                "routing number: 021000021",
+                format!("routing number: {MASK}"),
+            ),
+            (
+                "account number: 123456789012",
+                format!("account number: {MASK}"),
+            ),
+            (
+                "bank account: 123456789012",
+                format!("bank account: {MASK}"),
+            ),
+            ("sort code: 12-34-56", format!("sort code: {MASK}")),
+            (
+                "driver license: D12345678",
+                format!("driver license: {MASK}"),
+            ),
+            ("aadhaar: 1234 5678 9012", format!("aadhaar: {MASK}")),
+            (
+                "session id: abcdefgh12345678",
+                format!("session id: {MASK}"),
+            ),
+            // .pgpass and Ansible Vault payloads.
+            (
+                "db.example.com:5432:app:alice:hunter2secret",
+                format!("db.example.com:5432:app:alice:{MASK}"),
+            ),
+            (
+                "localhost:5432:*:alice:hunter2secret",
+                format!("localhost:5432:*:alice:{MASK}"),
+            ),
+            ("*:*:*:*:hunter2secret", format!("*:*:*:*:{MASK}")),
+            (
+                "$ANSIBLE_VAULT;1.1;AES256\n6138646238643966343138653437666264376639\n6138646238643966343138653437666264376639",
+                format!("$ANSIBLE_VAULT;1.1;AES256\n{MASK}\n{MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "account number is required",
+            "passport number of pages: 32",
+            "date of birth is unknown",
+            "session id: required",
+            "routing number is on the cheque",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn prose_and_command_leftovers_mask() {
+        for (text, expected) in [
+            // Prose claims under the short names and
+            // command-led leftovers.
+            ("pwd is hunter2secret", format!("pwd is {MASK}")),
+            ("passwd is hunter2secret", format!("passwd is {MASK}")),
+            ("token is abcdefgh12345678", format!("token is {MASK}")),
+            ("api key is abcdefgh12345678", format!("api key is {MASK}")),
+            (
+                "secret key is abcdefgh12345678",
+                format!("secret key is {MASK}"),
+            ),
+            ("pin is 1234", format!("pin is {MASK}")),
+            (
+                "ssh-keygen -t ed25519 -P hunter2secret -f id_key",
+                format!("ssh-keygen -t ed25519 -P {MASK} -f id_key"),
+            ),
+            (
+                "ssh-keygen -p -P hunter2secret -N newpass99 -f id_key",
+                format!("ssh-keygen -p -P {MASK} -N {MASK} -f id_key"),
+            ),
+            (
+                "certutil -p hunter2secret -importpfx cert.pfx",
+                format!("certutil -p {MASK} -importpfx cert.pfx"),
+            ),
+            (
+                "signtool sign /f cert.pfx /p hunter2secret app.exe",
+                format!("signtool sign /f cert.pfx /p {MASK} app.exe"),
+            ),
+            (
+                "ktpass /princ alice@EXAMPLE /pass hunter2secret /out alice.keytab",
+                format!("ktpass /princ alice@EXAMPLE /pass {MASK} /out alice.keytab"),
+            ),
+            ("bw unlock hunter2secret", format!("bw unlock {MASK}")),
+            (
+                "net use \\\\server\\share /user:alice hunter2secret",
+                format!("net use \\\\server\\share /user:alice {MASK}"),
+            ),
+            (
+                "ConvertTo-SecureString -String hunter2secret -AsPlainText",
+                format!("ConvertTo-SecureString -String {MASK} -AsPlainText"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "the password is required",
+            "pwd is the current directory",
+            "token is required for this call",
+            "pin is required",
+            "certutil -ping server",
+            "certutil -policy -dump",
+            "ssh-keygen -t ed25519 -f id_key",
+            "bw unlock --passwordenv BW_PASSWORD",
+            "net use \\\\server\\share /user:alice",
+            "error:1234:module:user:failed to connect",
+            "12:30:45:alice:logged in",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
