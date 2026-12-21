@@ -39,7 +39,7 @@ impl Serialize for TaskScope {
 }
 
 /// Task board status. `running`/`needs_review` are daemon-set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     /// Captured, not triaged.
@@ -55,9 +55,17 @@ pub enum TaskStatus {
     /// Canceled.
     Canceled,
     /// A status this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(TaskStatus {
+    "inbox" => Inbox,
+    "todo" => Todo,
+    "running" => Running,
+    "needs_review" => NeedsReview,
+    "done" => Done,
+    "canceled" => Canceled
+});
 
 impl TaskStatus {
     /// Wire string.
@@ -81,7 +89,7 @@ impl TaskStatus {
 }
 
 /// State of one task run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskRunState {
     /// Turn running.
@@ -95,9 +103,16 @@ pub enum TaskRunState {
     /// Interrupted.
     Interrupted,
     /// A state this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(TaskRunState {
+    "running" => Running,
+    "waiting" => Waiting,
+    "completed" => Completed,
+    "failed" => Failed,
+    "interrupted" => Interrupted
+});
 
 impl TaskRunState {
     /// Whether the run is still live.

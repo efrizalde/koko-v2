@@ -167,8 +167,7 @@ pub fn is_free_chat_project(project_id: &str) -> bool {
 /// Lifecycle status of a thread. Unknown future statuses decode as
 /// [`ThreadStatus::Unknown`] so new daemon statuses never break an
 /// older client.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThreadStatus {
     /// No turn running.
     #[default]
@@ -182,9 +181,16 @@ pub enum ThreadStatus {
     /// Archived (hidden from lists unless requested).
     Archived,
     /// A status this client does not know yet.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ThreadStatus {
+    "idle" => Idle,
+    "running" => Running,
+    "awaiting-approval" => AwaitingApproval,
+    "failed" => Failed,
+    "archived" => Archived
+});
 
 /// A provider harness account (`kind` + instance id; `default` is the
 /// terminal login). `kind` stays text so new harnesses decode.

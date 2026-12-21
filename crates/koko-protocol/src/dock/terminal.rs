@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// What a `terminal.activity` notification reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalActivityKind {
     /// Program wrote output (throttled, byte count only).
@@ -12,9 +12,14 @@ pub enum TerminalActivityKind {
     /// The program exited on its own.
     Exited,
     /// A kind this client predates.
-    #[serde(other)]
     Other,
 }
+
+crate::trimmed_wire_enum!(TerminalActivityKind, Other {
+    "output" => Output,
+    "command_finished" => CommandFinished,
+    "exited" => Exited
+});
 
 /// One terminal session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

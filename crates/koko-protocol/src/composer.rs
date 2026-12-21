@@ -499,8 +499,7 @@ pub struct AccountsCatalogParams {
 }
 
 /// Sign-in state of one account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AccountStatus {
     /// Signed in and usable.
     SignedIn,
@@ -510,9 +509,14 @@ pub enum AccountStatus {
     SignedOut,
     /// Not determined.
     #[default]
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(AccountStatus {
+    "signed_in" => SignedIn,
+    "needs_sign_in" => NeedsSignIn,
+    "signed_out" => SignedOut
+});
 
 /// Identity a harness reports for an account.
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -600,8 +604,7 @@ pub struct FilesSearchResult {
 }
 
 /// Where a skill lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SkillScope {
     /// Project-local skill.
     Project,
@@ -619,9 +622,18 @@ pub enum SkillScope {
     Plugin,
     /// Anything else.
     #[default]
-    #[serde(other)]
     Other,
 }
+
+crate::trimmed_wire_enum!(SkillScope, Other {
+    "project" => Project,
+    "repo" => Repo,
+    "user" => User,
+    "system" => System,
+    "admin" => Admin,
+    "app" => App,
+    "plugin" => Plugin
+});
 
 /// One skill a provider can invoke in a project.
 #[derive(Debug, Clone, Deserialize)]

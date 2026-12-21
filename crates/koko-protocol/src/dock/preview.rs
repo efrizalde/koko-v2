@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Normalized preview target (tagged by `kind`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PreviewTargetInfo {
     /// Local HTML file.
@@ -27,6 +27,46 @@ pub enum PreviewTargetInfo {
     },
 }
 
+impl<'de> Deserialize<'de> for PreviewTargetInfo {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Wire {
+            File {
+                path: String,
+                root: String,
+                in_project: bool,
+            },
+            Server {
+                url: String,
+                port: u16,
+            },
+            External {
+                url: String,
+            },
+        }
+        // Strict: no Unknown variant, unknown tags refuse.
+        let wire = crate::decode_trimmed_tagged::<D, Wire>(deserializer, "kind", None)?
+            .ok_or_else(|| serde::de::Error::custom("unknown preview target kind"))?;
+        Ok(match wire {
+            Wire::File {
+                path,
+                root,
+                in_project,
+            } => Self::File {
+                path,
+                root,
+                in_project,
+            },
+            Wire::Server { url, port } => Self::Server { url, port },
+            Wire::External { url } => Self::External { url },
+        })
+    }
+}
+
 impl Default for PreviewTargetInfo {
     fn default() -> Self {
         Self::External { url: String::new() }
@@ -34,7 +74,7 @@ impl Default for PreviewTargetInfo {
 }
 
 /// Why a preview probe failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewProbeError {
     /// Nothing listening.
@@ -50,9 +90,17 @@ pub enum PreviewProbeError {
     /// Not HTTP at all.
     NotHttp,
     /// A failure this client predates.
-    #[serde(other)]
     Other,
 }
+
+crate::trimmed_wire_enum!(PreviewProbeError, Other {
+    "connection_refused" => ConnectionRefused,
+    "timed_out" => TimedOut,
+    "dns" => Dns,
+    "tls" => Tls,
+    "http_status" => HttpStatus,
+    "not_http" => NotHttp
+});
 
 /// Params of `previews.open`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

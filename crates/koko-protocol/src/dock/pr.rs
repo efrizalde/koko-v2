@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Pull-request action (`github.pr.action`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PrActionKind {
     /// Comment (body / `inline_comments`).
@@ -32,6 +32,22 @@ pub enum PrActionKind {
     /// Rename to title.
     Rename,
 }
+
+crate::trimmed_wire_enum!(strict PrActionKind {
+    "comment" => Comment,
+    "approve" => Approve,
+    "request_changes" => RequestChanges,
+    "checkout" => Checkout,
+    "merge" => Merge,
+    "close" => Close,
+    "enable_auto_merge" => EnableAutoMerge,
+    "disable_auto_merge" => DisableAutoMerge,
+    "enqueue" => Enqueue,
+    "dequeue" => Dequeue,
+    "update_branch" => UpdateBranch,
+    "mark_ready" => MarkReady,
+    "rename" => Rename
+});
 
 /// Armed auto-merge on a pull request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

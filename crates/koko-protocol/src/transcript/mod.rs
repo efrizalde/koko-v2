@@ -124,8 +124,7 @@ pub struct ThreadsToolOutputResult {
 }
 
 /// Who produced a piece of transcript content.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum EventOrigin {
     /// The thread's own agent.
     #[default]
@@ -133,15 +132,43 @@ pub enum EventOrigin {
     /// A delegated subagent's activity (metadata, never the answer).
     Agent {
         /// Runtime task id of the subagent.
-        #[serde(default)]
         task_id: String,
         /// Provider-side thread id, when known.
-        #[serde(default)]
         provider_thread_id: Option<String>,
     },
     /// Origin kind this client does not know.
-    #[serde(other)]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for EventOrigin {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Wire {
+            Root,
+            Agent {
+                #[serde(default)]
+                task_id: String,
+                #[serde(default)]
+                provider_thread_id: Option<String>,
+            },
+        }
+        let wire = crate::decode_trimmed_tagged(deserializer, "kind", Some(&["root", "agent"]))?;
+        Ok(match wire {
+            None => Self::Unknown,
+            Some(Wire::Root) => Self::Root,
+            Some(Wire::Agent {
+                task_id,
+                provider_thread_id,
+            }) => Self::Agent {
+                task_id,
+                provider_thread_id,
+            },
+        })
+    }
 }
 
 impl EventOrigin {
@@ -161,8 +188,7 @@ pub struct UserMessage {
 }
 
 /// One part of a user message.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Debug, Clone)]
 pub enum ContentPart {
     /// Plain text.
     Text {
@@ -172,10 +198,8 @@ pub enum ContentPart {
     /// Inline base64 image.
     Image {
         /// MIME type.
-        #[serde(default)]
         media_type: String,
         /// Base64 bytes.
-        #[serde(default)]
         data: String,
     },
     /// Content-addressed media.
@@ -186,96 +210,232 @@ pub enum ContentPart {
     /// A daemon-served upload.
     Attachment {
         /// Asset id (`GET /assets/{id}`).
-        #[serde(default)]
         asset_id: String,
         /// File name.
-        #[serde(default)]
         name: String,
         /// MIME type.
-        #[serde(default)]
         media_type: String,
         /// Size in bytes.
-        #[serde(default)]
         size: u64,
     },
     /// A file mentioned with `@`.
     FileMention {
         /// Path as written.
-        #[serde(default)]
         path: String,
     },
     /// A referenced thread.
     ThreadReference {
         /// Referenced thread id.
-        #[serde(default)]
         thread_id: String,
         /// Its title.
-        #[serde(default)]
         title: String,
         /// Its project, when known.
-        #[serde(default)]
         project_id: Option<String>,
     },
     /// A skill invocation.
     Skill {
         /// Skill name.
-        #[serde(default)]
         name: String,
         /// Skill path.
-        #[serde(default)]
         path: String,
     },
     /// A generic mention.
     Mention {
         /// Mention name.
-        #[serde(default)]
         name: String,
         /// Mention path.
-        #[serde(default)]
         path: String,
         /// Display name override.
-        #[serde(default)]
         display_name: Option<String>,
     },
     /// A message delivered from another thread.
     ThreadMessage {
         /// Message id.
-        #[serde(default)]
         message_id: String,
         /// Sending thread id.
-        #[serde(default)]
         from_thread_id: Option<String>,
         /// Sending thread title.
-        #[serde(default)]
         from_title: String,
         /// Why it was sent.
-        #[serde(default)]
         purpose: String,
         /// Message it replies to.
-        #[serde(default)]
         reply_to: Option<String>,
         /// Message body (Markdown).
-        #[serde(default)]
         body: String,
     },
     /// Delegated-agent results folded into the prompt.
     AgentResults {
         /// Result items (raw; rendered as cards).
-        #[serde(default)]
         items: Vec<Value>,
     },
     /// A small system row, never a user bubble.
     SystemRow {
         /// Row kind (`coordinator_setup`, `schedule`, ...).
-        #[serde(default)]
         kind: String,
         /// Row text.
-        #[serde(default)]
         text: String,
     },
     /// Part type this client does not know.
-    #[serde(other)]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for ContentPart {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one wire arm per part kind, splitting scatters it"
+    )]
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum Wire {
+            Text {
+                text: String,
+            },
+            Image {
+                #[serde(default)]
+                media_type: String,
+                #[serde(default)]
+                data: String,
+            },
+            Media {
+                media: MediaRef,
+            },
+            Attachment {
+                #[serde(default)]
+                asset_id: String,
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                media_type: String,
+                #[serde(default)]
+                size: u64,
+            },
+            FileMention {
+                #[serde(default)]
+                path: String,
+            },
+            ThreadReference {
+                #[serde(default)]
+                thread_id: String,
+                #[serde(default)]
+                title: String,
+                #[serde(default)]
+                project_id: Option<String>,
+            },
+            Skill {
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                path: String,
+            },
+            Mention {
+                #[serde(default)]
+                name: String,
+                #[serde(default)]
+                path: String,
+                #[serde(default)]
+                display_name: Option<String>,
+            },
+            ThreadMessage {
+                #[serde(default)]
+                message_id: String,
+                #[serde(default)]
+                from_thread_id: Option<String>,
+                #[serde(default)]
+                from_title: String,
+                #[serde(default)]
+                purpose: String,
+                #[serde(default)]
+                reply_to: Option<String>,
+                #[serde(default)]
+                body: String,
+            },
+            AgentResults {
+                #[serde(default)]
+                items: Vec<Value>,
+            },
+            SystemRow {
+                #[serde(default)]
+                kind: String,
+                #[serde(default)]
+                text: String,
+            },
+        }
+        let wire = crate::decode_trimmed_tagged(
+            deserializer,
+            "type",
+            Some(&[
+                "text",
+                "image",
+                "media",
+                "attachment",
+                "file_mention",
+                "thread_reference",
+                "skill",
+                "mention",
+                "thread_message",
+                "agent_results",
+                "system_row",
+            ]),
+        )?;
+        Ok(match wire {
+            None => Self::Unknown,
+            Some(Wire::Text { text }) => Self::Text { text },
+            Some(Wire::Image { media_type, data }) => Self::Image { media_type, data },
+            Some(Wire::Media { media }) => Self::Media { media },
+            Some(Wire::Attachment {
+                asset_id,
+                name,
+                media_type,
+                size,
+            }) => Self::Attachment {
+                asset_id,
+                name,
+                media_type,
+                size,
+            },
+            Some(Wire::FileMention { path }) => Self::FileMention { path },
+            Some(Wire::ThreadReference {
+                thread_id,
+                title,
+                project_id,
+            }) => Self::ThreadReference {
+                thread_id,
+                title,
+                project_id,
+            },
+            Some(Wire::Skill { name, path }) => Self::Skill { name, path },
+            Some(Wire::Mention {
+                name,
+                path,
+                display_name,
+            }) => Self::Mention {
+                name,
+                path,
+                display_name,
+            },
+            Some(Wire::ThreadMessage {
+                message_id,
+                from_thread_id,
+                from_title,
+                purpose,
+                reply_to,
+                body,
+            }) => Self::ThreadMessage {
+                message_id,
+                from_thread_id,
+                from_title,
+                purpose,
+                reply_to,
+                body,
+            },
+            Some(Wire::AgentResults { items }) => Self::AgentResults { items },
+            Some(Wire::SystemRow { kind, text }) => Self::SystemRow { kind, text },
+        })
+    }
 }
 
 // An unknown part's payload was dropped at decode; sending
@@ -510,13 +670,11 @@ pub struct ApprovalRequest {
 }
 
 /// How an approval was decided.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(tag = "decision", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ApprovalDecision {
     /// Submitted a structured response.
     Submit {
         /// The response payload.
-        #[serde(default)]
         response: Value,
     },
     /// Allowed once.
@@ -526,12 +684,44 @@ pub enum ApprovalDecision {
     /// Denied.
     Deny {
         /// Denial reason.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// Decision this client does not know.
-    #[serde(other)]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for ApprovalDecision {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "decision", rename_all = "snake_case")]
+        enum Wire {
+            Submit {
+                #[serde(default)]
+                response: Value,
+            },
+            AllowOnce,
+            AllowAlways,
+            Deny {
+                #[serde(default)]
+                reason: Option<String>,
+            },
+        }
+        let wire = crate::decode_trimmed_tagged(
+            deserializer,
+            "decision",
+            Some(&["submit", "allow_once", "allow_always", "deny"]),
+        )?;
+        Ok(match wire {
+            None => Self::Unknown,
+            Some(Wire::Submit { response }) => Self::Submit { response },
+            Some(Wire::AllowOnce) => Self::AllowOnce,
+            Some(Wire::AllowAlways) => Self::AllowAlways,
+            Some(Wire::Deny { reason }) => Self::Deny { reason },
+        })
+    }
 }
 
 // Like unknown content parts: an unknown decision's payload
@@ -568,8 +758,7 @@ impl Serialize for ApprovalDecision {
 }
 
 /// Why a turn stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StopReason {
     /// Finished normally.
     #[default]
@@ -581,9 +770,15 @@ pub enum StopReason {
     /// Failed.
     Error,
     /// Reason this client does not know.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(StopReason {
+    "completed" => Completed,
+    "interrupted" => Interrupted,
+    "max_turns" => MaxTurns,
+    "error" => Error
+});
 
 /// Token usage of a turn.
 #[derive(Debug, Clone, Copy, Deserialize, Default)]
@@ -603,8 +798,7 @@ pub struct Usage {
 }
 
 /// Notice severity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NoticeLevel {
     /// Informational.
     #[default]
@@ -614,9 +808,14 @@ pub enum NoticeLevel {
     /// Error.
     Error,
     /// Level this client does not know.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(NoticeLevel {
+    "info" => Info,
+    "warning" => Warning,
+    "error" => Error
+});
 
 /// A background runtime task (agent/process/monitor).
 #[derive(Debug, Clone, Deserialize, Default)]

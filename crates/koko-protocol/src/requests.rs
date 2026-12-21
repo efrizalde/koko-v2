@@ -91,7 +91,7 @@ pub struct UserInputAttachment {
 }
 
 /// Whether a waiting request asks the user to answer or to approve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PendingRequestKind {
     /// Approve/decline a tool call or card.
@@ -101,9 +101,13 @@ pub enum PendingRequestKind {
     Question,
     /// A kind this client does not know. It must never read
     /// (or re-save) as an approval.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(PendingRequestKind {
+    "approval" => Approval,
+    "question" => Question
+});
 
 /// Who answered a request when it was not the user: a delegating agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -480,7 +484,7 @@ pub struct AsyncQuestionRequest {
 }
 
 /// Which live card a [`RequestProgress`] describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestKind {
     /// CLI/service sign-in.
@@ -493,12 +497,18 @@ pub enum RequestKind {
     /// Terminal-backed request.
     Terminal,
     /// A kind this client does not know.
-    #[serde(other)]
     Unknown,
 }
 
+crate::trimmed_wire_enum!(RequestKind {
+    "login" => Login,
+    "permission" => Permission,
+    "question" => Question,
+    "terminal" => Terminal
+});
+
 /// Live phase of a request card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RequestPhase {
     /// Waiting for the user to start.
@@ -521,9 +531,20 @@ pub enum RequestPhase {
     /// Deadline held.
     Held,
     /// A phase this client does not know.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(RequestPhase {
+    "asking" => Asking,
+    "waiting" => Waiting,
+    "paste_code" => PasteCode,
+    "verifying" => Verifying,
+    "done" => Done,
+    "failed" => Failed,
+    "not_granted" => NotGranted,
+    "paused" => Paused,
+    "held" => Held
+});
 
 /// Live state of a request card, pushed as `requests.progress`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
