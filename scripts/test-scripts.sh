@@ -6223,6 +6223,142 @@ run bash "$ROOT/scripts/release/dry-run.sh" \
   "$TMP/dry-setup-marker-padding"
 expect_status "dry-run marker-in-padding installer rejected" 1
 
+echo "== collect-artifacts identity gates =="
+# Collect was the leftover gate: verifier/dry-run/bundler
+# identity-check the logic module and installer, but collect
+# checksummed any PE as koko_logic.dll/koko-setup.exe and
+# 100 KiB of anything as a nested .so/.dylib/.zip.
+q45_collect() { # <dir>
+  run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$1" "$ROOT"
+}
+# Logic dll sidecar: real exports pass, export directory
+# zeroed (another cdylib renamed) is refused and named.
+d=$TMP/q45-dll
+make_file "$d/build/koko.exe" 200000 MZ
+make_file "$d/build/koko_logic.dll" 200000 MZ
+q45_collect "$d"
+expect_status "collect logic dll sidecar" 0
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$d/build/koko_logic.dll" bs=1 seek=200 conv=notrunc 2>/dev/null
+q45_collect "$d"
+expect_status "collect exportless logic dll rejected" 1
+expect_contains "collect exportless logic dll named" \
+  "no exact_logic_* exports"
+# Same identity nested in a sidecar tree, uppercase spelling.
+d=$TMP/q45-dll-nested
+make_file "$d/build/koko.exe" 200000 MZ
+make_file "$d/build/assets/LIBKOKO_LOGIC.DLL" 200000 MZ
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$d/build/assets/LIBKOKO_LOGIC.DLL" bs=1 seek=200 \
+    conv=notrunc 2>/dev/null
+q45_collect "$d"
+expect_status "collect nested exportless logic dll rejected" 1
+# ELF: garbage .so (generic or module-named, versioned too)
+# refused; real ELF passes generic, module name also needs
+# its dynamic symbols (one renamed away is refused).
+d=$TMP/q45-elf
+make_file "$d/build/koko.exe" 200000 MZ
+make_file "$d/build/assets/other.so" 200000
+q45_collect "$d"
+expect_status "collect garbage nested so rejected" 1
+expect_contains "collect garbage so named" "wrong magic"
+make_file "$d/build/assets/other.so" 200000 \
+  "$(printf '\177ELF\002\001\001')"
+q45_collect "$d"
+expect_status "collect magic-only nested so rejected" 1
+expect_contains "collect magic-only so named" \
+  "not a loadable ELF"
+make_elf "$d/build/assets/other.so" 200000
+q45_collect "$d"
+expect_status "collect generic elf so" 0
+make_file "$d/build/assets/libkoko_logic.so.1" 200000
+q45_collect "$d"
+expect_status "collect garbage versioned logic so rejected" 1
+rm "$d/build/assets/libkoko_logic.so.1"
+make_elf "$d/build/assets/libkoko_logic.so" 200000
+q45_collect "$d"
+expect_status "collect logic elf so" 0
+python3 - "$d/build/assets/libkoko_logic.so" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = open(path, "rb").read().replace(
+    b"exact_logic_call", b"exact_logic_xall")
+open(path, "wb").write(data)
+PYEOF
+q45_collect "$d"
+expect_status "collect symbolless logic so rejected" 1
+expect_contains "collect symbolless logic so named" \
+  "no exact_logic_* symbols"
+# Mach-O: same shape for .dylib.
+d=$TMP/q45-macho
+make_file "$d/build/koko.exe" 200000 MZ
+make_file "$d/build/assets/libkoko_logic.dylib" 200000
+q45_collect "$d"
+expect_status "collect garbage logic dylib rejected" 1
+expect_contains "collect garbage dylib named" \
+  "not a loadable Mach-O"
+make_macho "$d/build/assets/libkoko_logic.dylib" 200000
+q45_collect "$d"
+expect_status "collect logic macho dylib" 0
+python3 - "$d/build/assets/libkoko_logic.dylib" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = open(path, "rb").read().replace(
+    b"_exact_logic_call", b"_exact_logic_xall")
+open(path, "wb").write(data)
+PYEOF
+q45_collect "$d"
+expect_status "collect symbolless logic dylib rejected" 1
+expect_contains "collect symbolless logic dylib named" \
+  "no exact_logic_* symbols"
+# Installer: a generic PE named koko-setup.exe (explicit,
+# search-found, or nested) is not Koko's Inno installer;
+# the real shape passes, another app's is named as such.
+d=$TMP/q45-setup
+make_file "$d/build/koko-setup.exe" 1100000 MZ
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko-setup.exe' _ "$d" "$ROOT"
+expect_status "collect generic exe as setup rejected" 1
+expect_contains "collect generic setup named" \
+  "not an Inno Setup installer"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows build' _ "$d" "$ROOT"
+expect_status "collect search-found generic setup rejected" 1
+make_setup "$d/build/koko-setup.exe"
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko-setup.exe' _ "$d" "$ROOT"
+expect_status "collect real setup" 0
+python3 - "$d/build/koko-setup.exe" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = open(path, "rb").read().replace(
+    "Koko for Windows".encode("utf-16le"),
+    "Xoko for Windows".encode("utf-16le"))
+open(path, "wb").write(data)
+PYEOF
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko-setup.exe' _ "$d" "$ROOT"
+expect_status "collect other-app setup rejected" 1
+expect_contains "collect other-app setup named" \
+  "installer-not-koko"
+d=$TMP/q45-setup-nested
+make_file "$d/build/koko.exe" 200000 MZ
+make_file "$d/build/assets/koko-setup.exe" 1100000 MZ
+q45_collect "$d"
+expect_status "collect nested generic setup rejected" 1
+# Nested zip payload: garbage refused, real zip passes.
+d=$TMP/q45-zip
+make_file "$d/build/koko.exe" 200000 MZ
+make_file "$d/build/assets/evil.zip" 200000
+q45_collect "$d"
+expect_status "collect garbage nested zip rejected" 1
+make_zip "$d/build/assets/evil.zip" 200000 "payload.txt"
+q45_collect "$d"
+expect_status "collect real nested zip" 0
+# Nested apk: check_magic's manifest-entry assignment must
+# not clobber the sidecar walker's $entry before its size
+# check (it size-checked "AndroidManifest.xml" instead).
+make_zip "$d/build/assets/nested.apk" 200000 \
+  "AndroidManifest.xml"
+q45_collect "$d"
+expect_status "collect real nested apk" 0
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
