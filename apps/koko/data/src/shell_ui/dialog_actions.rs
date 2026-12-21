@@ -350,10 +350,16 @@ impl Koko {
         let mut frames = Vec::new();
         match self.shell.confirm.take() {
             Some(Confirm::RemoveChildWorktree { child_id, .. }) => {
+                // Tagged per child: the answer upserts the
+                // whole thread summary, so a superseded
+                // removal's answer must not paint its stale
+                // row over the child's newer state (another
+                // child's removal supersedes nothing).
+                let tag = self.tagged_surface(&format!("delegations.worktree_remove:{child_id}"));
                 frames.extend(
                     self.link
                         .surface_call(
-                            "delegations.worktree_remove",
+                            &tag,
                             "delegations.worktree_remove",
                             json!({ "thread_id": child_id, "force": true }),
                         )
@@ -401,10 +407,17 @@ impl Koko {
                 }
             }
             Some(Confirm::MergePr { project_id, number }) => {
+                // Tagged per PR number: the fold toasts the
+                // merge and drops the cached detail, so a
+                // double-confirmed merge toasts once and a
+                // different PR's merge supersedes nothing.
+                // Untagged, the answer (and its failure)
+                // folded nowhere and the merge was silent.
+                let tag = self.tagged_surface(&format!("github.pr.action:{number}"));
                 frames.extend(
                     self.link
                         .surface_call(
-                            "github.pr.action",
+                            &tag,
                             "github.pr.action",
                             json!({
                                 "project_id": project_id,

@@ -7,13 +7,21 @@ use super::*;
 impl Koko {
     /// Folds a surface-call failure for shell tags.
     pub fn shell_on_surface_failed(&mut self, tag: &str, message: &str) -> Vec<String> {
-        let frames = Vec::new();
+        let mut frames = Vec::new();
         // A stale failure must not clear the newer ask's
         // loading state or paint its error over it.
         let Some(base) = self.surface_tag_current(tag) else {
             return frames;
         };
-        let tag = base.as_str();
+        // Per-slot tags fold under their base name, as in
+        // the success fold.
+        let tag = if base.starts_with("delegations.worktree_remove:") {
+            "delegations.worktree_remove"
+        } else if base.starts_with("github.pr.action:") {
+            "github.pr.action"
+        } else {
+            base.as_str()
+        };
         match tag {
             "archived.search" => {
                 self.shell.archived.loading = false;
@@ -104,6 +112,26 @@ impl Koko {
                     self.shell.changes.status_error =
                         format!("Unable to open pull request: {message}");
                 }
+            }
+            "github.pr.action" => {
+                self.shell.changes.status_error =
+                    format!("Unable to merge pull request: {message}");
+            }
+            "delegations.worktree_remove" => {
+                self.shell.changes.status_error = format!("Unable to remove worktree: {message}");
+            }
+            // Optimistic mutations whose failure folded
+            // nowhere left the local row gone/stopped/closed
+            // while the daemon kept it: resync from the
+            // daemon instead of trusting the optimistic edit.
+            "projects.remove" => {
+                frames.extend(self.link.refresh_projects().send);
+            }
+            "tasks.stop" => {
+                frames.extend(self.shell_tasks_fetch());
+            }
+            "terminals.close" => {
+                frames.extend(self.shell_terminals_list());
             }
             "threads.release" => {
                 self.shell.pending_release = false;

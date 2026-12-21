@@ -189,8 +189,21 @@ impl Koko {
         // (`projects.update:<id>`): updates of different
         // projects supersede only their own slot.
         let update_project = base.strip_prefix("projects.update:").map(str::to_string);
+        // A worktree removal tags its child and a PR merge
+        // its number, for the same per-slot reason.
+        let worktree_child = base
+            .strip_prefix("delegations.worktree_remove:")
+            .map(str::to_string);
+        let merge_number = base
+            .strip_prefix("github.pr.action:")
+            .and_then(|number| number.parse::<u64>().ok())
+            .filter(|number| *number > 0);
         let tag = if update_project.is_some() {
             "projects.update"
+        } else if worktree_child.is_some() {
+            "delegations.worktree_remove"
+        } else if merge_number.is_some() {
+            "github.pr.action"
         } else {
             base.as_str()
         };
@@ -470,8 +483,38 @@ impl Koko {
                 }
             }
             "delegations.worktree_remove" => {
-                if let Ok(thread) = ThreadSummary::deserialize(result) {
+                // The answer must name the child the ask
+                // named: a mismatched id would upsert a
+                // stranger's summary over that child's slot.
+                if let Ok(thread) = ThreadSummary::deserialize(result)
+                    && let Some(id) = crate::canonical_id(&thread.id)
+                    && worktree_child
+                        .as_deref()
+                        .is_none_or(|asked| crate::same_id(asked, &id))
+                {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
+                }
+            }
+            "github.pr.action" => {
+                if let Some(number) = merge_number {
+                    // The cached detail still reads open;
+                    // drop it (and its requested marker) so
+                    // the next transcript fold refetches the
+                    // merged state.
+                    self.pr_details.retain(|(_, cached), _| *cached != number);
+                    self.pr_requested.retain(|(_, cached)| *cached != number);
+                    self.shell_push_toast(
+                        store,
+                        ToastKind::PullRequest,
+                        "Pull request merged".to_string(),
+                        format!("#{number} merged into its base branch."),
+                        self.selected_id.clone(),
+                        ToastAction::None,
+                        Some(DEFAULT_TOAST_TTL_MS),
+                    );
+                    if self.shell.dock.open && self.shell.dock.active_panel == ShellPanel::Changes {
+                        frames.extend(self.shell_changes_refresh());
+                    }
                 }
             }
             "terminals.create" => {

@@ -123,8 +123,29 @@ const KEY_PREFIXES: &[&str] = &[
     "xapp-",
     "ya29.",
     "shpat_",
+    "shpca_",
+    "shppa_",
+    "shpss_",
     "pypi-",
     "dop_v1_",
+    "doo_v1_",
+    "dor_v1_",
+    // Google OAuth client secrets, age secret keys, SendGrid,
+    // Groq, xAI, GitLab runner tokens, Square, Amazon MWS,
+    // Facebook page tokens, and Sentry auth tokens: each
+    // prefix is distinctive enough not to collide with an
+    // ordinary identifier (unlike `hf_`/`npm_`, left out).
+    "GOCSPX-",
+    "AGE-SECRET-KEY-",
+    "SG.",
+    "gsk_",
+    "xai-",
+    "glrt-",
+    "sq0atp-",
+    "sq0csp-",
+    "amzn.mws.",
+    "EAACEdEose0cBA",
+    "sntrys_",
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -148,6 +169,7 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     auth_ranges(text, &mut ranges);
     cookie_ranges(text, &mut ranges);
     url_userinfo_ranges(text, &mut ranges);
+    cli_user_ranges(text, &mut ranges);
     jwt_ranges(text, &mut ranges);
     pem_ranges(text, &mut ranges);
     xml_ranges(text, &mut ranges);
@@ -261,6 +283,11 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "SESSIONID",
         "JSESSIONID",
         "PHPSESSID",
+        // `passphrase=` / `passcode:` name the same secret
+        // as `password=`; as bare `PASS` they were skipped
+        // as ordinary words and showed verbatim.
+        "PASSPHRASE",
+        "PASSCODE",
         "PASS",
         "PWD",
         "OTP",
@@ -285,6 +312,8 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     | "SESSIONID"
                     | "JSESSIONID"
                     | "PHPSESSID"
+                    | "PASSPHRASE"
+                    | "PASSCODE"
                     | "PASS"
                     | "PWD"
                     | "OTP"
@@ -302,7 +331,19 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     .find(|(_, c)| !c.is_ascii_alphabetic())
                     .map_or(text.len(), |(i, _)| after + i);
                 let run = &upper[run_start..run_end];
-                run != name && !(name == "AUTH" && run == "OAUTH")
+                // A camelCase suffix still names the secret
+                // (`otpCode=`, `passCode:`): the name is its
+                // own component when the next letter starts
+                // a new word. A lowercase continuation is an
+                // ordinary word (`passenger=`, `sessions=`).
+                let camel_suffix = run_start == name_start
+                    && run.len() > name.len()
+                    && run.starts_with(name)
+                    && text[name_start + name.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase());
+                run != name && !camel_suffix && !(name == "AUTH" && run == "OAUTH")
             };
             let rest = &text[after..];
             let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
@@ -315,15 +356,25 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let rest = rest
                 .strip_prefix(['"', '\''])
                 .map_or(rest, |rest| rest.trim_start());
-            // Shell append (`TOKEN+=…`) and make conditional
-            // (`TOKEN?=…`) assignments carry the same value.
+            // Shell append (`TOKEN+=…`), make conditional
+            // (`TOKEN?=…`), and walrus/make-immediate
+            // (`token := …`, `TOKEN ::= …`) assignments
+            // carry the same value; reading `:=` as a bare
+            // `:` left the value after `=` showing.
             let sep_len = match rest {
-                rest if rest.starts_with("+=") || rest.starts_with("?=") => 2,
+                rest if rest.starts_with("::=") => 3,
+                rest if rest.starts_with("+=")
+                    || rest.starts_with("?=")
+                    || rest.starts_with(":=") =>
+                {
+                    2
+                }
                 rest if rest.starts_with('=') || rest.starts_with(':') => 1,
                 _ => 0,
             };
             if !word_inside && sep_len > 0 {
-                assignment_value_ranges(text, name_start, &rest[sep_len..], ranges);
+                let colon = sep_len == 1 && rest.starts_with(':');
+                assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
             }
             from = sep_at.max(name_start + name.len());
         }
@@ -336,6 +387,7 @@ fn assignment_value_ranges(
     text: &str,
     name_start: usize,
     value: &str,
+    colon: bool,
     ranges: &mut Vec<SensitiveRange>,
 ) {
     // Quoted env values mask inside the quotes,
@@ -345,7 +397,19 @@ fn assignment_value_ranges(
     // quote: a password with `@`/`~`/`!` must
     // mask whole, not stop at `@` and (under the
     // length floor) mask nothing at all.
-    let after_sep = value.trim_start();
+    let mut after_sep = value.trim_start();
+    // A YAML anchor or tag names the value without being
+    // it (`password: &anchor …`, `password: !!str …`):
+    // the scalar scan masked the anchor/tag token and
+    // left the secret after it showing. A type annotation
+    // does the same in code (`token: str = …`,
+    // `let token: String = …` masked the type name).
+    for _ in 0..2 {
+        after_sep = strip_yaml_prefix(after_sep);
+    }
+    if colon {
+        after_sep = strip_type_annotation(after_sep);
+    }
     let after_sep_at = text.len() - after_sep.len();
     // Collection and block values hold the secret
     // one level down: `{"token": ["…"]}`, a YAML
@@ -355,6 +419,8 @@ fn assignment_value_ranges(
     // bracket/dash/pipe and mask nothing.
     if after_sep.starts_with('[') {
         array_value_ranges(text, after_sep_at, ranges);
+    } else if after_sep.starts_with('{') {
+        object_value_ranges(text, after_sep_at, ranges);
     } else if after_sep.starts_with("- ")
         || after_sep.starts_with(['|', '>'])
             && after_sep[1..]
@@ -364,9 +430,23 @@ fn assignment_value_ranges(
     {
         block_value_ranges(text, after_sep_at, ranges);
     } else {
-        let (value, quote) = match after_sep.chars().next() {
-            Some(q @ ('"' | '\'' | '`')) => (&after_sep[q.len_utf8()..], Some(q)),
-            _ => (after_sep, None),
+        // Triple-quoted values (`TOKEN = '''…'''`) end at
+        // the closing triple, not the second quote: the
+        // single-quote scan saw an empty value and masked
+        // nothing.
+        let (value, quote) = if let Some(rest) = after_sep
+            .strip_prefix("\"\"\"")
+            .map(|rest| (rest, "\"\"\""))
+            .or_else(|| after_sep.strip_prefix("'''").map(|rest| (rest, "'''")))
+        {
+            (rest.0, Some(rest.1))
+        } else {
+            match after_sep.chars().next() {
+                Some(q @ ('"' | '\'' | '`')) => {
+                    (&after_sep[q.len_utf8()..], Some(&after_sep[..q.len_utf8()]))
+                }
+                _ => (after_sep, None),
+            }
         };
         let value_start = text.len() - value.len();
         let end = if let Some(q) = quote {
@@ -382,7 +462,7 @@ fn assignment_value_ranges(
                         if slashes % 2 == 0 {
                             break value_start + at;
                         }
-                        search = at + q.len_utf8();
+                        search = at + q.len();
                     }
                     None => break text.len(),
                 }
@@ -424,6 +504,148 @@ fn assignment_value_ranges(
                 start: value_start,
                 end,
             });
+        }
+    }
+}
+
+/// Step over a YAML anchor (`&name`) or tag (`!!str`,
+/// `!<…>`, `!name`) in front of a value. Only when a
+/// further value follows on the same line: a lone
+/// `&anchor` is the value itself, not a prefix.
+fn strip_yaml_prefix(value: &str) -> &str {
+    let token_len = if value.starts_with('&') {
+        value
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '&' | '-' | '_')))
+            .map_or(value.len(), |(i, _)| i)
+    } else if let Some(rest) = value.strip_prefix("!<") {
+        rest.find('>').map_or(0, |at| at + 3)
+    } else if value.starts_with('!') {
+        value
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '!' | '-' | '_')))
+            .map_or(value.len(), |(i, _)| i)
+    } else {
+        0
+    };
+    if token_len > 1 {
+        let rest = value[token_len..].trim_start_matches([' ', '\t']);
+        if rest.len() < value.len() - token_len && !rest.is_empty() && !rest.starts_with('\n') {
+            return rest;
+        }
+    }
+    value
+}
+
+/// Step over a type annotation between a `:` separator and
+/// the real `=` (`token: str = …`, `token: Option<String>
+/// = …`). Only a type-shaped run counts: a YAML plain
+/// scalar that merely contains `=` (`password: a=b`) is a
+/// value, so the run must be spaced before `=`, start
+/// capitalized, or carry type punctuation.
+fn strip_type_annotation(value: &str) -> &str {
+    let Some(eq) = value.find('=') else {
+        return value;
+    };
+    let annotation = &value[..eq];
+    let type_shaped = !annotation.is_empty()
+        && annotation.len() <= 64
+        && !annotation.contains(['\n', '"', '`', '=', ';', '{', '}'])
+        && annotation
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || " _<>,&'[]|.:()".contains(c))
+        && (annotation.ends_with(' ')
+            || annotation.starts_with(|c: char| c.is_ascii_uppercase())
+            || annotation.contains(['<', '&', '[', '|']));
+    if type_shaped && !value[eq..].starts_with("==") {
+        value[eq + 1..].trim_start()
+    } else {
+        value
+    }
+}
+
+/// Values inside an object assignment value:
+/// `{"token": {"value": "…"}}` or a YAML flow mapping.
+/// Keys stay readable; every value at any depth masks,
+/// since the outer name already called it secret. The
+/// scalar scan alone masked the first key's name and
+/// left the secret showing.
+fn object_value_ranges(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    // Bound the scan at the matching close brace,
+    // quote-aware; a truncated object scans to the end
+    // rather than showing its remaining values.
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut end = text.len();
+    let mut i = at;
+    while i < text.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < text.len() && bytes[i] != quote {
+                    if bytes[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let inner = &text[at + 1..end];
+    let mut prev = ':';
+    let mut cursor = 0;
+    while cursor < inner.len() {
+        let rest = &inner[cursor..];
+        let c = rest.chars().next().unwrap_or(' ');
+        if c.is_whitespace() {
+            cursor += c.len_utf8();
+        } else if matches!(c, '"' | '\'') {
+            // A quoted string followed by `:` is a key;
+            // any other quoted string is a value.
+            let mut close = cursor + 1;
+            while close < inner.len() && inner.as_bytes()[close] != c as u8 {
+                if inner.as_bytes()[close] == b'\\' {
+                    close += 1;
+                }
+                close += 1;
+            }
+            let after = inner[close + 1..].trim_start();
+            if !after.starts_with(':') && close - cursor > 4 {
+                ranges.push(SensitiveRange {
+                    start: at + 1 + cursor + 1,
+                    end: at + 1 + close,
+                });
+            }
+            prev = c;
+            cursor = close + 1;
+        } else if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+            let token_len = rest
+                .char_indices()
+                .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')))
+                .map_or(rest.len(), |(i, _)| i);
+            let after = rest[token_len..].trim_start();
+            if !after.starts_with(':') && matches!(prev, ':' | ',' | '[') && token_len >= 4 {
+                ranges.push(SensitiveRange {
+                    start: at + 1 + cursor,
+                    end: at + 1 + cursor + token_len,
+                });
+            }
+            prev = 'x';
+            cursor += token_len;
+        } else {
+            prev = c;
+            cursor += c.len_utf8();
         }
     }
 }
@@ -888,16 +1110,70 @@ fn url_userinfo_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             })
             .map_or(text.len() - authority_start, |(i, _)| i);
         let authority = &text[authority_start..authority_start + authority_len];
-        if let Some(userinfo_end) = authority.rfind('@')
-            && let Some(colon) = authority[..userinfo_end].find(':')
-            && colon + 1 < userinfo_end
-        {
-            ranges.push(SensitiveRange {
-                start: authority_start + colon + 1,
-                end: authority_start + userinfo_end,
-            });
+        if let Some(userinfo_end) = authority.rfind('@') {
+            match authority[..userinfo_end].find(':') {
+                Some(colon) if colon + 1 < userinfo_end => {
+                    ranges.push(SensitiveRange {
+                        start: authority_start + colon + 1,
+                        end: authority_start + userinfo_end,
+                    });
+                }
+                // A long opaque username is the credential
+                // itself (`https://<token>@host`, the git
+                // token-in-URL spelling); a short one is
+                // just a username and stays readable.
+                None if userinfo_end >= 20 => {
+                    ranges.push(SensitiveRange {
+                        start: authority_start,
+                        end: authority_start + userinfo_end,
+                    });
+                }
+                _ => {}
+            }
         }
         from = authority_start;
+    }
+}
+
+/// CLI basic-auth credentials: `curl -u user:password`,
+/// `--user user:password`, `--user=user:password`. No
+/// assignment name or scheme claims them. A bare username
+/// (curl prompts for the password) stays readable.
+fn cli_user_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    for flag in ["--user=", "--user", "-u"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(flag) {
+            let start = from + at;
+            let after = start + flag.len();
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|'));
+            let rest = &text[after..];
+            let separated =
+                flag.ends_with('=') || rest.starts_with(|c: char| c.is_whitespace() || c == '=');
+            if boundary && separated {
+                let value = rest.trim_start_matches([' ', '\t', '=']);
+                let value = value.trim_start_matches(['"', '\'']);
+                let value_at = text.len() - value.len();
+                let token_len = value
+                    .char_indices()
+                    .find(|(_, c)| {
+                        c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&')
+                    })
+                    .map_or(value.len(), |(i, _)| i);
+                let token = &value[..token_len];
+                if let Some(colon) = token.find(':')
+                    && token.len() - colon > 4
+                {
+                    ranges.push(SensitiveRange {
+                        start: value_at + colon + 1,
+                        end: value_at + token_len,
+                    });
+                }
+            }
+            from = after;
+        }
     }
 }
 
@@ -973,18 +1249,45 @@ fn pem_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
-/// XML element values with a secret-y tag name:
-/// `<password>…</password>`, `<api_key>…</api_key>`. Config
-/// dumps name no assignment, so the tag is the only shape.
+/// XML values with a secret-y tag or key attribute:
+/// `<password>…</password>`, `<api_key>…</api_key>`,
+/// `<add key="apiKey" value="…"/>`. Config dumps name no
+/// assignment, so the tag is the only shape.
 fn xml_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     let secret_tag = |name: &str| {
         let upper = name.to_ascii_uppercase();
-        ["PASSWORD", "PASSWD", "TOKEN", "SECRET", "CREDENTIAL"]
-            .iter()
-            .any(|part| upper.contains(part))
+        [
+            "PASSWORD",
+            "PASSWD",
+            "PASSPHRASE",
+            "PASSCODE",
+            "TOKEN",
+            "SECRET",
+            "CREDENTIAL",
+            "APIKEY",
+            "PRIVATEKEY",
+        ]
+        .iter()
+        .any(|part| upper.contains(part))
+            // `<apiKey>` / `<privateKey>` end in the name
+            // without a separator to split on; the capital
+            // keeps `<monkey>` an ordinary tag.
+            || name.ends_with("Key")
             || upper
                 .split(|c: char| !c.is_ascii_alphanumeric())
                 .any(|part| matches!(part, "KEY" | "AUTH" | "PASS" | "PWD" | "SESSION" | "OTP"))
+    };
+    // Element text after a tag, CDATA unwrapped: config
+    // dumps wrap secrets in `<![CDATA[…]]>` precisely so
+    // they need no escaping, and the plain scan saw an
+    // empty value at the `<`.
+    let element_value = |at: usize, ranges: &mut Vec<SensitiveRange>| {
+        if let Some(rest) = text[at..].strip_prefix("<![CDATA[") {
+            let inner = &rest[..rest.find("]]>").unwrap_or(rest.len())];
+            trimmed_value_range(inner, at + "<![CDATA[".len(), ranges);
+        } else if let Some(close) = text[at..].find('<') {
+            trimmed_value_range(&text[at..at + close], at, ranges);
+        }
     };
     let mut from = 0;
     while let Some(at) = text[from..].find('<') {
@@ -995,17 +1298,112 @@ fn xml_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
             .map_or(name.len(), |(i, _)| i);
         let name = &name[..name_len];
-        let value_at = tag_start + 1 + name_len;
+        let attrs_at = tag_start + 1 + name_len;
+        // The tag runs to its `>`, quoted attribute values
+        // and all: `<password type="text">…` carries the
+        // same secret as the bare tag, and requiring `>`
+        // right after the name let it show.
+        let mut tag_end = None;
+        let mut i = attrs_at;
+        while i < text.len() {
+            match text.as_bytes()[i] {
+                b'"' | b'\'' => {
+                    let quote = text.as_bytes()[i];
+                    i += 1;
+                    while i < text.len() && text.as_bytes()[i] != quote {
+                        i += 1;
+                    }
+                }
+                b'>' => {
+                    tag_end = Some(i);
+                    break;
+                }
+                b'<' => break,
+                _ => {}
+            }
+            i += 1;
+        }
         if !name.is_empty()
-            && secret_tag(name)
-            && text[value_at..].starts_with('>')
-            && let Some(close) = text[value_at + 1..].find('<')
+            && let Some(tag_end) = tag_end
         {
-            let value = &text[value_at + 1..value_at + 1 + close];
-            trimmed_value_range(value, value_at + 1, ranges);
+            let attrs = xml_attrs(&text[attrs_at..tag_end], attrs_at);
+            let self_closing = text[attrs_at..tag_end].trim_end().ends_with('/');
+            // `<add key="apiKey" value="…"/>` and
+            // `<env name="TOKEN">…</env>` name the secret
+            // in an attribute, not the tag.
+            let named_secret = attrs.iter().any(|(attr, start, end)| {
+                matches!(attr.to_ascii_lowercase().as_str(), "key" | "name")
+                    && secret_tag(&text[*start..*end])
+            });
+            if secret_tag(name) {
+                // Only value-bearing attributes mask:
+                // `type="text"` on a password tag is
+                // metadata, `<password value="…"/>` is not.
+                for (attr, start, end) in &attrs {
+                    if (matches!(attr.to_ascii_lowercase().as_str(), "value" | "content")
+                        || secret_tag(attr))
+                        && end - start >= 4
+                    {
+                        ranges.push(SensitiveRange {
+                            start: *start,
+                            end: *end,
+                        });
+                    }
+                }
+            } else if named_secret {
+                for (attr, start, end) in &attrs {
+                    if matches!(attr.to_ascii_lowercase().as_str(), "value" | "content")
+                        && end - start >= 4
+                    {
+                        ranges.push(SensitiveRange {
+                            start: *start,
+                            end: *end,
+                        });
+                    }
+                }
+            }
+            if (secret_tag(name) || named_secret) && !self_closing {
+                element_value(tag_end + 1, ranges);
+            }
         }
         from = tag_start + 1;
     }
+}
+
+/// Attributes of one XML tag as `(name, value_start,
+/// value_end)` with absolute byte offsets; quoted and
+/// bare values both count.
+fn xml_attrs(tag: &str, at: usize) -> Vec<(&str, usize, usize)> {
+    let mut attrs = Vec::new();
+    let mut cursor = 0;
+    while cursor < tag.len() {
+        let rest = &tag[cursor..];
+        let Some(eq) = rest.find('=') else { break };
+        let name = rest[..eq]
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next_back()
+            .unwrap_or("");
+        let raw = rest[eq + 1..].trim_start();
+        let raw_at = at + cursor + (tag.len() - cursor - raw.len());
+        let (value, value_at) = if let Some(q @ ('"' | '\'')) = raw.chars().next() {
+            let inner = &raw[q.len_utf8()..];
+            let inner = &inner[..inner.find(q).unwrap_or(inner.len())];
+            (inner, raw_at + q.len_utf8())
+        } else {
+            let len = raw
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace() || matches!(c, '/' | '>'))
+                .map_or(raw.len(), |(i, _)| i);
+            (&raw[..len], raw_at)
+        };
+        if !name.is_empty() {
+            attrs.push((name, value_at, value_at + value.len()));
+        }
+        // Advance past this value so a `=` inside it is
+        // not read as another attribute.
+        cursor = (value_at - at + value.len()).max(cursor + 1);
+    }
+    attrs
 }
 
 /// `text` with every sensitive detail replaced by [`MASK`].
@@ -1573,6 +1971,156 @@ mod tests {
             mask_sensitive_text("use sk_test_abcdefgh12345678 now"),
             format!("use {MASK} now")
         );
+    }
+
+    #[test]
+    fn separator_annotation_and_object_shapes_mask() {
+        // Walrus/make-immediate separators carry the value
+        // after `=`, not after the `:`.
+        assert_eq!(
+            mask_sensitive_text("token := \"abcdefgh1234\" done"),
+            format!("token := \"{MASK}\" done")
+        );
+        assert_eq!(
+            mask_sensitive_text("TOKEN ::= abcdefgh1234 done"),
+            format!("TOKEN ::= {MASK} done")
+        );
+        // A type annotation is not the value.
+        assert_eq!(
+            mask_sensitive_text("token: str = \"abcdefgh1234\" done"),
+            format!("token: str = \"{MASK}\" done")
+        );
+        assert_eq!(
+            mask_sensitive_text("let token: String = \"abcdefgh1234\".into();"),
+            format!("let token: String = \"{MASK}\".into();")
+        );
+        assert_eq!(
+            mask_sensitive_text("token: Option<String> = \"abcdefgh1234\";"),
+            format!("token: Option<String> = \"{MASK}\";")
+        );
+        // A YAML plain scalar containing `=` is a value,
+        // not an annotation: it masks from its start.
+        assert_eq!(
+            mask_sensitive_text("password: a=bcd1234 done"),
+            format!("password: {MASK} done")
+        );
+        // Passphrase/passcode name the secret like password;
+        // camelCase suffixes keep the component claim,
+        // lowercase continuations stay ordinary words.
+        assert_eq!(
+            mask_sensitive_text("passphrase: correcthorse123 done"),
+            format!("passphrase: {MASK} done")
+        );
+        assert_eq!(
+            mask_sensitive_text("passcode: abcdefgh1234 done"),
+            format!("passcode: {MASK} done")
+        );
+        assert_eq!(
+            mask_sensitive_text("otpCode=123456 done"),
+            format!("otpCode={MASK} done")
+        );
+        let text = "passphrases=3 done";
+        assert_eq!(mask_sensitive_text(text), text);
+        // YAML anchors/tags prefix the value, not replace it.
+        assert_eq!(
+            mask_sensitive_text("password: &anchor abcdefgh1234 done"),
+            format!("password: &anchor {MASK} done")
+        );
+        assert_eq!(
+            mask_sensitive_text("password: !!str abcdefgh1234 done"),
+            format!("password: !!str {MASK} done")
+        );
+        // An object value masks its values at any depth,
+        // keys staying readable.
+        assert_eq!(
+            mask_sensitive_text("{\"token\": {\"value\": \"abcdefgh1234\"}}"),
+            format!("{{\"token\": {{\"value\": \"{MASK}\"}}}}")
+        );
+        assert_eq!(
+            mask_sensitive_text("token: {value: abcdefgh1234, kind: bearer}"),
+            format!("token: {{value: {MASK}, kind: {MASK}}}")
+        );
+        // Triple-quoted values end at the closing triple.
+        assert_eq!(
+            mask_sensitive_text("TOKEN = '''abcdefgh1234''' done"),
+            format!("TOKEN = '''{MASK}''' done")
+        );
+    }
+
+    #[test]
+    fn xml_attribute_cdata_and_key_value_shapes_mask() {
+        // Attributes on a secret tag do not unmask its text.
+        assert_eq!(
+            mask_sensitive_text("<password type=\"text\">abcdefgh1234</password>"),
+            format!("<password type=\"text\">{MASK}</password>")
+        );
+        // CDATA-wrapped secrets mask inside the wrapper.
+        assert_eq!(
+            mask_sensitive_text("<password><![CDATA[abcdefgh1234]]></password>"),
+            format!("<password><![CDATA[{MASK}]]></password>")
+        );
+        // CamelCase key tags and key/value config entries.
+        assert_eq!(
+            mask_sensitive_text("<apiKey>abcdefgh1234</apiKey>"),
+            format!("<apiKey>{MASK}</apiKey>")
+        );
+        assert_eq!(
+            mask_sensitive_text("<add name=\"apiKey\" value=\"abcdefgh1234\" />"),
+            format!("<add name=\"apiKey\" value=\"{MASK}\" />")
+        );
+        // The `key=` spelling masks its value too (the
+        // assignment detector also claims the key name).
+        assert_eq!(
+            mask_sensitive_text("<add key=\"apiKey\" value=\"abcdefgh1234\" />"),
+            format!("<add key=\"{MASK}\" value=\"{MASK}\" />")
+        );
+        assert_eq!(
+            mask_sensitive_text("<env name=\"TOKEN\">abcdefgh1234</env>"),
+            format!("<env name=\"TOKEN\">{MASK}</env>")
+        );
+        // A non-secret tag with a non-secret key stays.
+        let text = "<add name=\"theme\" value=\"darkmode\" />";
+        assert_eq!(mask_sensitive_text(text), text);
+        let text = "<title>abcdefgh1234</title>";
+        assert_eq!(mask_sensitive_text(text), text);
+    }
+
+    #[test]
+    fn provider_prefixes_userinfo_and_cli_user_mask() {
+        for key in [
+            "GOCSPX-abcdefgh12345678",
+            "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+            "SG.abcdefgh12345678.abcdefgh12345678",
+            "gsk_abcdefgh12345678",
+            "xai-abcdefgh12345678",
+            "glrt-abcdefgh12345678",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("use {key} now")),
+                format!("use {MASK} now"),
+                "{key}"
+            );
+        }
+        // A long opaque URL username is the credential; a
+        // short username stays readable.
+        assert_eq!(
+            mask_sensitive_text("open https://abcdefgh12345678abcd@example.com/x now"),
+            format!("open https://{MASK}@example.com/x now")
+        );
+        let text = "open https://alice@example.com/x now";
+        assert_eq!(mask_sensitive_text(text), text);
+        // CLI basic-auth: the password half masks, a bare
+        // username (prompted password) does not.
+        assert_eq!(
+            mask_sensitive_text("curl -u admin:abcdefgh1234 https://x.test"),
+            format!("curl -u admin:{MASK} https://x.test")
+        );
+        assert_eq!(
+            mask_sensitive_text("curl --user=admin:abcdefgh1234 https://x.test"),
+            format!("curl --user=admin:{MASK} https://x.test")
+        );
+        let text = "curl -u admin https://x.test";
+        assert_eq!(mask_sensitive_text(text), text);
     }
 
     #[test]
