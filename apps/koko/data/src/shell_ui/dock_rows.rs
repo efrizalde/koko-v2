@@ -101,6 +101,57 @@ impl Koko {
             }
             "tasks.list" => {
                 self.shell.tasks_loading = false;
+                // The cached tasks stay; without a word
+                // the panel reads them as current. A
+                // fetch for a thread since left (no newer
+                // fetch issued) surfaces nothing, as its
+                // success fold paints nothing.
+                if !self.shell.tasks_thread.is_empty()
+                    && self
+                        .selected_id
+                        .as_deref()
+                        .is_none_or(|selected| !crate::same_id(selected, &self.shell.tasks_thread))
+                {
+                    return frames;
+                }
+                self.shell_push_toast(
+                    store,
+                    ToastKind::Notice,
+                    "Unable to load tasks".to_string(),
+                    message.to_string(),
+                    self.selected_id.clone(),
+                    ToastAction::None,
+                    Some(DEFAULT_TOAST_TTL_MS),
+                );
+            }
+            // No error field of their own: the cache
+            // stays (spaces/machines may be stale, but
+            // they are not invented) and the toast is
+            // the surface, as for terminals.list. A
+            // refused first spaces list also leaves
+            // `spaces_loaded` false, so spaces stay
+            // hidden rather than reading empty.
+            "spaces.list" => {
+                self.shell_push_toast(
+                    store,
+                    ToastKind::Notice,
+                    "Unable to load spaces".to_string(),
+                    message.to_string(),
+                    self.selected_id.clone(),
+                    ToastAction::None,
+                    Some(DEFAULT_TOAST_TTL_MS),
+                );
+            }
+            "network.status" => {
+                self.shell_push_toast(
+                    store,
+                    ToastKind::Notice,
+                    "Unable to load machines".to_string(),
+                    message.to_string(),
+                    self.selected_id.clone(),
+                    ToastAction::None,
+                    Some(DEFAULT_TOAST_TTL_MS),
+                );
             }
             "explorer.search" => {
                 self.shell.explorer_loading = false;
