@@ -117,6 +117,12 @@ const KEY_PREFIXES: &[&str] = &[
     "AKIA",
     "ASIA",
     "AIza",
+    "whsec_",
+    "xapp-",
+    "ya29.",
+    "shpat_",
+    "pypi-",
+    "dop_v1_",
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -137,6 +143,10 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     assignment_ranges(text, &mut ranges);
     pairing_code_ranges(text, &mut ranges);
     link_param_ranges(text, &mut ranges);
+    auth_ranges(text, &mut ranges);
+    url_userinfo_ranges(text, &mut ranges);
+    jwt_ranges(text, &mut ranges);
+    pem_ranges(text, &mut ranges);
     ranges.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
     let mut merged: Vec<SensitiveRange> = Vec::new();
     for range in ranges {
@@ -174,17 +184,31 @@ fn key_prefix_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 /// Email addresses.
 fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     for (at, _) in text.match_indices('@') {
+        // An `@` inside a URL authority is userinfo, not an
+        // address: the userinfo detector masks the password
+        // and the host stays showing.
+        if let Some(scheme) = text[..at].rfind("://") {
+            let authority = &text[scheme + 3..at];
+            if !authority
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+            {
+                continue;
+            }
+        }
         let start = text[..at]
             .char_indices()
             .rev()
             // RFC atext: `first!last@…` is one local part;
             // stopping at `!` would mask only its tail and
-            // leave the head of the address showing.
-            .find(|(_, c)| !(c.is_ascii_alphanumeric() || "._%+-!#$&*+/=?^`{|}~".contains(*c)))
+            // leave the head of the address showing. Unicode
+            // letters count too: stopping at `é` in
+            // `josé@…` left the whole address unmasked.
+            .find(|(_, c)| !(c.is_alphanumeric() || "._%+-!#$&*+/=?^`{|}~".contains(*c)))
             .map_or(0, |(i, c)| i + c.len_utf8());
         let mut end = at + 1;
         for (i, c) in text[at + 1..].char_indices() {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-') {
+            if c.is_alphanumeric() || matches!(c, '.' | '-') {
                 end = at + 1 + i + c.len_utf8();
             } else {
                 break;
@@ -230,7 +254,24 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 };
                 let value_start = text.len() - value.len();
                 let end = if let Some(q) = quote {
-                    value.find(q).map_or(text.len(), |at| value_start + at)
+                    // An escaped quote (`\"`) is inside the
+                    // value, not its end: stopping there
+                    // left the tail of the secret showing.
+                    let mut search = 0;
+                    loop {
+                        match value[search..].find(q) {
+                            Some(at) => {
+                                let at = search + at;
+                                let slashes =
+                                    value[..at].chars().rev().take_while(|c| *c == '\\').count();
+                                if slashes % 2 == 0 {
+                                    break value_start + at;
+                                }
+                                search = at + q.len_utf8();
+                            }
+                            None => break text.len(),
+                        }
+                    }
                 } else {
                     let mut end = value_start;
                     for (i, c) in value.char_indices() {
@@ -265,6 +306,11 @@ fn pairing_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "invitation code",
         "guest code",
         "access code",
+        "verification code",
+        "security code",
+        "login code",
+        "confirmation code",
+        "one-time code",
     ] {
         let mut from = 0;
         while let Some(at) = lower[from..].find(label) {
@@ -306,6 +352,12 @@ fn link_param_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "key",
         "secret",
         "password",
+        "auth",
+        "bearer",
+        "sig",
+        "signature",
+        "session",
+        "sid",
     ] {
         for sep in ['?', '&'] {
             let needle = format!("{sep}{param}=");
@@ -332,6 +384,165 @@ fn link_param_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 from = value_start;
             }
         }
+    }
+}
+
+/// The token after an auth scheme or a bare `Authorization`
+/// value: `Bearer …` / `Basic …` name no assignment and carry
+/// no known key prefix, so the scheme is the only shape.
+fn auth_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    let token_at = |from: usize| -> Option<SensitiveRange> {
+        let rest = &text[from..];
+        let start = from + (rest.len() - rest.trim_start().len());
+        let mut end = start;
+        for (i, c) in text[start..].char_indices() {
+            if is_token_char(c) {
+                end = start + i + c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        // A short word after the scheme is prose (`bearer of
+        // news`), not a credential.
+        (end - start >= 8).then_some(SensitiveRange { start, end })
+    };
+    for scheme in ["bearer", "basic"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(scheme) {
+            let start = from + at;
+            let after = start + scheme.len();
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if boundary
+                && text[after..].starts_with(|c: char| c.is_whitespace())
+                && let Some(range) = token_at(after)
+            {
+                ranges.push(range);
+            }
+            from = after;
+        }
+    }
+    // `Authorization: <token>` with no scheme word.
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("authorization") {
+        let start = from + at;
+        let after = start + "authorization".len();
+        let boundary = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if boundary {
+            let rest = text[after..].trim_start();
+            if let Some(value) = rest.strip_prefix([':', '=']) {
+                let value = value.trim_start().trim_start_matches(['"', '\'']);
+                let value_at = text.len() - value.len();
+                let scheme = ["bearer", "basic"].iter().any(|scheme| {
+                    lower[value_at..].starts_with(scheme)
+                        && value[scheme.len()..].starts_with(|c: char| c.is_whitespace())
+                });
+                if !scheme && let Some(range) = token_at(value_at) {
+                    ranges.push(range);
+                }
+            }
+        }
+        from = after;
+    }
+}
+
+/// URL userinfo passwords: `scheme://user:password@host`.
+/// The password masks even on a dotless host, where no email
+/// shape would have caught it.
+fn url_userinfo_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find("://") {
+        let authority_start = from + at + 3;
+        let authority_len = text[authority_start..]
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
+            })
+            .map_or(text.len() - authority_start, |(i, _)| i);
+        let authority = &text[authority_start..authority_start + authority_len];
+        if let Some(userinfo_end) = authority.rfind('@')
+            && let Some(colon) = authority[..userinfo_end].find(':')
+            && colon + 1 < userinfo_end
+        {
+            ranges.push(SensitiveRange {
+                start: authority_start + colon + 1,
+                end: authority_start + userinfo_end,
+            });
+        }
+        from = authority_start;
+    }
+}
+
+/// JSON Web Tokens: three base64url segments, the first two
+/// starting `eyJ` (a JSON object header/claims).
+fn jwt_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    for (index, _) in text.match_indices("eyJ") {
+        let mut cursor = index;
+        let mut segments = 0;
+        loop {
+            let start = cursor;
+            while cursor < text.len()
+                && text[cursor..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            {
+                cursor += 1;
+            }
+            if cursor - start < 10 || (segments < 2 && !text[start..].starts_with("eyJ")) {
+                break;
+            }
+            segments += 1;
+            if segments == 3 || !text[cursor..].starts_with('.') {
+                break;
+            }
+            cursor += 1;
+        }
+        if segments == 3 {
+            ranges.push(SensitiveRange {
+                start: index,
+                end: cursor,
+            });
+        }
+    }
+}
+
+/// PEM private-key blocks, header through footer (or to the
+/// end of the text when the footer is cut off: a truncated
+/// display must not show the body lines that remain).
+fn pem_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find("-----BEGIN ") {
+        let begin = from + at;
+        let Some(header) = text[begin..].find("PRIVATE KEY-----") else {
+            break;
+        };
+        let header_end = begin + header + "PRIVATE KEY-----".len();
+        // The header must name a private key directly:
+        // `BEGIN CERTIFICATE----- … PRIVATE KEY-----` is a
+        // certificate in front of something else.
+        let label = &text[begin + "-----BEGIN ".len()..begin + header];
+        if label.contains('-') || label.contains('\n') {
+            from = begin + "-----BEGIN ".len();
+            continue;
+        }
+        let end = text[header_end..]
+            .find("-----END ")
+            .and_then(|offset| {
+                let end_start = header_end + offset;
+                text[end_start..]
+                    .find("PRIVATE KEY-----")
+                    .map(|inner| end_start + inner + "PRIVATE KEY-----".len())
+            })
+            .unwrap_or(text.len());
+        ranges.push(SensitiveRange { start: begin, end });
+        from = end;
     }
 }
 
@@ -588,6 +799,103 @@ mod tests {
         assert_eq!(
             mask_sensitive_text("use sk-abcdefgh~ijklmnop please"),
             format!("use {MASK} please")
+        );
+    }
+
+    #[test]
+    fn auth_headers_and_url_passwords_mask() {
+        // Bearer/Basic credentials name no assignment and
+        // carry no known key prefix; the scheme is the shape.
+        assert_eq!(
+            mask_sensitive_text("Authorization: Bearer abcdefgh12345678 done"),
+            format!("Authorization: Bearer {MASK} done")
+        );
+        assert_eq!(
+            mask_sensitive_text("authorization: basic dXNlcjpwYXNz done"),
+            format!("authorization: basic {MASK} done")
+        );
+        // A bare Authorization value is a credential too.
+        assert_eq!(
+            mask_sensitive_text("Authorization: abcdefgh12345678 done"),
+            format!("Authorization: {MASK} done")
+        );
+        // Prose about a bearer is not a credential.
+        let text = "the bearer of news arrived";
+        assert_eq!(mask_sensitive_text(text), text);
+        // URL userinfo password on a dotless host: no email
+        // shape saves it, and the host itself stays showing.
+        assert_eq!(
+            mask_sensitive_text("postgres://user:s3cretpw@localhost:5432/db"),
+            format!("postgres://user:{MASK}@localhost:5432/db")
+        );
+        assert_eq!(
+            mask_sensitive_text("open https://user:s3cretpw@example.com/x now"),
+            format!("open https://user:{MASK}@example.com/x now")
+        );
+        // A port colon plus `@` in the path is not userinfo.
+        let text = "https://example.com:8080/@user";
+        assert_eq!(mask_sensitive_text(text), text);
+    }
+
+    #[test]
+    fn jwt_pem_and_more_key_shapes_mask() {
+        let jwt = format!(
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.{}",
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        );
+        assert_eq!(
+            mask_sensitive_text(&format!("token {jwt} end")),
+            format!("token {MASK} end")
+        );
+        // A private-key block masks whole, body lines and all.
+        let pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretbody\n-----END RSA PRIVATE KEY-----";
+        assert_eq!(
+            mask_sensitive_text(&format!("key:\n{pem}\ndone")),
+            format!("key:\n{MASK}\ndone")
+        );
+        // Distinctive provider prefixes beyond the first list.
+        for key in [
+            "whsec_abcdefgh12345678",
+            "xapp-1-abcdefgh12345678",
+            "ya29.abcdefgh12345678",
+            "shpat_abcdefgh12345678",
+            "pypi-abcdefgh12345678",
+            "dop_v1_abcdefgh12345678",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("use {key} now")),
+                format!("use {MASK} now"),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_quotes_unicode_email_and_named_codes_mask() {
+        // An escaped quote inside a quoted value does not
+        // end it: the tail past `\"` is still secret.
+        assert_eq!(
+            mask_sensitive_text("TOKEN=\"abc\\\"defghij\" done"),
+            format!("TOKEN=\"{MASK}\" done")
+        );
+        // Unicode letters are part of an address, not a
+        // boundary that lets the whole address through.
+        assert_eq!(
+            mask_sensitive_text("mail josé@exämple.com today"),
+            format!("mail {MASK} today")
+        );
+        // Other named six-digit codes count like pairing codes.
+        for label in ["verification code", "security code", "login code"] {
+            assert_eq!(
+                mask_sensitive_text(&format!("{label}: 123456")),
+                format!("{label}: {MASK}"),
+                "{label}"
+            );
+        }
+        // Signed/session link parameters mask like token ones.
+        assert_eq!(
+            mask_sensitive_text("https://x.test/?sig=abc123&session=def456&x=1"),
+            format!("https://x.test/?sig={MASK}&session={MASK}&x=1")
         );
     }
 

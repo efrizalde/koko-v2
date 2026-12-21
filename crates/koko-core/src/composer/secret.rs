@@ -174,7 +174,10 @@ pub fn secret_looks_random(value: &str) -> bool {
         return false;
     }
     let lower = value.to_lowercase();
-    if lower.contains("://") || value.starts_with(['~', '.', '\\']) {
+    // A backslash anywhere reads as a Windows path, not a
+    // key: `C:\Users\…\random-looking-folder` assigned to a
+    // key-ish name is still a path.
+    if lower.contains("://") || value.starts_with(['~', '.', '\\']) || value.contains('\\') {
         return false;
     }
     let base64ish = !value.is_empty()
@@ -195,15 +198,22 @@ pub fn secret_looks_random(value: &str) -> bool {
 #[must_use]
 pub fn to_env_name(raw: &str) -> Option<String> {
     let mut spaced = String::new();
-    let mut previous: Option<char> = None;
-    for ch in raw.chars() {
+    let chars: Vec<char> = raw.chars().collect();
+    for (index, ch) in chars.iter().enumerate() {
+        let previous = index.checked_sub(1).map(|at| chars[at]);
+        // `apiKey` splits at the rise; `APIKey` splits
+        // before the last acronym letter, where the next
+        // letter drops back to lowercase.
+        let acronym_edge = ch.is_ascii_uppercase()
+            && previous.is_some_and(|prev| prev.is_ascii_uppercase())
+            && chars.get(index + 1).is_some_and(char::is_ascii_lowercase);
         if ch.is_ascii_uppercase()
-            && previous.is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit())
+            && (acronym_edge
+                || previous.is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit()))
         {
             spaced.push('_');
         }
-        spaced.push(ch);
-        previous = Some(ch);
+        spaced.push(*ch);
     }
     let mut name = String::new();
     let mut last_underscore = true;
@@ -337,6 +347,13 @@ pub(super) fn assignment_before(text: &str, at: usize) -> Option<(Option<String>
     let export_prefix = &before[..name_start];
     if export_prefix.trim_end().ends_with("export")
         && let Some(export_at) = export_prefix.rfind("export")
+        // `export` must be its own word: in `notexport
+        // NAME=…` the replacement range starting inside
+        // `notexport` would leave a stray `not` behind.
+        && export_prefix[..export_at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
     {
         start = window_start + export_at;
     }
@@ -466,8 +483,21 @@ fn more_prefix_candidates(
 }
 
 pub(super) fn pem_candidate(text: &str) -> Option<SecretCandidate> {
-    let begin = text.find("-----BEGIN ")?;
-    let header_end = text[begin..].find("PRIVATE KEY-----")? + begin + "PRIVATE KEY-----".len();
+    // The header must name a private key directly: a
+    // certificate block in front of a key must not be
+    // swallowed into the secret value, so a `BEGIN` whose
+    // label runs into another block is skipped, not matched
+    // against a later `PRIVATE KEY-----`.
+    let mut from = 0;
+    let (begin, header_end) = loop {
+        let begin = from + text[from..].find("-----BEGIN ")?;
+        let header = text[begin..].find("PRIVATE KEY-----")?;
+        let label = &text[begin + "-----BEGIN ".len()..begin + header];
+        if !label.contains('-') && !label.contains('\n') {
+            break (begin, begin + header + "PRIVATE KEY-----".len());
+        }
+        from = begin + "-----BEGIN ".len();
+    };
     let end = text[header_end..]
         .find("-----END ")
         .and_then(|offset| {
@@ -507,12 +537,15 @@ pub(super) fn jwt_candidate(text: &str) -> Option<SecretCandidate> {
                 }
             }
         }
+        // An empty signature (`alg: none`) still carries
+        // the claims; only a short non-empty third segment
+        // reads as something else.
         if segments.len() == 3
             && segments[0].len() >= 13
             && segments[1].starts_with("eyJ")
             && segments[1].len() >= 13
-            && segments[2].len() >= 10
-            && cursor - index >= 100
+            && (segments[2].is_empty() || segments[2].len() >= 10)
+            && (cursor - index >= 100 || (segments[2].is_empty() && cursor - index >= 60))
         {
             return Some(SecretCandidate {
                 value_start: index,
@@ -528,18 +561,34 @@ pub(super) fn jwt_candidate(text: &str) -> Option<SecretCandidate> {
 }
 
 fn placeholder_password(password: &str) -> bool {
+    // Variable references check the raw spelling: percent
+    // decoding would eat `%DB` in `%DB_PASSWORD%` as an
+    // escape before the placeholder shape could match.
+    if (password.starts_with('%') && password.ends_with('%') && password.len() > 2)
+        || (password.starts_with('$')
+            && password[1..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        return true;
+    }
     let decoded = percent_decode(password);
     let lower = decoded.to_lowercase();
     matches!(
         lower.as_str(),
         "password"
+            | "password123"
             | "passwd"
             | "pass"
+            | "letmein"
+            | "admin"
+            | "default"
             | "secret"
             | "changeme"
             | "change-me"
             | "example"
             | "redacted"
+            | "placeholder"
             | "user"
             | "test"
     ) || (lower.len() >= 3 && lower.chars().all(|c| c == 'x'))
@@ -585,10 +634,29 @@ pub(super) fn url_candidate(text: &str) -> Option<SecretCandidate> {
             continue;
         }
         let rest = &text[scheme_end + 3..];
-        let url_len = rest
+        let mut url_len = rest
             .char_indices()
             .find(|(_, c)| c.is_whitespace())
             .map_or(rest.len(), |(index, _)| index);
+        // Sentence punctuation around a pasted URL is not
+        // part of the stored value: `(see https://…/x).`
+        // stores the URL, not `…/x).`. A closing bracket
+        // with its opener inside the URL stays.
+        while url_len > 0 {
+            let tail = rest[..url_len].chars().next_back().unwrap_or_default();
+            let opener = match tail {
+                ')' => Some('('),
+                ']' => Some('['),
+                '}' => Some('{'),
+                _ => None,
+            };
+            let trim = matches!(tail, '.' | ',' | ';' | '!' | '?' | '"' | '\'')
+                || opener.is_some_and(|open| !rest[..url_len].contains(open));
+            if !trim {
+                break;
+            }
+            url_len -= tail.len_utf8();
+        }
         let url = &rest[..url_len];
         // Credentials live in the authority only: an `@` in
         // the path/query (`host:8080/@user`) is not userinfo,
@@ -624,7 +692,11 @@ pub(super) fn url_candidate(text: &str) -> Option<SecretCandidate> {
     None
 }
 
-pub(super) fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
+/// Whether `raw_name` ends in a secret suffix as a name
+/// component (`API_KEY`, `apiKey`) or a known compound
+/// (`APIKEY`, `AUTHTOKEN`): `KEY` buried in `MONKEY`/
+/// `TURKEY` is an ordinary word, however random its value.
+fn secret_name_component(raw_name: &str) -> bool {
     const SUFFIXES: [&str; 7] = [
         "KEY",
         "TOKEN",
@@ -634,6 +706,37 @@ pub(super) fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
         "CREDENTIAL",
         "CREDENTIALS",
     ];
+    const COMPOUNDS: [&str; 11] = [
+        "APIKEY",
+        "SECRETKEY",
+        "ACCESSKEY",
+        "PRIVATEKEY",
+        "AUTHKEY",
+        "PASSKEY",
+        "AUTHTOKEN",
+        "ACCESSTOKEN",
+        "REFRESHTOKEN",
+        "CLIENTSECRET",
+        "USERPASSWORD",
+    ];
+    let upper = raw_name.to_uppercase();
+    SUFFIXES.iter().any(|suffix| {
+        if !upper.ends_with(suffix) {
+            return false;
+        }
+        let before = &raw_name[..raw_name.len() - suffix.len()];
+        match before.chars().next_back() {
+            None | Some('_') => true,
+            Some(prev) => {
+                let suffix_first = raw_name[before.len()..].chars().next().unwrap_or_default();
+                (prev.is_ascii_lowercase() && suffix_first.is_ascii_uppercase())
+                    || COMPOUNDS.iter().any(|compound| upper.ends_with(compound))
+            }
+        }
+    })
+}
+
+pub(super) fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
     for (index, _) in text.char_indices() {
         if !boundary_ok(text, index) {
             continue;
@@ -647,8 +750,11 @@ pub(super) fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
             continue;
         }
         let raw_name = &rest[..name_len];
-        let upper = raw_name.to_uppercase();
-        if !SUFFIXES.iter().any(|suffix| upper.ends_with(suffix)) {
+        // A digit-led name is not an environment variable.
+        if raw_name.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        if !secret_name_component(raw_name) {
             continue;
         }
         let mut cursor = index + name_len;
@@ -672,9 +778,21 @@ pub(super) fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
             .next()
             .filter(|c| *c == '"' || *c == '\'');
         let value_start = cursor + quote.map_or(0, char::len_utf8);
-        let value_end = consume_token(text, value_start, |c| {
+        let mut value_end = consume_token(text, value_start, |c| {
             !c.is_whitespace() && c != '"' && c != '\''
         });
+        // Unquoted, trailing code/sentence punctuation
+        // (`TOKEN=…;`, `…,)`) is not part of the value.
+        if quote.is_none() {
+            while value_end > value_start
+                && matches!(
+                    text[..value_end].chars().next_back(),
+                    Some(';' | ',' | ')' | ']' | '}' | '>')
+                )
+            {
+                value_end -= 1;
+            }
+        }
         let value = &text[value_start..value_end];
         if value.len() < 32 || !secret_looks_random(value) {
             continue;
