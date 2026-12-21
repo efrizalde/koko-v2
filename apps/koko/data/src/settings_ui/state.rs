@@ -229,6 +229,10 @@ pub struct SettingsUi {
     pub selected_account: String,
     /// Account usage percents by account id.
     pub account_usage: HashMap<String, f64>,
+    /// Account usage problem lines by account id: a
+    /// refused/unreadable usage read keeps any cached
+    /// percent but must not leave it reading current.
+    pub account_usage_problem: HashMap<String, String>,
     /// Add-account dialog.
     pub add_account: AddAccountState,
     /// Remove-account confirm target id.
@@ -436,6 +440,7 @@ impl Default for SettingsUi {
             accounts_problem: String::new(),
             selected_account: String::new(),
             account_usage: HashMap::new(),
+            account_usage_problem: HashMap::new(),
             add_account: AddAccountState::default(),
             remove_account: String::new(),
             sign_out_account: String::new(),

@@ -436,8 +436,28 @@ impl Koko {
                     (Some(asked), _) => Some(asked.clone()),
                     (None, answered) => answered.clone(),
                 };
-                if let (Some(slot), Some(percent)) = (slot, percent) {
-                    self.settings_page.account_usage.insert(slot, percent);
+                match (slot, percent) {
+                    (Some(slot), Some(percent)) => {
+                        self.settings_page
+                            .account_usage
+                            .insert(slot.clone(), percent);
+                        self.settings_page.account_usage_problem.remove(&slot);
+                    }
+                    // An unreadable/mismatched answer settles
+                    // the asked (else answered) account like
+                    // the failure fold: cached percent kept,
+                    // problem shown, instead of folding
+                    // nowhere and reading current.
+                    _ => match asked.or(answered) {
+                        Some(slot) => {
+                            self.settings_page
+                                .account_usage_problem
+                                .insert(slot, UNREADABLE_ANSWER.to_string());
+                        }
+                        None => {
+                            self.settings_page.accounts_problem = UNREADABLE_ANSWER.to_string();
+                        }
+                    },
                 }
             }
             "settings.login" => self.settings_apply_login(store, result),
@@ -850,9 +870,6 @@ impl Koko {
                     json!({}),
                 );
             }
-            "settings.offers" => {
-                self.settings_apply_offers(result);
-            }
             _ => {}
         }
         self.announce();
@@ -871,6 +888,11 @@ impl Koko {
         let harness_kind = base
             .strip_prefix("settings.harness_run:")
             .map(str::to_string);
+        // Account usage tags its account; the failure
+        // settles only that account's usage line.
+        let account_usage_id = base
+            .strip_prefix("settings.account.usage:")
+            .map(str::to_string);
         // Worktree usage/clean tag their path; the failure
         // settles that row's line (usage otherwise reads
         // "Measuring…" for the session, a refused clean
@@ -883,6 +905,8 @@ impl Koko {
             .map(str::to_string);
         let tag = if harness_kind.is_some() {
             "settings.harness_run"
+        } else if account_usage_id.is_some() {
+            "settings.account.usage"
         } else if worktree_usage_path.is_some() {
             "settings.worktree.usage"
         } else if worktree_clean_path.is_some() {
@@ -1022,6 +1046,30 @@ impl Koko {
             "settings.daemon.info" => {
                 self.settings_page.daemon_info_problem = message.to_string();
             }
+            // A refused usage read folded nowhere: the
+            // cached percent read current and the press
+            // looked ignored. Keep the percent, show the
+            // problem under the asked account.
+            "settings.account.usage" => {
+                let slot = account_usage_id.as_deref().and_then(|asked| {
+                    let (kind, instance) = asked.split_once(':')?;
+                    Some(format!(
+                        "{}:{}",
+                        crate::canonical_id(kind)?,
+                        crate::canonical_id(instance)?
+                    ))
+                });
+                match slot {
+                    Some(slot) => {
+                        self.settings_page
+                            .account_usage_problem
+                            .insert(slot, message.to_string());
+                    }
+                    None => {
+                        self.settings_page.accounts_problem = message.to_string();
+                    }
+                }
+            }
             "settings.worktree.usage" => {
                 if let Some(folder) = worktree_usage_path.as_deref().and_then(crate::canonical_id) {
                     self.settings_page
@@ -1149,14 +1197,6 @@ impl Koko {
         self.settings_page.network_machines = machines;
         self.settings_page.network_loaded = true;
         self.settings_page.machines_problem.clear();
-    }
-
-    /// Applies an `accounts.offers` result (lender summary only;
-    /// offer rows render from the raw payload in the builder).
-    pub(super) fn settings_apply_offers(&mut self, result: &Json) {
-        self.settings_page
-            .row_status
-            .insert("accounts.offers".to_string(), result.to_string());
     }
 
     /// Applies an account-login progress payload.

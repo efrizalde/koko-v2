@@ -224,6 +224,8 @@ mod stale_surface_tests;
 #[cfg(test)]
 mod surfaces_bogus_tests;
 #[cfg(test)]
+mod usage_offers_tests;
+#[cfg(test)]
 mod value_rows_tests;
 #[cfg(test)]
 mod whitespace_bogus_tests;
