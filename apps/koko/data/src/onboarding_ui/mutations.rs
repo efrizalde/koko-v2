@@ -76,12 +76,21 @@ impl Koko {
                     self.announce();
                     return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
                 }
+                // One login slot (`login_id`): a new start
+                // supersedes any sign-in still in flight,
+                // whose transient settles instead of
+                // spinning beside the live attempt and
+                // whose answers drop by generation.
+                for transient in self.onboarding.transients.values_mut() {
+                    transient.signing_in = false;
+                }
+                self.onboarding.login_id.clear();
                 self.onboarding
                     .transients
                     .entry(kind.clone())
                     .or_default()
                     .signing_in = true;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "onboarding.login",
                     "providers.accounts.login.start",
@@ -207,7 +216,7 @@ impl Koko {
                         .map(|c| c.trim().to_string())
                         .filter(|c| !c.is_empty())
                 {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "onboarding.login",
                         "providers.accounts.login.input",
@@ -223,7 +232,7 @@ impl Koko {
                     self.announce();
                     return Ok(Answer::Now(shapes::Reply { ok: true }.to_value()));
                 }
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "onboarding.login",
                     "providers.accounts.login.cancel",
@@ -507,6 +516,12 @@ impl Koko {
 
     /// Starts the import for the checked candidates.
     pub fn onboarding_start_import(&mut self, store: &mut Store) {
+        // A repeated start (double click, stale primary
+        // action) sent a second import_all and orphaned
+        // the first job's id.
+        if self.onboarding.projects.import_running {
+            return;
+        }
         if !self.link.is_live() {
             self.onboarding.projects.scan = ScanState::Failed(IMPORT_NO_CLIENT_ERROR.to_string());
             self.announce();
@@ -546,7 +561,7 @@ impl Koko {
         self.onboarding.projects.import_started = true;
         self.onboarding.projects.import_total_projects = total;
         self.onboarding.projects.import_done_projects = 0;
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "onboarding.import",
             "sessions.import_all",
@@ -563,12 +578,17 @@ impl Koko {
         self.settings_mark_onboarding_completed();
         if matches!(self.onboarding.projects.scan, ScanState::Scanning) {
             let scan_id = self.onboarding.scan_id.clone();
-            self.surface_call(
-                store,
-                "onboarding.scan_cancel",
-                "sessions.scan_cancel",
-                json!({ "scan_id": scan_id }),
-            );
+            if !scan_id.is_empty() {
+                self.surface_call(
+                    store,
+                    "onboarding.scan_cancel",
+                    "sessions.scan_cancel",
+                    json!({ "scan_id": scan_id }),
+                );
+            }
+            // A scan/poll answer still in flight must not
+            // resurrect the cancelled scan as scanning.
+            self.invalidate_surface("onboarding.scan");
             self.onboarding.projects.scan = ScanState::Done;
         }
         match kind {

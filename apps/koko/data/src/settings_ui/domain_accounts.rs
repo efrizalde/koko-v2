@@ -50,10 +50,14 @@ impl Koko {
                     mode: "browser".to_string(),
                     ..AddAccountState::default()
                 };
+                // A login answer still in flight belongs
+                // to the previous dialog, not this one.
+                self.invalidate_surface("settings.login");
                 self.announce();
             }
             "accountAddClose" => {
                 self.settings_page.add_account.open = false;
+                self.invalidate_surface("settings.login");
                 self.announce();
             }
             "accountAddProvider" => {
@@ -114,6 +118,13 @@ impl Koko {
                 }
                 self.settings_page.add_account.phase = "starting".to_string();
                 self.settings_page.add_account.problem.clear();
+                // A retry must not let input/finish name
+                // the previous attempt's session or code.
+                self.settings_page.add_account.login_id.clear();
+                self.settings_page.add_account.url.clear();
+                self.settings_page.add_account.user_code.clear();
+                self.settings_page.add_account.paste_code.clear();
+                self.settings_page.add_account.instance.clear();
                 self.settings_page.add_account.handoff_port = 0;
                 // No mode picker in the dialog: the default
                 // browser mode becomes the code fallback on a
@@ -140,7 +151,7 @@ impl Koko {
                 if !add.folder.is_empty() {
                     params["directory"] = json!(add.folder);
                 }
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.login",
                     "providers.accounts.login.start",
@@ -161,7 +172,7 @@ impl Koko {
                 // id "" (or a cancelled login) is bogus.
                 let id = self.settings_page.add_account.login_id.clone();
                 if !id.is_empty() {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.login",
                         "providers.accounts.login.input",
@@ -177,12 +188,20 @@ impl Koko {
                 // cancelled session afterwards.
                 let id = std::mem::take(&mut self.settings_page.add_account.login_id);
                 if !id.is_empty() {
+                    // Tag then invalidate: the cancel's own
+                    // answer (and the cancelled session's)
+                    // drops instead of resurrecting the
+                    // session in the closed dialog.
+                    let tag = self.tagged_surface("settings.login");
+                    self.invalidate_surface("settings.login");
                     self.surface_call(
                         store,
-                        "settings.login",
+                        &tag,
                         "providers.accounts.login.cancel",
                         json!({ "id": id }),
                     );
+                } else {
+                    self.invalidate_surface("settings.login");
                 }
                 self.settings_page.add_account.open = false;
                 self.announce();
@@ -201,7 +220,7 @@ impl Koko {
                 // retry after a real failure still works.
                 if !add.login_id.is_empty() && add.phase != "finishing" {
                     self.settings_page.add_account.phase = "finishing".to_string();
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.login",
                         "providers.accounts.login.finish",
@@ -382,7 +401,7 @@ impl Koko {
                     crate::account_login::DaemonLocality::Local
                 };
                 let mode = crate::account_login::account_login_mode(&kind, locality);
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.login",
                     "providers.accounts.login.start",
@@ -390,6 +409,14 @@ impl Koko {
                 );
                 self.settings_page.add_account.mode = mode.to_string();
                 self.settings_page.add_account.handoff_port = 0;
+                // As accountStart: no previous session's
+                // id/code/problem rides into this attempt.
+                self.settings_page.add_account.login_id.clear();
+                self.settings_page.add_account.url.clear();
+                self.settings_page.add_account.user_code.clear();
+                self.settings_page.add_account.paste_code.clear();
+                self.settings_page.add_account.instance.clear();
+                self.settings_page.add_account.problem.clear();
                 self.settings_page.add_account.open = true;
                 self.settings_page.add_account.kind = kind;
                 self.settings_page.add_account.phase = "starting".to_string();

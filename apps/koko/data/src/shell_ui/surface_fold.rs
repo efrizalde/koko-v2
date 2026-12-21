@@ -17,6 +17,11 @@ fn surface_generation_key(base: &str) -> &str {
         | "settings.daemon_update.check"
         | "settings.daemon_update.run" => "settings.daemon_update",
         "settings.storage.stats" | "settings.storage.reclaim" => "settings.storage",
+        // The onboarding scan/import and their polls fold
+        // into one slot each: a rescan or a new import
+        // supersedes the previous run's poll answers.
+        "onboarding.scan_get" => "onboarding.scan",
+        "onboarding.import_get" => "onboarding.import",
         _ if base.starts_with("sessions.list:") => "sessions.list",
         _ => base,
     }

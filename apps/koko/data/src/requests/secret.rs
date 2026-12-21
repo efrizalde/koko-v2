@@ -74,8 +74,11 @@ impl Koko {
         self.requests.manual_secret = true;
         self.requests.manual_value.clear();
         // A target check from an earlier strip must not veto
-        // this one before its own target is checked.
+        // this one before its own target is checked, and an
+        // earlier store's answer must not clear this strip.
         self.requests.secret_check = None;
+        self.invalidate_surface("secrets.target");
+        self.invalidate_surface("secrets.store");
         if self.requests.secret_file.is_empty() {
             self.requests.secret_file = ".env.local".to_string();
         }
@@ -90,6 +93,8 @@ impl Koko {
 
     /// Closes the manual add-secret strip.
     pub fn secret_manual_cancel(&mut self) {
+        self.invalidate_surface("secrets.target");
+        self.invalidate_surface("secrets.store");
         self.requests.manual_secret = false;
         self.requests.manual_value.clear();
         self.requests.secret_check = None;
@@ -102,6 +107,8 @@ impl Koko {
             catch.open_name_form();
         }
         self.requests.secret_check = None;
+        self.invalidate_surface("secrets.target");
+        self.invalidate_surface("secrets.store");
         if self.requests.secret_file.is_empty() {
             self.requests.secret_file = ".env.local".to_string();
         }
@@ -119,6 +126,10 @@ impl Koko {
     /// Secret-catch name draft.
     pub fn secret_name(&mut self, text: String) {
         self.requests.secret_name = text;
+        // The check on file was for the old name (exists /
+        // replaces are per name); it must not gate this one.
+        self.requests.secret_check = None;
+        self.invalidate_surface("secrets.target");
         self.announce();
     }
 
@@ -146,18 +157,21 @@ impl Koko {
 
     /// Asks the daemon whether the secret target file is safe.
     pub fn secret_check_target(&mut self) -> Vec<String> {
-        let Some(project) = self
+        let target = self
             .composer_project()
             .and_then(|project| crate::canonical_id(&project))
-        else {
+            .zip(self.secret_target());
+        let Some((project, (name, file))) = target else {
+            // No check is issued for a blank target: the
+            // previous verdict must not keep gating it.
+            self.requests.secret_check = None;
+            self.invalidate_surface("secrets.target");
             return Vec::new();
         };
-        let Some((name, file)) = self.secret_target() else {
-            return Vec::new();
-        };
+        let tag = self.tagged_surface("secrets.target");
         self.link
             .surface_call(
-                "secrets.target",
+                &tag,
                 "secrets.target",
                 serde_json::json!({
                     "project_id": project,
@@ -206,9 +220,10 @@ impl Koko {
         // target the daemon was asked to write.
         self.requests.secret_name = name.clone();
         self.requests.secret_file = file.clone();
+        let tag = self.tagged_surface("secrets.store");
         self.link
             .surface_call(
-                "secrets.store",
+                &tag,
                 "secrets.store",
                 serde_json::json!({
                     "project_id": project,
