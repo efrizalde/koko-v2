@@ -1,9 +1,15 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `b814ba2`
-(last verified green CI run 50718143738 success 10/10
-on `12660eb`;
-round 81 merged at `12660eb` — docs53 `4c00461`,
+State as of 2026-12-21 at integration HEAD `87f295a`
+(CI run 50721096035 success 10/10;
+round 82 merged at `87f295a` — docs54 `57bf6bf`,
+testscore56 `dc8d317` (padded resaved wire words),
+tests66 `b8669ad` (stale settings/picker generation
+drops; data 790 tests); inline-code chip +
+image-redirect fork slices recorded pending
+recapture/device proof; MVP run 50718213876 was
+queued, no result claimed; round 81 merged at
+`12660eb` — docs53 `4c00461`,
 testscore55 `58a4e6a` (padded wire words, find order,
 attention tie), tests65 `947815d` (stale surface answers
 drop by generation), plus parity seed alignment
@@ -14,8 +20,7 @@ merged `104b409` (fork branch `feat/code-chip-paint`
 recapture pending) and image-redirect fork tests wired
 `0765fe6` merged `b814ba2` (fork `feat/image-redirects`
 `42765d1f0f` capped redirects; windows-latest proof not
-yet claimed — CI/MVP for `b814ba2` in progress at audit,
-results not claimed); round 80 — docs52 `74ffbc0`, testscore54
+yet claimed); round 80 — docs52 `74ffbc0`, testscore54
 `ff25558` (blank models/picks, alias shadowing,
 notes count), tests64 `c97a5a6` (settings first
 loads and stale listings settle; data 778 tests,

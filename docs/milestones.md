@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `b814ba2` (2026-12-21): M1–M4 done;
+Status at integration HEAD `87f295a` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,9 +29,15 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
-verified green CI run 50718143738 success, all 10
-passing, on `12660eb`;
-round 81 merged at `12660eb` — docs53 `4c00461`,
+green CI run 50721096035 success, all 10 passing;
+round 82 merged at `87f295a` — docs54 `57bf6bf`,
+testscore56 `dc8d317` (padded resaved wire words),
+tests66 `b8669ad` (stale settings/picker generation
+drops; data 790 tests); inline-code chip +
+image-redirect fork slices recorded pending
+recapture/device proof; MVP run 50718213876 was
+queued, no result claimed; round 81 merged at
+`12660eb` — docs53 `4c00461`,
 testscore55 `58a4e6a` (padded wire words, find order,
 attention tie), tests65 `947815d` (stale surface answers
 drop by generation), plus parity seed alignment
@@ -42,8 +48,7 @@ merged `104b409` (fork branch `feat/code-chip-paint`
 recapture pending) and image-redirect fork tests wired
 `0765fe6` merged `b814ba2` (fork `feat/image-redirects`
 `42765d1f0f` capped redirects; windows-latest proof not
-yet claimed — CI/MVP for `b814ba2` in progress at audit,
-results not claimed); round 80 — docs52 `74ffbc0`, testscore54
+yet claimed); round 80 — docs52 `74ffbc0`, testscore54
 `ff25558` (blank models/picks, alias shadowing,
 notes count), tests64 `c97a5a6` (settings first
 loads and stale listings settle; data 778 tests,
@@ -69,7 +74,8 @@ succeeded — first success after failures
 composer 93.45% / 93.57%, model-picker 90.45% /
 91.34% light/dark, no parity claim));
 quality40 scripts slice still dirty/in flight; honest
-estimate ~89%, not 90%, device test still zero,
+estimate ~89-90%, not verified 90++, device test
+still zero,
 unsigned exe/installer). The Windows preview
 artifact is real and no-degrade (measured in
 MVP run 50566195978 at `436819b`, 28.8MB, plan admitted with only

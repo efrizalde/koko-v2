@@ -1,10 +1,16 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `b814ba2`; CI is 10 jobs including `cargo-deny`
-> (last verified green CI run 50718143738 success, all
-> 10 passing, on `12660eb`;
-> round 81 merged at `12660eb` — docs53 `4c00461`,
+> HEAD `87f295a`; CI is 10 jobs including `cargo-deny`
+> (CI run 50721096035 success, all 10 passing;
+> round 82 merged at `87f295a` — docs54 `57bf6bf`,
+> testscore56 `dc8d317` (padded resaved wire words),
+> tests66 `b8669ad` (stale settings/picker generation
+> drops; data 790 tests); inline-code chip +
+> image-redirect fork slices recorded pending
+> recapture/device proof; MVP run 50718213876 was
+> queued, no result claimed; round 81 merged at
+> `12660eb` — docs53 `4c00461`,
 > testscore55 `58a4e6a` (padded wire words, find order,
 > attention tie), tests65 `947815d` (stale surface answers
 > drop by generation), plus parity seed alignment
@@ -15,8 +21,7 @@
 > recapture pending) and image-redirect fork tests wired
 > `0765fe6` merged `b814ba2` (fork `feat/image-redirects`
 > `42765d1f0f` capped redirects; windows-latest proof not
-> yet claimed — CI/MVP for `b814ba2` in progress at audit,
-> results not claimed); round 80 — docs52 `74ffbc0`, testscore54
+> yet claimed); round 80 — docs52 `74ffbc0`, testscore54
 > `ff25558` (blank models/picks, alias shadowing,
 > notes count), tests64 `c97a5a6` (settings first
 > loads and stale listings settle; data 778 tests,
@@ -46,7 +51,8 @@
 > 94.58%, transcript 85.48% / 85.40%, composer
 > 93.45% / 93.57%, model-picker 90.45% / 91.34%
 > light/dark, no parity claim)); honest estimate
-> ~89%, not 90%, device test still zero, unsigned
+> ~89-90%, not verified 90++, device test still zero,
+> unsigned
 > exe/installer, not release-ready), and
 > the Windows carrier preview ships `koko_logic.dll` with
 > live refresh, `data:`/`symbol:` image rendering, routed
