@@ -3232,6 +3232,53 @@ for perf_extra in 'FAILURE' 'FAIL: 2 measurements' '[FAIL]' \
     "$TMP/perf-extra-verdict.log"
   expect_status "perf medians extra verdict caught: $perf_extra" 1
 done
+# The fixture line was ignored outright: a log from a shrunk
+# fixture kept every label/budget and passed on medians that
+# measured a smaller thing, and missing/duplicate/case-drifted
+# fixture lines passed the same way. Exactly one canonical
+# line, before the measurements.
+sed '1s/1500 entries, 1500 blocks (500 turns, 1000 messages)/3 entries, 3 blocks (1 turns, 2 messages)/' \
+  "$perf_log" > "$TMP/perf-shrunk-fixture.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-shrunk-fixture.log"
+expect_status "perf medians shrunk fixture caught" 1
+expect_contains "shrunk fixture named" "unparseable fixture line"
+tail -n +2 "$perf_log" > "$TMP/perf-no-fixture.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-no-fixture.log"
+expect_status "perf medians missing fixture caught" 1
+expect_contains "missing fixture named" "no fixture line"
+{ cat "$perf_log"; head -1 "$perf_log"; } \
+  > "$TMP/perf-dup-fixture.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-dup-fixture.log"
+expect_status "perf medians duplicate fixture caught" 1
+expect_contains "duplicate fixture named" "duplicate fixture line"
+{ sed -n '2,6p' "$perf_log"; sed -n '1p' "$perf_log"; \
+  sed -n '7p' "$perf_log"; } > "$TMP/perf-late-fixture.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-late-fixture.log"
+expect_status "perf medians late fixture caught" 1
+expect_contains "late fixture named" "fixture line after measurements"
+for perf_fixture in \
+  'Fixture: 1500 entries, 1500 blocks (500 turns, 1000 messages)' \
+  'fixture: 1,500 entries, 1,500 blocks (500 turns, 1,000 messages)' \
+  ' fixture: 1500 entries, 1500 blocks (500 turns, 1000 messages)'; do
+  { echo "$perf_fixture"; tail -n +2 "$perf_log"; } \
+    > "$TMP/perf-drift-fixture.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/perf-drift-fixture.log"
+  expect_status "perf medians drifted fixture caught: $perf_fixture" 1
+done
+# The counts with the word fixture dropped, spliced beside
+# the canonical line, are the same second-run evidence.
+{ cat "$perf_log"; \
+  echo '3 entries, 3 blocks (1 turns, 2 messages)'; } \
+  > "$TMP/perf-counts-only.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/perf-counts-only.log"
+expect_status "perf medians counts-only line caught" 1
+expect_contains "counts-only line named" "unparseable fixture line"
 
 echo "== perf coverage =="
 # Code/doc/CI must agree on what the perf gate measures; the
@@ -3290,6 +3337,16 @@ run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "shrunk fixture caught" 1
 cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
   "$covfix/crates/koko-core/examples/"
+# Dropping the log-side fixture gate (medians no longer
+# requires the canonical counts line) reopens the shrunk-
+# fixture log pass while the source constants still grep.
+sed -i 's/1500 entries, 1500 blocks/3 entries, 3 blocks/' \
+  "$covfix/scripts/release/check-perf-medians.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "dropped medians fixture gate caught" 1
+expect_contains "dropped fixture gate named" "fixture gate"
+cp "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$covfix/scripts/release/"
 # Swapping one per-frame measurement onto the 50 ms fold
 # budget loosens it while both constants stay in place.
 sed -i 's/group_turns (all blocks)", FRAME_BUDGET/group_turns (all blocks)", FOLD_BUDGET/' \

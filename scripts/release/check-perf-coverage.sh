@@ -487,6 +487,17 @@ for decl in TURNS REPS; do
 done
 need "$doc" "500 turns, 1,000 messages" "fixture scale missing from doc"
 need "$doc" "medians over 51" "repetition count missing from doc"
+# The log-side half of the fixture claim: perf_gate prints
+# its counts and check-perf-medians requires exactly that
+# line, so a log from a shrunk fixture cannot pass on labels
+# alone. Deleting either side reopens that silent pass while
+# the source constants above still grep.
+need_code "$gate_rs" \
+  '"fixture: {} entries, {} blocks ({} turns, 1000 messages)"' \
+  "fixture print changed in perf_gate"
+need_code "$medians" \
+  "fixture: 1500 entries, 1500 blocks (500 turns, 1000 messages)" \
+  "medians fixture gate changed"
 
 # Budgets: half a 60 Hz frame per-frame, 50 ms one-shot fold.
 # Changing a constant without updating the doc (and this list)
