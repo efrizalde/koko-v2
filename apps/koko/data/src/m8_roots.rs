@@ -408,14 +408,25 @@ impl Koko {
         // state until the next list answer replaced it.
         project = canonical_project_detail(project);
         project.id = id.clone();
+        let added_path = project.path.clone();
         if let Some(existing) = self.m8.projects.iter_mut().find(|p| same_id(&p.id, &id)) {
             *existing = project;
         } else {
             self.m8.projects.push(project);
         }
-        self.m8_scan = None;
-        self.m8_scan_selected.clear();
-        self.m8_error.clear();
+        // Only the scan that created this project clears:
+        // a scan of another folder opened since the confirm
+        // (with its member selection) is not this answer's
+        // to yank, and neither is an error shown since.
+        if self
+            .m8_scan
+            .as_ref()
+            .is_none_or(|scan| crate::helpers::canonical_folder_path(&scan.path) == added_path)
+        {
+            self.m8_scan = None;
+            self.m8_scan_selected.clear();
+            self.m8_error.clear();
+        }
         self.announce();
     }
 

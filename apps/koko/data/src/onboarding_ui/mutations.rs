@@ -411,6 +411,7 @@ impl Koko {
                 // closed picker; a reopened one asks again.
                 self.invalidate_surface("onboarding.browse");
                 self.invalidate_surface("onboarding.scan_repos");
+                self.invalidate_surface("onboarding.projects.add");
                 self.announce();
             }
             "addProjectGroup" => {
@@ -431,6 +432,7 @@ impl Koko {
                     state.scan_selected.clear();
                     state.problem.clear();
                     self.invalidate_surface("onboarding.scan_repos");
+                    self.invalidate_surface("onboarding.projects.add");
                 }
                 self.announce();
             }
@@ -442,6 +444,7 @@ impl Koko {
                 state.scan_selected.clear();
                 state.problem.clear();
                 self.invalidate_surface("onboarding.scan_repos");
+                self.invalidate_surface("onboarding.projects.add");
                 self.announce();
             }
             "addProjectToggleMember" => {
@@ -645,6 +648,13 @@ impl Koko {
             group: mode == AddProjectMode::Group,
             ..AddProjectState::default()
         };
+        // A reopened picker is a new session: the previous
+        // one's scan/add answers must not arm members under
+        // it, close it, or yank the draft target to the
+        // folder added from the session since left. The
+        // browse below re-asks and supersedes its own.
+        self.invalidate_surface("onboarding.scan_repos");
+        self.invalidate_surface("onboarding.projects.add");
         self.browse_folder(store, "");
     }
 
@@ -730,7 +740,7 @@ impl Koko {
             });
             if let Some(params) = params {
                 self.onboarding.add_project.problem.clear();
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "onboarding.projects.add",
                     methods::projects::ADD,
@@ -747,7 +757,7 @@ impl Koko {
                     name: None,
                     space_id: None,
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "onboarding.projects.add",
                     methods::projects::ADD,
