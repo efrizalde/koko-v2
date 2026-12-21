@@ -7186,6 +7186,99 @@ expect_status "raw string quote keeps block comment stripped" 1
 } > "$CFIX/crates/koko-core/examples/perf_gate.rs"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
 expect_status "char/raw/lifetime beside real measurements" 0
+# Comment strippers were quote-blind: a # or // inside a
+# quoted string truncated the line, hiding live config after
+# it -- a shell reassignment, a Rust shadow declaration, and
+# a YAML env hook in a flow mapping all passed unseen.
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+printf '\necho "x #"; seconds=5\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides idle reassignment" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf "\necho 'x #'; budget=99\n" \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "single-quoted hash hides budget reassignment" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\necho //x; seconds=5\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "shell slashes hide idle reassignment" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\n# seconds=5 in a comment\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "commented idle reassignment beside real default" 0
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+# select/getopts reassign with no var= text, like read/for.
+printf '\nselect seconds in 5; do break; done\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "select idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\ngetopts "s" seconds\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "getopts idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\nfn shadow3() { let _s = "x //"; let TURNS = 5; }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted slashes hide fixture shadow" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+printf '\nfn shadow4() { let _s = "x #"; let TURNS = 5; }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides fixture shadow" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+# A parameter or for binding shadows the fixture const with
+# no declaration keyword for the count to see.
+printf '\nfn shadow5(TURNS: i64) -> i64 { TURNS }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "parameter-shadowed fixture constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+printf '\nfn shadow6() { for REPS in 0..5 { let _ = REPS; } }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "for-shadowed repetition constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+sed -i '/check-perf-medians/i\        env: { NOTES: "a #", BASH_ENV: /tmp/evil.sh }' \
+  "$CFIX/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides step env hook" 1
+cp "$ROOT/.github/workflows/ci.yml" "$CFIX/.github/workflows/"
+python3 - "$CFIX/.github/workflows/ci.yml" <<'PYEOF'
+import sys
+path = sys.argv[1]
+s = open(path).read()
+s = s.replace('env:\n  CARGO_INCREMENTAL: "0"\n'
+              '  CARGO_TERM_COLOR: always\n',
+              'env: { NOTES: "a #", BASH_ENV: /tmp/evil.sh }\n', 1)
+open(path, "w").write(s)
+PYEOF
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides workflow env hook" 1
+cp "$ROOT/.github/workflows/ci.yml" "$CFIX/.github/workflows/"
+# A doc honesty marker inside a fenced block is example
+# text, not a claim; a <!-- inside a fence opens nothing.
+sed -i 's/unmeasured/measured/g' "$CFIX/docs/release-perf-gate.md"
+printf '\n```\nunmeasured\n```\n' >> "$CFIX/docs/release-perf-gate.md"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "fenced-only honesty marker caught" 1
+cp "$ROOT/docs/release-perf-gate.md" "$CFIX/docs/"
+printf '\n```\n<!--\n```\n' >> "$CFIX/docs/release-perf-gate.md"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "fenced comment opener beside real markers" 0
+cp "$ROOT/docs/release-perf-gate.md" "$CFIX/docs/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "perf coverage fixture restored after quoted round" 0
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
