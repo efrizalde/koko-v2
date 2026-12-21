@@ -184,6 +184,8 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     assignment_ranges(text, &mut ranges);
     pairing_code_ranges(text, &mut ranges);
     link_param_ranges(text, &mut ranges);
+    named_value_ranges(text, &mut ranges);
+    mnemonic_ranges(text, &mut ranges);
     auth_ranges(text, &mut ranges);
     cookie_ranges(text, &mut ranges);
     url_userinfo_ranges(text, &mut ranges);
@@ -290,6 +292,67 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// How much of `rest` (the text after an assignment
+/// name) is suffix components of that name.
+fn assignment_suffix_len(rest: &str) -> usize {
+    // Suffix components ride along in every spelling:
+    // `SESSION_ID=`, `Session-Id:`, and `session.id:`
+    // name the same secret, as do `token-value:` and
+    // `password.confirmation=`. Only attached
+    // components count, so prose (`token - value:`)
+    // keeps its separator out of reach.
+    let mut consumed = 0;
+    loop {
+        let run =
+            rest[consumed..].trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        consumed = rest.len() - run.len();
+        // Hyphen components are header spelling and
+        // ride along freely; dot components are
+        // config-key spelling, where only a known
+        // suffix word counts (`session.id:` masks,
+        // `auth.example.com: 8080` is a host).
+        let component = run
+            .strip_prefix('-')
+            .filter(|tail| {
+                tail.chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+            .or_else(|| {
+                run.strip_prefix('.').filter(|tail| {
+                    let word: String = tail
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                        .to_ascii_lowercase();
+                    matches!(
+                        word.as_str(),
+                        "id" | "value"
+                            | "cookie"
+                            | "confirmation"
+                            | "code"
+                            | "key"
+                            | "token"
+                            | "secret"
+                            | "password"
+                            | "auth"
+                            | "session"
+                            | "otp"
+                            | "csrf"
+                            | "signature"
+                            | "credential"
+                            | "hash"
+                    )
+                })
+            });
+        match component {
+            Some(_) => consumed += 1,
+            None => break,
+        }
+    }
+    consumed
+}
+
 /// `NAME=value` / `NAME: value` assignments with a secret-y name.
 fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     for name in [
@@ -320,6 +383,18 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         // A posted SAML assertion is a bearer credential
         // under a name no shorter word claims.
         "SAMLRESPONSE",
+        // Webhook/HMAC signatures (`X-Hub-Signature-256:`,
+        // `Stripe-Signature:`, `SharedAccessSignature=`)
+        // are credential material no shorter word claims.
+        "SIGNATURE",
+        // Short code names, component-only like `OTP`:
+        // `pin: 1234` / `totp: 123456` / `jwt: …` mask,
+        // `pinpoint:` / `shipping:` stay readable.
+        "PIN",
+        "PINCODE",
+        "TOTP",
+        "MFA",
+        "JWT",
     ] {
         let upper = text.to_ascii_uppercase();
         let mut from = 0;
@@ -346,6 +421,11 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     | "OTP"
                     | "CSRF"
                     | "BEARER"
+                    | "PIN"
+                    | "PINCODE"
+                    | "TOTP"
+                    | "MFA"
+                    | "JWT"
             );
             let word_inside = component_only && {
                 let run_start = text[..name_start]
@@ -373,8 +453,9 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 run != name && !camel_suffix && !(name == "AUTH" && run == "OAUTH")
             };
             let rest = &text[after..];
-            let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
-            let sep_at = after + (rest.len() - trimmed.len());
+            let consumed = assignment_suffix_len(rest);
+            let trimmed = &rest[consumed..];
+            let sep_at = after + consumed;
             let rest = trimmed.trim_start();
             // A quoted key (`{"password": "…"}`) puts its
             // closing quote between the name and the
@@ -804,6 +885,110 @@ fn pairing_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Bare form-body parameters with no link punctuation.
+fn form_param_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRange>) {
+    // A form body carries the same parameters with no
+    // link punctuation in front of the first one
+    // (`code=…&grant_type=…`, a bare `sid=…`/`sig=…`).
+    // Only the names no assignment claims, only at a
+    // word boundary, and only a long value: `code=200`
+    // and `status_code=…` stay readable.
+    for param in ["code", "sid", "sig", "ticket", "assertion"] {
+        let needle = format!("{param}=");
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(&needle) {
+            let start = from + at;
+            let boundary = text[..start].chars().next_back().is_none_or(|c| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '{' | '(' | '[' | '`')
+            });
+            let value_start = start + needle.len();
+            let mut end = value_start;
+            for (i, c) in text[value_start..].char_indices() {
+                if c.is_whitespace()
+                    || matches!(
+                        c,
+                        '&' | '#' | ';' | '"' | '\'' | '<' | '>' | ',' | '}' | ')'
+                    )
+                {
+                    break;
+                }
+                end = value_start + i + c.len_utf8();
+            }
+            if boundary && end - value_start >= 8 {
+                ranges.push(SensitiveRange {
+                    start: value_start,
+                    end,
+                });
+            }
+            from = value_start;
+        }
+    }
+}
+
+/// Compound link parameter names (`X-Amz-Signature=`).
+fn compound_param_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRange>) {
+    // Compound parameter names carry the credential in a
+    // component, not the whole name: presigned URLs sign
+    // with `X-Amz-Signature=` / `X-Goog-Credential=`, and
+    // `api-key=` / `access-token=` name theirs likewise.
+    // Components only, so `author=` / `country-code=`
+    // stay readable.
+    for (at, sep) in text.char_indices() {
+        if !matches!(sep, '?' | '&' | '#' | ';') {
+            continue;
+        }
+        let name_start = at + sep.len_utf8();
+        let name_len = text[name_start..]
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')))
+            .map_or(text.len() - name_start, |(i, _)| i);
+        let name = &lower[name_start..name_start + name_len];
+        let secret_name = matches!(name, "samlresponse" | "samlrequest")
+            || name.split(['-', '_', '.']).any(|part| {
+                matches!(
+                    part,
+                    "signature"
+                        | "credential"
+                        | "credentials"
+                        | "token"
+                        | "secret"
+                        | "password"
+                        | "passwd"
+                        | "auth"
+                        | "session"
+                        | "sig"
+                        | "key"
+                        | "otp"
+                        | "csrf"
+                        | "bearer"
+                        | "ticket"
+                        | "assertion"
+                        | "jwt"
+                )
+            });
+        if !secret_name || !text[name_start + name_len..].starts_with('=') {
+            continue;
+        }
+        let value_start = name_start + name_len + 1;
+        let mut end = value_start;
+        for (i, c) in text[value_start..].char_indices() {
+            if c.is_whitespace()
+                || matches!(c, '&' | '#' | '"' | '\'' | '<' | '>')
+                || (sep == ';' && c == '/')
+            {
+                break;
+            }
+            end = value_start + i + c.len_utf8();
+        }
+        if end > value_start {
+            ranges.push(SensitiveRange {
+                start: value_start,
+                end,
+            });
+        }
+    }
+}
+
 /// Credentialed link parameters: `?code=…`, `&token=…` and friends.
 fn link_param_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     let lower = text.to_ascii_lowercase();
@@ -829,6 +1014,11 @@ fn link_param_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "jsessionid",
         "sessionid",
         "phpsessid",
+        // CAS/service tickets, SAML assertions, and bare
+        // JWTs ride in links under their own names.
+        "ticket",
+        "assertion",
+        "jwt",
     ] {
         // `#code=…` is the OAuth fragment spelling and
         // `;jsessionid=…` the matrix-parameter one; both
@@ -864,61 +1054,175 @@ fn link_param_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             }
         }
     }
-    // Compound parameter names carry the credential in a
-    // component, not the whole name: presigned URLs sign
-    // with `X-Amz-Signature=` / `X-Goog-Credential=`, and
-    // `api-key=` / `access-token=` name theirs likewise.
-    // Components only, so `author=` / `country-code=`
-    // stay readable.
-    for (at, sep) in text.char_indices() {
-        if !matches!(sep, '?' | '&' | '#' | ';') {
-            continue;
-        }
-        let name_start = at + sep.len_utf8();
-        let name_len = text[name_start..]
-            .char_indices()
-            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')))
-            .map_or(text.len() - name_start, |(i, _)| i);
-        let name = &lower[name_start..name_start + name_len];
-        let secret_name = matches!(name, "samlresponse" | "samlrequest")
-            || name.split(['-', '_', '.']).any(|part| {
-                matches!(
-                    part,
-                    "signature"
-                        | "credential"
-                        | "credentials"
-                        | "token"
-                        | "secret"
-                        | "password"
-                        | "passwd"
-                        | "auth"
-                        | "session"
-                        | "sig"
-                        | "key"
-                        | "otp"
-                        | "csrf"
-                        | "bearer"
-                )
-            });
-        if !secret_name || !text[name_start + name_len..].starts_with('=') {
-            continue;
-        }
-        let value_start = name_start + name_len + 1;
-        let mut end = value_start;
-        for (i, c) in text[value_start..].char_indices() {
-            if c.is_whitespace()
-                || matches!(c, '&' | '#' | '"' | '\'' | '<' | '>')
-                || (sep == ';' && c == '/')
+    form_param_ranges(text, &lower, ranges);
+    compound_param_ranges(text, &lower, ranges);
+}
+
+/// One scalar after a `name`/`key`/`value` separator:
+/// quoted masks inside the quotes, bare runs to a
+/// delimiter. Returns the value and its byte range.
+fn pair_scalar(text: &str, at: usize) -> Option<(&str, usize, usize)> {
+    let rest = text[at..].trim_start();
+    let rest_at = text.len() - rest.len();
+    if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+        let inner = &rest[q.len_utf8()..];
+        let inner = &inner[..inner.find(q).unwrap_or(inner.len())];
+        return Some((
+            inner,
+            rest_at + q.len_utf8(),
+            rest_at + q.len_utf8() + inner.len(),
+        ));
+    }
+    let len = rest
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace() || matches!(c, ',' | '}' | ']' | ';' | '"' | '\'' | '#'))
+        .map_or(rest.len(), |(i, _)| i);
+    (len > 0).then_some((&rest[..len], rest_at, rest_at + len))
+}
+
+/// Whether `segment` (lowercased) holds another
+/// `name`/`key` pair key, ending the previous pair.
+fn pair_key_in(segment: &str) -> bool {
+    ["name", "key"].iter().any(|key| {
+        segment.match_indices(key).any(|(at, _)| {
+            let boundary = segment[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
+            let rest = segment[at + key.len()..].trim_start();
+            let rest = rest
+                .strip_prefix(['"', '\''])
+                .map_or(rest, |rest| rest.trim_start());
+            boundary && rest.starts_with([':', '='])
+        })
+    })
+}
+
+/// Name/value pairs: `{"name": "TOKEN", "value": "…"}`
+/// and the k8s env spelling (`- name: API_TOKEN` then
+/// `value: …`). The secret is named one pair over, so
+/// no assignment or tag claims the value itself. A
+/// non-secret name (`name: username`) leaves its value
+/// readable, and the next pair's key ends the search.
+fn named_value_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for key in ["name", "key"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let start = from + at;
+            let after = start + key.len();
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
+            let rest = text[after..].trim_start();
+            let rest = rest
+                .strip_prefix(['"', '\''])
+                .map_or(rest, |rest| rest.trim_start());
+            let sep = rest.starts_with([':', '=']) && !rest.starts_with("==");
+            if boundary
+                && sep
+                && let Some((named, _, named_end)) = pair_scalar(text, text.len() - rest.len() + 1)
+                && xml_secret_name(named)
             {
-                break;
+                let mut window_end = (named_end + 200).min(text.len());
+                while !text.is_char_boundary(window_end) {
+                    window_end -= 1;
+                }
+                let window = &lower[named_end..window_end];
+                let mut scan = 0;
+                while let Some(at) = window[scan..].find("value") {
+                    let value_key = scan + at;
+                    let value_after = value_key + "value".len();
+                    let value_boundary = window[..value_key].chars().next_back().is_none_or(|c| {
+                        !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                    });
+                    let rest = window[value_after..].trim_start();
+                    let rest = rest
+                        .strip_prefix(['"', '\''])
+                        .map_or(rest, |rest| rest.trim_start());
+                    if pair_key_in(&window[..value_key]) {
+                        break;
+                    }
+                    if value_boundary && rest.starts_with([':', '=']) && !rest.starts_with("==") {
+                        let scalar_at = named_end + (window.len() - rest.len()) + 1;
+                        if let Some((value, start, end)) = pair_scalar(text, scalar_at)
+                            && value.len() >= 4
+                        {
+                            ranges.push(SensitiveRange { start, end });
+                        }
+                        break;
+                    }
+                    scan = value_after;
+                }
             }
-            end = value_start + i + c.len_utf8();
+            from = after;
         }
-        if end > value_start {
-            ranges.push(SensitiveRange {
-                start: value_start,
-                end,
-            });
+    }
+}
+
+/// Mnemonic seed phrases: a labelled run of 12+ short
+/// lowercase words (`mnemonic: abandon ability …`,
+/// `seed phrase: …`). The label plus the word run is
+/// the shape; a label with prose after it (`seed phrase
+/// is stored offline`) names no phrase and stays.
+fn mnemonic_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for label in [
+        "seed phrase",
+        "recovery phrase",
+        "secret phrase",
+        "backup phrase",
+        "mnemonic phrase",
+        "mnemonic",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(label) {
+            let start = from + at;
+            let after = start + label.len();
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            let rest = text[after..].trim_start();
+            if boundary && rest.starts_with([':', '=']) {
+                let mut cursor = text.len() - rest.len() + 1;
+                let rest = text[cursor..].trim_start();
+                cursor = text.len() - rest.len();
+                if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+                    cursor += q.len_utf8();
+                }
+                let mut words: Vec<(usize, usize)> = Vec::new();
+                loop {
+                    let word_len = text[cursor..]
+                        .char_indices()
+                        .find(|(_, c)| !c.is_ascii_alphabetic())
+                        .map_or(text.len() - cursor, |(i, _)| i);
+                    let word = &text[cursor..cursor + word_len];
+                    if !(3..=8).contains(&word_len) || !word.chars().all(|c| c.is_ascii_lowercase())
+                    {
+                        break;
+                    }
+                    words.push((cursor, cursor + word_len));
+                    cursor += word_len;
+                    let separator = text[cursor..]
+                        .char_indices()
+                        .find(|(_, c)| !matches!(c, ' ' | '\t' | ',' | '\r' | '\n'))
+                        .map_or(text.len() - cursor, |(i, _)| i);
+                    if separator == 0 || text[cursor..cursor + separator].contains("\n\n") {
+                        break;
+                    }
+                    cursor += separator;
+                }
+                if words.len() >= 12 {
+                    let last = words[words.len().min(24) - 1];
+                    ranges.push(SensitiveRange {
+                        start: words[0].0,
+                        end: last.1,
+                    });
+                }
+            }
+            from = after;
         }
     }
 }
@@ -1118,8 +1422,11 @@ fn cookie_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
         // A quoted JSON key (`{"cookie": "session=…"}`) puts
         // its closing quote before the separator, and the
-        // value is a quoted string of pairs.
-        let rest = text[after..].trim_start();
+        // value is a quoted string of pairs. The RFC 2965
+        // spellings (`Cookie2:` / `Set-Cookie2:`) carry the
+        // same pairs under a trailing `2`.
+        let rest = text[after..].strip_prefix('2').unwrap_or(&text[after..]);
+        let rest = rest.trim_start();
         let rest = rest
             .strip_prefix(['"', '\''])
             .map_or(rest, |rest| rest.trim_start());
@@ -1302,6 +1609,45 @@ fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Whether a long CLI flag's name carries a secret.
+fn cli_secret_flag(name: &str, parts: &[&str]) -> bool {
+    parts.iter().any(|part| {
+    matches!(
+        *part,
+        "password"
+            | "passwd"
+            | "passphrase"
+            | "passcode"
+            | "token"
+            | "secret"
+            | "credential"
+            | "credentials"
+            | "otp"
+    )
+}) || name == "apikey"
+    // Credential-bearing key flags (`--private-key`,
+    // `--license-key`, `--signing-key`); a bare
+    // `--key` / `--public-key` / `--sort-key` names
+    // no secret and stays readable.
+    || (parts.contains(&"key")
+        && parts.iter().any(|part| {
+            matches!(
+                *part,
+                "api"
+                    | "private"
+                    | "signing"
+                    | "encryption"
+                    | "master"
+                    | "license"
+                    | "licence"
+                    | "activation"
+                    | "product"
+                    | "access"
+                    | "auth"
+            )
+        }))
+}
+
 /// Space-separated CLI credentials: `--password …`,
 /// `--api-key …`, `--access-token …`, the netrc
 /// `machine … login … password …` spelling, and the
@@ -1326,21 +1672,7 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             .map_or(text.len() - name_start, |(i, _)| i);
         let name = &lower[name_start..name_start + name_len];
         let parts: Vec<&str> = name.split('-').collect();
-        let secret_flag = parts.iter().any(|part| {
-            matches!(
-                *part,
-                "password"
-                    | "passwd"
-                    | "passphrase"
-                    | "passcode"
-                    | "token"
-                    | "secret"
-                    | "credential"
-                    | "credentials"
-                    | "otp"
-            )
-        }) || name == "apikey"
-            || (parts.contains(&"api") && parts.contains(&"key"));
+        let secret_flag = cli_secret_flag(name, &parts);
         // `--password-file <path>` / `--secret-name <name>`
         // name where the secret lives, not the secret.
         let secret_flag = secret_flag
@@ -1580,6 +1912,12 @@ fn xml_secret_name(name: &str) -> bool {
         "CREDENTIAL",
         "APIKEY",
         "PRIVATEKEY",
+        "SIGNATURE",
+        // `<sessionId>` splits into no component, so the
+        // joined spellings claim it whole.
+        "SESSIONID",
+        "JSESSIONID",
+        "PHPSESSID",
     ]
     .iter()
     .any(|part| upper.contains(part))
@@ -2638,6 +2976,178 @@ mod tests {
             "<input type=\"text\" value=\"alice1234\">",
             "<label for=\"password\">Password</label>",
             "<div data-theme=\"darkmode\">x</div>",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn hyphen_dot_signature_and_code_names_mask() {
+        // Suffix components in header/config spelling name
+        // the same secret as the underscore spelling.
+        for text in [
+            "Session-Id: abcdefgh12345678",
+            "X-Session-Id: abcdefgh12345678",
+            "session.id: abcdefgh12345678",
+            "token.value: abcdefgh12345678",
+            "session.cookie.value=abcdefgh12345678",
+            "password-confirmation: hunter2secret",
+            "otp-code: 123456",
+            "csrf-value: abcdefgh12345678",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(!masked.contains("abcdefgh12345678"), "{text} -> {masked}");
+            assert!(!masked.contains("hunter2secret"), "{text} -> {masked}");
+            assert!(!masked.contains("123456"), "{text} -> {masked}");
+            assert!(masked.contains(MASK), "{text} -> {masked}");
+        }
+        // Signature headers and the Azure SAS spelling.
+        assert_eq!(
+            mask_sensitive_text("X-Hub-Signature-256: sha256=abcdef0123456789abcdef0123456789"),
+            format!("X-Hub-Signature-256: {MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("Stripe-Signature: t=1234567890,v1=abcdef0123456789"),
+            format!("Stripe-Signature: {MASK}")
+        );
+        let masked = mask_sensitive_text(
+            "SharedAccessSignature=sr=https%3A%2F%2Fx&sig=abcdef0123456789&se=123",
+        );
+        assert!(!masked.contains("abcdef0123456789"), "{masked}");
+        // Short code names, component-only.
+        for text in [
+            "pin: 1234",
+            "pinCode: 1234",
+            "pincode: 1234",
+            "totp: 123456",
+            "mfa: 123456",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(masked.contains(MASK), "{text} -> {masked}");
+            assert!(!masked.contains("1234"), "{text} -> {masked}");
+        }
+        assert_eq!(
+            mask_sensitive_text("jwt: abcdefgh12345678"),
+            format!("jwt: {MASK}")
+        );
+        // Hosts, ordinary words, and short values stay.
+        for text in [
+            "auth.example.com: 8080",
+            "pinpoint: 1234",
+            "shipping: 1234",
+            "country-code: US",
+            "status-code: 200",
+            "token - value: abcdefgh",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn form_body_params_cookie2_and_cli_key_flags_mask() {
+        // The first form parameter has no link punctuation
+        // in front of it; ticket/assertion ride in links.
+        assert_eq!(
+            mask_sensitive_text("code=abcdefgh12345678&grant_type=authorization_code"),
+            format!("code={MASK}&grant_type=authorization_code")
+        );
+        assert_eq!(
+            mask_sensitive_text("sid=abcdefgh12345678&x=1"),
+            format!("sid={MASK}&x=1")
+        );
+        assert_eq!(
+            mask_sensitive_text("https://x.test/?ticket=ST-abcdefgh12345678"),
+            format!("https://x.test/?ticket={MASK}")
+        );
+        let masked = mask_sensitive_text("https://x.test/?assertion=PHNhbWxwOlJlc3BvbnNlPg");
+        assert!(!masked.contains("PHNhbWxw"), "{masked}");
+        for text in [
+            "code=200&x=1",
+            "status_code=abcdefgh1234",
+            "guest=alice1234",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // RFC 2965 cookie spellings carry the same pairs.
+        assert_eq!(
+            mask_sensitive_text("Set-Cookie2: sid=abcdefgh12345678; Version=1"),
+            format!("Set-Cookie2: sid={MASK}; Version=1")
+        );
+        assert_eq!(
+            mask_sensitive_text("Cookie2: sid=abcdefgh12345678"),
+            format!("Cookie2: sid={MASK}")
+        );
+        // Credential-bearing key flags; bare/public/sort
+        // keys and key-file paths stay readable.
+        for text in [
+            "tool --private-key abcdefgh12345678 run",
+            "tool --license-key abcdefgh12345678 run",
+            "tool --signing-key abcdefgh12345678 run",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("abcdefgh12345678", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "tool --public-key abcdefgh12345678 run",
+            "tool --sort-key abcdefgh12345678 run",
+            "tool --private-key-file /etc/key.pem run",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Signature/session XML names.
+        assert_eq!(
+            mask_sensitive_text("<x-signature>abcdefgh12345678</x-signature>"),
+            format!("<x-signature>{MASK}</x-signature>")
+        );
+        assert_eq!(
+            mask_sensitive_text("<sessionId>abcdefgh12345678</sessionId>"),
+            format!("<sessionId>{MASK}</sessionId>")
+        );
+    }
+
+    #[test]
+    fn name_value_pairs_and_mnemonic_phrases_mask() {
+        // JSON and k8s env name/value pairs: the secret is
+        // named one pair over from its value.
+        assert_eq!(
+            mask_sensitive_text("{\"name\": \"TOKEN\", \"value\": \"abcdefgh12345678\"}"),
+            format!("{{\"name\": \"TOKEN\", \"value\": \"{MASK}\"}}")
+        );
+        assert_eq!(
+            mask_sensitive_text("- name: API_TOKEN\n  value: abcdefgh12345678"),
+            format!("- name: API_TOKEN\n  value: {MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("name: password\nvalue: hunter2secret"),
+            format!("name: password\nvalue: {MASK}")
+        );
+        // A non-secret name, and a value belonging to the
+        // next pair, stay readable.
+        for text in [
+            "name: username\nvalue: alice1234",
+            "- name: TOKEN\n- name: OTHER\n  value: alice1234",
+            "{\"name\": \"theme\", \"value\": \"darkmode\"}",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Labelled mnemonic phrases mask whole; a label
+        // with prose after it names no phrase.
+        let phrase =
+            "abandon ability able about above absent absorb abstract absurd abuse access accident";
+        assert_eq!(
+            mask_sensitive_text(&format!("mnemonic: {phrase}")),
+            format!("mnemonic: {MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text(&format!("seed phrase: {phrase}")),
+            format!("seed phrase: {MASK}")
+        );
+        for text in [
+            "seed phrase is stored offline and never typed here",
+            "mnemonic: abandon ability able about above",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
