@@ -9,6 +9,15 @@ impl Koko {
     pub(crate) fn fold(&mut self, store: &mut Store, events: Vec<LinkEvent>) -> Vec<String> {
         let mut frames = Vec::new();
         for event in events {
+            // Actions taken while disconnected set busy /
+            // loading state for calls that were dropped
+            // unsent, and no disconnect transition follows
+            // to settle them. A fresh Live owns no in-flight
+            // calls yet, so settle that state first; the
+            // folds below re-issue what reconnect needs.
+            if matches!(event, LinkEvent::Live { .. }) {
+                self.unwedge_in_flight();
+            }
             if self.fold_m8_detail(&event) {
                 continue;
             }

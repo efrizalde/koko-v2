@@ -300,3 +300,127 @@ fn note_editor_refetches_detail_on_reconnect() {
     );
     assert!(!frames.iter().any(|frame| frame.contains("notes.get")));
 }
+
+#[test]
+fn disconnect_settles_dialog_sending_and_login_catch() {
+    let mut koko = Koko::default();
+    koko.shell.fork = Some(shell_ui::ForkUi {
+        mode: "fork",
+        thread_id: "t1".to_string(),
+        machine_id: Some("m1".to_string()),
+        provider_kind: String::new(),
+        note: String::new(),
+        note_loading: true,
+        push_origin: false,
+        provision: false,
+        sending: true,
+        error: String::new(),
+    });
+    koko.shell.handoff = Some(shell_ui::HandoffUi {
+        thread_id: "t1".to_string(),
+        sending: true,
+        error: String::new(),
+    });
+    koko.shell.pending_release = true;
+    // Sessions fetch mid-flight and a resume opening.
+    koko.shell.sessions.outstanding = 2;
+    koko.shell.sessions.dialog.opening = true;
+    // Login catch in flight, no page URL yet.
+    koko.requests.login = Some(requests::LoginHandoffUi {
+        approval_id: "a1".to_string(),
+        catching: true,
+        ..Default::default()
+    });
+    // Daemon-driven sign-in phases.
+    koko.settings_page.add_account.phase = "waiting".to_string();
+
+    disconnect(&mut koko);
+
+    let fork = koko.shell.fork.as_ref().unwrap();
+    assert!(!fork.sending, "fork confirm retryable after reconnect");
+    assert!(!fork.note_loading);
+    assert!(!koko.shell.handoff.as_ref().unwrap().sending);
+    assert!(
+        !koko.shell.pending_release,
+        "a dead release must not toast for a later one"
+    );
+    assert_eq!(koko.shell.sessions.outstanding, 0);
+    assert!(
+        !matches!(
+            koko.shell.sessions.dialog.load,
+            koko_core::sessions::SessionsLoadState::Loading
+        ),
+        "sessions dialog stops loading"
+    );
+    assert!(
+        !koko.shell.sessions.dialog.opening,
+        "resume primary re-enables"
+    );
+    let login = koko.requests.login.as_ref().unwrap();
+    assert!(!login.catching);
+    assert_eq!(
+        login.fallback,
+        Some(requests::CallbackFallback::Unreachable),
+        "paste-the-address fallback offered"
+    );
+    assert_eq!(
+        koko.settings_page.add_account.phase, "failed",
+        "waiting sign-in settles so it can restart"
+    );
+
+    koko.settings_page.add_account.phase = "verifying".to_string();
+    disconnect(&mut koko);
+    assert_eq!(koko.settings_page.add_account.phase, "failed");
+}
+
+#[test]
+fn live_settles_state_set_by_offline_actions() {
+    // Actions taken while disconnected set busy state for
+    // calls dropped unsent; no disconnect transition
+    // follows, so the reconnect Live must settle them.
+    let mut koko = live_koko();
+    koko.shell.fork = Some(shell_ui::ForkUi {
+        mode: "move",
+        thread_id: "t1".to_string(),
+        machine_id: Some("m1".to_string()),
+        provider_kind: String::new(),
+        note: String::new(),
+        note_loading: false,
+        push_origin: false,
+        provision: false,
+        sending: true,
+        error: String::new(),
+    });
+    koko.shell.sessions.outstanding = 1;
+    koko.composer.files_query = Some("src".to_string());
+    koko.composer.files_loading = true;
+    let mut store =
+        koko_core::settings_model::SettingsStore::new(koko_protocol::settings::Settings::default());
+    assert!(store.apply(|s| s.notifications = false).is_some());
+    koko.settings_page.store = Some(store);
+
+    fold_one(
+        &mut koko,
+        LinkEvent::Live {
+            subscription_id: "s2".to_string(),
+            head_seq: 6,
+        },
+    );
+
+    assert!(
+        !koko.shell.fork.as_ref().unwrap().sending,
+        "offline fork confirm does not wedge the sheet"
+    );
+    assert_eq!(koko.shell.sessions.outstanding, 0);
+    assert!(
+        !matches!(
+            koko.shell.sessions.dialog.load,
+            koko_core::sessions::SessionsLoadState::Loading
+        ),
+        "offline sessions fetch stops loading"
+    );
+    assert!(
+        !koko.settings_page.store.as_ref().unwrap().write_in_flight(),
+        "offline settings edit rolls back instead of queueing forever"
+    );
+}

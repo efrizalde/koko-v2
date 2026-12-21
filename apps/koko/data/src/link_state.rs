@@ -185,12 +185,43 @@ impl Koko {
         self.shell.changes.pr_busy = false;
         self.shell.agents_checking = false;
         self.shell.palette.searching = false;
-        self.shell.sessions.outstanding = 0;
+        // A sessions fetch whose provider queries died
+        // settles like every provider failing: partial rows
+        // stay, the dialog stops loading. A resume in flight
+        // re-enables its primary the same way.
+        if self.shell.sessions.outstanding > 0 {
+            self.shell.sessions.outstanding = 0;
+            self.shell
+                .sessions
+                .errors
+                .push("connection lost".to_string());
+            self.shell_sessions_finish();
+        }
+        self.shell.sessions.dialog.opening = false;
         self.shell.coord_pending = None;
         self.shell.coord_refreshing = false;
         self.shell.find.state.loading = false;
+        // A release whose answer died must not toast for the
+        // next release that happens to land.
+        self.shell.pending_release = false;
         if let Some(fork) = &mut self.shell.fork {
             fork.note_loading = false;
+            // Confirm stays disabled while sending; the dead
+            // confirm must be retryable, not wedged.
+            fork.sending = false;
+        }
+        if let Some(handoff) = &mut self.shell.handoff {
+            handoff.sending = false;
+        }
+        // A login catch in flight falls back to the
+        // paste-the-address path, as its failure fold does.
+        if let Some(login) = &mut self.requests.login
+            && login.catching
+        {
+            login.catching = false;
+            if login.url.is_empty() {
+                login.fallback = Some(requests::CallbackFallback::Unreachable);
+            }
         }
         if let Some(entry) = &mut self.shell.new_space {
             entry.sending = false;
@@ -228,7 +259,13 @@ impl Koko {
         }
         page.share_waiting.clear();
         page.share_base = None;
-        if matches!(page.add_account.phase.as_str(), "starting" | "finishing") {
+        // `waiting`/`verifying` are daemon-driven too: left
+        // set, they block restarting sign-in (the start
+        // guard refuses while a login reads in flight).
+        if matches!(
+            page.add_account.phase.as_str(),
+            "starting" | "waiting" | "verifying" | "finishing"
+        ) {
             page.add_account.phase = "failed".to_string();
         }
         // An optimistic settings write in flight would queue
