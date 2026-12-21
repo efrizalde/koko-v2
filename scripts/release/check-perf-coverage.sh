@@ -59,6 +59,51 @@ strip_comments() {
   grep -vE '^[[:space:]]*(#|//)' "$1" |
     sed -e 's|[[:space:]]//.*$||' -e 's|[[:space:]]#.*$||'
 }
+# Rust block comments nest and span lines: a measurement
+# label left inside /* ... */ while the measurement itself
+# was renamed counted as present, exactly like the //
+# spelling strip_comments already removes. Strip block
+# comments (depth-aware, string/line-comment aware, newlines
+# preserved so line anchoring holds) for Rust files only;
+# shell has no block comments, and /* in a guarded shell
+# script is code whose removal could hide a reassignment.
+strip_rust_comments() {
+  awk '
+    BEGIN { depth = 0; in_str = 0; in_line = 0 }
+    {
+      out = ""; i = 1; n = length($0)
+      while (i <= n) {
+        c = substr($0, i, 1); d = substr($0, i, 2)
+        if (depth > 0) {
+          if (d == "/*") { depth++; i += 2 }
+          else if (d == "*/") { depth--; i += 2 }
+          else i++
+          continue
+        }
+        if (in_line) break
+        if (in_str) {
+          out = out c
+          if (c == "\\") { out = out substr($0, i + 1, 1); i += 2; continue }
+          if (c == "\"") in_str = 0
+          i++; continue
+        }
+        if (d == "//") { in_line = 1; break }
+        if (d == "/*") { depth = 1; i += 2; continue }
+        if (c == "\"") in_str = 1
+        out = out c; i++
+      }
+      in_line = 0
+      print out
+    }
+  ' "$1" | grep -vE '^[[:space:]]*(#|//)' |
+    sed -e 's|[[:space:]]//.*$||' -e 's|[[:space:]]#.*$||'
+}
+strip_for() { # <file>: comment stripper for its language
+  case "$1" in
+    *.rs) strip_rust_comments "$1" ;;
+    *) strip_comments "$1" ;;
+  esac
+}
 need_code() { # <file> <fixed-string> <what>: like need, but a
   # commented-out line does not count -- commenting out the
   # measurement/budget/default is exactly the silent shrinkage
@@ -66,7 +111,7 @@ need_code() { # <file> <fixed-string> <what>: like need, but a
   if [ ! -f "$1" ]; then
     echo "perf coverage: missing file $1" >&2
     fail=1
-  elif ! strip_comments "$1" | grep -qF -- "$2"; then
+  elif ! strip_for "$1" | grep -qF -- "$2"; then
     echo "perf coverage: $3 -- '$2' not in ${1#"$root"/} (outside comments)" >&2
     fail=1
   fi
@@ -80,7 +125,7 @@ need_code_re() { # <file> <extended-regex> <what>: anchored
   if [ ! -f "$1" ]; then
     echo "perf coverage: missing file $1" >&2
     fail=1
-  elif ! strip_comments "$1" | grep -qE -- "$2"; then
+  elif ! strip_for "$1" | grep -qE -- "$2"; then
     echo "perf coverage: $3 -- /$2/ not in ${1#"$root"/} (outside comments)" >&2
     fail=1
   fi
@@ -97,7 +142,7 @@ forbid() { # <file> <fixed-string> <what>
 need_count() { # <file> <fixed-string> <count> <what>
   local got=0
   if [ -f "$1" ]; then
-    got=$(strip_comments "$1" | grep -oF -- "$2" | wc -l)
+    got=$(strip_for "$1" | grep -oF -- "$2" | wc -l)
     got=${got//[[:space:]]/}
   fi
   if [ "$got" -ne "$3" ]; then
@@ -125,7 +170,8 @@ need_count() { # <file> <fixed-string> <count> <what>
 # value (runs-on: "ubuntu\u002d24.04") decodes to the
 # canonical text it actually names.
 ci_norm=""
-trap '[ -n "$ci_norm" ] && rm -f "$ci_norm"' EXIT
+doc_norm=""
+trap '[ -n "$ci_norm" ] && rm -f "$ci_norm"; [ -n "$doc_norm" ] && rm -f "$doc_norm"' EXIT
 if [ -f "$ci" ]; then
   ci_norm=$(mktemp "${TMPDIR:-/tmp}/koko-perf-ci.XXXXXX") || ci_norm=""
   if [ -z "$ci_norm" ] || ! awk '
@@ -189,6 +235,41 @@ if [ -f "$ci" ]; then
   fi
 fi
 
+# HTML comments are not doc claims: an honesty marker or a
+# ceiling-table row moved inside <!-- ... --> kept every
+# need() substring while no reader of the rendered doc saw
+# it, exactly like a commented-out CI step. Normalize the
+# doc once, stripping HTML comments (multi-line and
+# unterminated included, as a renderer treats them); all
+# doc checks below read the normalized copy.
+if [ -f "$doc" ]; then
+  doc_norm=$(mktemp "${TMPDIR:-/tmp}/koko-perf-doc.XXXXXX") || doc_norm=""
+  if [ -z "$doc_norm" ] || ! awk '
+    BEGIN { in_comment = 0 }
+    {
+      out = ""; rest = $0
+      while (length(rest) > 0) {
+        if (in_comment) {
+          end = index(rest, "-->")
+          if (end == 0) { rest = ""; break }
+          rest = substr(rest, end + 3); in_comment = 0
+        } else {
+          start = index(rest, "<!--")
+          if (start == 0) { out = out rest; rest = ""; break }
+          out = out substr(rest, 1, start - 1)
+          rest = substr(rest, start + 4); in_comment = 1
+        }
+      }
+      print out
+    }
+  ' "$doc" > "$doc_norm"; then
+    echo "perf coverage: cannot normalize doc; doc claims unverified" >&2
+    fail=1
+  else
+    doc=$doc_norm
+  fi
+fi
+
 # The workflow must trigger on pull requests: dropping the
 # pull_request trigger keeps every job/step text below while
 # the gate never runs on the changes it exists to gate.
@@ -196,9 +277,13 @@ fi
 # ('on: [push, pull_request]') both count; a commented trigger
 # does not -- including a trailing comment ('on: push #
 # pull_request' is push-only and satisfied the grep before).
+# The inline form needs a word boundary: 'on: [push,
+# pull_request_target]' contains the substring while running
+# in the base-repo context on base code, never on the PR's
+# changes (pull_request_review and friends likewise).
 if [ -f "$ci" ] &&
    ! grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
-     grep -qE '^[[:space:]]*["'\'']?pull_request["'\'']?[[:space:]]*:|^on:.*pull_request'; then
+     grep -qE '^[[:space:]]*["'\'']?pull_request["'\'']?[[:space:]]*:|^on:.*pull_request([^_a-z]|$)'; then
   echo "perf coverage: ci.yml has no pull_request trigger; gate never runs on PRs" >&2
   fail=1
 fi
@@ -250,7 +335,9 @@ if [ -f "$ci" ]; then
   # pinned toolchain then measure another build.
   # BASH_ENV is sourced by the non-interactive bash running
   # the medians step (it can exit 0 before the script runs),
-  # LD_PRELOAD/DYLD_* inject into cargo/bash, and a rustc
+  # LD_PRELOAD/LD_LIBRARY_PATH/LD_AUDIT and DYLD_* inject
+  # into or re-resolve libraries for cargo/bash,
+  # NODE_OPTIONS injects into the JS setup actions, and a rustc
   # wrapper replaces the compiler the gate builds with; any
   # of them in env keeps every guarded step text while
   # changing what executes. RUSTUP_TOOLCHAIN overrides the
@@ -269,7 +356,7 @@ if [ -f "$ci" ]; then
   # the workflow itself, the calibrated setting, so the
   # name alone is not a hook.)
   if top_block env |
-       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR|RUSTUP_TOOLCHAIN|RUSTUP_HOME|CARGO_HOME|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z0-9_]+|CARGO_BUILD_RUSTC|RUSTC_BOOTSTRAP|CARGO_UNSTABLE_[A-Z0-9_]+|CARGO_TARGET_[A-Z0-9_]+_(RUSTFLAGS|LINKER|RUNNER)|HOME)[\"']?[[:space:]]*:"; then
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|NODE_OPTIONS|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR|RUSTUP_TOOLCHAIN|RUSTUP_HOME|CARGO_HOME|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z0-9_]+|CARGO_BUILD_RUSTC|RUSTC_BOOTSTRAP|CARGO_UNSTABLE_[A-Z0-9_]+|CARGO_TARGET_[A-Z0-9_]+_(RUSTFLAGS|LINKER|RUNNER)|HOME)[\"']?[[:space:]]*:"; then
     echo "perf coverage: workflow env sets a shell/loader/compiler hook; gate may not run" >&2
     fail=1
   fi
@@ -422,7 +509,7 @@ else
     fail=1
   fi
   if printf '%s\n' "$perf_job_code" |
-       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR|RUSTUP_TOOLCHAIN|RUSTUP_HOME|CARGO_HOME|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z0-9_]+|CARGO_BUILD_RUSTC|RUSTC_BOOTSTRAP|CARGO_UNSTABLE_[A-Z0-9_]+|CARGO_TARGET_[A-Z0-9_]+_(RUSTFLAGS|LINKER|RUNNER)|HOME)[\"']?[[:space:]]*:"; then
+       grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(BASH_ENV|ENV|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|NODE_OPTIONS|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTDOCFLAGS|RUSTC|CARGO_TARGET_DIR|RUSTUP_TOOLCHAIN|RUSTUP_HOME|CARGO_HOME|CARGO_BUILD_TARGET|CARGO_PROFILE_[A-Z0-9_]+|CARGO_BUILD_RUSTC|RUSTC_BOOTSTRAP|CARGO_UNSTABLE_[A-Z0-9_]+|CARGO_TARGET_[A-Z0-9_]+_(RUSTFLAGS|LINKER|RUNNER)|HOME)[\"']?[[:space:]]*:"; then
     echo "perf coverage: perf job env sets a shell/loader/compiler hook; gate may not run" >&2
     fail=1
   fi
@@ -457,6 +544,26 @@ else
     echo "perf coverage: perf job toolchain is not pinned 1.100.1" >&2
     fail=1
   fi
+  # A second toolchain: under the same with: (duplicate
+  # mapping key) replaces the pinned one under a last-wins
+  # reader while the pinned line still greps; exactly one.
+  # The same duplicate-key import at job level: a second
+  # steps:/env:/defaults: after the guarded block replaces
+  # it wholesale ('steps: []' ran nothing at all).
+  toolchain_count=$(printf '%s\n' "$perf_job_code" |
+    grep -cE "^[[:space:]]*[\"']?toolchain[\"']?[[:space:]]*:" || true)
+  if [ "$toolchain_count" -ne 1 ]; then
+    echo "perf coverage: perf job toolchain defined $toolchain_count times, want 1" >&2
+    fail=1
+  fi
+  for job_key in steps env defaults; do
+    job_key_count=$(printf '%s\n' "$perf_job_code" |
+      grep -cE "^    [\"']?${job_key}[\"']?[[:space:]]*:" || true)
+    if [ "$job_key_count" -gt 1 ]; then
+      echo "perf coverage: perf job defines '$job_key:' $job_key_count times; later definitions are unseen" >&2
+      fail=1
+    fi
+  done
   # Any other run step can rewrite perf_gate.rs, the medians
   # checker, or perf-gate.log before the guarded steps run;
   # the perf job needs exactly the two gate steps.
@@ -560,7 +667,7 @@ for decl in TURNS REPS; do
   if [ -f "$gate_rs" ]; then
     # No type annotation needed to shadow: 'let TURNS = 5;'
     # shrinks the fixture exactly like the typed spelling.
-    decl_count=$(strip_comments "$gate_rs" |
+    decl_count=$(strip_for "$gate_rs" |
       grep -cE "(const|let|static)[[:space:]]+(mut[[:space:]]+)?$decl[[:space:]]*(:|=)" || true)
   fi
   if [ "$decl_count" -ne 1 ]; then
