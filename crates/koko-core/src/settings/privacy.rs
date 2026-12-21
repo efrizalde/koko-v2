@@ -352,7 +352,16 @@ fn key_prefix_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     break;
                 }
             }
-            if end - body_start >= min_body {
+            // The prefix needs a boundary: ordinary
+            // words ending in the same letters
+            // (`risk-management`, `--ask-vault-pass`)
+            // are not `sk-` keys. A quote, `=`, `:`,
+            // or `_` before it still claims the key.
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if boundary && end - body_start >= min_body {
                 ranges.push(SensitiveRange { start, end });
             }
             from = start + prefix.len();
@@ -1037,6 +1046,7 @@ fn assignment_word_inside(text: &str, upper: &str, name: &str, name_start: usize
             | "CSRF"
             | "BEARER"
             | "CREDS"
+            | "CRED"
             | "PIN"
             | "PINCODE"
             | "TOTP"
@@ -1104,6 +1114,11 @@ fn assignment_word_inside(text: &str, upper: &str, name: &str, name_start: usize
                 | "SQL"
                 | "HTTP"
                 | "BASIC"
+                | "SSH"
+                | "SFTP"
+                | "VNC"
+                | "RDP"
+                | "TELNET"
         );
     run != name && !camel_suffix && !pass_compound && (name != "AUTH" || run != "OAUTH")
 }
@@ -1342,6 +1357,7 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         // same way `credentials` does; component-only
         // so an ordinary identifier containing it stays.
         "CREDS",
+        "CRED",
         // Short/component names the same way:
         // `pw:` / `connect.sid=` name the password
         // and the session id, while `power=` /
@@ -4674,21 +4690,7 @@ fn network_keyword_ranges(
                     }
                 }
             }
-            "community" => {
-                let value = net_value_idx(text, tokens, i + 1);
-                // Only the hyphenated command or a Junos
-                // `set` line forces the value: plain
-                // `snmp community strings should …` is
-                // prose, and the guard still masks a
-                // value last on the line or before `RO`.
-                let context = set_line
-                    || (i > 0
-                        && matches!(
-                            net_kw(text, tokens[i - 1]).as_str(),
-                            "snmp-server" | "snmp-agent"
-                        ));
-                net_mask_value(text, tokens, value, context, ranges);
-            }
+            "community" => community_ranges(text, tokens, i, set_line, ranges),
             "key-string"
             | "wpa-psk"
             | "authentication-key"
@@ -4727,16 +4729,52 @@ fn network_keyword_ranges(
                 net_is_value(text, tokens, i + 1, ranges);
             }
             // Redis config auth (`requirepass …`,
-            // `masterauth …`, sentinel `auth-pass …`):
-            // distinctive enough to force the value.
-            "requirepass" | "masterauth" | "auth-pass" | "rootpw" | "bindpw" | "olcrootpw"
+            // `masterauth …`, `sentinel-pass …`).
+            "requirepass" | "masterauth" | "sentinel-pass" | "rootpw" | "bindpw" | "olcrootpw"
             | "defcommunity" | "defauthpassphrase" | "defprivpassphrase" => {
                 net_mask_value(text, tokens, i + 1, true, ranges);
             }
+            "auth-pass" => auth_pass_ranges(text, tokens, i, ranges),
             "key" => network_key_ranges(text, tokens, i, indented, set_line, ranges),
             _ => {}
         }
     }
+}
+
+/// An SNMP community value: only the hyphenated
+/// command or a Junos `set` line forces it, since
+/// plain `snmp community strings should …` is prose;
+/// the guard still masks a value last on the line or
+/// before `RO`.
+fn community_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    set_line: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let value = net_value_idx(text, tokens, i + 1);
+    let context = set_line
+        || (i > 0
+            && matches!(
+                net_kw(text, tokens[i - 1]).as_str(),
+                "snmp-server" | "snmp-agent"
+            ));
+    net_mask_value(text, tokens, value, context, ranges);
+}
+
+/// Sentinel's per-master password names the master
+/// first (`sentinel auth-pass <master> <password>`):
+/// the value is the second token, and masking the
+/// first hid the master name while the password
+/// showed. A lone value keeps the old reading.
+fn auth_pass_ranges(text: &str, tokens: &[NetToken], i: usize, ranges: &mut Vec<SensitiveRange>) {
+    let value = if i > 0 && net_is(text, tokens, i - 1, "sentinel") && tokens.get(i + 2).is_some() {
+        i + 2
+    } else {
+        i + 1
+    };
+    net_mask_value(text, tokens, value, true, ranges);
 }
 
 /// The weak keyword `key`: it claims a value only in
@@ -5635,7 +5673,8 @@ fn config_command_ranges(
 }
 
 /// Cloud secret-set commands: `az keyvault secret
-/// set --value`, `gh secret set --body`.
+/// set --value`, `gh secret set --body`, `pulumi
+/// config set`, `aws ssm put-parameter`.
 fn config_extra_ranges(
     text: &str,
     tokens: &[NetToken],
@@ -5680,6 +5719,76 @@ fn config_extra_ranges(
                         start: tokens[j].start + "--body=".len(),
                         end: tokens[j].end,
                     });
+                }
+            }
+        }
+        "pulumi" if net_is(text, tokens, i + 1, "config") && net_is(text, tokens, i + 2, "set") => {
+            // `pulumi config set [--secret] <name>
+            // <value>`: `--secret` is a boolean flag,
+            // so the value is the second positional;
+            // a secret-named key claims it even
+            // without the flag, plain config stays.
+            let secret_flag = (i + 3..tokens.len()).any(|j| {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                raw == "--secret" || raw.starts_with("--secret=")
+            });
+            let mut pos: Vec<usize> = Vec::new();
+            let mut j = i + 3;
+            while j < tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if matches!(raw, "--stack" | "-s") {
+                    j += 2;
+                    continue;
+                }
+                if !raw.starts_with('-') {
+                    pos.push(j);
+                }
+                j += 1;
+            }
+            if pos.len() >= 2
+                && (secret_flag || xml_secret_name(&text[tokens[pos[0]].start..tokens[pos[0]].end]))
+            {
+                mask_cli_token(text, tokens, pos[1], ranges);
+            }
+        }
+        "aws"
+            if net_is(text, tokens, i + 1, "ssm")
+                && net_is(text, tokens, i + 2, "put-parameter") =>
+        {
+            // `aws ssm put-parameter --name <name>
+            // --value <value> --type SecureString`:
+            // `--value` is only the secret under
+            // `SecureString` or a secret-named
+            // parameter; a plain `String` stays.
+            let flag_arg = |flag: &str| -> Option<String> {
+                (i + 3..tokens.len()).find_map(|j| {
+                    let raw = &text[tokens[j].start..tokens[j].end];
+                    if raw == flag {
+                        tokens
+                            .get(j + 1)
+                            .map(|t| text[t.start..t.end].trim_matches(['"', '\'']).to_string())
+                    } else {
+                        raw.strip_prefix(flag)
+                            .and_then(|rest| rest.strip_prefix('='))
+                            .map(|value| value.trim_matches(['"', '\'']).to_string())
+                    }
+                })
+            };
+            let secure = flag_arg("--type").is_some_and(|kind| kind == "SecureString")
+                || flag_arg("--name").is_some_and(|name| secret_key_name(&name));
+            if secure {
+                for j in i + 3..tokens.len() {
+                    let raw = &text[tokens[j].start..tokens[j].end];
+                    if raw == "--value" {
+                        mask_cli_token(text, tokens, j + 1, ranges);
+                    } else if let Some(value) = raw.strip_prefix("--value=")
+                        && value.len() >= 4
+                    {
+                        ranges.push(SensitiveRange {
+                            start: tokens[j].start + "--value=".len(),
+                            end: tokens[j].end,
+                        });
+                    }
                 }
             }
         }
@@ -5767,6 +5876,16 @@ fn single_dash_command_ranges(
         "puttygen" => {
             // `puttygen key.ppk -P <passphrase>` sets
             // the key passphrase (the file stays).
+            flag_value("-P", ranges);
+        }
+        "hydra" | "medusa" => {
+            // `-p` is the password; `-P` is a password
+            // file and stays.
+            flag_value("-p", ranges);
+        }
+        "ncrack" => {
+            // `-P` is the password here; the file
+            // spelling is `--passwords` and stays.
             flag_value("-P", ranges);
         }
         "doctl" if net_is(text, tokens, i + 1, "auth") && net_is(text, tokens, i + 2, "init") => {
@@ -12673,6 +12792,134 @@ mod tests {
             "secret code is required",
             "a:b:c:d:e",
             "12:30:45:678:90",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn sentinel_pulumi_ssm_and_cracker_forms_mask() {
+        for (text, expected) in [
+            // Sentinel's `auth-pass` names the master
+            // first: masking the token after the keyword
+            // hid the master name and left the password
+            // showing. `sentinel-pass` takes no master.
+            (
+                "sentinel auth-pass mymaster hunter2secret",
+                format!("sentinel auth-pass mymaster {MASK}"),
+            ),
+            (
+                "sentinel auth-pass mymaster \"hunter2secret\"",
+                format!("sentinel auth-pass mymaster \"{MASK}\""),
+            ),
+            (
+                "sentinel sentinel-pass hunter2secret",
+                format!("sentinel sentinel-pass {MASK}"),
+            ),
+            // Pulumi's `--secret` is a boolean flag, not
+            // the value: the name/value positionals after
+            // it carry the secret, as does a secret-named
+            // key without the flag.
+            (
+                "pulumi config set dbPassword hunter2secret --secret",
+                format!("pulumi config set dbPassword {MASK} --secret"),
+            ),
+            (
+                "pulumi config set dbPassword hunter2secret",
+                format!("pulumi config set dbPassword {MASK}"),
+            ),
+            (
+                "pulumi config set --stack prod --secret dbPassword hunter2secret",
+                format!("pulumi config set --stack prod --secret {MASK} {MASK}"),
+            ),
+            // SSM `put-parameter` only carries a secret
+            // under `SecureString` or a secret-named
+            // parameter; `--value` alone is ordinary.
+            (
+                "aws ssm put-parameter --name /db/password --value hunter2secret --type SecureString",
+                format!(
+                    "aws ssm put-parameter --name /db/password --value {MASK} --type SecureString"
+                ),
+            ),
+            (
+                "aws ssm put-parameter --name=/db/password --value=hunter2secret --type=SecureString",
+                format!(
+                    "aws ssm put-parameter --name=/db/password --value={MASK} --type=SecureString"
+                ),
+            ),
+            (
+                "aws ssm put-parameter --type SecureString --value hunter2secret --name /app/config",
+                format!(
+                    "aws ssm put-parameter --type SecureString --value {MASK} --name /app/config"
+                ),
+            ),
+            // Cracker flags: hydra/medusa `-p` and
+            // ncrack `-P` are the password; the other
+            // case is a password file and stays.
+            (
+                "hydra -l bob -p hunter2secret ssh://10.0.0.5",
+                format!("hydra -l bob -p {MASK} ssh://10.0.0.5"),
+            ),
+            (
+                "hydra -l bob -phunter2secret ssh://10.0.0.5",
+                format!("hydra -l bob -p{MASK} ssh://10.0.0.5"),
+            ),
+            (
+                "medusa -h 10.0.0.5 -u bob -p hunter2secret -M ssh",
+                format!("medusa -h 10.0.0.5 -u bob -p {MASK} -M ssh"),
+            ),
+            (
+                "ncrack -u bob -P hunter2secret 10.0.0.5:22",
+                format!("ncrack -u bob -P {MASK} 10.0.0.5:22"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "sentinel auth-user mymaster bob",
+            "sentinel monitor mymaster 127.0.0.1 6379 2",
+            "pulumi config set region us-east-1",
+            "pulumi config set --stack prod region us-east-1",
+            "aws ssm put-parameter --name /app/region --value us-east-1 --type String",
+            "aws ssm get-parameter --name /db/password",
+            "hydra -L users.txt -P passwords.txt ssh://10.0.0.5",
+            "medusa -H hosts.txt -U users.txt -P passwords.txt -M ssh",
+            "ncrack --passwords passwords.txt 10.0.0.5:22",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn key_prefix_boundary_sshpass_and_cred_forms_mask() {
+        for (text, expected) in [
+            // A key prefix still masks at a boundary:
+            // after a quote, `=`, `:`, or `_`.
+            ("key=sk-abcdefgh12345678", format!("key={MASK}")),
+            ("x_sk-abcdefgh12345678", format!("x_{MASK}")),
+            // Compound `…pass` names under account
+            // prefixes, like `dbpass=` already did.
+            ("SSHPASS=hunter2secret", format!("SSHPASS={MASK}")),
+            ("SFTPPASS=hunter2secret", format!("SFTPPASS={MASK}")),
+            ("VNCPASS=hunter2secret", format!("VNCPASS={MASK}")),
+            // `cred:` names the same secret as `creds:`.
+            ("cred: hunter2secret123", format!("cred: {MASK}")),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Ordinary words ending in `sk-` are not
+            // `sk-` keys: the prefix needs a boundary,
+            // so `risk-management` and ansible's
+            // `--ask-vault-pass` stay readable.
+            "risk-management plan",
+            "disk-usage-report.txt",
+            "the task-force-alpha branch",
+            "flask-application-server",
+            "ansible-playbook site.yml --ask-vault-pass",
+            "ansible-playbook site.yml --ask-become-pass",
+            "COMPASS=northwest",
+            "credibility: high",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
