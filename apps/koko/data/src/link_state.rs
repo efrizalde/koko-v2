@@ -555,6 +555,33 @@ impl Koko {
         self.composer.skills_loading = false;
         self.composer.catalog_requested.clear();
         self.composer.workspace_line.clear();
+        // Composer sends in flight died with the socket and
+        // no SendFailed follows: a pending create left
+        // counted disables the send gate for the session
+        // (its draft already cleared), and a Sending bubble
+        // wedges its thread the same way. Settle both like
+        // their failure folds — the create's message back
+        // into its draft, bubbles failed with their
+        // retry/edit affordance. Accepted sends keep their
+        // state: their real event may still land.
+        if let Some(create) = self.composer.create_pending.take() {
+            self.pending_sends.remove(&create.message_id);
+            self.restore_failed_create(
+                create,
+                "Connection lost. Your message is saved.".to_string(),
+            );
+        }
+        let sending: Vec<String> = self
+            .pending_sends
+            .sends
+            .iter()
+            .filter(|send| matches!(send.state, koko_core::composer::PendingState::Sending))
+            .map(|send| send.message_id.clone())
+            .collect();
+        for message_id in sending {
+            self.pending_sends
+                .fail(&message_id, "Connection lost.".to_string());
+        }
         // Request card answer in flight: the card stays in
         // the stack, so it must be answerable again.
         self.requests.sending_id.clear();
@@ -685,7 +712,18 @@ impl Koko {
             // confirm must be retryable, not wedged.
             fork.sending = false;
         }
-        if let Some(handoff) = &mut self.shell.handoff {
+        // A hand-off create in flight died too: left
+        // pending, a later unrelated send failure naming
+        // that thread would settle a dialog it never
+        // asked, and the dialog itself stays sending.
+        if self.shell.pending_handoff_thread.take().is_some()
+            && let Some(handoff) = &mut self.shell.handoff
+        {
+            handoff.sending = false;
+            if handoff.error.is_empty() {
+                handoff.error = "Connection lost. Try again.".to_string();
+            }
+        } else if let Some(handoff) = &mut self.shell.handoff {
             handoff.sending = false;
         }
         // A login catch in flight falls back to the

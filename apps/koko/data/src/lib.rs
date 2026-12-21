@@ -120,6 +120,8 @@ mod composer_dock_bogus_tests;
 #[cfg(test)]
 mod compound_bogus_tests;
 #[cfg(test)]
+mod create_settle_tests;
+#[cfg(test)]
 mod dead_answer_tests;
 #[cfg(test)]
 mod diff_comment_tests;

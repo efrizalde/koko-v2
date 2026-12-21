@@ -121,15 +121,10 @@ impl Koko {
                     && let Some(create) = self.composer.create_pending.take()
                 {
                     self.pending_sends.remove(&message_id);
-                    let (draft, refs) = draft_from_parts(&create.parts);
-                    let text = draft.text.clone();
-                    let caret = utf16_len(&text);
-                    let key = self.composer_key();
-                    self.composer.drafts.insert(key.clone(), draft);
-                    self.composer.refs.insert(key, refs);
-                    self.restore_editor(text, caret);
-                    self.composer.feedback = format!("{fallback} Your message is saved.");
-                    self.composer.persist_dirty = true;
+                    self.restore_failed_create(
+                        create,
+                        format!("{fallback} Your message is saved."),
+                    );
                     self.announce();
                     return frames;
                 }
