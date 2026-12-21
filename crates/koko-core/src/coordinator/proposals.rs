@@ -290,7 +290,17 @@ pub fn settings_card(changes: Vec<ProposalChange>) -> ProposalCard {
 /// Builds a notes proposal card.
 #[must_use]
 pub fn notes_card(changes: Vec<ProposalChange>) -> ProposalCard {
-    let count = changes.len();
+    // The title counts the changes applying can send:
+    // blank paths name none and a duplicated path is one
+    // change, however the rows are ticked.
+    let mut paths: Vec<&str> = Vec::new();
+    for change in &changes {
+        let path = change.path.trim();
+        if !path.is_empty() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    let count = paths.len();
     ProposalCard {
         kind: ProposalKind::Notes,
         title: format!(

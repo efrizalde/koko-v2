@@ -103,6 +103,9 @@ fn question_state_steps_and_validates() {
     state.step = 1;
     assert_eq!(state.primary_label(&questions), "Review");
     assert!(!state.can_advance(&questions));
+    // A blank picked label is no answer.
+    state.picked[1] = vec!["  ".into()];
+    assert!(!state.can_advance(&questions));
     state.picked[1] = vec!["Workspace".into()];
     assert!(state.can_advance(&questions));
     let answers = state.answers(&questions).unwrap();
@@ -357,6 +360,9 @@ fn async_state_joined_custom_wins_and_incomplete_is_none() {
     assert_eq!(state.joined(&request).unwrap()[0], "maybe");
     state.custom[0] = "   ".into();
     assert_eq!(state.joined(&request).unwrap()[0], "Yes");
+    // A blank pick is incomplete, not an empty answer.
+    state.picked[0] = Some("  ".into());
+    assert_eq!(state.joined(&request), None);
     // Untouched answers never restore; touched ones collapse
     // the question title to one line.
     assert_eq!(

@@ -107,10 +107,13 @@ fn countable_models(status: &ProviderStatus) -> usize {
         .models
         .iter()
         .filter(|model| {
+            // A blank-id row can never be picked or sent, so
+            // it is not a usable catalog model either.
+            !model.id.trim().is_empty()
             // Provider spellings are not case-normalized on the
             // wire; an "Apple" on-device model is still not a
             // usable catalog model.
-            !model
+                && !model
                 .provider
                 .as_deref()
                 .is_some_and(|provider| provider.trim().eq_ignore_ascii_case("apple"))

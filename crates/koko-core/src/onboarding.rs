@@ -971,6 +971,17 @@ mod tests {
             agent_tile_state("pi", Some(&apple_provider), &signed_in, enabled, idle),
             AgentTileState::NoModels
         );
+        // A blank-id catalog row is no usable model either.
+        let mut blank_only = status("pi", true, 1);
+        blank_only.models[0].id = "  ".to_string();
+        assert_eq!(
+            agent_tile_state("pi", Some(&blank_only), &signed_in, enabled, idle),
+            AgentTileState::NoModels
+        );
+        assert_eq!(
+            agent_tile_state("pi", Some(&blank_only), &[], enabled, idle),
+            AgentTileState::CheckSignIn
+        );
         // The same harness with a real model is ready without
         // any account (local catalog).
         let with_model = status("pi", true, 1);

@@ -169,13 +169,19 @@ pub fn model_display_name(statuses: &[ProviderStatus], kind: &str, model: &str) 
         .iter()
         .find(|status| status.kind.trim() == kind)
         .and_then(|status| {
-            status.models.iter().find(|candidate| {
-                candidate.id.trim() == model
-                    || candidate
-                        .resolved_id
-                        .as_deref()
-                        .is_some_and(|resolved| resolved.trim() == model)
-            })
+            // A direct id beats another row's resolved alias.
+            status
+                .models
+                .iter()
+                .find(|candidate| candidate.id.trim() == model)
+                .or_else(|| {
+                    status.models.iter().find(|candidate| {
+                        candidate
+                            .resolved_id
+                            .as_deref()
+                            .is_some_and(|resolved| resolved.trim() == model)
+                    })
+                })
         })
         .map_or_else(
             || model.to_string(),
