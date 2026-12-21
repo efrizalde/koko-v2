@@ -228,7 +228,22 @@ impl Koko {
                     thread_id,
                     message,
                 };
+                let prior = self
+                    .composer
+                    .queue
+                    .items
+                    .iter()
+                    .find(|item| item.id == queued.id)
+                    .cloned();
+                let index = self
+                    .composer
+                    .queue
+                    .items
+                    .iter()
+                    .position(|item| item.id == queued.id)
+                    .unwrap_or(0);
                 self.composer.queue.upsert(queued.clone());
+                self.record_queue_pending(QueuePendingKind::Update, queued.clone(), prior, index);
                 frames.extend(self.link.queue_update(&queued).send);
                 self.clear_draft(&key);
                 return frames;
@@ -334,6 +349,7 @@ impl Koko {
                     message,
                 };
                 self.composer.queue.upsert(queued.clone());
+                self.record_queue_pending(QueuePendingKind::Add, queued.clone(), None, 0);
                 frames.extend(self.link.queue_add(&queued).send);
             }
         }
@@ -342,7 +358,17 @@ impl Koko {
     }
 
     pub(super) fn clear_draft(&mut self, key: &str) {
-        self.composer.drafts.remove(key);
+        // Before the persisted state loads, the cleared
+        // entry stands empty as a tombstone: removing it
+        // would let the pending load resurrect the
+        // file's copy of a draft just sent/cleared.
+        if self.composer.loaded {
+            self.composer.drafts.remove(key);
+        } else {
+            self.composer
+                .drafts
+                .insert(key.to_string(), ComposerDraft::default());
+        }
         self.composer.refs.remove(key);
         self.composer.trigger = None;
         self.composer.recall_index = None;
@@ -623,7 +649,15 @@ impl Koko {
             self.composer.feedback = "Connection lost. Try again.".to_string();
             return frames;
         }
+        let index = self
+            .composer
+            .queue
+            .items
+            .iter()
+            .position(|m| m.id == id)
+            .unwrap_or(0);
         self.composer.queue.remove(id);
+        self.record_queue_pending(QueuePendingKind::Steer, item.clone(), None, index);
         self.pending_sends.add(PendingSend {
             message_id: item.id.clone(),
             thread_id: item.thread_id.clone(),
@@ -659,7 +693,15 @@ impl Koko {
             self.composer.feedback = "Connection lost. Try again.".to_string();
             return frames;
         }
+        let index = self
+            .composer
+            .queue
+            .items
+            .iter()
+            .position(|m| m.id == id)
+            .unwrap_or(0);
         self.composer.queue.remove(id);
+        self.record_queue_pending(QueuePendingKind::Remove, item.clone(), None, index);
         // The frame names the row's own thread: naming the
         // selected one (or none) left the daemon row to
         // resurrect on the next queue list.

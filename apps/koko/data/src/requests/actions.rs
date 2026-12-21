@@ -304,6 +304,17 @@ impl Koko {
             },
         };
         self.composer.queue.upsert(queued.clone());
+        // Only a frame that actually issues gets a
+        // pending record: offline the add drops unsent
+        // and no answer would ever settle the overlay.
+        if self.link.is_live() {
+            self.record_queue_pending(
+                crate::composer::QueuePendingKind::Add,
+                queued.clone(),
+                None,
+                0,
+            );
+        }
         self.link.queue_add(&queued).send
     }
 

@@ -467,6 +467,11 @@ impl Koko {
         // Dock mutations died too; their double-press
         // guards must not wedge the dock after reconnect.
         self.dock_mutation_calls.clear();
+        // Queue mutations in flight died too, outcome
+        // unknown: their overlays must not fight the
+        // reconnect queue list, which is authoritative
+        // for what actually landed.
+        self.composer.queue_pending.clear();
         // A generated commit draft in flight died too;
         // its stale-answer guard must not drop the next
         // ask's answer after reconnect.
