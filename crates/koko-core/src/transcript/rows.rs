@@ -465,6 +465,21 @@ fn push_prompt_rows(
                 .join("\n");
         }
     }
+    // The hover footer (time, Copy, Save to note) rides on the
+    // bubble row: in the reference it overlays the gap under the
+    // bubble and takes no layout height of its own, so a separate
+    // row would add a full footer pitch to every turn.
+    let copy_text = user_copy_text(message);
+    let can_copy = !copy_text.trim().is_empty();
+    r.detail_text = copy_text;
+    r.meta = clock_time(at, ctx.utc_offset_min);
+    r.can_copy = can_copy;
+    r.can_save = can_copy;
+    if can_copy {
+        r.action_id = "copy".to_string();
+        r.extra = "Copy".to_string();
+        r.secondary_id = "save-note".to_string();
+    }
     rows.push(r);
     if needs_clamp {
         let mut toggle = row("prompttoggle", format!("{key}:clamp"));
@@ -477,22 +492,6 @@ fn push_prompt_rows(
         toggle.expanded = expanded;
         rows.push(toggle);
     }
-    let copy_text = user_copy_text(message);
-    let can_copy = !copy_text.trim().is_empty();
-    let mut footer = row("userfooter", format!("{key}:footer"));
-    footer.text = copy_text;
-    footer.meta = clock_time(at, ctx.utc_offset_min);
-    footer.hover_only = true;
-    footer.can_copy = can_copy;
-    footer.can_save = can_copy;
-    footer.toggle = key;
-    if can_copy {
-        footer.action_id = "copy".to_string();
-        footer.extra = "Copy".to_string();
-        footer.secondary_id = "save-note".to_string();
-        footer.detail = "Save to note".to_string();
-    }
-    rows.push(footer);
 }
 
 /// User bubble rows (thumbnails + bubble) for one message.

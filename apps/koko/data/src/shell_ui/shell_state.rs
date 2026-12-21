@@ -297,11 +297,12 @@ pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
         "earlier" => 48.0,
         "date" => 49.0,
         "empty" => 60.0,
-        "user" => 32.0 + lines(&row.text, 78) * 20.0,
-        "userfooter" => 28.0,
+        // Bubble wrap 2 + 17 around a 6 + 6 padded bubble; the
+        // hover footer overlays the gap, no height of its own.
+        "user" | "pendinguser" => 31.0 + lines(&row.text, 78) * 20.0,
         "userimage" => 74.0,
         "prompttoggle" => 24.0,
-        "prose" => 8.0 + lines(&row.text, 92) * 20.0,
+        "prose" => 4.0 + lines(&row.text, 92) * 23.0,
         "thinking" => {
             if row.expanded {
                 6.0 + lines(&row.text, 92) * 20.0
@@ -322,7 +323,8 @@ pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
             }
         }
         "failure" => 96.0 + lines(&row.detail, 88) * 18.0,
-        "stopped" | "footer" | "waiting" | "sendfailed" => 28.0,
+        "footer" => 34.0,
+        "stopped" | "waiting" | "sendfailed" => 28.0,
         "files" => 36.0,
         "file" => 28.0,
         "image" => 190.0,

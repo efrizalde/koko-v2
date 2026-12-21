@@ -89,6 +89,19 @@ painted verification):
   stash/model-picker `max-width:100%` pattern; fixing that
   would shrink normal-width content, so it waits for parity
   recapture.
+- Fixed (follow-up): the model-picker popover in both composer
+  copies is capped at 322px border-box height (was 404px
+  content-box, ~418px painted). In the 1280x820 draft captures
+  its bottom edge sits at y=331, above the composer card, so
+  the 404px panel overflowed the top of the frame and the
+  agent rows (Codex/Claude/OpenCode) were off screen; the
+  reference panel's top edge is y=9. 322px puts the top edge
+  back at y=9 with all agent rows reachable, and the model
+  list already scrolls (`scroll flex=1`). Residual: the
+  reference panel is 404px tall overlapping the composer
+  card, so this is a fit fix, not a parity match; restoring
+  the full height needs the host popover placement to match
+  the authored bottom anchor.
 - Fixed (follow-up): composer toolbar labels in both composer
   copies (permission 140px, effort 100px, model 160px) and the
   draft checkout-bar labels (checkout 200px, branch 240px) now

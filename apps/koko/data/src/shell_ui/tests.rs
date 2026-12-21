@@ -327,6 +327,43 @@ fn find_jump_row_key_picks_the_row_holding_the_offset() {
 }
 
 #[test]
+fn seeded_turn_rows_sum_to_reference_pitch() {
+    // Reference rich-bottom turn pitch is 135px: one-line bubble
+    // (51) + two-line prose at 23px pitch (50) + turn footer
+    // (34). The hover footer overlays the bubble gap and adds
+    // no row, so nothing else enters the sum.
+    let mk = |kind: &'static str, text: &str| koko_core::transcript::TranscriptRow {
+        kind,
+        key: String::new(),
+        text: text.to_string(),
+        detail: String::new(),
+        meta: String::new(),
+        toggle: String::new(),
+        expanded: false,
+        live: false,
+        error: false,
+        icon: "",
+        extra: String::new(),
+        tone: "",
+        indent: false,
+        action_id: String::new(),
+        action_params: String::new(),
+        secondary_id: String::new(),
+        detail_text: String::new(),
+        hover_only: false,
+        can_copy: false,
+        can_save: false,
+        clamped: false,
+        depth: 0,
+    };
+    let prose = "x".repeat(150);
+    let pitch = find_row_height(&mk("user", "How long does the backfill take?"))
+        + find_row_height(&mk("prose", &prose))
+        + find_row_height(&mk("footer", ""));
+    assert_eq!(pitch, 135.0);
+}
+
+#[test]
 fn sessions_finish_merges_and_filters() {
     let mut partial: HashMap<String, Vec<SavedSession>> = HashMap::new();
     partial.insert(
