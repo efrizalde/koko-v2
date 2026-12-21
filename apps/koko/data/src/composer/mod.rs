@@ -209,6 +209,10 @@ pub struct ComposerUi {
     pub uploads: VecDeque<UploadJob>,
     /// Upload currently in flight.
     pub upload_in_flight: Option<UploadJob>,
+    /// Reattach sequence: makes each reattach's local copy
+    /// path unique, so an earlier upload still in flight
+    /// cannot settle the reattached file by label alone.
+    pub upload_seq: u64,
     /// Draft create in flight.
     pub create_pending: Option<CreatePending>,
     /// Recall cursor (index into history from the end).

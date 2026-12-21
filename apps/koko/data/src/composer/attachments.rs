@@ -2,7 +2,31 @@
 
 use super::*;
 
+/// Whether an upload job still owns this attachment.
+/// Labels are per-draft and reused the moment one is
+/// removed, so label alone lets a removed file's upload
+/// settle (Ready/Failed, or upload its bytes under the
+/// new name) the different file re-added under the same
+/// label, or the fresh pick reattached over it. The
+/// local copy path is unique per add/reattach and is
+/// the identity; a job naming no copy path (none the
+/// pipeline itself queues) keeps the label-only match.
+fn job_owns(job: &UploadJob, attachment: &DraftAttachment) -> bool {
+    attachment.label == job.label
+        && (job.local_path.is_empty()
+            || attachment.local_path.as_deref() == Some(job.local_path.as_str()))
+}
+
 impl Koko {
+    /// Whether the job's own attachment is still in its
+    /// draft (not removed/replaced since it queued).
+    fn upload_job_live(&self, job: &UploadJob) -> bool {
+        self.composer
+            .drafts
+            .get(&job.key)
+            .is_some_and(|draft| draft.attachments.iter().any(|a| job_owns(job, a)))
+    }
+
     /// Adds a picked/dropped/pasted file to the draft.
     pub fn add_attachment(
         &mut self,
@@ -35,7 +59,11 @@ impl Koko {
                 .uploads
                 .iter()
                 .chain(self.composer.upload_in_flight.iter())
-                .any(|job| job.key == key && job.source == path));
+                // A job whose attachment was removed while
+                // it ran owns nothing: re-adding that file
+                // is a fresh pick, not a duplicate of a
+                // file no longer attached.
+                .any(|job| job.key == key && job.source == path && self.upload_job_live(job)));
         if duplicate {
             self.composer.feedback = "That file is already attached.".to_string();
             return Vec::new();
@@ -140,7 +168,7 @@ impl Koko {
                         .composer
                         .drafts
                         .get(&job.key)
-                        .and_then(|d| d.attachments.iter().find(|a| a.label == job.label))
+                        .and_then(|d| d.attachments.iter().find(|a| job_owns(&job, a)))
                         .map(|a| (a.media_type.clone(), a.name.clone()))
                     else {
                         continue;
@@ -171,9 +199,15 @@ impl Koko {
         match job.stage {
             0 | 2 => {
                 if crate::host::storage_response(outcome).is_ok() {
-                    let mut next = job.clone();
-                    next.stage = 1;
-                    self.composer.uploads.push_front(next);
+                    // Removed/replaced while copying: the
+                    // copy is dead, queueing its upload
+                    // would send the old file's bytes for
+                    // whatever now holds the label.
+                    if self.upload_job_live(&job) {
+                        let mut next = job.clone();
+                        next.stage = 1;
+                        self.composer.uploads.push_front(next);
+                    }
                 } else {
                     self.fail_attachment(&job, "Couldn't read that file.");
                 }
@@ -198,7 +232,7 @@ impl Koko {
                     Some(asset) => {
                         if let Some(draft) = self.composer.drafts.get_mut(&job.key)
                             && let Some(a) =
-                                draft.attachments.iter_mut().find(|a| a.label == job.label)
+                                draft.attachments.iter_mut().find(|a| job_owns(&job, a))
                         {
                             a.asset_id = Some(asset.id.clone());
                             a.size = asset.size;
@@ -211,18 +245,30 @@ impl Koko {
                         // Pasted-text failure puts the text back
                         // inline, unless the attachment was removed
                         // while the upload was in flight.
-                        let still_attached =
-                            self.composer.drafts.get(&job.key).is_some_and(|d| {
-                                d.attachments.iter().any(|a| a.label == job.label)
-                            });
+                        let still_attached = self.upload_job_live(&job);
                         if !job.text.is_empty() && still_attached {
+                            // The caret and the editor belong
+                            // to the draft now open: pasting
+                            // back into a draft since left
+                            // must neither splice at that
+                            // draft's caret offset nor paint
+                            // its text over the open editor.
+                            // It appends to its own draft,
+                            // where switching back finds it.
+                            let active = self.composer_key() == job.key;
                             let caret = self.composer.caret;
                             let draft = self.composer.drafts.entry(job.key.clone()).or_default();
-                            draft.attachments.retain(|a| a.label != job.label);
-                            let byte = koko_core::composer::utf16_to_byte(&draft.text, caret);
+                            draft.attachments.retain(|a| !job_owns(&job, a));
+                            let byte = if active {
+                                koko_core::composer::utf16_to_byte(&draft.text, caret)
+                            } else {
+                                draft.text.len()
+                            };
                             draft.text.insert_str(byte, &job.text);
-                            let text = draft.text.clone();
-                            self.restore_editor(text, caret + utf16_len(&job.text));
+                            if active {
+                                let text = draft.text.clone();
+                                self.restore_editor(text, caret + utf16_len(&job.text));
+                            }
                         } else {
                             self.fail_attachment(&job, "Upload failed. Try again.");
                         }
@@ -237,7 +283,7 @@ impl Koko {
 
     fn fail_attachment(&mut self, job: &UploadJob, message: &str) {
         if let Some(draft) = self.composer.drafts.get_mut(&job.key)
-            && let Some(a) = draft.attachments.iter_mut().find(|a| a.label == job.label)
+            && let Some(a) = draft.attachments.iter_mut().find(|a| job_owns(job, a))
         {
             a.state = koko_core::composer::AttachmentState::Failed(message.to_string());
         }
@@ -273,7 +319,17 @@ impl Koko {
             return;
         }
         let key = self.composer_key();
-        let local_path = format!("app:/data/attachments/{}-{}", label, sanitize_name(name));
+        // Unique per reattach, as an add's copy path is:
+        // a same-name reattach over an upload still in
+        // flight would otherwise share its copy path and
+        // let the old source settle the fresh pick.
+        let seq = self.composer.upload_seq.wrapping_add(1);
+        let local_path = format!(
+            "app:/data/attachments/{}-{}-{}",
+            label,
+            seq,
+            sanitize_name(name)
+        );
         let found = if let Some(draft) = self.composer.drafts.get_mut(&key)
             && let Some(a) = draft.attachments.iter_mut().find(|a| a.label == label)
         {
@@ -294,6 +350,7 @@ impl Koko {
             // bytes for an attachment no draft owns.
             return;
         }
+        self.composer.upload_seq = seq;
         // Replace any queued job for this attachment instead of
         // racing two uploads of it.
         self.composer

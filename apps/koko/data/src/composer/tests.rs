@@ -66,7 +66,9 @@ fn job(key: &str, label: &str, stage: u8, text: &str) -> UploadJob {
         label: label.to_string(),
         stage,
         source: format!("/tmp/{label}"),
-        local_path: format!("app:/data/attachments/{label}"),
+        // Matches `attachment()`'s copy path: a job owns
+        // its attachment by that path, not the label.
+        local_path: format!("app:/data/attachments/{label}.txt"),
         text: text.to_string(),
     }
 }
@@ -470,7 +472,7 @@ fn reattach_replaces_queued_job_and_resets_attachment() {
     );
     assert_eq!(
         restored.local_path.as_deref(),
-        Some("app:/data/attachments/image1-new_pic.png")
+        Some("app:/data/attachments/image1-1-new_pic.png")
     );
     // One fresh stage-0 job for this draft; the other draft's
     // same-label job is untouched.
