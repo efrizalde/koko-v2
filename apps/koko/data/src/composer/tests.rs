@@ -1017,18 +1017,19 @@ fn models_value_sections_favorites_recents_and_stale_entries() {
             "model-default",
             "model-Favorites-gpt-z",
             "model-Recent-gpt-x",
-            "model-Models-gpt-x",
-            "model-Models-gpt-y",
-            "model-Models-gpt-z",
+            "model--gpt-x",
+            "model--gpt-y",
+            "model--gpt-z",
         ]
     );
     assert!(rows[0].selected, "target agent selected");
     assert!(!rows[1].selected);
     assert!(!rows[2].selected, "a model is picked, not the default");
-    // First row of each named section carries the header flag.
+    // First row of each named section carries the header flag;
+    // the main catalog list is unheaded in the reference.
     assert!(rows[3].first_in_section && rows[3].favorite);
     assert!(rows[4].first_in_section && !rows[4].favorite);
-    assert!(rows[5].first_in_section);
+    assert!(!rows[5].first_in_section && rows[5].section.is_empty());
     assert!(!rows[6].first_in_section && rows[6].selected);
     // Shortcuts number across sections in render order.
     assert_eq!(rows[3].shortcut, "Ctrl 1");
@@ -1051,7 +1052,9 @@ fn models_value_cap_more_row_and_search_truncation() {
 
     // Default cap floors at 12 even when model_cap is 0.
     let rows = model_rows(&koko);
-    let models = rows.iter().filter(|row| row.section == "Models");
+    let models = rows
+        .iter()
+        .filter(|row| row.section.is_empty() && row.kind != "agent" && row.kind != "default");
     assert_eq!(models.count(), 13, "12 models + the more row");
     let more = rows.last().expect("more row");
     assert_eq!(more.kind, "more");
@@ -1081,7 +1084,8 @@ fn models_value_cap_more_row_and_search_truncation() {
     let custom = rows.last().expect("custom row");
     assert_eq!(custom.kind, "custom");
     assert_eq!(custom.model_id, "MODEL-");
-    assert_eq!(custom.title, "Use \"MODEL-\"");
+    assert_eq!(custom.title, "MODEL-");
+    assert_eq!(custom.detail, "Use as model ID");
 
     // No match at all: just the custom row past the agent rows.
     koko.composer.model_search = "caf\u{e9}-only".to_string();
@@ -1111,6 +1115,33 @@ fn models_value_stale_agent_pick_falls_back_to_target() {
     // No providers at all: no rows, no panic.
     koko.composer.providers.clear();
     assert!(model_rows(&koko).is_empty());
+}
+
+#[test]
+fn model_search_placeholder_names_browsed_agent() {
+    let mut koko = Koko::default();
+    koko.composer.providers = vec![
+        ProviderStatus {
+            display_name: "Codex".to_string(),
+            ..provider_with_models("codex", &["gpt-x"])
+        },
+        ProviderStatus {
+            display_name: "Claude Code".to_string(),
+            ..provider_with_models("claude-code", &["opus"])
+        },
+    ];
+    koko.composer.draft_target.provider.kind = "codex".to_string();
+    assert_eq!(koko.model_search_placeholder(), "Search Codex models");
+    // Browsing another agent renames the search, not the target.
+    koko.composer.model_agent = "claude-code".to_string();
+    assert_eq!(koko.model_search_placeholder(), "Search Claude Code models");
+    // A stale browsed agent falls back to the target's label.
+    koko.composer.model_agent = "removed-agent".to_string();
+    assert_eq!(koko.model_search_placeholder(), "Search Codex models");
+    // Offline refresh sends nothing and marks nothing requested,
+    // so a later ensure can still fetch the catalog.
+    assert!(koko.refresh_model_catalog().is_empty());
+    assert!(koko.composer.catalog_requested.is_empty());
 }
 
 #[test]

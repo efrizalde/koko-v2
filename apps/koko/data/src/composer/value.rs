@@ -269,6 +269,7 @@ impl Koko {
                 ),
             model_label: self.model_label(),
             provider_kind: target.provider.kind.clone(),
+            model_search_placeholder: self.model_search_placeholder(),
             effort_label: effort_label_text,
             effort_levels: levels.join(","),
             effort_index: effort_index as f64,

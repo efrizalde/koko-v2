@@ -57,8 +57,10 @@ anchor, thread surface within 4px vertically).
 - Model catalog contents differ by daemon account state: the
   reference capture's default agent is Codex (GPT-6.1-Sol) from its
   stored client defaults; the seeded daemon here defaults to
-  Claude Code. Panel structure, search, sections, shortcuts and
-  the effort slider match.
+  Claude Code. The seeded Windows capture now seeds the same
+  stored composer defaults (`scripts/parity/seed_composer_state.py`)
+  so it renders the reference state; panel structure, search,
+  sections, shortcuts and the effort slider match.
 - Platform symbol glyphs stand in for the reference's custom icon
   set (standing M1 gap, unchanged).
 - Effort-bar hover preview and completion-row hover highlight have
