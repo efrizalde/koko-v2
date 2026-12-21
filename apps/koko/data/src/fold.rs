@@ -709,12 +709,23 @@ impl Koko {
                     // newer ask's.
                     let base = self.surface_tag_current(&tag);
                     if tag.starts_with("pr.detail:") {
-                        if let Some((project, number)) = base.as_deref().and_then(pr_detail_tag)
-                            && let Ok(detail) =
-                                koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
-                            && let Some(detail) = canonical_pr_detail(detail, number)
-                        {
-                            self.pr_details.insert((project, number), detail);
+                        if let Some((project, number)) = base.as_deref().and_then(pr_detail_tag) {
+                            match koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
+                                .ok()
+                                .and_then(|detail| canonical_pr_detail(detail, number))
+                            {
+                                Some(detail) => {
+                                    self.pr_details.insert((project, number), detail);
+                                }
+                                // An unreadable detail (or one
+                                // naming another PR) settles
+                                // like the failure fold: left
+                                // marked requested, no later
+                                // transcript fold ever retries.
+                                None => {
+                                    self.pr_requested.remove(&(project, number));
+                                }
+                            }
                         }
                         self.announce();
                     } else if tag.starts_with("visual.frame:") {
