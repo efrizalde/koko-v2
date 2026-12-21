@@ -829,6 +829,43 @@ count_summary() { # <warning|error>
         }
         rest = substr(rest, RSTART + RLENGTH)
       }
+      # The other thousands groupings (SI space, European dot,
+      # Swiss apostrophe) read as their first group or as no
+      # summary at all: "warnings: 1 000" and "warnings:
+      # 1.000" passed a ceiling of 1 as the one diagnostic,
+      # and "1 000 warnings" counted zero. Strict 3-digit
+      # groups only, so "warnings: 1 5" stays one warning
+      # beside a stray digit. (NBSP/thin-space groupings
+      # normalize to the space spelling above.)
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?([ \\t]+(total|count|tally))?" \
+                   "[ \\t]*[:=][ \\t]*" \
+                   "([0-9][0-9]?[0-9]?([ .\047][0-9][0-9][0-9])+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9][0-9]?[0-9]?([ .\047][0-9][0-9][0-9])+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          gsub(/[ .\047]/, "", num)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z0-9])" \
+                   "([0-9][0-9]?[0-9]?([ .\047][0-9][0-9][0-9])+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        tail = substr(rest, RSTART + RLENGTH)
+        if (tail ~ "^[ \\t]+" word "s?([^a-z]|$)") {
+          if (match(seg, /[0-9][0-9]?[0-9]?([ .\047][0-9][0-9][0-9])+$/)) {
+            num = substr(seg, RSTART, RLENGTH)
+            gsub(/[ .\047]/, "", num)
+            v = (length(num) > 9) ? 999999999 : num + 0
+            if (v > best) best = v
+          }
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
       # A wrapped count with no colon ("warnings [5]",
       # "warnings {5}", "warnings <5>") read as the one
       # bracket diagnostic, and a labelled parenthesized

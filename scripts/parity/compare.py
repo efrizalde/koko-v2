@@ -162,6 +162,17 @@ RENDER_META = {b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"bKGD",
 KNOWN_CRITICAL = {b"IHDR", b"PLTE", b"IDAT", b"IEND"}
 
 
+def _bad_keyword(keyword):
+    """tEXt keyword rules, shared by the name fields of iCCP,
+    sPLT and pCAL: 1-79 printable Latin-1 bytes, no leading,
+    trailing or consecutive spaces."""
+    return not 1 <= len(keyword) <= 79 or any(
+        not (32 <= b <= 126 or 161 <= b <= 255)
+        for b in keyword) \
+        or keyword[:1] == b" " or keyword[-1:] == b" " \
+        or b"  " in keyword
+
+
 def decode_png(path):
     """Return (width, height, rgba_bytes). Raise PngError on trouble."""
     width, height, rgba, _meta = _decode_png(path)
@@ -357,6 +368,13 @@ def _decode_png(path):
             if ctype == b"pHYs" and chunk[8] > 1:
                 raise PngError("%s: bad pHYs unit %d"
                                % (path, chunk[8]))
+            if ctype == b"pHYs" and 0 in struct.unpack(
+                    ">II", chunk[:8]):
+                # Zero pixels-per-unit defines no density and
+                # no aspect ratio a reader can apply; identical
+                # copies compared as clean rendering metadata.
+                raise PngError("%s: pHYs pixels-per-unit is zero"
+                               % path)
             if ctype == b"sBIT":
                 want = {0: 1, 2: 3, 3: 3, 4: 2, 6: 4}.get(color_type)
                 cap = 8 if color_type == 3 else bit_depth
@@ -376,6 +394,16 @@ def _decode_png(path):
                         or chunk[0] >= len(palette) // 3):
                     raise PngError(
                         "%s: bKGD palette index out of range" % path)
+                if color_type != 3 and any(
+                        v > (1 << bit_depth) - 1
+                        for v in struct.unpack(
+                            ">%dH" % (length // 2), chunk)):
+                    # Gray/RGB bKGD samples are stored in two
+                    # bytes but range only to the bit depth:
+                    # 0xFFFF at 8 bits is a background no reader
+                    # renders, however identical both copies are.
+                    raise PngError(
+                        "%s: bKGD sample out of range" % path)
             if ctype == b"cICP" and (chunk[2] != 0 or chunk[3] > 1):
                 raise PngError("%s: bad cICP matrix/range" % path)
             if ctype == b"eXIf":
@@ -400,8 +428,13 @@ def _decode_png(path):
                                    % path)
             if ctype == b"iCCP":
                 nul = chunk.find(b"\x00")
-                if nul <= 0 or nul > 79 or nul + 1 >= length \
-                        or chunk[nul + 1] != 0:
+                if nul <= 0 or nul + 1 >= length \
+                        or chunk[nul + 1] != 0 \
+                        or _bad_keyword(chunk[:nul]):
+                    # The profile name follows tEXt keyword
+                    # rules; only its length was checked, so a
+                    # name with control bytes or double spaces
+                    # compared as clean rendering metadata.
                     raise PngError(
                         "%s: malformed iCCP profile header" % path)
                 try:
@@ -433,7 +466,7 @@ def _decode_png(path):
                 raise PngError("%s: %s chunk after IDAT"
                                % (path, ctype.decode("latin-1")))
             nul = chunk.find(b"\x00")
-            if nul <= 0 or nul > 79:
+            if nul <= 0 or _bad_keyword(chunk[:nul]):
                 raise PngError("%s: malformed %s name"
                                % (path, ctype.decode("latin-1")))
             key = ctype + b":" + chunk[:nul]
@@ -450,9 +483,33 @@ def _decode_png(path):
                     raise PngError(
                         "%s: bad sPLT entry table" % path)
             else:
-                # name, x0, x1, equation type, then parameters.
-                if length < nul + 1 + 10 \
-                        or chunk[nul + 9] > 3:
+                # name, x0, x1, equation type, parameter
+                # count, unit name, then NUL-separated ASCII
+                # float parameters. Only the equation byte was
+                # checked: x0 == x1, a parameter count that
+                # disagrees with the equation type, a missing
+                # unit terminator and non-float parameters all
+                # compared as clean calibration metadata.
+                if length < nul + 1 + 10:
+                    raise PngError("%s: malformed pCAL" % path)
+                x0, x1 = struct.unpack(
+                    ">ii", chunk[nul + 1:nul + 9])
+                equation, nparams = chunk[nul + 9], chunk[nul + 10]
+                want_params = {0: 2, 1: 3, 2: 3, 3: 4}.get(equation)
+                rest = chunk[nul + 11:]
+                unit_end = rest.find(b"\x00")
+                params = [] if unit_end < 0 else \
+                    rest[unit_end + 1:].split(b"\x00")
+                import re as _re
+                if x0 == x1 or want_params is None \
+                        or nparams != want_params \
+                        or unit_end < 0 \
+                        or len(params) != nparams or any(
+                            not _re.fullmatch(
+                                rb"[+-]?([0-9]+(\.[0-9]*)?"
+                                rb"|\.[0-9]+)([eE][+-]?[0-9]+)?", p)
+                            or not abs(float(p)) < float("inf")
+                            for p in params):
                     raise PngError("%s: malformed pCAL" % path)
             meta[key] = chunk
         elif ctype in (b"tEXt", b"zTXt", b"iTXt"):
@@ -464,11 +521,7 @@ def _decode_png(path):
             # a file strict readers reject.
             nul = chunk.find(b"\x00")
             keyword = chunk[:nul] if nul >= 0 else b""
-            if not 1 <= len(keyword) <= 79 or any(
-                    not (32 <= b <= 126 or 161 <= b <= 255)
-                    for b in keyword) \
-                    or keyword[:1] == b" " or keyword[-1:] == b" " \
-                    or b"  " in keyword:
+            if _bad_keyword(keyword):
                 raise PngError("%s: malformed %s keyword"
                                % (path, ctype.decode("latin-1")))
             rest = chunk[nul + 1:]
