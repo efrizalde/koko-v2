@@ -403,7 +403,15 @@ pub fn decode_entry(v: &Value) -> TranscriptEntry {
     let turn_id = get_str(v, "turn_id");
     let seq = get_i64(v, "seq");
     let at = get_str(v, "at");
-    match v.get("role").and_then(Value::as_str).unwrap_or_default() {
+    // Padding is not part of the role word: a padded role
+    // is that row, not an invisible unknown. Case stays
+    // exact, like every other wire spelling.
+    match v
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+    {
         "visual"
         | "browser_open"
         | "reverted"
@@ -494,7 +502,12 @@ pub fn decode_entry(v: &Value) -> TranscriptEntry {
 
 /// Decodes the marker-family entries (visuals, dividers, links).
 fn decode_marker_entry(v: &Value, turn_id: String, seq: i64, at: String) -> TranscriptEntry {
-    match v.get("role").and_then(Value::as_str).unwrap_or_default() {
+    match v
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+    {
         "visual" => TranscriptEntry::Visual {
             turn_id,
             seq,
@@ -586,6 +599,25 @@ mod tests {
             assert_eq!(e.seq(), 0, "{v}");
             assert_eq!(e.turn_id(), "", "{v}");
         }
+    }
+
+    #[test]
+    fn padded_role_decodes_as_that_row() {
+        // Padding is not part of the role word; the row must
+        // not vanish into Unknown. Marker roles included.
+        assert!(matches!(
+            decode_entry(&json!({"role": " user ", "seq": 1})),
+            TranscriptEntry::User { .. }
+        ));
+        assert!(matches!(
+            decode_entry(&json!({"role": "\tsession_cleared\n", "seq": 2})),
+            TranscriptEntry::SessionCleared { .. }
+        ));
+        // Case is still an exact wire spelling.
+        assert!(matches!(
+            decode_entry(&json!({"role": " User ", "seq": 3})),
+            TranscriptEntry::Unknown { .. }
+        ));
     }
 
     #[test]

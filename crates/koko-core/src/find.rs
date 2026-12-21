@@ -45,6 +45,22 @@ pub struct FindState {
     pub case_sensitive: bool,
 }
 
+/// Transcript order for hits: seq, then offset within the
+/// row, then part/item identity for same-offset matches.
+/// The daemon promises this order, but stepping and the
+/// reading-position landing both assume it, so a page that
+/// arrives shuffled must not step backwards through the
+/// transcript.
+fn sort_hits(hits: &mut [ThreadFindHit]) {
+    hits.sort_by(|a, b| {
+        a.seq
+            .cmp(&b.seq)
+            .then_with(|| a.offset.cmp(&b.offset))
+            .then_with(|| a.part.trim().cmp(b.part.trim()))
+            .then_with(|| a.item_id.trim().cmp(b.item_id.trim()))
+    });
+}
+
 /// Whether two hits are the same match: padding is not part
 /// of a part name or item id, so a padded repeat is a repeat.
 fn same_hit(a: &ThreadFindHit, b: &ThreadFindHit) -> bool {
@@ -91,6 +107,7 @@ impl FindState {
                 hits.push(hit);
             }
         }
+        sort_hits(&mut hits);
         self.hits = hits;
         self.truncated = result.truncated;
         // Seqs start at 0: a malformed negative watermark
@@ -134,6 +151,9 @@ impl FindState {
         }
         self.loading = false;
         self.error = None;
+        // Sorting the merged list can move the current hit;
+        // remember which hit it is, not just its index.
+        let current = self.current().cloned();
         let raw = u32::try_from(result.hits.len()).unwrap_or(u32::MAX);
         for hit in result.hits {
             // The part is part of the identity: one tool call
@@ -151,6 +171,10 @@ impl FindState {
         // reporting an older through-seq (or a malformed
         // negative one) must not rewind it.
         self.through_seq = self.through_seq.max(result.through_seq.max(0));
+        sort_hits(&mut self.hits);
+        if let Some(current) = current {
+            self.index = self.hits.iter().position(|h| same_hit(h, &current));
+        }
         if self.index.is_none() && !self.hits.is_empty() {
             self.index = Some(0);
         }
@@ -466,6 +490,30 @@ mod tests {
             Some((5, 4)),
         );
         assert_eq!(find.index, Some(1));
+    }
+
+    #[test]
+    fn shuffled_pages_sort_into_transcript_order() {
+        let mut find = FindState::new();
+        find.begin_search("x");
+        // A shuffled first page still steps forward through
+        // the transcript, and the reading landing follows
+        // transcript order, not arrival order.
+        find.apply_result(
+            result(vec![hit(9, 0), hit(1, 0), hit(5, 9), hit(5, 2)], true),
+            Some((5, 4)),
+        );
+        let order: Vec<(i64, u32)> = find.hits.iter().map(|h| (h.seq, h.offset)).collect();
+        assert_eq!(order, [(1, 0), (5, 2), (5, 9), (9, 0)]);
+        assert_eq!(find.current().map(|h| (h.seq, h.offset)), Some((5, 9)));
+        // An appended page that sorts before the current hit
+        // keeps the current hit selected, not its old index.
+        assert_eq!(find.begin_next_page(), Some(4));
+        assert!(find.append_result(result(vec![hit(3, 0), hit(12, 0)], false), 4));
+        let order: Vec<i64> = find.hits.iter().map(|h| h.seq).collect();
+        assert_eq!(order, [1, 3, 5, 5, 9, 12]);
+        assert_eq!(find.current().map(|h| (h.seq, h.offset)), Some((5, 9)));
+        assert_eq!(find.next_hit().map(|h| h.seq), Some(9));
     }
 
     #[test]

@@ -225,9 +225,13 @@ pub fn attention_items(
             .find(|kept| kept.thread_id == item.thread_id)
         {
             Some(kept) => {
+                // Same rank and instant: the copy that has
+                // seen more events is the live one, whichever
+                // order the daemon listed the copies in.
                 let wins = item.kind.rank() < kept.kind.rank()
                     || (item.kind.rank() == kept.kind.rank()
-                        && instant(&item.updated_at) > instant(&kept.updated_at));
+                        && (instant(&item.updated_at), item.last_seq)
+                            > (instant(&kept.updated_at), kept.last_seq));
                 if wins {
                     *kept = item;
                 }
@@ -245,7 +249,8 @@ pub fn attention_items(
             .rank()
             .cmp(&b.kind.rank())
             .then_with(|| instant(&b.updated_at).cmp(&instant(&a.updated_at)))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.updated_at.trim().cmp(a.updated_at.trim()))
+            .then_with(|| b.last_seq.cmp(&a.last_seq))
             .then_with(|| a.thread_id.cmp(&b.thread_id))
     });
     items
