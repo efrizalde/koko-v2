@@ -395,6 +395,18 @@ no parity claim; quality40 scripts slice still
 dirty/in flight; fork pin unchanged at
 `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested,
+not release-ready; honest estimate ~89%, not 90%), and again at `6ab0ab7` (round
+80 merged — docs52 `74ffbc0`, testscore54
+`ff25558`, tests64 `c97a5a6` (data 778 tests, core
+595 / client 121); CI run 50714249238 success
+10/10; latest seeded Geist numbers unchanged from
+MVP run 50701718111 — sidebar 94.65% / 94.58%,
+transcript 85.48% / 85.40%, composer 93.45% /
+93.57%, model-picker 90.45% / 91.34% light/dark,
+no parity claim; quality40 scripts slice still
+dirty/in flight; fork pin unchanged at
+`a6be2ba2be`; device test still zero, single-file
+`koko.exe` and unsigned installer device-untested,
 not release-ready; honest estimate ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

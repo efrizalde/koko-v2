@@ -280,15 +280,19 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-52 audit at
-integration `d80727f` (round 79 merged — docs51
+fork-tests wired `5dfaffa`; round-53 audit at
+integration `6ab0ab7` (round 80 merged — docs52 `74ffbc0`, testscore54
+`ff25558` (blank models/picks, alias shadowing,
+notes count), tests64 `c97a5a6` (settings first
+loads and stale listings settle; data 778 tests,
+core 595 / client 121); round 79 — docs51
 `f06418c`, testscore53 `f49ddf2` (queue order,
 tie-break tied rows/equal seqs), tests63 `89d879f`
 (detail/preview/handoff failures settle; data 774
 tests, core 595 / client 121); round 78 — docs50,
 testscore52 `3e5b263`, tests62 `62a5993`, then
 `3651936` fork slice 18 green MVP proof), CI run
-50708701535 success 10/10;
+50714249238 success 10/10;
 MVP run 50701718111 succeeded — first success
 after failures 50689079130, 50692839168, and
 50696426391 (integration `68a1c0a`; seeded Geist
