@@ -196,6 +196,8 @@ mod stale_login_tests;
 #[cfg(test)]
 mod stale_m8_tests;
 #[cfg(test)]
+mod stale_picker_tests;
+#[cfg(test)]
 mod stale_settings_tests;
 #[cfg(test)]
 mod stale_surface_tests;

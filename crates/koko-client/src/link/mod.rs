@@ -299,6 +299,10 @@ pub struct Link {
     /// itself instead of resurrecting a deselected thread.
     thread_sub_intent: Option<(String, u64)>,
     thread_sub_gen: u64,
+    /// Incomplete UTF-8 tail per terminal: PTY chunks split
+    /// multi-byte characters arbitrarily, so the tail waits
+    /// for its continuation instead of lossy-decoding to `�`.
+    terminal_carry: HashMap<String, Vec<u8>>,
     m8_next_seq: u64,
     latest_search_seq: u64,
     latest_git_log_seq: u64,
