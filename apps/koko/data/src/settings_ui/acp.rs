@@ -80,6 +80,13 @@ impl SettingsUi {
                 "",
             ));
         } else {
+            if !self.acp_registry_problem.is_empty() {
+                rows.push(note_row(
+                    "acp-registry-problem",
+                    &self.acp_registry_problem,
+                    "",
+                ));
+            }
             let filtered: Vec<&AcpRegistryAgent> = self
                 .acp_registry
                 .iter()

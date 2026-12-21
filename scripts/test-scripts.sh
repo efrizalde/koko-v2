@@ -2195,6 +2195,59 @@ printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]
 run bash "$VFIX/scripts/release/check-version.sh"
 expect_status "check-version literal escaped key is distinct" 0
 printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$VFIX/Cargo.toml"
+# The Inno installer's #ifndef version defaults are carriers
+# CI overrides with /D defines: drifted defaults passed every
+# check above and only surfaced in a manual ISCC build. A
+# commented-out define is not a define and must not count.
+mkdir -p "$VFIX/packaging/windows"
+write_iss_fixture() {
+  printf '; #define KokoVersion "9.9.9"\n#ifndef KokoVersion\n  #define KokoVersion "0.1.0"\n#endif\n#ifndef KokoVersionInfo\n  #define KokoVersionInfo "0.1.0.0"\n#endif\n[Setup]\nAppVersion={#KokoVersion}\nVersionInfoVersion={#KokoVersionInfo}\n' \
+    > "$VFIX/packaging/windows/koko.iss"
+}
+write_iss_fixture
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer defaults match" 0
+sed -i 's/#define KokoVersion "0.1.0"/#define KokoVersion "9.9.9"/' \
+  "$VFIX/packaging/windows/koko.iss"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer version default drift" 1
+expect_contains "check-version installer drift named" "koko.iss"
+write_iss_fixture
+sed -i 's/#define KokoVersionInfo "0.1.0.0"/#define KokoVersionInfo "9.9.9.0"/' \
+  "$VFIX/packaging/windows/koko.iss"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer version-info default drift" 1
+# An unguarded define overrides the CI /DKokoVersion value
+# with the default, however well the default itself matches;
+# so does a define in the #else branch of the guard.
+printf '#define KokoVersion "0.1.0"\n#ifndef KokoVersionInfo\n  #define KokoVersionInfo "0.1.0.0"\n#endif\n[Setup]\nAppVersion={#KokoVersion}\nVersionInfoVersion={#KokoVersionInfo}\n' \
+  > "$VFIX/packaging/windows/koko.iss"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer unguarded define" 1
+printf '#ifndef KokoVersion\n  #define KokoVersion "0.1.0"\n#else\n  #define KokoVersion "9.9.9"\n#endif\n#ifndef KokoVersionInfo\n  #define KokoVersionInfo "0.1.0.0"\n#endif\n[Setup]\nAppVersion={#KokoVersion}\nVersionInfoVersion={#KokoVersionInfo}\n' \
+  > "$VFIX/packaging/windows/koko.iss"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer else-branch define" 1
+# A literal AppVersion bypasses both macros; a second
+# case-variant define redefines the first in the
+# case-insensitive Inno preprocessor.
+write_iss_fixture
+sed -i 's/AppVersion={#KokoVersion}/AppVersion=9.9.9/' \
+  "$VFIX/packaging/windows/koko.iss"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer literal AppVersion" 1
+write_iss_fixture
+printf '#define KOKOVERSION "0.1.0"\n' \
+  >> "$VFIX/packaging/windows/koko.iss"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer duplicate define" 1
+# A directory wearing the carrier name is not absence.
+rm "$VFIX/packaging/windows/koko.iss"
+mkdir "$VFIX/packaging/windows/koko.iss"
+run bash "$VFIX/scripts/release/check-version.sh"
+expect_status "check-version installer carrier is a directory" 1
+rmdir "$VFIX/packaging/windows/koko.iss"
+rm -rf "$VFIX/packaging"
 
 echo "== check-exact-warnings =="
 make_text "$TMP/log0" "check ok"

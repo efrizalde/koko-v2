@@ -345,7 +345,7 @@ fn settings_first_load_failures_settle_instead_of_loading_forever() {
         (
             "settings.acp.registry",
             |k| k.settings_page.acp_registry_loaded,
-            |k| &k.settings_page.acp_problem,
+            |k| &k.settings_page.acp_registry_problem,
         ),
         (
             "settings.tokens",

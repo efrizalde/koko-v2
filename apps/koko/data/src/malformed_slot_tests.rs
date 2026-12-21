@@ -174,10 +174,10 @@ fn network_view_naming_no_lists_keeps_the_cache() {
     koko.settings_surface_event(&mut store, "settings.network_view", &json!({}));
     assert_eq!(koko.settings_page.network_machines.len(), 1);
     assert_eq!(koko.settings_page.network_fields.len(), 1);
-    assert!(!koko.settings_page.machines_problem.is_empty());
+    assert!(!koko.settings_page.network_view_problem.is_empty());
     // A refusal surfaces instead of folding nowhere.
     koko.settings_surface_failed(&mut store, "settings.network_view", "boom");
-    assert_eq!(koko.settings_page.machines_problem, "boom");
+    assert_eq!(koko.settings_page.network_view_problem, "boom");
     assert_eq!(koko.settings_page.network_fields.len(), 1);
 }
 

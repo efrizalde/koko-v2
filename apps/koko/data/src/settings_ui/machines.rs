@@ -17,16 +17,29 @@ impl SettingsUi {
         let mut sections = Vec::new();
 
         let mut machine_rows = Vec::new();
-        if self.network_status.is_none() {
-            if self.machines_problem.is_empty() {
-                machine_rows.push(note_row(
-                    "machines-loading",
-                    "Looking for machines\u{2026}",
-                    "",
-                ));
-            } else {
-                machine_rows.push(note_row("machines-problem", &self.machines_problem, ""));
-            }
+        // Problem lines render over the loaded list too:
+        // gated on no cache, a refused rename/pause/remove
+        // over loaded rows was silent. Each read's problem
+        // is its own slot, so none clears another's.
+        if self.network_status.is_none()
+            && self.machines_problem.is_empty()
+            && self.network_view_problem.is_empty()
+        {
+            machine_rows.push(note_row(
+                "machines-loading",
+                "Looking for machines\u{2026}",
+                "",
+            ));
+        }
+        if !self.machines_problem.is_empty() {
+            machine_rows.push(note_row("machines-problem", &self.machines_problem, ""));
+        }
+        if !self.network_view_problem.is_empty() {
+            machine_rows.push(note_row(
+                "machines-view-problem",
+                &self.network_view_problem,
+                "",
+            ));
         }
         let members: Vec<&Json> = status
             .get("members")
@@ -164,6 +177,13 @@ impl SettingsUi {
             );
             doctor.disabled = self.doctor_busy;
             network_rows.push(doctor);
+            if !self.doctor_problem.is_empty() {
+                network_rows.push(note_row(
+                    "machines-doctor-problem",
+                    &self.doctor_problem,
+                    "",
+                ));
+            }
             for check in &self.doctor_results {
                 network_rows.push(note_row(
                     &format!("doctor-{}", json_str(check, "id")),
@@ -278,6 +298,13 @@ impl SettingsUi {
             "machineAddSsh",
             "",
         ));
+        if !self.machine_code_problem.is_empty() {
+            code_rows.push(note_row(
+                "machines-code-problem",
+                &self.machine_code_problem,
+                "",
+            ));
+        }
         code_rows.push(button_row(
             "machines-show-code",
             "machines-show-code",

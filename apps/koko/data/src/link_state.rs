@@ -487,8 +487,8 @@ impl Koko {
         }
         if !page.acp_registry_loaded {
             page.acp_registry_loaded = true;
-            if page.acp_problem.is_empty() {
-                page.acp_problem = "connection lost".to_string();
+            if page.acp_registry_problem.is_empty() {
+                page.acp_registry_problem = "connection lost".to_string();
             }
         }
         if !page.tokens_loaded {
@@ -884,10 +884,34 @@ impl Koko {
             }
             LinkEvent::ProjectMap(map) => {
                 let current = self.m8_detail_answer_current("projects.map");
-                if current {
-                    self.m8_project_map = Some(canonical_map((**map).clone()));
+                if !current {
+                    return true;
                 }
-                current
+                // An answer naming no (or another) project
+                // settles like the failure fold: stored, it
+                // matched no panel, so the open map read
+                // "Loading…" forever and the error cleared.
+                // A loaded map for the open project stays,
+                // as on a refused refresh.
+                let map = canonical_map((**map).clone());
+                if self.m8_detail_kind == "map"
+                    && !same_id(&map.project_id, &self.m8_detail_project)
+                {
+                    if self
+                        .m8_project_map
+                        .as_ref()
+                        .is_none_or(|cached| cached.project_id != self.m8_detail_project)
+                    {
+                        self.m8_detail_kind.clear();
+                        self.m8_detail_project.clear();
+                        self.m8_retry_confirm = false;
+                    }
+                    self.m8_error = "Unable to load project map.".to_string();
+                    self.announce();
+                    return true;
+                }
+                self.m8_project_map = Some(map);
+                true
             }
             _ => return false,
         };

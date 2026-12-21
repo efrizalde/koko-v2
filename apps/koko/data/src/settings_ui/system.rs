@@ -247,7 +247,10 @@ impl SettingsUi {
             problem.test_id = "about-info-problem".to_string();
             rows.push(problem);
         }
-        if self.daemon_info.is_none() && !self.daemon_update_problem.is_empty() {
+        // Beside loaded info too: gated on no info, a
+        // refused update check was silent and the stale
+        // available version read current.
+        if !self.daemon_update_problem.is_empty() {
             let mut problem = note_row("about-problem", &self.daemon_update_problem, "");
             problem.test_id = "about-problem".to_string();
             rows.push(problem);
