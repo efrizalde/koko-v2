@@ -1,7 +1,21 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `e5f721f`
-(CI run 50740429525 success 10/10;
+State as of 2026-12-21 at integration HEAD `78ea8c2`
+(CI run 50742905652 success 10/10;
+round 88 merged at `78ea8c2` — docs60 `95e5fc2`,
+tests72 `9e65f50` (stale slot answers drop on
+remaining surfaces; +5 data tests), testscore62
+`f280c64` (json/cookie/auth privacy leaks,
+quoted-key secret catch; +2 core tests); MVP run
+50740258258 in progress at audit start, no result
+claimed (prior MVP run 50724873513 success);
+quality40 scripts slice still dirty/in flight, not
+merged; `settings.machines.info` dead call noted,
+not fixed in this docs round; transcript ~85.5%
+remains the largest parity gap; honest estimate
+~89-90%, not verified 90++, not release-ready,
+single-file `koko.exe` + unsigned installer
+device-untested by Grope (device test zero);
 round 87 merged at `e5f721f` — docs59 `8718103`,
 tests71 `202bc64` (stale dialog mutation answers
 drop; data 807->815 tests), testscore61 `7c6c1e8`
