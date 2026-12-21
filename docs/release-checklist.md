@@ -1,8 +1,21 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `7b5af4e`
+State at 2026-12-21, integration HEAD `9a114dd`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 101 merged at `9a114dd` — docs73 `475ddb6`,
+tests85 `eaa1f74` (account.usage failures settle,
+dead accounts.offers slot deleted; data 897 tests),
+testscore75 `8495632` (mask setter, labelled-id,
+obfuscated secret forms; core 649),
+quality47 `93c1ab6` (verdict/grouped-count
+silent passes closed; test-scripts +17 checks);
+CI run 50826809351 success all 10 jobs at
+`9a114dd`; transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 100 merged at `7b5af4e` — docs72 `f55e8a2`,
 tests84 `2dafa78` (settle unreadable info,
 activity, reclaim answers; data 892 tests),

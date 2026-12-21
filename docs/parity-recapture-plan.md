@@ -749,7 +749,21 @@ identity silent passes closed, test-scripts
 ~85.5% largest gap, nothing re-captured; device
 test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
-estimate ~89-90%, not verified 90++)
+estimate ~89-90%, not verified 90++), and again at
+`9a114dd` (round 101 merged — docs73 `475ddb6`,
+tests85 `eaa1f74` account.usage failures settle,
+dead accounts.offers slot deleted, data 897 tests;
+testscore75 `8495632` mask setter, labelled-id,
+obfuscated secret forms, core 649; quality47
+`93c1ab6` verdict/grouped-count silent passes
+closed, test-scripts +17 checks; CI run
+50826809351 success 10/10 at `9a114dd`; latest
+seeded Geist numbers unchanged (sidebar ~94.6,
+transcript ~85.5, composer ~93.5, model picker
+~90.5-91.3), transcript ~85.5% largest gap, nothing
+re-captured; device test still zero, unsigned
+exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

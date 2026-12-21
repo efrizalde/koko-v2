@@ -284,9 +284,11 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-73 audit at
-integration `7b5af4e` (CI run 50819233440 success
-all 10 jobs; earlier round-72 audit at `1513bbd`,
+fork-tests wired `5dfaffa`; round-74 audit at
+integration `9a114dd` (CI run 50826809351 success
+all 10 jobs; earlier round-73 audit at `7b5af4e`,
+CI run 50819233440 success all 10 jobs;
+earlier round-72 audit at `1513bbd`,
 CI run 50808588508 success all 10 jobs;
 earlier round-71 audit at `81b98fa`,
 CI run 50801989420 success all 10 jobs;
@@ -301,6 +303,19 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 101 merged at `9a114dd` — docs73 `475ddb6`,
+tests85 `eaa1f74` (account.usage failures settle,
+dead accounts.offers slot deleted; data 897 tests),
+testscore75 `8495632` (mask setter, labelled-id,
+obfuscated secret forms; core 649),
+quality47 `93c1ab6` (verdict/grouped-count
+silent passes closed; test-scripts +17 checks);
+CI run 50826809351 success all 10 jobs at
+`9a114dd`; transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 100 merged at `7b5af4e` — docs72 `f55e8a2`,
 tests84 `2dafa78` (settle unreadable info,
 activity, reclaim answers; data 892 tests),
