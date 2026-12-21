@@ -6574,6 +6574,50 @@ PYEOF
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/win-wrongface-dry"
 expect_status "dry-run loose Regular-as-Bold not real" 1
 
+echo "== q51 silent-pass gates =="
+# Fail/failure/problem verdict levels had no counter: an
+# error-only log in that vocabulary passed the ceiling.
+for verdict in 'failure: boom' 'FAIL: boom' 'failed: boom' \
+               'problem: boom'; do
+  printf 'check ok\n%s\n' "$verdict" > "$TMP/q51-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q51-exact.log"
+  expect_status "exact verdict '$verdict' rejected" 1
+done
+# Wrapped, labelled, arrow and grouped-digit summaries read
+# as zero or one warning.
+for summary in 'warnings [5]' 'warnings {5}' \
+               'warnings (total 5)' 'warnings -> 5' \
+               'warnings: 1_0' 'warnings: 1,000' \
+               '1,000 warnings' 'warning[check.x] (x5)'; do
+  printf 'check ok\n%s\n' "$summary" > "$TMP/q51-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q51-exact.log"
+  expect_status "exact summary '$summary' counted" 1
+done
+# A non-code bracket body swallowed the diagnostics inside
+# it; a raw invalid byte split the diagnostic word itself.
+printf 'warning[a warning: b warning: c]\n' > "$TMP/q51-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q51-exact.log"
+expect_status "exact bracket-swallowed warnings counted" 1
+printf 'warn\377ing: a\nwarn\377ing: b\n' > "$TMP/q51-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q51-exact.log"
+expect_status "exact raw-byte split warnings counted" 1
+printf 'warning[check.warning] finding: reported a warning\n' \
+  > "$TMP/q51-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q51-exact.log"
+expect_status "exact bracketed code still one warning" 0
+# The same raw byte split a canonical perf label so the
+# unitless spliced measurement matched nothing; a problem
+# diagnostic beside the PASS was ignored outright.
+head -n 6 "$perf_log" > "$TMP/q51-perf.log"
+printf 'build\377_rows: 999\nperf gate: PASS\n' >> "$TMP/q51-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q51-perf.log"
+expect_status "perf raw-byte label measurement rejected" 1
+head -n 6 "$perf_log" > "$TMP/q51-perf.log"
+printf 'problem: perf_gate crashed\nperf gate: PASS\n' \
+  >> "$TMP/q51-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q51-perf.log"
+expect_status "perf problem diagnostic rejected" 1
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

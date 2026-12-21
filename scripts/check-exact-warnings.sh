@@ -255,6 +255,22 @@ case "$clean" in
   *"$fw_a"*|*"$fw_b"*)
     clean=$(printf '%s\n' "$clean" | LC_ALL=C sed -e "$fw_sed") ;;
 esac
+# Whatever high bytes remain are not ASCII diagnostic text:
+# a raw invalid byte (warn<0xFF>ing:, a Latin-1 NBSP/soft
+# hyphen) or an unhandled Unicode letter/quote split the
+# diagnostic word exactly like ZWSP and counted zero. The
+# em/en dash and bullet/middot/ellipsis separators become
+# their ASCII separator first; every other high byte is
+# dropped, joining the ASCII it split. Message text loses
+# its non-ASCII, which counting never needed.
+emdash=$(printf '\342\200\224'); endash=$(printf '\342\200\223')
+bullet=$(printf '\342\200\242'); middot=$(printf '\302\267')
+ellipsis=$(printf '\342\200\246')
+clean=$(printf '%s\n' "$clean" \
+  | LC_ALL=C sed -e "s/$emdash/-/g" -e "s/$endash/-/g" \
+        -e "s/$bullet/:/g" -e "s/$middot/:/g" \
+        -e "s/$ellipsis/:/g" \
+  | tr -d '\200-\377')
 # Error diagnostics fail the gate even in logfile mode, where
 # there is no exit status to propagate: a saved log of a failed
 # check (errors, no warnings) would otherwise pass the ceiling
@@ -319,8 +335,17 @@ count_diag() { # <error|warning|fatal>
         matched = substr(line, RSTART, RLENGTH)
         line = substr(line, RSTART + RLENGTH)
         if (substr(matched, length(matched)) == "[") {
+          # Only a code-shaped bracket body is consumed: an
+          # unconditional skip to the first ] swallowed every
+          # diagnostic spliced inside it ("warning[a
+          # warning: b warning: c]" counted once). A body
+          # with spaces/colons is not a code, so scanning
+          # resumes inside it and inner diagnostics count.
           close_at = index(line, "]")
-          if (close_at > 0) line = substr(line, close_at + 1)
+          if (close_at > 0 &&
+              substr(line, 1, close_at - 1) ~ \
+                /^[a-z0-9_.-]+$/)
+            line = substr(line, close_at + 1)
         }
       }
     }
@@ -562,12 +587,18 @@ count_summary() { # <warning|error>
         }
         rest = substr(rest, RSTART + RLENGTH)
       }
+      # The repeat count after a bracketed code
+      # ("warning[check.x] (x5)") matched neither repeat
+      # pattern, which wanted the count right after the
+      # word, and read as the one diagnostic the bracketed
+      # spelling counts.
       rest = line
       while (match(rest, "(^|[^a-z])" word \
-                   "s?[ \t]*\\(x([0-9]+)\\)")) {
+                   "s?([ \t]*\\[[a-z0-9_.-]+\\])?" \
+                   "[ \t]*\\(x([0-9]+)\\)")) {
         seg = substr(rest, RSTART, RLENGTH)
-        if (match(seg, /[0-9]+/)) {
-          num = substr(seg, RSTART, RLENGTH)
+        if (match(seg, /x[0-9]+\)$/)) {
+          num = substr(seg, RSTART + 1, RLENGTH - 2)
           v = (length(num) > 9) ? 999999999 : num + 0
           if (v > best) best = v
         }
@@ -575,10 +606,12 @@ count_summary() { # <warning|error>
       }
       rest = line
       while (match(rest, "(^|[^a-z])" word \
-                   "s?[ \t]+x([0-9]+)([^a-z0-9]|$)")) {
+                   "s?([ \t]*\\[[a-z0-9_.-]+\\])?" \
+                   "[ \t]+x([0-9]+)([^a-z0-9]|$)")) {
         seg = substr(rest, RSTART, RLENGTH)
-        if (match(seg, /[0-9]+/)) {
-          num = substr(seg, RSTART, RLENGTH)
+        if (match(seg, /x[0-9]+[^0-9]*$/)) {
+          num = substr(seg, RSTART + 1)
+          sub(/[^0-9].*$/, "", num)
           v = (length(num) > 9) ? 999999999 : num + 0
           if (v > best) best = v
         }
@@ -673,6 +706,76 @@ count_summary() { # <warning|error>
         }
         rest = substr(rest, RSTART + RLENGTH)
       }
+      # Grouped digits ("warnings: 1,000", "warnings: 1_0",
+      # "1,000 warnings") read as their first group: ten
+      # and a thousand each passed a ceiling of 1 as the
+      # one diagnostic / one summary the plain patterns saw.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*" \
+                   "([0-9][0-9,_]*[0-9])")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9][0-9,_]*[0-9]$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          gsub(/[,_]/, "", num)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z0-9])" \
+                   "([0-9][0-9,_]*[0-9])[ \t]+" word \
+                   "s?([^a-z]|$)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9][0-9,_]*[0-9]/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          gsub(/[,_]/, "", num)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # A wrapped count with no colon ("warnings [5]",
+      # "warnings {5}", "warnings <5>") read as the one
+      # bracket diagnostic, and a labelled parenthesized
+      # count ("warnings (total 5)") as no diagnostic at
+      # all; an arrow summary ("warnings -> 5") likewise.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]*[\\[\\{<]([0-9]+)[\\]\\}>]")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]*([:=][ \t]*)?\\([ \t]*" \
+                   "(total|count)[ \t]*[:=]?[ \t]*" \
+                   "([0-9]+)[ \t]*\\)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s?[ \t]*(->|=>)[ \t]*([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
     }
     END { print best + 0 }'
 }
@@ -698,6 +801,15 @@ severes=$(count_diag severe)
 alerts=$(count_diag alert)
 emergencies=$(count_diag emergency)
 exceptions=$(count_diag exception)
+# Fail/failure/failed/problem are the verdict vocabulary
+# other gates print ("FAIL: ...", "failure: ...",
+# "problem: ..."): a log in only those spellings, with no
+# warning line, passed the ceiling with zero of everything
+# counted above.
+fails=$(count_diag fail)
+failures=$(count_diag failure)
+faileds=$(count_diag failed)
+problems=$(count_diag problem)
 # A crashed check saved to a log ("panic: ...", "thread ...
 # panicked at ...") has no error diagnostic either and passed
 # the ceiling exactly like a fatal-only log.
@@ -711,7 +823,8 @@ panics=$(printf '%s\n' "$clean" | awk '
   }
   END { print n + 0 }')
 errors=$((errors + fatals + errs + criticals + crits + severes \
-  + alerts + emergencies + exceptions + panics))
+  + alerts + emergencies + exceptions + fails + failures \
+  + faileds + problems + panics))
 error_summary=$(count_summary error)
 [ "$error_summary" -gt "$errors" ] && errors=$error_summary
 if [ "$errors" -gt 0 ]; then
