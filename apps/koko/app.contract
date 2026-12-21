@@ -1678,7 +1678,7 @@ component Koko
               button press=openSettings testId="rail-settings" aria-label="Settings" width="36px" height="36px" border-radius="9px" background-color=(settingsState.open ? "fill.railActive" : "transparent") border="none"
                 image "symbol:settings" color=(settingsState.open ? "text.primary" : "text.rail") width="15px" height="15px"
             // Workspace card.
-            row flex=1 min-width=0 margin="1px 9px 9px 1px" border-radius="12px" border="1px solid" border-color="edge.card" overflow="hidden" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
+            row flex=1 min-width=0 margin="1px 9px 9px 1px" border-radius="12px" border="1px solid" border-color="edge.card" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
               if sidebarOpen
                 column width=`${sidebarWidth}px` min-width="208px" box-sizing="border-box" background-color="surface.sidebar" display="flex" flex-direction="column" padding="8px 6px" gap=4 testId="sidebar"
                   row display="flex" align-items="center" gap=4 height="32px"
@@ -2965,7 +2965,7 @@ component Koko
                                 if perm.selected
                                   image "symbol:checkmark" color="text.secondary" width="15px" height="15px"
                         if modelOpen
-                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="322px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="6px" display="flex" flex-direction="row" gap=6 z-index=10 testId="model-picker"
+                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="404px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="6px" display="flex" flex-direction="row" gap=6 z-index=10 testId="model-picker"
                             column width="150px" display="flex" flex-direction="column" gap=2
                               row display="flex" align-items="center" gap=6 padding="4px 8px"
                                 image "symbol:star" color="text.secondary" width="15px" height="15px"
@@ -3532,7 +3532,7 @@ component Koko
                                 if perm.selected
                                   image "symbol:checkmark" color="text.secondary" width="15px" height="15px"
                         if modelOpen
-                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="322px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="6px" display="flex" flex-direction="row" gap=6 z-index=10 testId="model-picker"
+                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="404px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="6px" display="flex" flex-direction="row" gap=6 z-index=10 testId="model-picker"
                             column width="150px" display="flex" flex-direction="column" gap=2
                               row display="flex" align-items="center" gap=6 padding="4px 8px"
                                 image "symbol:star" color="text.secondary" width="15px" height="15px"
