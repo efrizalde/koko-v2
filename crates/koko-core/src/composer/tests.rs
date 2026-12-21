@@ -486,6 +486,37 @@ fn secret_assignment_name_must_be_a_component() {
 }
 
 #[test]
+fn secret_quoted_json_key_assignment_catches() {
+    let value = fake_key(40, 21);
+    // A pasted JSON config: the key's closing quote sits
+    // between the name and the separator, which used to
+    // slip the whole assignment past the catch.
+    let text = format!(r#"{{"api_key": "{value}", "debug": true}}"#);
+    let found = find_secret(&text).expect("json assignment");
+    assert_eq!(found.value, value);
+    assert_eq!(found.name, "API_KEY");
+    // Replacement takes the quoted key and value whole,
+    // leaving no stray quote behind (the stored token is
+    // space-padded against its non-whitespace neighbours).
+    assert_eq!(
+        found.replace_with_stored(&text, "API_KEY"),
+        r#"{ $API_KEY , "debug": true}"#
+    );
+    // Single-quoted and spaced spellings catch too.
+    for text in [
+        format!("{{'acme_token' : '{value}'}}"),
+        format!(r#"{{"acme_token" : {value}}}"#),
+    ] {
+        let found = find_secret(&text).expect(&text);
+        assert_eq!(found.value, value, "{text}");
+    }
+    // The name-component and entropy gates still apply
+    // behind quotes.
+    assert!(find_secret(&format!(r#"{{"monkey": "{value}"}}"#)).is_none());
+    assert!(find_secret(r#"{"api_key": "short"}"#).is_none());
+}
+
+#[test]
 fn secret_export_and_url_trailing_punctuation() {
     let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
     // `export` must be its own word: `notexport` keeps its

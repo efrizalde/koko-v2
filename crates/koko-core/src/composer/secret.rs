@@ -757,22 +757,30 @@ pub(super) fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
         if !secret_name_component(raw_name) {
             continue;
         }
-        let mut cursor = index + name_len;
-        cursor += text[cursor..]
-            .char_indices()
-            .find(|(_, c)| !c.is_whitespace())
-            .map_or(text.len() - cursor, |(offset, _)| offset);
+        let skip_ws = |from: usize| {
+            from + text[from..]
+                .char_indices()
+                .find(|(_, c)| !c.is_whitespace())
+                .map_or(text.len() - from, |(offset, _)| offset)
+        };
+        let mut cursor = skip_ws(index + name_len);
+        // A quoted key (`{"api_key": "…"}`) puts its closing
+        // quote between the name and the separator; a pasted
+        // JSON config slipped past the catch entirely.
+        let key_quote = text[cursor..]
+            .chars()
+            .next()
+            .filter(|c| *c == '"' || *c == '\'');
+        if let Some(quote) = key_quote {
+            cursor = skip_ws(cursor + quote.len_utf8());
+        }
         let Some(separator) = text[cursor..].chars().next() else {
             continue;
         };
         if separator != '=' && separator != ':' {
             continue;
         }
-        cursor += separator.len_utf8();
-        cursor += text[cursor..]
-            .char_indices()
-            .find(|(_, c)| !c.is_whitespace())
-            .map_or(text.len() - cursor, |(offset, _)| offset);
+        cursor = skip_ws(cursor + separator.len_utf8());
         let quote = text[cursor..]
             .chars()
             .next()
@@ -798,12 +806,18 @@ pub(super) fn assignment_candidate(text: &str) -> Option<SecretCandidate> {
             continue;
         }
         let name = to_env_name(raw_name).unwrap_or_else(|| "API_KEY".to_string());
+        // Replacing a quoted-key assignment must take its
+        // opening quote too, or a stray `"` is left behind.
+        let assignment_start = match key_quote {
+            Some(quote) if text[..index].ends_with(quote) => index - quote.len_utf8(),
+            _ => index,
+        };
         return Some(SecretCandidate {
             value_start,
             value_end,
             provider: "a key",
             name: name.clone(),
-            assignment_start: Some(index),
+            assignment_start: Some(assignment_start),
             assignment_name: Some(name),
         });
     }
