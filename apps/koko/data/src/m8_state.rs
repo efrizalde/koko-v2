@@ -248,11 +248,13 @@ impl Koko {
                     .map(|t| t.trim().to_string())
                     .filter(|t| !t.is_empty())
                     .collect();
-                if let Some(effect) = koko_core::projects::org_effect(
-                    &self.m8_editor.id,
-                    koko_core::projects::OrgAction::SetTags(tags),
-                    None,
-                ) {
+                if !self.m8_editor_save_in_flight()
+                    && let Some(effect) = koko_core::projects::org_effect(
+                        &self.m8_editor.id,
+                        koko_core::projects::OrgAction::SetTags(tags),
+                        None,
+                    )
+                {
                     self.note_m8_editor_call(effect.method, Some(self.m8_editor_save_tag()));
                     let out = self.link.call_m8(effect.method, effect.params);
                     self.send_frames(store, &out.send);
@@ -362,12 +364,16 @@ impl Koko {
     /// Sends an editor save, counting it against the open
     /// editor so its answer (and only its answer) closes
     /// that editor. A request that never built sends and
-    /// counts nothing.
+    /// counts nothing; a save already in flight for this
+    /// editor sends no duplicate behind it.
     pub(crate) fn send_m8_editor_save(
         &mut self,
         store: &mut Store,
         req: Option<projects::Request>,
     ) {
+        if self.m8_editor_save_in_flight() {
+            return;
+        }
         if let Some(req) = &req {
             self.note_m8_editor_call(req.method, Some(self.m8_editor_save_tag()));
         }
@@ -378,6 +384,7 @@ impl Koko {
     pub(crate) fn send_m8(&mut self, store: &mut Store, req: Option<projects::Request>) {
         if let Some(req) = req {
             self.note_m8_detail_ask(req.method);
+            self.note_m8_done_call(req.method);
             let out = self.link.call_m8(req.method, req.params);
             self.send_frames(store, &out.send);
         }
