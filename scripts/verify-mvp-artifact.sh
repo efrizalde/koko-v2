@@ -1957,10 +1957,13 @@ bundle_check() {
           *) bundle_reason=unexpected-entry; return 1 ;;
         esac
         # The OFL licence travels with the faces it covers; a
-        # blank or stub entry is not it.
+        # blank or stub entry is not it. No grep -q in a pipe:
+        # it exits on the first non-blank byte, dd takes
+        # SIGPIPE, and pipefail turns a real licence into
+        # missing-font-licence (MVP run 50850832381).
         if [ "$name" = "fonts/OFL.txt" ] && [ "$data_len" -ge 1 ] &&
            dd if="$path" bs=1 skip="$data_start" count="$data_len" \
-             2>/dev/null | grep -aq '[^[:space:]]'; then
+             2>/dev/null | grep -a '[^[:space:]]' >/dev/null; then
           have_licence=1
         fi ;;
       *)
@@ -2480,8 +2483,10 @@ EOF
 # not an entry. The central directory must list the payload.
 require_zip() {
   [ -f "$1" ] || return 0
+  # No grep -q in a pipe (SIGPIPE + pipefail, see the OFL
+  # licence check in bundle_check).
   if ! tail -c 65558 "$1" 2>/dev/null |
-       grep -aqF "$(printf 'PK\005\006')"; then
+       grep -aF "$(printf 'PK\005\006')" >/dev/null; then
     problems="$problems bad-zip:$2(no-end-of-central-directory)"
   elif ! zip_cd_has_entry "$1" "$3"; then
     problems="$problems bad-zip:$2(no-$3-entry)"
