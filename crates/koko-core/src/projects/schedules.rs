@@ -89,15 +89,22 @@ pub fn sort_schedules(schedules: &mut [&Schedule]) {
     // Next run by instant, not string (fractional seconds /
     // numeric offsets sort lexically wrong). No next run
     // still sorts first in its rank (the established
-    // order); a dated but unparseable stamp sorts after
-    // dated ones instead of by its raw spelling.
+    // order) — a blank stamp names no run either; a dated
+    // but unparseable stamp sorts after dated ones instead
+    // of by its raw spelling.
     let next_run = |s: &Schedule| match s
         .next_run_at
         .as_deref()
         .and_then(crate::sidebar::parse_rfc3339_ms)
     {
         Some(ms) => (1, ms),
-        None if s.next_run_at.is_none() => (0, 0),
+        None if s
+            .next_run_at
+            .as_deref()
+            .is_none_or(|at| at.trim().is_empty()) =>
+        {
+            (0, 0)
+        }
         None => (2, 0),
     };
     schedules.sort_by(|a, b| {
@@ -227,7 +234,9 @@ pub fn schedule_draft_problems(draft: &ScheduleDraft) -> Vec<String> {
 }
 
 fn valid_hhmm(time: &str) -> bool {
-    let Some((h, m)) = time.split_once(':') else {
+    // Padding around a wire time is not part of it, like
+    // the label above already treats it.
+    let Some((h, m)) = time.trim().split_once(':') else {
         return false;
     };
     // Digits only: u32 parsing alone accepts a leading

@@ -1011,7 +1011,7 @@ fn schedule_draft_problem_edges() {
         };
         assert_eq!(schedule_draft_problems(&draft).len(), 1, "{bad}");
     }
-    for good in ["00:00", "23:59"] {
+    for good in ["00:00", "23:59", " 09:00 "] {
         let mut draft = valid_draft();
         draft.timing = ScheduleTiming::Daily {
             time: good.to_string(),
@@ -1103,6 +1103,10 @@ fn sort_schedules_tie_breaks() {
     early.next_run_at = Some("2026-12-20T09:00:00Z".to_string());
     let mut unscheduled = schedule("s-none", "zzz");
     unscheduled.next_run_at = None;
+    // A blank stamp is no next run, not a dated-but-broken
+    // one sorting after every real instant.
+    let mut blank = schedule("s-blank", "yyy");
+    blank.next_run_at = Some("  ".to_string());
     let mut same_a = schedule("s-b", "same");
     same_a.next_run_at = early.next_run_at.clone();
     let mut same_b = schedule("s-a", "Same");
@@ -1120,6 +1124,7 @@ fn sort_schedules_tie_breaks() {
         waiting,
         retired,
         same_a,
+        blank,
         unscheduled,
         invalid,
         same_b,
@@ -1134,7 +1139,7 @@ fn sort_schedules_tie_breaks() {
     assert_eq!(
         ids,
         [
-            "s-inv", "s-none", "s-early", "s-a", "s-b", "s-late", "s-wait", "s-ret"
+            "s-inv", "s-none", "s-blank", "s-early", "s-a", "s-b", "s-late", "s-wait", "s-ret"
         ]
     );
 }

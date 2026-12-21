@@ -14,8 +14,7 @@ use crate::transcript::Usage;
 // ---- usage summary ----
 
 /// How `usage.summary` groups recorded turns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsageGroup {
     /// By provider kind.
     #[default]
@@ -33,9 +32,18 @@ pub enum UsageGroup {
     /// By day and hour (heatmap cells).
     DayHour,
     /// A grouping this client does not know.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(UsageGroup {
+    "provider" => Provider,
+    "model" => Model,
+    "day" => Day,
+    "thread" => Thread,
+    "project" => Project,
+    "hour" => Hour,
+    "day_hour" => DayHour
+});
 
 impl UsageGroup {
     /// Wire string. `Unknown` reads as the provider default, so

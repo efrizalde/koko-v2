@@ -132,8 +132,7 @@ impl Serialize for ScheduleMachine {
 }
 
 /// Whether runs share one kept thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ScheduleThreadPolicy {
     /// Every run is a message in one kept thread.
     Continue,
@@ -143,9 +142,14 @@ pub enum ScheduleThreadPolicy {
     /// Kept thread, fresh agent session per run.
     FreshSession,
     /// A policy this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ScheduleThreadPolicy {
+    "continue" => Continue,
+    "new_each" => NewEach,
+    "fresh_session" => FreshSession
+});
 
 impl ScheduleThreadPolicy {
     /// Whether runs keep one thread.
@@ -175,8 +179,7 @@ impl Serialize for ScheduleThreadPolicy {
 }
 
 /// How a run reaches a busy kept thread.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ScheduleDelivery {
     /// Queue behind the running turn.
     #[default]
@@ -184,9 +187,13 @@ pub enum ScheduleDelivery {
     /// Steer the running turn, or start when idle.
     SteerOrStart,
     /// A delivery this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ScheduleDelivery {
+    "queue" => Queue,
+    "steer_or_start" => SteerOrStart
+});
 
 impl ScheduleDelivery {
     /// Wire string. `Unknown` reads as the queue default, so it
@@ -208,8 +215,7 @@ impl Serialize for ScheduleDelivery {
 }
 
 /// What happens to runs missed while the daemon was down.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ScheduleMissed {
     /// Run once on return, however many were missed.
     #[default]
@@ -217,9 +223,13 @@ pub enum ScheduleMissed {
     /// Skip missed runs.
     Skip,
     /// A policy this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ScheduleMissed {
+    "run_once" => RunOnce,
+    "skip" => Skip
+});
 
 impl ScheduleMissed {
     /// Wire string. `Unknown` reads as the run-once default, so
@@ -693,8 +703,7 @@ pub struct SchedulesSetEnabledParams {
 }
 
 /// What deleting a schedule does with its run sessions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ScheduleSessionsOnDelete {
     /// Keep run threads.
     #[default]
@@ -704,9 +713,14 @@ pub enum ScheduleSessionsOnDelete {
     /// Delete run threads.
     Delete,
     /// A choice this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ScheduleSessionsOnDelete {
+    "keep" => Keep,
+    "archive" => Archive,
+    "delete" => Delete
+});
 
 impl ScheduleSessionsOnDelete {
     /// Wire string. `Unknown` reads as the keep default, so it

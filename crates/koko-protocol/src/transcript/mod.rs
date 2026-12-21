@@ -420,8 +420,7 @@ pub struct MediaRef {
 }
 
 /// How a media value was written before content addressing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MediaEncoding {
     /// Plain base64 of the bytes.
     #[default]
@@ -431,9 +430,13 @@ pub enum MediaEncoding {
     /// An encoding this client predates. It must not fail the
     /// whole `MediaRef` (and with it the transcript entry):
     /// the hash/mime/size still describe the stored bytes.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(MediaEncoding {
+    "base64" => Base64,
+    "data_url" => DataUrl
+});
 
 impl MediaEncoding {
     /// Wire string. `Unknown` reads as the base64 default, so

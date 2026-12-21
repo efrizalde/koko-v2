@@ -18,8 +18,7 @@ use crate::model::ProviderInstance;
 use crate::transcript::UserMessage;
 
 /// How much a provider may do without asking.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Default)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PermissionMode {
     /// Every mutating/executing tool call asks for approval.
     #[default]
@@ -31,9 +30,15 @@ pub enum PermissionMode {
     /// Nothing asks.
     FullAccess,
     /// A mode this client predates; treated as supervised.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(PermissionMode {
+    "supervised" => Supervised,
+    "accept-edits" => AcceptEdits,
+    "auto" => Auto,
+    "full-access" => FullAccess
+});
 
 impl PermissionMode {
     /// Wire string for this mode.
