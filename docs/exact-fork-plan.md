@@ -458,8 +458,8 @@ fork diff minimal for rebase.
     Device-untested; no parity claim follows.
 18. Editor authored fonts, inline Svg bound paint, baseline
     verdict: SLICES LANDED on fork (editor-fonts
-    c1ec15e716..29111f5612, svg-bound-paint 51c85e30e5,
-    dwrite-baseline 0462d21671; merged head cc081c42c0).
+    c1ec15e716..f432e78f26, svg-bound-paint 51c85e30e5,
+    dwrite-baseline 0462d21671; merged head bb30a5e2f7).
     Fields are offered to native painters in their authored
     face: the display host paints field text, caret, and
     selection via DirectWrite in the plan face instead of
@@ -497,15 +497,22 @@ fork diff minimal for rebase.
     fork-tests green in MVP run 50670956376 and the
     baseline pin in MVP run 50671090184; the editor slice
     was labels/form-desktop verified only, and its first
-    windows compile (MVP run 50679161379, merged head
-    7e8893f2a3) failed E0618 — field_layout's style
-    parameter shadowed the style() helper — fixed on the
-    editor branch (29111f5612, helper renamed label_style)
-    and re-merged at cc081c42c0 for the MVP fork-tests
-    step to prove (exact-linux pixels
-    a_native_painter_is_offered, exact-windows-editor
-    authored_pitch + caret_advance, exact-linux pictures
-    inline_svg, exact-windows --lib inline_). No data/
+    windows compiles failed in sequence — E0618 style and
+    pitch helper shadowing (50679161379, 50685023175),
+    caret top/height at the glyph box instead of the pitch
+    row (50689079130, 50692839168), and a form-bin borrow
+    (50696426391) — each fixed on the editor branch and
+    re-merged. MVP run 50701718111 (integration 68a1c0a,
+    fork head bb30a5e2f7) is green end to end: fork-tests
+    (exact-linux pixels a_native_painter_is_offered,
+    exact-windows-editor authored_pitch + caret_advance,
+    exact-linux pictures inline_svg, exact-windows --lib
+    inline_), check-plan/check-bundle exit 0, silent
+    install/uninstall, and seeded Geist captures at
+    sidebar 94.65/94.58, transcript 85.48/85.40, composer
+    93.45/93.57, model-picker 90.45/91.34 light/dark
+    similarity (mean-delta 2.90/3.33, 7.13/8.60,
+    3.34/3.50, 3.79/4.11). No data/
     logic pin bump: host/engine paint only, the module ABI
     is unchanged (pin stays a6be2ba2be; the host floats on
     koko-windows-host). Still named: redirecting image
