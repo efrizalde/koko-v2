@@ -256,6 +256,38 @@ impl Koko {
         }
     }
 
+    /// Counts one surface-settling mutation call as
+    /// issued, naming the project (and tidy-check
+    /// generation) it was issued for. A call the link
+    /// drops unsent (not live) never answers, so it must
+    /// not count: the next real answer would settle
+    /// against it instead of its own.
+    pub(crate) fn note_m8_mutation_call(
+        &mut self,
+        method: &'static str,
+        project: &str,
+        generation: u64,
+    ) {
+        if self.link.is_live() {
+            self.m8_mutation_calls
+                .push((method, project.to_string(), generation));
+        }
+    }
+
+    /// Settles the oldest in-flight mutation call of
+    /// `method` against its answer, returning the
+    /// (project, generation) it was issued for. `None`
+    /// when no counted call names the method: the answer
+    /// is no live surface's to settle.
+    pub(crate) fn settle_m8_mutation_call(&mut self, method: &str) -> Option<(String, u64)> {
+        let pos = self
+            .m8_mutation_calls
+            .iter()
+            .position(|(sent, _, _)| *sent == method)?;
+        let (_, project, generation) = self.m8_mutation_calls.remove(pos);
+        Some((project, generation))
+    }
+
     /// The socket died (or a fresh one replaced the link):
     /// every call that was in flight on it will never answer,
     /// and no failure event names them. Settle the loading /
@@ -273,6 +305,12 @@ impl Koko {
         // Editor saves in flight died too; their settles
         // must not close an editor opened after reconnect.
         self.m8_editor_calls.clear();
+        // Surface-settling mutations died too; their
+        // settles must not clear an offer checked after
+        // reconnect or re-ask a panel opened since, and
+        // the tidy-start guard they held clears with them.
+        self.m8_mutation_calls.clear();
+        self.m8_tidy_starting = false;
         // Cleared searches' in-flight answers died too;
         // their stale flags must not drop the first
         // answer after reconnect.

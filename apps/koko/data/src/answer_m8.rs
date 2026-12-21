@@ -358,6 +358,13 @@ impl Koko {
                     self.m8_tidy_project = id.clone();
                     self.m8_tidy_offer = None;
                     self.m8_tidy_note.clear();
+                    // A new check supersedes any start the
+                    // previous check issued: its done must
+                    // not settle this check's offer, and
+                    // its in-flight guard no longer holds
+                    // this check's start/snooze.
+                    self.m8_tidy_gen = self.m8_tidy_gen.wrapping_add(1);
+                    self.m8_tidy_starting = false;
                     let req = projects::notes_tidy_offer(&id);
                     self.send_m8(store, req);
                 }
@@ -365,16 +372,33 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "tidyStart" => {
-                if !self.m8_tidy_project.is_empty()
+                if !self.m8_tidy_starting
+                    && !self.m8_tidy_project.is_empty()
                     && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
                 {
                     let req = projects::notes_tidy_start(&self.m8_tidy_project);
+                    if req.is_some() && self.link.is_live() {
+                        // The offer stays live until the
+                        // start answers; hold the guard so
+                        // a second press sends nothing, and
+                        // count the call so its done settles
+                        // this check, not a later one. An
+                        // unsent start (link down) holds
+                        // nothing: it never answers.
+                        self.m8_tidy_starting = true;
+                        self.note_m8_mutation_call(
+                            koko_protocol::projects::methods::NOTES_TIDY_START,
+                            &self.m8_tidy_project.clone(),
+                            self.m8_tidy_gen,
+                        );
+                    }
                     self.send_m8(store, req);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "tidySnooze" => {
-                if !self.m8_tidy_project.is_empty()
+                if !self.m8_tidy_starting
+                    && !self.m8_tidy_project.is_empty()
                     && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
                 {
                     let req = projects::notes_tidy_snooze(&self.m8_tidy_project);

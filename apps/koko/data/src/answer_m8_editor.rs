@@ -402,6 +402,17 @@ impl Koko {
             }
             "rootsScanApplyMembers" => {
                 let req = self.scan_confirm_request();
+                // A member update's done re-asks the
+                // members panel only when that panel is
+                // this project's; count which project
+                // issued it. A group create answers as
+                // `ProjectAdded`, never a done.
+                if req
+                    .as_ref()
+                    .is_some_and(|req| req.method == "projects.update")
+                {
+                    self.note_m8_mutation_call("projects.update", &self.m8_editor.id.clone(), 0);
+                }
                 self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -443,6 +454,13 @@ impl Koko {
             }
             "projectMembersRetry" => {
                 let req = self.members_retry_request(projects::LargeCopy::Skip);
+                if req.is_some() {
+                    self.note_m8_mutation_call(
+                        "projects.members.retry",
+                        &self.m8_detail_project.clone(),
+                        0,
+                    );
+                }
                 self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -456,6 +474,13 @@ impl Koko {
             }
             "projectMembersRetryConfirm" => {
                 let req = self.members_retry_request(projects::LargeCopy::Copy);
+                if req.is_some() {
+                    self.note_m8_mutation_call(
+                        "projects.members.retry",
+                        &self.m8_detail_project.clone(),
+                        0,
+                    );
+                }
                 self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))

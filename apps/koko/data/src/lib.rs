@@ -174,6 +174,8 @@ mod malformed_slot_tests;
 #[cfg(test)]
 mod missing_number_tests;
 #[cfg(test)]
+mod mutation_settle_tests;
+#[cfg(test)]
 mod numeric_edge_tests;
 #[cfg(test)]
 mod open_bogus_tests;
@@ -280,6 +282,11 @@ struct M8Editor {
 /// for an editor save, the (kind, id, generation) saved.
 type M8EditorCall = (&'static str, Option<(String, String, u64)>);
 
+/// One counted mutation call whose done settles a surface:
+/// its method, the project it was issued for, and (tidy
+/// start only) the tidy-check generation it rode.
+type M8MutationCall = (&'static str, String, u64);
+
 pub struct Koko {
     link: Link,
     /// Resource index owning the daemon socket (captured from the
@@ -358,6 +365,21 @@ pub struct Koko {
     m8_tidy_offer: Option<koko_protocol::projects::TidyOffer>,
     m8_tidy_project: String,
     m8_tidy_note: String,
+    /// Bumped every tidy check, so a start counted against
+    /// one check never settles the next check's offer
+    /// (even a re-check of the same project).
+    m8_tidy_gen: u64,
+    /// A tidy start is in flight for the current check:
+    /// the offer stays live until it answers, so a second
+    /// start (or a snooze) must not send behind it.
+    m8_tidy_starting: bool,
+    /// Mutation calls in flight whose done settles a
+    /// surface (tidy start, members retry, scan-apply
+    /// member update), oldest first. The done names only
+    /// the method, so it settles in issue order against
+    /// this queue and acts only for the surface that
+    /// issued it, never the one open when it lands.
+    m8_mutation_calls: Vec<M8MutationCall>,
     /// Last `projects.browse` listing (folders-editor picker).
     m8_browse: Option<koko_protocol::projects::ProjectsBrowseResult>,
     /// Last `projects.scan_repos` result (folders-editor scan).
@@ -545,6 +567,9 @@ impl Default for Koko {
             m8_tidy_offer: None,
             m8_tidy_project: String::new(),
             m8_tidy_note: String::new(),
+            m8_tidy_gen: 0,
+            m8_tidy_starting: false,
+            m8_mutation_calls: Vec::new(),
             m8_browse: None,
             m8_scan: None,
             m8_scan_selected: Vec::new(),
