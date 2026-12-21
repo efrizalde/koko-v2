@@ -64,6 +64,51 @@ expect_no_file() { # <name> <path>
   if [ ! -e "$2" ]; then ok; else bad "$1: unexpected file $2"; fi
 }
 
+# stamp_logic_exports <path>: write a real PE export
+# directory into a make_file/forge_bundle dll fixture (PE32+
+# optional header at 88, one .text section VA 0x1000 raw at
+# 512): the exact_logic_* names the host resolves, sorted,
+# ordinals and function RVAs into the executable section.
+# A dll fixture without it encoded the silent pass where any
+# DLL-characteristic PE counted as the logic module.
+stamp_logic_exports() {
+  python3 - "$1" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+names = [b"exact_logic_abi", b"exact_logic_alloc",
+         b"exact_logic_call", b"exact_logic_create",
+         b"exact_logic_dealloc", b"exact_logic_destroy",
+         b"exact_logic_output", b"exact_logic_output_len"]
+base_off, base_rva = 512, 0x1000
+funcs_off = base_off + 40
+names_off = funcs_off + 4 * len(names)
+ordinals_off = names_off + 4 * len(names)
+strings_off = ordinals_off + 2 * len(names)
+strings = b"koko_logic.dll\0"
+name_rvas = []
+for name in names:
+    name_rvas.append(base_rva + strings_off - base_off
+                     + len(strings))
+    strings += name + b"\0"
+def rva(off):
+    return base_rva + off - base_off
+struct.pack_into("<I", data, 196, 16)  # NumberOfRvaAndSizes
+struct.pack_into("<II", data, 200, base_rva,
+                 strings_off + len(strings) - base_off)
+struct.pack_into("<IIHHIIIIIII", data, base_off,
+                 0, 0, 0, 0, rva(strings_off), 1,
+                 len(names), len(names), rva(funcs_off),
+                 rva(names_off), rva(ordinals_off))
+for i, name_rva in enumerate(name_rvas):
+    struct.pack_into("<I", data, funcs_off + 4 * i,
+                     base_rva + 0x400 + 16 * i)
+    struct.pack_into("<I", data, names_off + 4 * i, name_rva)
+    struct.pack_into("<H", data, ordinals_off + 2 * i, i)
+data[strings_off:strings_off + len(strings)] = strings
+open(path, "wb").write(bytes(data))
+PYEOF
+}
 # make_file <path> <bytes> [magic-prefix]
 make_file() {
   mkdir -p "$(dirname "$1")"
@@ -129,6 +174,10 @@ make_file() {
           dd of="$1" bs=1 seek=344 conv=notrunc 2>/dev/null
         printf '\000\002\000\000' |
           dd of="$1" bs=1 seek=348 conv=notrunc 2>/dev/null
+        case "$1" in
+          *.dll|*.DLL)
+            [ "$2" -ge 2048 ] && stamp_logic_exports "$1" ;;
+        esac
       fi
     fi
     if [ "$3" = PK ] && [ "$2" -ge 22 ]; then
@@ -1289,6 +1338,14 @@ for spec in specs:
     garbage_font = size.endswith(":garbagefont")
     if garbage_font:
         size = size[:-12]
+    # :noexp is the old dll shape (PE structure, no export
+    # directory); :missingexp drops one required name and
+    # :fwdexp forwards one to another dll.
+    dll_variant = ""
+    for suffix in (":noexp", ":missingexp", ":fwdexp"):
+        if size.endswith(suffix):
+            dll_variant = suffix[1:]
+            size = size[:-len(suffix)]
     data = bytearray(int(size))
     if name.endswith((".txt", ".md")):
         data = bytearray(b"x" * int(size))
@@ -1306,7 +1363,60 @@ for spec in specs:
             struct.pack_into("<H", data, 88, 0x20B)
             struct.pack_into("<H", data, 156, 3)
             data[328:336] = b".text\0\0\0"
-            struct.pack_into("<II", data, 344, len(data) - 512, 512)
+            # vsize/VA/raw size/raw ptr, characteristics
+            # CODE|EXECUTE|READ: the section shape make_file
+            # writes (VA 0 here made the entry a dll whose
+            # section maps nowhere).
+            struct.pack_into("<IIII", data, 336, len(data) - 512,
+                             0x1000, len(data) - 512, 512)
+            struct.pack_into("<I", data, 364, 0x60000020)
+            if dll_variant != "noexp" and len(data) >= 2048:
+                # Same export directory stamp_logic_exports
+                # writes into loose dll fixtures.
+                names = [b"exact_logic_abi",
+                         b"exact_logic_alloc",
+                         b"exact_logic_call",
+                         b"exact_logic_create",
+                         b"exact_logic_dealloc",
+                         b"exact_logic_destroy",
+                         b"exact_logic_output",
+                         b"exact_logic_output_len"]
+                if dll_variant == "missingexp":
+                    names[2] = b"exact_logic_cXll"
+                base_off, base_rva = 512, 0x1000
+                funcs_off = base_off + 40
+                names_off = funcs_off + 4 * len(names)
+                ordinals_off = names_off + 4 * len(names)
+                strings_off = ordinals_off + 2 * len(names)
+                strings = b"koko_logic.dll\0"
+                name_rvas = []
+                for export_name in names:
+                    name_rvas.append(
+                        base_rva + strings_off - base_off
+                        + len(strings))
+                    strings += export_name + b"\0"
+                def rva(off):
+                    return base_rva + off - base_off
+                struct.pack_into("<I", data, 196, 16)
+                struct.pack_into(
+                    "<II", data, 200, base_rva,
+                    strings_off + len(strings) - base_off)
+                struct.pack_into(
+                    "<IIHHIIIIIII", data, base_off,
+                    0, 0, 0, 0, rva(strings_off), 1,
+                    len(names), len(names), rva(funcs_off),
+                    rva(names_off), rva(ordinals_off))
+                for i, name_rva in enumerate(name_rvas):
+                    struct.pack_into(
+                        "<I", data, funcs_off + 4 * i,
+                        base_rva if dll_variant == "fwdexp"
+                        and i == 0 else base_rva + 0x400 + 16 * i)
+                    struct.pack_into(
+                        "<I", data, names_off + 4 * i, name_rva)
+                    struct.pack_into(
+                        "<H", data, ordinals_off + 2 * i, i)
+                data[strings_off:
+                     strings_off + len(strings)] = strings
     if name.endswith((".ttf", ".otf", ".ttc")):
         if garbage_font:
             # Magic over padding: the face that verified real
@@ -5502,6 +5612,140 @@ sed -i "s|^  koko.exe  [0-9]* bytes|  koko.exe  $koko_new_size bytes|" \
   "$TMP/dry-missing-face/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-missing-face"
 expect_status "dry-run missing bundled face rejected" 1
+
+echo "== logic dll exports =="
+# PE structure alone counted any DLL-characteristic image as
+# koko_logic.dll: another cdylib renamed, or this one with
+# its export section zeroed/truncated, bundled and verified
+# real while the host's GetProcAddress(exact_logic_*) refuses
+# it on the tester's machine. Every gate that names the
+# module -- bundler input, verifier loose/bundled/release-lib,
+# dry-run mirror -- must check the export directory.
+cp "$bs/koko_logic.dll" "$bs/noexp.dll"
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$bs/noexp.dll" bs=1 seek=200 conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/noexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll without export directory rejected" 2
+expect_contains "no-export dll named" "no export directory"
+cp "$bs/koko_logic.dll" "$bs/missingexp.dll"
+python3 - "$bs/missingexp.dll" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+at = data.index(b"exact_logic_call\0")
+data[at:at + 16] = b"exact_logic_cXll"
+open(path, "wb").write(bytes(data))
+PYEOF
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/missingexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll missing one export rejected" 2
+expect_contains "missing export named" "exact_logic_call"
+cp "$bs/koko_logic.dll" "$bs/fwdexp.dll"
+# Function table at 552: point exact_logic_abi back into the
+# export directory, the forwarder-string shape.
+printf '\000\020\000\000' |
+  dd of="$bs/fwdexp.dll" bs=1 seek=552 conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/fwdexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll with forwarded export rejected" 2
+expect_contains "forwarded export named" "forwarder"
+cp "$bs/koko_logic.dll" "$bs/unsortedexp.dll"
+python3 - "$bs/unsortedexp.dll" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+first, second = struct.unpack_from("<II", data, 584)
+struct.pack_into("<II", data, 584, second, first)
+open(path, "wb").write(bytes(data))
+PYEOF
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/unsortedexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll with unsorted exports rejected" 2
+expect_contains "unsorted exports named" "not sorted"
+# Verifier: loose module beside a valid bundle, and the
+# bundled copy itself (missing/forwarder variants).
+cp -R "$TMP/win-real" "$TMP/win-noexp-loose"
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$TMP/win-noexp-loose/koko_logic.dll" bs=1 seek=200 \
+    conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-noexp-loose"
+expect_status "windows-exact loose dll without exports invalid" 1
+expect_contains "loose no-export dll named" \
+  "bad-logic-exports:koko_logic.dll"
+cp -R "$TMP/win-real" "$TMP/win-missingexp-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-missingexp-bundle/koko.exe" \
+  "$TMP/win-missingexp-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:missingexp \
+  $forge_faces fonts/OFL.txt=100
+verify windows-exact "$TMP/win-missingexp-bundle"
+expect_status "windows-exact bundled dll missing export invalid" 1
+expect_contains "bundled missing export named" "bad-dll-exports"
+cp -R "$TMP/win-real" "$TMP/win-fwdexp-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-fwdexp-bundle/koko.exe" \
+  "$TMP/win-fwdexp-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:fwdexp \
+  $forge_faces fonts/OFL.txt=100
+verify windows-exact "$TMP/win-fwdexp-bundle"
+expect_status "windows-exact bundled forwarded export invalid" 1
+expect_contains "bundled forwarded export named" "bad-dll-exports"
+# Release-lib payload wearing the module's name.
+d=$TMP/lib-noexp
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.dll" 200000 MZ
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$d/libkoko_logic.dll" bs=1 seek=200 conv=notrunc 2>/dev/null
+verify release-lib "$d"
+expect_status "release-lib logic dll without exports invalid" 1
+expect_contains "release-lib no-export dll named" \
+  "bad-logic-exports:libkoko_logic.dll"
+# A stray module-named dll in another kind's tree is the
+# same mislabelled bits, not a generic extra payload.
+cp -R "$TMP/mac-real" "$TMP/mac-noexp-dll"
+make_file "$TMP/mac-noexp-dll/koko_logic.dll" 200000 MZ
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$TMP/mac-noexp-dll/koko_logic.dll" bs=1 seek=200 \
+    conv=notrunc 2>/dev/null
+verify macos "$TMP/mac-noexp-dll"
+expect_status "macos stray dll without exports invalid" 1
+expect_contains "stray no-export dll named" \
+  "bad-logic-exports:koko_logic.dll"
+# Dry-run mirrors loose, bundled and release-lib: forged
+# manifests/sums regenerated so only the export gate fails.
+cp -R "$TMP/win-real" "$TMP/dry-noexp-loose"
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$TMP/dry-noexp-loose/koko_logic.dll" bs=1 seek=200 \
+    conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-noexp-loose"
+update_manifest_hash "$TMP/dry-noexp-loose" koko_logic.dll
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-noexp-loose"
+expect_status "dry-run loose dll without exports rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-noexp-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/dry-noexp-bundle/koko.exe" \
+  "$TMP/dry-noexp-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:noexp \
+  $forge_faces fonts/OFL.txt=100
+regen_sums "$TMP/dry-noexp-bundle"
+update_manifest_hash "$TMP/dry-noexp-bundle" koko.exe
+koko_new_size=$(wc -c < "$TMP/dry-noexp-bundle/koko.exe" | tr -d ' ')
+sed -i "s|^  koko.exe  [0-9]* bytes|  koko.exe  $koko_new_size bytes|" \
+  "$TMP/dry-noexp-bundle/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-noexp-bundle"
+expect_status "dry-run bundled dll without exports rejected" 1
+d=$TMP/dry-lib-noexp
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.dll" 200000 MZ
+verify release-lib "$d"
+expect_status "release-lib logic dll with exports real" 0
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$d/libkoko_logic.dll" bs=1 seek=200 conv=notrunc 2>/dev/null
+regen_sums "$d"
+update_manifest_hash "$d" libkoko_logic.dll
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run release-lib dll without exports rejected" 1
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot

@@ -336,6 +336,171 @@ require_font_structure() {
     problems="$problems bad-font-structure:$2"
 }
 
+# logic_exports_ok <path> <offset> <length>: the PE slice is
+# the exact logic module, mirroring bundle-windows-exe.py
+# check_logic_exports. PE structure alone counted any
+# DLL-characteristic image as koko_logic.dll: the host
+# resolves the exact_logic_* exports by name with
+# GetProcAddress and refuses a dll without them (another
+# cdylib renamed, or this one truncated in its export
+# section), so the export directory -- names sorted for the
+# binary search, ordinals inside the function table, each
+# required name landing on code in an executable section,
+# not a forwarder string -- is the identity evidence.
+# python3 stdlib only; a missing python3 fails closed.
+logic_exports_ok() {
+  python3 - "$1" "$2" "$3" <<'PYEOF_EXPORTS'
+import struct
+import sys
+
+path, offset, length = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+try:
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        data = fh.read(length)
+except OSError:
+    sys.exit(1)
+if len(data) != length:
+    sys.exit(1)
+
+REQUIRED_EXPORTS = (
+    b"exact_logic_abi",
+    b"exact_logic_alloc",
+    b"exact_logic_call",
+    b"exact_logic_create",
+    b"exact_logic_dealloc",
+    b"exact_logic_destroy",
+    b"exact_logic_output",
+    b"exact_logic_output_len",
+)
+
+
+def logic_exports_problem(data: bytes) -> str | None:
+    """None when the PE export directory carries every export
+    the host resolves by name, else why not. PE structure
+    alone counted any DLL-characteristic image as the logic
+    module: the export directory is the identity evidence,
+    and its tables must be the ones GetProcAddress walks --
+    names sorted for its binary search, ordinals inside the
+    function table, and each required name landing on code
+    in an executable section, not on a forwarder string
+    pointing at some other dll's function."""
+    if len(data) < 64 or not data.startswith(b"MZ"):
+        return "no DOS header"
+    (off,) = struct.unpack_from("<I", data, 60)
+    if off < 64 or off + 24 > len(data) or data[off:off + 4] != b"PE\0\0":
+        return "no PE signature"
+    sections = struct.unpack_from("<H", data, off + 6)[0]
+    (opt_size,) = struct.unpack_from("<H", data, off + 20)
+    (opt_magic,) = struct.unpack_from("<H", data, off + 24)
+    if opt_magic == 0x20B:
+        dirs_at = off + 24 + 112
+    elif opt_magic == 0x10B:
+        dirs_at = off + 24 + 96
+    else:
+        return "bad optional header"
+    if opt_size < dirs_at - (off + 24) + 8 \
+            or dirs_at + 8 > len(data):
+        return "no export data directory"
+    (num_dirs,) = struct.unpack_from("<I", data, dirs_at - 4)
+    export_rva, export_size = struct.unpack_from("<II", data, dirs_at)
+    if num_dirs < 1 or export_rva == 0 or export_size < 40:
+        return "no export directory"
+    table = off + 24 + opt_size
+    if not 1 <= sections <= 96 or table + sections * 40 > len(data):
+        return "section table outside file"
+    spans = []
+    for i in range(sections):
+        vsize, va, raw_size, raw_ptr = struct.unpack_from(
+            "<IIII", data, table + i * 40 + 8)
+        (sec_chars,) = struct.unpack_from(
+            "<I", data, table + i * 40 + 36)
+        spans.append((va, max(vsize, raw_size), raw_size,
+                      raw_ptr, sec_chars))
+
+    def rva_off(rva: int, length: int) -> tuple[int, int] | None:
+        # The section whose virtual span holds the RVA is the
+        # mapping the loader uses; the bytes must also lie in
+        # that section's raw data inside the file (a span
+        # padded past raw_size is zeroes, not a table).
+        for va, span, raw_size, raw_ptr, sec_chars in spans:
+            if va <= rva < va + span:
+                delta = rva - va
+                if delta + length > raw_size \
+                        or raw_ptr + delta + length > len(data):
+                    return None
+                return raw_ptr + delta, sec_chars
+        return None
+
+    def read_name(rva: int) -> bytes | None:
+        got = rva_off(rva, 1)
+        if got is None:
+            return None
+        start = got[0]
+        end = data.find(b"\0", start, start + 513)
+        if end <= start:
+            return None
+        name = data[start:end]
+        if any(c < 0x21 or c > 0x7E for c in name):
+            return None
+        return name
+
+    got = rva_off(export_rva, 40)
+    if got is None:
+        return "export directory outside file"
+    (_chars, _stamp, _major, _minor, name_rva, _base,
+     num_funcs, num_names, addr_funcs, addr_names,
+     addr_ordinals) = struct.unpack_from("<IIHHIIIIIII", data, got[0])
+    if num_funcs < len(REQUIRED_EXPORTS) \
+            or num_names < len(REQUIRED_EXPORTS) \
+            or num_names > num_funcs or num_funcs > 0x100000:
+        return "export table declares too few functions"
+    if name_rva and read_name(name_rva) is None:
+        return "export directory name outside file"
+    tables = []
+    for addr, count, width in ((addr_funcs, num_funcs, 4),
+                               (addr_names, num_names, 4),
+                               (addr_ordinals, num_names, 2)):
+        got = rva_off(addr, count * width)
+        if got is None:
+            return "export table outside file"
+        tables.append(got[0])
+    funcs_at, names_at, ordinals_at = tables
+    seen: list[bytes] = []
+    for i in range(num_names):
+        (name_rva_i,) = struct.unpack_from("<I", data, names_at + 4 * i)
+        name = read_name(name_rva_i)
+        if name is None:
+            return "export name outside file"
+        if seen and name <= seen[-1]:
+            return "export names not sorted for GetProcAddress"
+        seen.append(name)
+        (ordinal,) = struct.unpack_from(
+            "<H", data, ordinals_at + 2 * i)
+        if ordinal >= num_funcs:
+            return "export ordinal outside function table"
+        (func_rva,) = struct.unpack_from(
+            "<I", data, funcs_at + 4 * ordinal)
+        if func_rva == 0:
+            return "named export has no function"
+        if name in REQUIRED_EXPORTS:
+            if export_rva <= func_rva < export_rva + export_size:
+                return f"export {name.decode()} is a forwarder"
+            target = rva_off(func_rva, 1)
+            if target is None or not target[1] & 0x20000000:
+                return f"export {name.decode()} not in " \
+                    "executable section"
+    missing = [name.decode() for name in REQUIRED_EXPORTS
+               if name not in seen]
+    if missing:
+        return f"missing exports {missing}"
+    return None
+
+
+sys.exit(0 if logic_exports_problem(data) is None else 1)
+PYEOF_EXPORTS
+}
+
 # require_nonblank <path> <label>: a log/README of one newline is
 # no evidence anything ran; size >= 1 counted it as a companion.
 require_nonblank() {
@@ -992,6 +1157,11 @@ bundle_check() {
           { bundle_reason=trivial-koko_logic.dll; return 1; }
         pe_at_ok "$path" "$data_start" "$data_len" dll ||
           { bundle_reason=bad-dll-pe; return 1; }
+        # A PE dll without the exact_logic_* exports is not
+        # the logic module (see logic_exports_ok): the host
+        # refuses it on the tester's machine.
+        logic_exports_ok "$path" "$data_start" "$data_len" ||
+          { bundle_reason=bad-dll-exports; return 1; }
         # An ARM64 module in an x64 host (or the reverse) is a
         # PE the loader refuses in-process; the bundler rejects
         # it, so a forged/stale bundle must not pass here.
@@ -1898,6 +2068,19 @@ case "$kind" in
          [ "$pe_machine" != "$host_machine" ]; then
         problems="$problems dll-machine-mismatch:koko_logic.dll"
       fi
+      # The loose module the README points the host at must
+      # carry the exact_logic_* exports it resolves by name,
+      # like the bundled copy (see logic_exports_ok).
+      if [ -f "$dir/koko_logic.dll" ]; then
+        dll_size=$(size_of "$dir/koko_logic.dll")
+        case "$dll_size" in
+          ''|*[!0-9]*) ;;
+          *)
+            logic_exports_ok "$dir/koko_logic.dll" 0 "$dll_size" ||
+              problems="$problems bad-logic-exports:koko_logic.dll"
+            ;;
+        esac
+      fi
       status=real
       detail="Exact Windows preview bits present (data:/symbol: images render, routed text fields type, live refresh works; no degrade flag needed or exists (fork 348a723a19), koko.exe is the single-file double-click build (plan+dll+fonts bundled, no terminal or env vars) and koko-setup.exe is its unsigned per-user Inno Setup installer (silent install/uninstall tested in CI, SmartScreen warns until a code-signing cert exists); declared fetches/handlers, decorations, row insets, window-policy work; drag-over dispatch landed (fork 82036c8df3, device-untested); attachment upload body_from crosses the module seam (fork 09018564b8, device-untested); untested on a real device, not a usable app claim yet)"
     else
@@ -2042,7 +2225,24 @@ case "$kind" in
       case "$name" in
         *.dll|*.exe)
           require_magic "$payload" MZ "$(safe_label "$payload")"
-          require_pe "$payload" "$(safe_label "$payload")" ;;
+          require_pe "$payload" "$(safe_label "$payload")"
+          # A payload wearing the logic module's name is
+          # that module or it is mislabelled bits: the
+          # exact_logic_* exports are its identity (other
+          # workspace libraries keep the generic PE gate).
+          case "$name" in
+            koko_logic.dll|libkoko_logic.dll)
+              payload_size=$(size_of "$payload")
+              case "$payload_size" in
+                ''|*[!0-9]*) ;;
+                *)
+                  logic_exports_ok "$payload" 0 "$payload_size" ||
+                    problems="$problems bad-logic-exports:$(safe_label "$payload")"
+                  ;;
+              esac
+              ;;
+          esac
+          ;;
         # Structural ELF/Mach-O, not magic alone: a padded
         # magic stub is not a library a loader can map.
         *.so|*.so.*)
@@ -2120,7 +2320,18 @@ case "$kind" in
       case "$lower" in
         *.exe|*.dll)
           require_magic "$payload" MZ "$rel"
-          require_pe "$payload" "$rel" ;;
+          require_pe "$payload" "$rel"
+          # Name identity anywhere in the tree, as in the
+          # release-lib scan: a stray koko_logic.dll without
+          # the module's exports is mislabelled bits.
+          case "$lower" in
+            koko_logic.dll|libkoko_logic.dll)
+              [ -n "$pe_reason" ] ||
+                logic_exports_ok "$payload" 0 "$payload_size" ||
+                problems="$problems bad-logic-exports:$rel"
+              ;;
+          esac
+          ;;
         *.zip|*.msix|*.apk|*.aab)
           require_magic "$payload" PK "$rel"
           zip_cd_has_entry "$payload" "" ||

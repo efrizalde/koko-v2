@@ -21,8 +21,11 @@ a koko.exe the verifier then rejected (or, for a missing face,
 one that silently fell back to Segoe UI for that weight), and
 a font face was four magic bytes over padding -- a truncated
 or bit-flipped Geist bundled and verified as a real face while
-DirectWrite refused it. Exit 2 on any invalid input, with no
-output file written or replaced.
+DirectWrite refused it, and any DLL-characteristic PE counted
+as the logic module although the host resolves the
+exact_logic_* exports by name and refuses a dll without them.
+Exit 2 on any invalid input, with no output file written or
+replaced.
 """
 
 import os
@@ -52,6 +55,22 @@ REQUIRED_FACES = (
     "GeistMono-Regular.ttf",
 )
 FONT_LICENCE = "OFL.txt"
+# The exports the Windows host resolves by name with
+# GetProcAddress before it runs a single turn (fork
+# host/windows/src/module.rs resolve()): a dll without them
+# -- any other cdylib renamed koko_logic.dll, or this one
+# truncated in its export section -- is a PE the loader maps
+# and the host then refuses, exactly like a stub.
+REQUIRED_EXPORTS = (
+    b"exact_logic_abi",
+    b"exact_logic_alloc",
+    b"exact_logic_call",
+    b"exact_logic_create",
+    b"exact_logic_dealloc",
+    b"exact_logic_destroy",
+    b"exact_logic_output",
+    b"exact_logic_output_len",
+)
 # Non-face companions the staged fonts dir carries (OFL.txt).
 # Anything else -- an .exe/.dll dropped into fonts/ -- would be
 # extracted under LocalAppData beside the real module.
@@ -210,6 +229,137 @@ def check_pe(data: bytes, label: str, path: Path,
     if not entry_ok:
         fail("entry point outside executable section")
     return machine
+
+
+def logic_exports_problem(data: bytes) -> str | None:
+    """None when the PE export directory carries every export
+    the host resolves by name, else why not. PE structure
+    alone counted any DLL-characteristic image as the logic
+    module: the export directory is the identity evidence,
+    and its tables must be the ones GetProcAddress walks --
+    names sorted for its binary search, ordinals inside the
+    function table, and each required name landing on code
+    in an executable section, not on a forwarder string
+    pointing at some other dll's function."""
+    if len(data) < 64 or not data.startswith(b"MZ"):
+        return "no DOS header"
+    (off,) = struct.unpack_from("<I", data, 60)
+    if off < 64 or off + 24 > len(data) or data[off:off + 4] != b"PE\0\0":
+        return "no PE signature"
+    sections = struct.unpack_from("<H", data, off + 6)[0]
+    (opt_size,) = struct.unpack_from("<H", data, off + 20)
+    (opt_magic,) = struct.unpack_from("<H", data, off + 24)
+    if opt_magic == 0x20B:
+        dirs_at = off + 24 + 112
+    elif opt_magic == 0x10B:
+        dirs_at = off + 24 + 96
+    else:
+        return "bad optional header"
+    if opt_size < dirs_at - (off + 24) + 8 \
+            or dirs_at + 8 > len(data):
+        return "no export data directory"
+    (num_dirs,) = struct.unpack_from("<I", data, dirs_at - 4)
+    export_rva, export_size = struct.unpack_from("<II", data, dirs_at)
+    if num_dirs < 1 or export_rva == 0 or export_size < 40:
+        return "no export directory"
+    table = off + 24 + opt_size
+    if not 1 <= sections <= 96 or table + sections * 40 > len(data):
+        return "section table outside file"
+    spans = []
+    for i in range(sections):
+        vsize, va, raw_size, raw_ptr = struct.unpack_from(
+            "<IIII", data, table + i * 40 + 8)
+        (sec_chars,) = struct.unpack_from(
+            "<I", data, table + i * 40 + 36)
+        spans.append((va, max(vsize, raw_size), raw_size,
+                      raw_ptr, sec_chars))
+
+    def rva_off(rva: int, length: int) -> tuple[int, int] | None:
+        # The section whose virtual span holds the RVA is the
+        # mapping the loader uses; the bytes must also lie in
+        # that section's raw data inside the file (a span
+        # padded past raw_size is zeroes, not a table).
+        for va, span, raw_size, raw_ptr, sec_chars in spans:
+            if va <= rva < va + span:
+                delta = rva - va
+                if delta + length > raw_size \
+                        or raw_ptr + delta + length > len(data):
+                    return None
+                return raw_ptr + delta, sec_chars
+        return None
+
+    def read_name(rva: int) -> bytes | None:
+        got = rva_off(rva, 1)
+        if got is None:
+            return None
+        start = got[0]
+        end = data.find(b"\0", start, start + 513)
+        if end <= start:
+            return None
+        name = data[start:end]
+        if any(c < 0x21 or c > 0x7E for c in name):
+            return None
+        return name
+
+    got = rva_off(export_rva, 40)
+    if got is None:
+        return "export directory outside file"
+    (_chars, _stamp, _major, _minor, name_rva, _base,
+     num_funcs, num_names, addr_funcs, addr_names,
+     addr_ordinals) = struct.unpack_from("<IIHHIIIIIII", data, got[0])
+    if num_funcs < len(REQUIRED_EXPORTS) \
+            or num_names < len(REQUIRED_EXPORTS) \
+            or num_names > num_funcs or num_funcs > 0x100000:
+        return "export table declares too few functions"
+    if name_rva and read_name(name_rva) is None:
+        return "export directory name outside file"
+    tables = []
+    for addr, count, width in ((addr_funcs, num_funcs, 4),
+                               (addr_names, num_names, 4),
+                               (addr_ordinals, num_names, 2)):
+        got = rva_off(addr, count * width)
+        if got is None:
+            return "export table outside file"
+        tables.append(got[0])
+    funcs_at, names_at, ordinals_at = tables
+    seen: list[bytes] = []
+    for i in range(num_names):
+        (name_rva_i,) = struct.unpack_from("<I", data, names_at + 4 * i)
+        name = read_name(name_rva_i)
+        if name is None:
+            return "export name outside file"
+        if seen and name <= seen[-1]:
+            return "export names not sorted for GetProcAddress"
+        seen.append(name)
+        (ordinal,) = struct.unpack_from(
+            "<H", data, ordinals_at + 2 * i)
+        if ordinal >= num_funcs:
+            return "export ordinal outside function table"
+        (func_rva,) = struct.unpack_from(
+            "<I", data, funcs_at + 4 * ordinal)
+        if func_rva == 0:
+            return "named export has no function"
+        if name in REQUIRED_EXPORTS:
+            if export_rva <= func_rva < export_rva + export_size:
+                return f"export {name.decode()} is a forwarder"
+            target = rva_off(func_rva, 1)
+            if target is None or not target[1] & 0x20000000:
+                return f"export {name.decode()} not in " \
+                    "executable section"
+    missing = [name.decode() for name in REQUIRED_EXPORTS
+               if name not in seen]
+    if missing:
+        return f"missing exports {missing}"
+    return None
+
+
+def check_logic_exports(data: bytes, label: str, path: Path) -> None:
+    problem = logic_exports_problem(data)
+    if problem:
+        raise BundleError(
+            f"{label} is not the exact logic module "
+            f"({problem}): {path} (the host resolves "
+            "exact_logic_* by name and would refuse it)")
 
 
 def _font_checksum(data: bytes) -> int:
@@ -482,6 +632,7 @@ def main(argv: list[str]) -> int:
                 f"koko_logic.dll machine 0x{dll_machine:04x} does not "
                 f"match host exe machine 0x{exe_machine:04x}: {dll_path} "
                 "(the module would not load in the host process)")
+        check_logic_exports(dll, "koko_logic.dll", dll_path)
 
         entries = [("app.plan", plan), ("koko_logic.dll", dll)]
         entries += collect_fonts(fonts_dir)
