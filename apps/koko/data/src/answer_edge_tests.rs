@@ -119,8 +119,22 @@ fn pin_and_archive_thread_require_id_and_bool() {
     assert_eq!(staged_texts(&store).len(), 1, "explicit unpin sends");
     koko.answer_m8_editor(&mut store, "archiveThread", &[Value::str("")]);
     assert_eq!(staged_texts(&store).len(), 1, "empty archive sends nothing");
+    // An id naming no known thread archives nothing; a
+    // known row takes the shell archive path (one send,
+    // optimistic removal, Undo toast).
+    koko.answer_m8_editor(&mut store, "archiveThread", &[Value::str("t1")]);
+    assert_eq!(
+        staged_texts(&store).len(),
+        1,
+        "unknown archive sends nothing"
+    );
+    koko.threads = vec![
+        serde_json::from_value(json!({"id": "t1", "title": "One", "project_id": "p1"})).unwrap(),
+    ];
     koko.answer_m8_editor(&mut store, "archiveThread", &[Value::str("t1")]);
     assert_eq!(staged_texts(&store).len(), 2);
+    assert!(koko.threads.is_empty(), "row removed optimistically");
+    assert_eq!(koko.shell.toasts.len(), 1, "Undo toast offered");
 }
 
 #[test]

@@ -789,6 +789,55 @@ impl Koko {
                         self.announce();
                     }
                 }
+                LinkEvent::TerminalExited(note) => {
+                    // The exit notification folded nowhere:
+                    // the tab kept reading running (and its
+                    // input stayed live) after the process
+                    // ended. The tab itself stays, like a
+                    // finished shell scrollback.
+                    if let Some(terminal_id) = canonical_id(&note.terminal_id)
+                        && let Some(terminal) = self
+                            .shell
+                            .terminals
+                            .iter_mut()
+                            .find(|terminal| same_id(&terminal.id, &terminal_id))
+                    {
+                        terminal.running = false;
+                        self.announce();
+                    }
+                }
+                LinkEvent::Reverted { thread_id, .. } => {
+                    // Undo landed: the checkout changed under
+                    // the Changes panel, whose status/diff
+                    // still show the reverted files.
+                    if self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, &thread_id))
+                        && self.shell.dock.open
+                        && self.shell.dock.active_panel == shell_ui::ShellPanel::Changes
+                    {
+                        frames.extend(self.shell_changes_refresh());
+                    }
+                    self.announce();
+                }
+                LinkEvent::RevertFailed {
+                    thread_id, message, ..
+                } => {
+                    // A failed undo folded nowhere: the card
+                    // looked untouched and the person could
+                    // not tell the files were never reverted.
+                    self.shell_push_toast(
+                        store,
+                        shell_ui::ToastKind::Failed,
+                        "Unable to undo".to_string(),
+                        message,
+                        canonical_id(&thread_id),
+                        shell_ui::ToastAction::None,
+                        Some(shell_ui::DEFAULT_TOAST_TTL_MS),
+                    );
+                    self.announce();
+                }
                 LinkEvent::Live { .. } => {
                     self.connection = ConnectionState::Ready;
                     self.ever_connected = true;

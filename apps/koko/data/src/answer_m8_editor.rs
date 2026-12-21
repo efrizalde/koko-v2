@@ -531,10 +531,17 @@ impl Koko {
             "archiveThread" => {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) && self.link.is_live() {
-                    let out = self
-                        .link
-                        .call_raw("threads.archive", json!({ "thread_id": id }));
-                    self.send_frames(store, &out.send);
+                    // The sidebar archive button takes the
+                    // shell archive path (tagged surface,
+                    // optimistic row removal, archived bar,
+                    // Undo toast) like the menu/shortcut
+                    // archives. The raw call it used before
+                    // folded nowhere: the row stayed until a
+                    // list refresh, no Undo was offered, and
+                    // a failure escalated to the global
+                    // connection failure (unwedge + banner).
+                    let frames = self.shell_archive_thread(store, &id);
+                    self.send_frames(store, &frames);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
