@@ -241,6 +241,12 @@ fn m8_call_done_closes_saved_editor_and_clears_error() {
     assert_eq!(koko.m8_error, "");
 
     koko.m8_error = "old".to_string();
+    // The save that sent this update was counted against
+    // the editor; its answer closes it.
+    koko.m8_editor_calls.push((
+        "schedules.update",
+        Some(("schedule".to_string(), "s1".to_string(), 0)),
+    ));
     fold_one(
         &mut koko,
         LinkEvent::M8CallDone {

@@ -789,7 +789,7 @@ impl Koko {
         self.m8_browse = None;
         self.m8_scan = None;
         self.m8_scan_selected.clear();
-        self.m8_editor = crate::M8Editor {
+        self.replace_m8_editor(crate::M8Editor {
             kind: "note".to_string(),
             id: id.to_string(),
             title,
@@ -797,7 +797,7 @@ impl Koko {
             loading: true,
             time: "09:00".to_string(),
             ..crate::M8Editor::default()
-        };
+        });
         self.shell.rail_page = "notes".to_string();
         let req = crate::projects::notes_get(id);
         self.send_m8(store, req);
