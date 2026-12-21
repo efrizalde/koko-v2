@@ -2430,7 +2430,7 @@ component Koko
                               elif r.kind == "caption"
                                 text r.text color="text.tertiary" font-size="12px" padding="2px 0 6px 0" testId="code-caption"
                               elif r.kind == "user"
-                                column display="flex" flex-direction="column" align-items="flex-end" padding="10px 0 2px 0" testId="user-bubble-wrap"
+                                column display="flex" flex-direction="column" align-items="flex-end" position="relative" padding="2px 0 17px 0" testId="user-bubble-wrap"
                                   if r.detail != ""
                                     row display="flex" gap=8 padding="0 0 6px 0"
                                       for name in r.detail.slice(0, 8192).split("\n") key=name
@@ -2444,20 +2444,17 @@ component Koko
                                           text seg.text markup="markdown" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                     else
                                       text r.text font-size="14px" line-height="20px" testId="user-text"
-                              elif r.kind == "userfooter"
-                                if hoveredRow == r.toggle || hoveredRow == r.key
-                                  row display="flex" align-items="center" justify-content="flex-end" gap=4 height="28px" testId="user-footer"
-                                    text r.meta color="text.tertiary" font-size="11px" testId="user-footer-time"
-                                    if r.canCopy
-                                      button press=copyRow(r.text) testId="user-copy" aria-label="Copy" width="24px" height="24px" background-color="transparent" border="none"
-                                        image "symbol:copy" width="15px" height="15px"
-                                    if r.canSave
-                                      button press=transcriptAction("save-note", "", r.key) testId="user-save-note" aria-label="Save to note" width="24px" height="24px" background-color="transparent" border="none"
-                                        image "symbol:bookmark" width="15px" height="15px"
-                                else
-                                  column height="28px"
+                                  if hoveredRow == r.key
+                                    row display="flex" align-items="center" justify-content="flex-end" gap=4 height="28px" position="absolute" right="0" bottom="-25px" z-index=5 testId="user-footer"
+                                      text r.meta color="text.tertiary" font-size="11px" testId="user-footer-time"
+                                      if r.canCopy
+                                        button press=copyRow(r.detailText) testId="user-copy" aria-label="Copy" width="24px" height="24px" background-color="transparent" border="none"
+                                          image "symbol:copy" width="15px" height="15px"
+                                      if r.canSave
+                                        button press=transcriptAction("save-note", "", r.key) testId="user-save-note" aria-label="Save to note" width="24px" height="24px" background-color="transparent" border="none"
+                                          image "symbol:bookmark" width="15px" height="15px"
                               elif r.kind == "pendinguser"
-                                column display="flex" flex-direction="column" align-items="flex-end" padding="10px 0 2px 0" opacity=0.7 testId="pending-bubble-wrap"
+                                column display="flex" flex-direction="column" align-items="flex-end" padding="2px 0 17px 0" opacity=0.7 testId="pending-bubble-wrap"
                                   if r.detail != ""
                                     row display="flex" gap=8 padding="0 0 6px 0"
                                       for name in r.detail.slice(0, 8192).split("\n") key=name
@@ -2651,11 +2648,11 @@ component Koko
                                       text cell.text markup="markdown" font-size="14px" font-weight=(r.extra == "header" ? 600 : 400)
                               elif r.kind == "prose"
                                 if r.findSegs.length > 0
-                                  row display="flex" flex-wrap="wrap" padding="4px 0" testId="prose"
+                                  row display="flex" flex-wrap="wrap" padding="4px 0 0 0" testId="prose"
                                     for seg, si in r.findSegs key=si
                                       text seg.text markup="markdown" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                 else
-                                  text r.text markup="markdown" padding="4px 0" font-size="14px" line-height="23px" testId="prose"
+                                  text r.text markup="markdown" padding="4px 0 0 0" font-size="14px" line-height="23px" testId="prose"
                               elif r.kind == "image"
                                 column margin="6px 0" testId="image-card"
                                   if r.icon == "ready"
@@ -2770,7 +2767,7 @@ component Koko
                                     scroll max-height="320px" margin="4px 14px 8px 14px" background-color="surface.code" border-radius="8px" border="1px solid" border-color="border.hairline" padding="8px 10px"
                                       text r.detailText font-family="family.mono" font-size="12px" white-space="pre" testId="file-patch"
                               elif r.kind == "footer"
-                                row display="flex" align-items="center" gap=8 padding="6px 0 14px 0" testId="turn-footer"
+                                row display="flex" align-items="center" gap=8 padding="0 0 10px 0" testId="turn-footer"
                                   button press=copyRow(r.text) testId="footer-copy" aria-label="Copy answer" width="24px" height="24px" background-color="transparent" border="none"
                                     image "symbol:copy" width="15px" height="15px"
                                   button press=transcriptAction("save-note", "", r.key) testId="footer-save-note" aria-label="Save to note" width="24px" height="24px" background-color="transparent" border="none"

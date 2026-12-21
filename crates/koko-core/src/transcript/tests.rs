@@ -87,25 +87,20 @@ fn seed_and_group_settled_turn() {
     assert_eq!(
         kinds,
         [
-            "earlier",
-            "date",
-            "user",
-            "userfooter",
-            "work",
-            "prose",
-            "footer",
-            "spacer"
+            "earlier", "date", "user", "work", "prose", "footer", "spacer"
         ]
     );
     assert_eq!(rows[0].text, "Scroll up for earlier messages");
-    assert_eq!(rows[4].text, "Worked for 4s");
+    assert_eq!(rows[3].text, "Worked for 4s");
     assert_eq!(rows[1].text, "Today · Wednesday, Dec 9, 2026");
-    let footer = &rows[3];
-    assert_eq!(footer.text, "hi");
-    assert_eq!(footer.meta, "6:00 AM");
-    assert!(footer.hover_only && footer.can_copy && footer.can_save);
-    assert_eq!(footer.action_id, "copy");
-    assert_eq!(footer.secondary_id, "save-note");
+    // The hover footer rides on the bubble row (no layout row of
+    // its own): copy text, clock, and actions are the user's.
+    let user = &rows[2];
+    assert_eq!(user.detail_text, "hi");
+    assert_eq!(user.meta, "6:00 AM");
+    assert!(user.can_copy && user.can_save);
+    assert_eq!(user.action_id, "copy");
+    assert_eq!(user.secondary_id, "save-note");
 }
 
 #[test]

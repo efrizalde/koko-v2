@@ -591,3 +591,33 @@ fork diff minimal for rebase.
     prose still flatten — only the code chip is carried.
     Device-untested; seeded recapture owed after merge, no
     parity claim follows.
+20. Transcript turn pitch: FIXED app-side on koko-v2 branch
+    `feat/transcript-pitch` (merge to integration pending
+    coordinator; no fork change). Root cause was authored
+    spacing, not fork layout or seed content: the seeded turn
+    summed to 170px under faithful (Geist/DirectWrite) measure
+    — user wrap 44 + userfooter row 28 + prose 54 + footer 44
+    — against the reference 135px pitch (bubble tops
+    89/224/359/494). The bitmap harness read 158px only
+    because its measurer ignores authored line-height
+    (user text 18 not 20, prose 36 not 46). The largest term
+    was the hover footer: a separate 28px layout row, where
+    the reference overlays it in the bubble gap at zero
+    layout height (the hovered turn keeps the 135px pitch,
+    footer ink overlapping the first prose line). The footer
+    now rides on the user row (copy text in `detail_text`,
+    clock in `meta`) and paints as an absolute overlay under
+    the bubble; spacing redistributes to the reference
+    segments (user wrap 2/17, prose pad 4/0, footer pad
+    0/10), so a seeded turn sums 51 + 50 + 34 = 135px.
+    Local bitmap recapture (fakedaemon full profile, click
+    120,462): pitch 158 -> 123px (the 12px line-height the
+    bitmap measurer drops), transcript rich-bottom similarity
+    85.30% -> 87.45% light and 85.23% -> 87.37% dark,
+    mean-delta 9.13 -> 9.04 light. Forced-hover capture
+    keeps the pitch and paints the footer over the prose
+    gap; prose glyphs still paint over the footer time where
+    the first line reaches the right edge (list-row paint
+    order, z-index does not cross rows). Geist recapture owed
+    after merge to confirm 135px on the shipped measure path;
+    no parity claim follows.
