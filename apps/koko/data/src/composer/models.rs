@@ -3,25 +3,86 @@
 use super::*;
 
 impl Koko {
-    /// (kind `agent` rows first, then pane rows).
-    pub fn models_value(&self) -> Value {
-        let mut rows: Vec<Value> = Vec::new();
-        let target = self.active_target();
-        // A picked agent the provider list no longer carries
-        // (removed account, stale pick) falls back to the
-        // target's kind: otherwise the target's catalog rows
-        // render under the dead kind and a pick would send it.
-        let agent = if self.composer.model_agent.is_empty()
+    /// The agent whose catalog the picker pane shows. A picked
+    /// agent the provider list no longer carries (removed
+    /// account, stale pick) falls back to the target's kind:
+    /// otherwise the target's catalog rows render under the
+    /// dead kind and a pick would send it.
+    pub fn model_agent_kind(&self) -> String {
+        if self.composer.model_agent.is_empty()
             || !self
                 .composer
                 .providers
                 .iter()
                 .any(|p| p.kind == self.composer.model_agent)
         {
-            target.provider.kind.clone()
+            self.active_target().provider.kind
         } else {
             self.composer.model_agent.clone()
+        }
+    }
+
+    /// Picker search placeholder (`Search Codex models`): it
+    /// names the browsed agent, not the composer's target.
+    pub fn model_search_placeholder(&self) -> String {
+        let agent = self.model_agent_kind();
+        let label = self
+            .composer
+            .providers
+            .iter()
+            .find(|p| p.kind == agent)
+            .filter(|p| !p.display_name.is_empty())
+            .map_or_else(
+                || koko_core::composer::provider_label(&agent),
+                |p| p.display_name.clone(),
+            );
+        if label.is_empty() {
+            "Search models".to_string()
+        } else {
+            format!("Search {label} models")
+        }
+    }
+
+    /// Picker refresh button: refetch the browsed agent's
+    /// catalog. The stale catalog stays on screen until the
+    /// answer lands; the requested mark clears so the fold's
+    /// ensure path can also retry after a dropped answer.
+    pub fn refresh_model_catalog(&mut self) -> Vec<String> {
+        if !self.link.is_live() {
+            return Vec::new();
+        }
+        let kind = self.model_agent_kind();
+        let Some(kind) = crate::canonical_id(&kind) else {
+            return Vec::new();
         };
+        let provider = ProviderInstance {
+            instance: self
+                .composer
+                .accounts
+                .iter()
+                .find(|a| a.provider.kind == kind)
+                .map_or_else(|| "default".to_string(), |a| a.provider.instance.clone()),
+            kind,
+        };
+        let key = format!("{}/{}", provider.kind, provider.instance.trim());
+        self.composer.catalog_requested.remove(&key);
+        let frames = self
+            .link
+            .accounts_catalog(&provider, self.composer_project().as_deref())
+            .send;
+        if !frames.is_empty() {
+            self.composer.catalog_requested.insert(key);
+        }
+        frames
+    }
+
+    /// (kind `agent` rows first, then pane rows). The main
+    /// catalog list carries no section header in the
+    /// reference; only Favorites/Recent are headed.
+    pub fn models_value(&self) -> Value {
+        let mut rows: Vec<Value> = Vec::new();
+        let target = self.active_target();
+        let agent = self.model_agent_kind();
         for status in &self.composer.providers {
             rows.push(
                 shapes::ModelRow {
@@ -135,14 +196,14 @@ impl Koko {
             let cap = self.composer.model_cap.max(12);
             for model in status.models.iter().take(cap) {
                 let shortcut = next_shortcut();
-                push_model(&mut rows, "Models", model, shortcut, &mut seen_sections);
+                push_model(&mut rows, "", model, shortcut, &mut seen_sections);
             }
             if status.models.len() > cap {
                 rows.push(
                     shapes::ModelRow {
                         first_in_section: false,
                         key: "model-more".to_string(),
-                        section: "Models".to_string(),
+                        section: String::new(),
                         title: format!("Show {} more", status.models.len() - cap),
                         detail: String::new(),
                         selected: false,
@@ -179,14 +240,14 @@ impl Koko {
                 } else {
                     String::new()
                 };
-                push_model(&mut rows, "Models", model, shortcut, &mut seen_sections);
+                push_model(&mut rows, "", model, shortcut, &mut seen_sections);
             }
             if total > matched.len() {
                 rows.push(
                     shapes::ModelRow {
                         first_in_section: false,
                         key: "model-showing".to_string(),
-                        section: "Models".to_string(),
+                        section: String::new(),
                         title: format!("Showing {} of {total}", matched.len()),
                         detail: String::new(),
                         selected: false,
@@ -203,9 +264,9 @@ impl Koko {
                 shapes::ModelRow {
                     first_in_section: false,
                     key: "model-custom".to_string(),
-                    section: "Models".to_string(),
-                    title: format!("Use \"{}\"", self.composer.model_search.trim()),
-                    detail: "Custom model ID".to_string(),
+                    section: String::new(),
+                    title: self.composer.model_search.trim().to_string(),
+                    detail: "Use as model ID".to_string(),
                     selected: false,
                     kind: "custom".to_string(),
                     provider_kind: agent.clone(),

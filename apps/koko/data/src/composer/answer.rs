@@ -266,6 +266,11 @@ impl Koko {
                 self.composer.model_cap = self.composer.model_cap.saturating_add(100);
                 ok()
             }
+            "refreshModels" => {
+                let frames = self.refresh_model_catalog();
+                self.send_frames(store, &frames);
+                ok()
+            }
             "toggleFavorite" => {
                 // An empty/missing id would persist a ":"
                 // favorite no row can ever toggle back off.
