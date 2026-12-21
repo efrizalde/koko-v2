@@ -1682,7 +1682,8 @@ component Koko
             // Workspace card.
             row flex=1 min-width=0 margin="1px 9px 9px 1px" border-radius="12px" border="1px solid" border-color="edge.card" background-color="surface.content" display="flex" flex-direction="row" testId="workspace-card"
               if sidebarOpen
-                column width=`${sidebarWidth}px` min-width="208px" box-sizing="border-box" background-color="surface.sidebar" display="flex" flex-direction="column" padding="8px 6px" gap=4 testId="sidebar"
+                column width=`${sidebarWidth}px` min-width="208px" box-sizing="border-box" position="relative" background-color="surface.sidebar" display="flex" flex-direction="column" padding="8px 6px" gap=4 testId="sidebar"
+                  column position="absolute" right="0" top="0" bottom="0" width="6px" pan=resizeSidebar testId="sidebar-resize" aria-label="Resize sidebar" z-index=5
                   row display="flex" align-items="center" gap=4 height="32px"
                     button press=menuOpen("app", "") popovertarget="shell-menu" testId="app-menu-button" aria-label="App menu" height="28px" background-color="transparent" border="none" display="flex" align-items="center" gap=4 padding="0 2px"
                       svg width="16px" height="16px" viewBox="0 0 120 120" testId="logo-mark"
@@ -1922,8 +1923,6 @@ component Koko
                         text "Save tags" font-size="12px" color="accent.controlText"
                       button press=closeM8Editor testId="tags-editor-cancel" height="28px" border-radius="8px" background-color="transparent" border="none" padding="0 10px"
                         text "Cancel" font-size="12px"
-                // Sidebar resize handle.
-                column width="6px" pan=resizeSidebar testId="sidebar-resize" aria-label="Resize sidebar"
               // Content.
               column flex=1 min-width=0 position="relative" display="flex" flex-direction="column" testId="content"
                 if shellShell.railPage == "usage"
@@ -2650,11 +2649,11 @@ component Koko
                                       text cell.text markup="markdown" font-size="14px" font-weight=(r.extra == "header" ? 600 : 400)
                               elif r.kind == "prose"
                                 if r.findSegs.length > 0
-                                  row display="flex" flex-wrap="wrap" padding="4px 0 0 0" testId="prose"
+                                  row display="flex" flex-wrap="wrap" padding="7px 0 0 0" margin="0 0 -3px 0" testId="prose"
                                     for seg, si in r.findSegs key=si
                                       text seg.text markup="markdown" font-size="14px" line-height="23px" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                 else
-                                  text r.text markup="markdown" padding="4px 0 0 0" font-size="14px" line-height="23px" testId="prose"
+                                  text r.text markup="markdown" padding="7px 0 0 0" margin="0 0 -3px 0" font-size="14px" line-height="23px" testId="prose"
                               elif r.kind == "image"
                                 column margin="6px 0" testId="image-card"
                                   if r.icon == "ready"
@@ -2771,10 +2770,10 @@ component Koko
                               elif r.kind == "footer"
                                 row display="flex" align-items="center" gap=8 padding="0 0 10px 0" testId="turn-footer"
                                   button press=copyRow(r.text) testId="footer-copy" aria-label="Copy answer" width="24px" height="24px" background-color="transparent" border="none"
-                                    image "symbol:copy" color="text.tertiary" width="15px" height="15px"
+                                    image "symbol:copy" color="text.secondary" width="15px" height="15px"
                                   button press=transcriptAction("save-note", "", r.key) testId="footer-save-note" aria-label="Save to note" width="24px" height="24px" background-color="transparent" border="none"
-                                    image "symbol:bookmark" color="text.tertiary" width="15px" height="15px"
-                                  text r.meta color="text.tertiary" font-size="12px" testId="footer-time"
+                                    image "symbol:bookmark" color="text.secondary" width="15px" height="15px"
+                                  text r.meta color="text.secondary" font-size="12px" testId="footer-time"
                               elif r.kind == "divider"
                                 row display="flex" align-items="center" gap=12 padding="12px 0" testId="divider"
                                   column flex=1 height="1px" background-color="border.hairline"
@@ -2820,10 +2819,10 @@ component Koko
                                   text r.text color="text.secondary" font-size="12px"
                                   text r.meta color="text.tertiary" font-size="12px"
                     if trows.length > 12
-                      column position="absolute" left="24px" top="120px" display="flex" flex-direction="column" gap=7 testId="message-rail"
+                      column position="absolute" left="20px" top="0" bottom="124px" display="flex" flex-direction="column" justify-content="center" gap=13 testId="message-rail"
                         for r in trows key=r.key
                           if r.kind == "user"
-                            column width=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "18px" : "12px") height="2px" border-radius="1px" background-color=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "text.secondary" : "border.hairline")
+                            column width=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "16px" : "4px") height="1px" background-color=((transcriptAtTail && r.key == shell.transcriptLastUser) || (!transcriptAtTail && r.key == shell.transcriptFirstUser) ? "text.primary" : "text.secondary")
                     if !transcriptAtTail
                       column position="absolute" left="0" right="0" bottom="188px" display="flex" flex-direction="column" align-items="center"
                         button press=toTranscriptTail testId="scroll-to-bottom" aria-label="Scroll to bottom" width="32px" height="32px" border-radius="999px" background-color="surface.composer" border="1px solid" border-color="border.hairline"
@@ -3781,8 +3780,8 @@ component Koko
                         button press=reconnect testId="banner-reconnect" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 8px"
                           text "Reconnect" font-size="12px"
               if shellDock.open
-                column width="6px" pan=dockResizePan testId="dock-resize" aria-label="Resize panel"
                 column position="relative" width=`${shellDock.width}px` min-width="416px" max-width="1600px" box-sizing="border-box" background-color="surface.sidebar" border-left="1px solid" border-color="border.hairline" display="flex" flex-direction="column" testId="dock"
+                  column position="absolute" left="0" top="0" bottom="0" width="6px" pan=dockResizePan testId="dock-resize" aria-label="Resize panel" z-index=5
                   row display="flex" align-items="center" gap=2 padding="6px 8px" border-bottom="1px solid" border-color="border.hairline" testId="dock-tabs"
                     for p in shellDockPanels key=p.id
                       if p.open

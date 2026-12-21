@@ -135,6 +135,14 @@ def threads(profile="full"):
 
 def transcript():
     turns = [
+        # The rich-bottom reference frames the tail with the
+        # previous turn's 9:12 footer at the top; without this
+        # turn the seed shows the date separator there instead.
+        ("What about the rollout order?",
+         "Start with the nullable column, then the compare-and-swap, "
+         "and only then the backfill, so every step can be rolled "
+         "back on its own if the numbers move.",
+         "2026-12-09T09:11:00Z", "2026-12-09T09:12:00Z"),
         ("Can we ship the column without the code change?",
          "Yes. The column is nullable and unused until the "
          "compare-and-swap lands, so the migration can go out first "
