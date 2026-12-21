@@ -1,12 +1,15 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `3651936`; CI is 10 jobs including `cargo-deny`
-> (CI run 50705517154 success, all 10 passing;
-> round 78 merged — docs50, testscore52 `3e5b263`,
-> tests62 `62a5993` (data 769 tests, core 590 /
-> client 121), then `3651936` fork slice 18 green
-> MVP proof; round 77 — docs49 `6d203eb`, tests61,
+> HEAD `d80727f`; CI is 10 jobs including `cargo-deny`
+> (CI run 50708701535 success, all 10 passing;
+> round 79 merged — docs51 `f06418c`, testscore53
+> `f49ddf2` (queue order, tie-break tied rows/equal
+> seqs), tests63 `89d879f` (detail/preview/handoff
+> failures settle; data 774 tests, core 595 / client
+> 121); round 78 — docs50, testscore52 `3e5b263`,
+> tests62 `62a5993`, then `3651936` fork slice 18
+> green MVP proof; round 77 — docs49 `6d203eb`, tests61,
 > testscore51, `cb0c385` blank-name fix;
 > round 76 — docs48
 > `46e93e0`, tests60 `d41008b` failed fetches retry,
