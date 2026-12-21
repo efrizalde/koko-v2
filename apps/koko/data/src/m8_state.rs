@@ -255,7 +255,7 @@ impl Koko {
                         None,
                     )
                 {
-                    self.note_m8_editor_call(effect.method, Some(self.m8_editor_save_tag()));
+                    self.note_m8_editor_call(effect.method, Some(self.m8_editor_save()));
                     let out = self.link.call_m8(effect.method, effect.params);
                     self.send_frames(store, &out.send);
                 }
@@ -352,13 +352,31 @@ impl Koko {
         }
     }
 
-    /// The open editor's save tag: (kind, id, generation).
-    pub(crate) fn m8_editor_save_tag(&self) -> (String, String, u64) {
-        (
-            self.m8_editor.kind.clone(),
-            self.m8_editor.id.clone(),
-            self.m8_editor_gen,
-        )
+    /// The open editor's editable fields right now.
+    pub(crate) fn m8_editor_snapshot(&self) -> M8EditorSnapshot {
+        M8EditorSnapshot {
+            title: self.m8_editor.title.clone(),
+            body: self.m8_editor.body.clone(),
+            time: self.m8_editor.time.clone(),
+            project_id: self.m8_editor.project_id.clone(),
+            timing_kind: self.m8_editor.timing_kind.clone(),
+            days: self.m8_editor.days.clone(),
+            provider_kind: self.m8_editor.provider_kind.clone(),
+            provider_instance: self.m8_editor.provider_instance.clone(),
+            model: self.m8_editor.model.clone(),
+            roots: self.m8_editor.roots.clone(),
+        }
+    }
+
+    /// The open editor's save as counted: (kind, id,
+    /// generation) plus the fields being sent.
+    pub(crate) fn m8_editor_save(&self) -> M8EditorSave {
+        M8EditorSave {
+            kind: self.m8_editor.kind.clone(),
+            id: self.m8_editor.id.clone(),
+            generation: self.m8_editor_gen,
+            snapshot: self.m8_editor_snapshot(),
+        }
     }
 
     /// Sends an editor save, counting it against the open
@@ -375,7 +393,7 @@ impl Koko {
             return;
         }
         if let Some(req) = &req {
-            self.note_m8_editor_call(req.method, Some(self.m8_editor_save_tag()));
+            self.note_m8_editor_call(req.method, Some(self.m8_editor_save()));
         }
         self.send_m8(store, req);
     }

@@ -133,6 +133,7 @@ impl Koko {
                         projects.into_iter().map(canonical_project_detail).collect(),
                         |p| &mut p.id,
                     ));
+                    self.adopt_saved_editor_revision();
                     self.announce();
                 }
                 LinkEvent::ProjectsChanged(projects) => {
@@ -140,6 +141,7 @@ impl Koko {
                         projects.into_iter().map(canonical_project_detail).collect(),
                         |p| &mut p.id,
                     ));
+                    self.adopt_saved_editor_revision();
                     frames.extend(self.link.refresh_projects().send);
                     self.announce();
                 }
@@ -156,6 +158,7 @@ impl Koko {
                         list.notes.into_iter().map(canonical_note).collect(),
                         |n| &mut n.id,
                     ));
+                    self.adopt_saved_editor_revision();
                     self.m8_error.clear();
                     self.announce();
                 }
@@ -164,6 +167,7 @@ impl Koko {
                         list.tasks.into_iter().map(canonical_task).collect(),
                         |t| &mut t.id,
                     ));
+                    self.adopt_saved_editor_revision();
                     self.m8_error.clear();
                     self.announce();
                 }
@@ -213,10 +217,12 @@ impl Koko {
                 }
                 LinkEvent::NotesChanged(note) => {
                     self.m8.fold_note_changed(*note);
+                    self.adopt_saved_editor_revision();
                     self.announce();
                 }
                 LinkEvent::TasksChanged(note) => {
                     self.m8.fold_task_changed(*note);
+                    self.adopt_saved_editor_revision();
                     self.announce();
                 }
                 LinkEvent::SchedulePreview(preview) => {

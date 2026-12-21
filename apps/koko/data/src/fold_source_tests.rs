@@ -249,7 +249,12 @@ fn m8_call_done_closes_saved_editor_and_clears_error() {
     // the editor; its answer closes it.
     koko.m8_editor_calls.push((
         "schedules.update",
-        Some(("schedule".to_string(), "s1".to_string(), 0)),
+        Some(M8EditorSave {
+            kind: "schedule".to_string(),
+            id: "s1".to_string(),
+            generation: 0,
+            snapshot: koko.m8_editor_snapshot(),
+        }),
     ));
     koko.m8_done_calls
         .push(("schedules.update", koko.m8_error_gen));

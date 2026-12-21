@@ -70,6 +70,14 @@ impl Koko {
         self.announce();
         let ctx = self.dock_context();
         if ctx.thread_id.is_empty() && ctx.project_id.is_empty() {
+            // Nothing dispatches without a dock context;
+            // an autosave the tick just marked Saving
+            // would wedge there, so hand it back Dirty.
+            for effect in &effects {
+                if let DockEffect::SaveEditor { path } = effect {
+                    self.revert_editor_saving(path);
+                }
+            }
             return Vec::new();
         }
         let mut frames = Vec::new();
@@ -91,17 +99,60 @@ impl Koko {
                     *key == ctx.key() && sent == method && counted == identity
                 })
             {
+                // A suppressed autosave (edited during
+                // the in-flight save) goes back to Dirty:
+                // the answer leaves a Dirty tab dirty, so
+                // the next tick saves the newer buffer
+                // against the version that answer brings,
+                // instead of this write's stale one.
+                if let DockEffect::SaveEditor { path } = effect {
+                    self.revert_editor_saving(path);
+                }
                 continue;
             }
             let out = dock::dispatch_effect(&mut self.link, effect, &self.dock, &ctx);
-            if let Some((method, identity)) = mutation
-                && !out.send.is_empty()
-            {
-                self.dock_mutation_calls.push((ctx.key(), method, identity));
+            if out.send.is_empty() {
+                // Unsent (link down, read-only tab): no
+                // answer is owed, so the tab must not sit
+                // Saving forever; Dirty retries next tick.
+                if let DockEffect::SaveEditor { path } = effect {
+                    self.revert_editor_saving(path);
+                }
+            } else {
+                if let Some((method, identity)) = mutation {
+                    self.dock_mutation_calls.push((ctx.key(), method, identity));
+                }
+                if matches!(effect, DockEffect::CommitDraft) {
+                    self.dock_commit_draft_asked
+                        .push((ctx.key(), self.dock.commit_draft.clone()));
+                }
             }
             frames.extend(out.send);
         }
         frames
+    }
+
+    /// Hands an editor tab the tick marked Saving back
+    /// to Dirty when its write did not dispatch (a save
+    /// already in flight for it, no dock context, or an
+    /// unsent call): Dirty is the state the save's
+    /// answer preserves and the tick retries from.
+    fn revert_editor_saving(&mut self, path: &str) {
+        if let Some(tab) = self
+            .dock
+            .editor_tabs
+            .iter_mut()
+            .find(|t| t.path.trim() == path.trim())
+            && tab.save == koko_core::dock::SaveState::Saving
+        {
+            // A read-only buffer can never save; Dirty
+            // would retry its dispatch every tick.
+            tab.save = if tab.read_only {
+                koko_core::dock::SaveState::Clean
+            } else {
+                koko_core::dock::SaveState::Dirty
+            };
+        }
     }
 
     /// Queued diff comments land in the active composer draft,
@@ -477,11 +528,11 @@ impl Koko {
             } => Some((*method, dock::split_context(context.as_deref()).0)),
             _ => None,
         };
-        if let Some((method, key)) = answered
+        if let Some((method, key)) = &answered
             && let Some(pos) = self
                 .dock_mutation_calls
                 .iter()
-                .position(|(counted_key, sent, _)| *counted_key == key && *sent == method)
+                .position(|(counted_key, sent, _)| counted_key == key && sent == method)
         {
             self.dock_mutation_calls.remove(pos);
         }
@@ -518,14 +569,90 @@ impl Koko {
         }
         self.dock_switch();
         if preview_here && let Some((key, intent)) = dock::dock_intent(event) {
-            // Late result for a dock the person left: park it in
-            // that dock instead of folding into the selected one.
-            // Empty key = notification, folds into current dock.
-            if key.is_empty() || key == self.dock_key {
-                frames.extend(self.apply_dock_intent(store, intent));
-            } else {
-                let state = self.dock_cache.entry(key).or_default();
-                let _ = koko_core::dock::reduce(state, intent);
+            use koko_core::dock::{DockIntent, SaveState};
+            let here = key.is_empty() || key == self.dock_key;
+            // A generated commit draft answers the draft
+            // showing when it was asked: if the draft was
+            // edited meanwhile, the answer is stale and
+            // must not overwrite the newer text. Any
+            // other commit-draft answer/failure settles
+            // its ask the same way.
+            let mut drop_intent = false;
+            if let DockIntent::EditCommitDraft(_) = &intent {
+                if let Some(pos) = self
+                    .dock_commit_draft_asked
+                    .iter()
+                    .position(|(asked_key, _)| *asked_key == key)
+                {
+                    let (_, asked_draft) = self.dock_commit_draft_asked.remove(pos);
+                    let current = if here {
+                        self.dock.commit_draft.clone()
+                    } else {
+                        self.dock_cache
+                            .get(&key)
+                            .map(|state| state.commit_draft.clone())
+                            .unwrap_or_default()
+                    };
+                    drop_intent = current != asked_draft;
+                }
+            } else if answered
+                .is_some_and(|(method, _)| method == koko_protocol::methods::git::COMMIT_DRAFT)
+                && let Some(pos) = self
+                    .dock_commit_draft_asked
+                    .iter()
+                    .position(|(asked_key, _)| *asked_key == key)
+            {
+                self.dock_commit_draft_asked.remove(pos);
+            }
+            // A save that failed while newer edits sit
+            // Dirty in the tab: the failure settles the
+            // write it names, not those edits, so the tab
+            // goes back to Dirty and autosave retries the
+            // newer buffer (its expected version is
+            // still current — the failed write created
+            // none). No edit meanwhile reads Saving and
+            // stays Failed.
+            let failed_dirty = match &intent {
+                DockIntent::EditorSaveFailed { path, .. } => {
+                    let dirty = |state: &koko_core::dock::DockState| {
+                        state
+                            .editor_tabs
+                            .iter()
+                            .any(|t| t.path.trim() == path.trim() && t.save == SaveState::Dirty)
+                    };
+                    (if here {
+                        dirty(&self.dock)
+                    } else {
+                        self.dock_cache.get(&key).is_some_and(dirty)
+                    })
+                    .then(|| path.clone())
+                }
+                _ => None,
+            };
+            if !drop_intent {
+                // Late result for a dock the person left: park it in
+                // that dock instead of folding into the selected one.
+                // Empty key = notification, folds into current dock.
+                if here {
+                    frames.extend(self.apply_dock_intent(store, intent));
+                } else {
+                    let state = self.dock_cache.entry(key.clone()).or_default();
+                    let _ = koko_core::dock::reduce(state, intent);
+                }
+            }
+            if let Some(path) = failed_dirty {
+                let state = if here {
+                    &mut self.dock
+                } else {
+                    self.dock_cache.entry(key).or_default()
+                };
+                if let Some(tab) = state
+                    .editor_tabs
+                    .iter_mut()
+                    .find(|t| t.path.trim() == path.trim())
+                {
+                    tab.save = SaveState::Dirty;
+                }
             }
         }
         if let Some((key, effect)) = dock::follow_up_effect(event)
