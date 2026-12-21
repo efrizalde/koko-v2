@@ -175,31 +175,43 @@ for hg_pair in \
   hg_sed="${hg_sed}s|$hg_pat|$hg_ch|g;"
 done
 digit_sed=""
+digit_sed_add() { # <codepoint> <digit>
+  local digit_cp=$1 digit_fmt digit_pat
+  if [ "$digit_cp" -lt 2048 ]; then
+    printf -v digit_fmt '\\%03o\\%03o' \
+      $((192 | (digit_cp >> 6))) $((128 | (digit_cp & 63)))
+  elif [ "$digit_cp" -lt 65536 ]; then
+    printf -v digit_fmt '\\%03o\\%03o\\%03o' \
+      $((224 | (digit_cp >> 12))) \
+      $((128 | ((digit_cp >> 6) & 63))) \
+      $((128 | (digit_cp & 63)))
+  else
+    printf -v digit_fmt '\\%03o\\%03o\\%03o\\%03o' \
+      $((240 | (digit_cp >> 18))) \
+      $((128 | ((digit_cp >> 12) & 63))) \
+      $((128 | ((digit_cp >> 6) & 63))) \
+      $((128 | (digit_cp & 63)))
+  fi
+  printf -v digit_pat "$digit_fmt"
+  digit_sed="${digit_sed}s|$digit_pat|$2|g;"
+}
 for digit_base in 1632 1776 1984 2406 2534 2662 2790 2918 \
     3046 3174 3302 3430 3664 3792 3872 4160 6112 6160 6470 \
-    6608 6784 6800 6992 7088 7232 7248 42528 43216 43264 \
+    6608 6784 6800 6992 7088 7232 7248 8320 42528 43216 43264 \
     43472 43504 43600 44016 120782 120792 120802 120812 \
     120822; do
   for ((digit_i = 0; digit_i < 10; digit_i++)); do
-    digit_cp=$((digit_base + digit_i))
-    if [ "$digit_cp" -lt 2048 ]; then
-      printf -v digit_fmt '\\%03o\\%03o' \
-        $((192 | (digit_cp >> 6))) $((128 | (digit_cp & 63)))
-    elif [ "$digit_cp" -lt 65536 ]; then
-      printf -v digit_fmt '\\%03o\\%03o\\%03o' \
-        $((224 | (digit_cp >> 12))) \
-        $((128 | ((digit_cp >> 6) & 63))) \
-        $((128 | (digit_cp & 63)))
-    else
-      printf -v digit_fmt '\\%03o\\%03o\\%03o\\%03o' \
-        $((240 | (digit_cp >> 18))) \
-        $((128 | ((digit_cp >> 12) & 63))) \
-        $((128 | ((digit_cp >> 6) & 63))) \
-        $((128 | (digit_cp & 63)))
-    fi
-    printf -v digit_pat "$digit_fmt"
-    digit_sed="${digit_sed}s|$digit_pat|$digit_i|g;"
+    digit_sed_add $((digit_base + digit_i)) "$digit_i"
   done
+done
+# Superscript, subscript (base 8320 above) and circled digits
+# are not Nd blocks, so no base covers them: "warnings: ⁵"
+# and "warnings: ⑤" read as the one diagnostic the colon
+# spelling counts, and five passed a ceiling of 1.
+for digit_pair in 8304:0 185:1 178:2 179:3 8308:4 8309:5 \
+    8310:6 8311:7 8312:8 8313:9 9450:0 9312:1 9313:2 \
+    9314:3 9315:4 9316:5 9317:6 9318:7 9319:8 9320:9; do
+  digit_sed_add "${digit_pair%:*}" "${digit_pair##*:}"
 done
 # CR is a line separator too: a terminal log's progress line
 # overwritten by a warning ("building...\rwarning[a]: ...")
@@ -319,10 +331,18 @@ count_diag() { # <error|warning|fatal>
       # are the same diagnostic the bracketed form counts.
       # The @/# code prefixes ("warning @check.x:",
       # "warning #123:") did the same.
+      # The remaining ASCII punctuation separators ("warning?
+      # x", "warning& x", "warning* x", "warning% x",
+      # "warning^ x", "warning+ x", "warning$ x",
+      # "warning\\ x") and the labelled-noun spelling
+      # ("warning message: x") counted zero, exactly like
+      # the slash/greater spellings above.
       pat = "(^|[^a-z])(#" word "([ \t]|$)|" \
             "(\\[[ \t]*|\\([ \t]*|\\{[ \t]*|#[ \t]*)?" word \
             "[ \t]*(s|\\(s\\))?[ \t]*[\"\047]?[ \t]*" \
-            "(\\]|\\[|\\)|\\}|:|;|!|\\.|,|\\||/|>|=|~|" \
+            "(\\]|\\[|\\)|\\}|:|;|!|\\.|,|\\||/|>|=|~|\\?|&|" \
+            "%|\\^|\\*|\\+|\\$|\\\\|" \
+            "[ \t]+(message|text|details?)[ \t]*:|" \
             "--|- |\342\200\224|\342\200\223[ \t]|" \
             "\\(([a-z0-9_-][a-z0-9_-]+|[a-rt-z0-9_-])\\)[ \t]*:?|" \
             "\\([a-z0-9_-]+(\\.[a-z0-9_-]+)+\\)[ \t]*:?|" \
@@ -547,6 +567,43 @@ count_summary() { # <warning|error>
         if (v > best) best = v
         rest = substr(rest, RSTART + RLENGTH)
       }
+      # The labelled spelled forms lagged the numeric ones:
+      # "warning count: five", "warnings total five",
+      # "warnings found five" and "five total warnings"
+      # counted zero, so an error-only log in the first
+      # spelling passed any ceiling.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]+(total|count|found)" \
+                   "[ \t]*[:=]?[ \t]*(is[ \t]+)?" \
+                   num_re "([^a-z]|$)")) {
+        v = parse_num(substr(rest, RSTART, RLENGTH))
+        if (v > best) best = v
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      rest = line
+      while (match(rest, "(^|[^a-z])" num_re \
+                   "[ \t]+total[ \t]+" word "s?([^a-z]|$)")) {
+        v = parse_num(substr(rest, RSTART, RLENGTH))
+        if (v > best) best = v
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # A bound/approx prefix on the count ("warnings: ~5",
+      # "warnings: >5", "warnings: >=5", "warnings: #5")
+      # matched no decimal pattern and read as the one
+      # diagnostic the colon spelling counts.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*" \
+                   "(~|>=|>|#)[ \t]*([0-9]+)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
       # Non-decimal summary counts ("warnings: 0x5",
       # "warnings: +5", "warnings: 1e1") matched no decimal
       # summary pattern and read as the one diagnostic the
@@ -564,12 +621,15 @@ count_summary() { # <warning|error>
         }
         rest = substr(rest, RSTART + RLENGTH)
       }
+      # A leading-dot mantissa ("warnings: .5e1") matched no
+      # exponent pattern, which wanted a digit before the
+      # point, and read as one diagnostic.
       rest = line
       while (match(rest, "(^|[^a-z])" word \
-                   "(s|\\(s\\))?[ \t]*[:=][ \t]*\\+?([0-9]+)" \
-                   "(\\.[0-9]+)?[eE][+-]?[0-9]+")) {
+                   "(s|\\(s\\))?[ \t]*[:=][ \t]*\\+?" \
+                   "([0-9]+(\\.[0-9]*)?|\\.[0-9]+)[eE][+-]?[0-9]+")) {
         seg = substr(rest, RSTART, RLENGTH)
-        if (match(seg, /[0-9]+(\.[0-9]+)?[eE][+-]?[0-9]+$/)) {
+        if (match(seg, /([0-9]+(\.[0-9]*)?|\.[0-9]+)[eE][+-]?[0-9]+$/)) {
           v = substr(seg, RSTART, RLENGTH) + 0
           if (v > 999999999) v = 999999999
           if (v > best) best = v

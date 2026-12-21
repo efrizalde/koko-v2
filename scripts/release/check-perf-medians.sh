@@ -216,7 +216,15 @@ while IFS= read -r line || [ -n "$line" ]; do
   # matched it, and the spliced measurement passed beside
   # the canonical medians. Drop them, joining the ASCII
   # they split; canonical lines are pure ASCII already.
-  line=$(printf '%s' "$line" | tr -d '\200-\377')
+  # The square time units (U+33B1/U+33B2/U+33B3) become
+  # their ASCII unit first: dropping them left "999 " with
+  # no unit for the timed pattern to match.
+  sq_ns=$(printf '\343\216\261'); sq_us=$(printf '\343\216\262')
+  sq_ms=$(printf '\343\216\263')
+  line=$(printf '%s' "$line" \
+    | LC_ALL=C sed -e "s/$sq_ns/ns/g" -e "s/$sq_us/us/g" \
+          -e "s/$sq_ms/ms/g" \
+    | tr -d '\200-\377')
   # Drift detection is case-insensitive: an extra measurement
   # spelled 'Median' or a 'PERF GATE: FAIL' line was ignored
   # outright, so a spliced log carrying both still passed on
@@ -299,7 +307,13 @@ while IFS= read -r line || [ -n "$line" ]; do
       # FAIL'). perf_gate prints neither: any fail word
       # outside a canonical measurement/verdict line, and
       # any error-level diagnostic, is drift, never silence.
-      if [[ $trimmed =~ ^(error|fatal|panic|exception|critical|severe|alert|emergency|crit|err|problem)([[:space:]]*[:!.]|[[:space:]]+\() ]] ||
+      # The warning levels and the separator-less spellings
+      # lagged: 'warning: something broke', 'error - boom',
+      # 'error boom', 'fatal error occurred' and a bare
+      # 'error' spliced beside the canonical PASS were
+      # ignored outright. perf_gate prints no diagnostic
+      # line at all, in any level or spelling.
+      if [[ $trimmed =~ ^(error|fatal|panic|exception|critical|severe|alert|emergency|crit|err|problem|warning|warn|caution|notice)s?([[:space:]]*[:!.?]|[[:space:]]+\(|[[:space:]]+[-–—][[:space:]]|[[:space:]]+|$) ]] ||
          [[ $trimmed =~ ^traceback([[:space:]]*[:!.]|[[:space:]]+\() ]] ||
          [[ $lower =~ (^|[^a-z])panicked([^a-z]|$) ]]; then
         echo "perf medians: diagnostic line in perf log: $line" >&2
@@ -353,13 +367,20 @@ while IFS= read -r line || [ -n "$line" ]; do
       # other timed value, and any statistic/elapsed/
       # canonical label carrying a bare number, is a
       # measurement nobody calibrated.
+      # Minute/hour units, the split unit "999 m s", the
+      # abbreviation "999 millis", spread statistics
+      # (stddev/variance/iqr) and rate measurements
+      # (throughput/fps) matched nothing above: each spliced
+      # beside the canonical medians passed on those alone.
+      # A ceiling mention is drift like a budget mention.
       mu=$(printf '\302\265'); mu_greek=$(printf '\316\274')
-      timed_re="[0-9][[:space:]]*(ms|us|ns|${mu}s|${mu_greek}s|milliseconds?|microseconds?|nanoseconds?|seconds?|secs?|s)([^a-z]|\$)"
+      timed_re="[0-9][[:space:]]*(milliseconds?|microseconds?|nanoseconds?|millis|minutes?|seconds?|hours?|ms|us|ns|${mu}s|${mu_greek}s|secs?|mins?|hrs?|m[[:space:]]+s|s)([^a-z]|\$)"
       if [[ $lower =~ $timed_re ]] ||
          [[ $lower == *budget* ]] ||
-         [[ $lower =~ (^|[^a-z])(mean|avg|average|max|min|med|p[0-9]{1,3}|percentile)([^a-z0-9]|$)[[:space:]]*[:=]?[[:space:]]*[0-9] ]] ||
+         [[ $lower == *ceiling* ]] ||
+         [[ $lower =~ (^|[^a-z])(mean|avg|average|max|min|med|stddev|std-dev|variance|iqr|p[0-9]{1,3}|percentile)([^a-z0-9]|$)[[:space:]]*[:=]?[[:space:]]*[0-9] ]] ||
          [[ $lower =~ (^|[^a-z])(mean|avg|average|max|min|med|percentile)[[:space:]]+[0-9] ]] ||
-         [[ $lower =~ (^|[^a-z])(took|elapsed|duration|runtime|latency|timing)([^a-z]|$)[[:space:]]*[:=]?[[:space:]]*[0-9] ]] ||
+         [[ $lower =~ (^|[^a-z])(took|elapsed|duration|runtime|latency|timing|throughput|fps|qps|rps)([^a-z]|$)[[:space:]]*[:=]?[[:space:]]*[0-9] ]] ||
          [[ $lower =~ (snapshot[[:space:]]fold|group_turns|scroll[[:space:]]window[[:space:]]derive|build_rows|prepend[[:space:]]40-turn[[:space:]]page).*[:=][[:space:]]*[0-9] ]]; then
         echo "perf medians: unparseable measurement line: $line" >&2
         fail=1

@@ -296,21 +296,37 @@ impl Koko {
                     ) {
                         self.settle_m8_editor_call(&method, true);
                     }
-                    if (method == "projects.members.retry" || method == "projects.update")
-                        && self.m8_detail_kind == "members"
-                        && !self.m8_detail_project.is_empty()
-                    {
-                        let id = self.m8_detail_project.clone();
-                        self.m8_members_project = id.clone();
-                        if let Some(req) = projects::projects_members_status(&id) {
-                            self.note_m8_detail_ask(req.method);
-                            frames.extend(self.link.call_m8(req.method, req.params).send);
+                    if method == "projects.members.retry" || method == "projects.update" {
+                        // The done names only the method:
+                        // re-ask the members status only
+                        // when the open panel is the project
+                        // that issued the call. Re-asking a
+                        // panel switched since supersedes
+                        // its own in-flight ask, dropping
+                        // its answer as stale.
+                        if let Some((project, _)) = self.settle_m8_mutation_call(&method)
+                            && self.m8_detail_kind == "members"
+                            && self.m8_detail_project == project
+                        {
+                            self.m8_members_project = project.clone();
+                            if let Some(req) = projects::projects_members_status(&project) {
+                                self.note_m8_detail_ask(req.method);
+                                frames.extend(self.link.call_m8(req.method, req.params).send);
+                            }
                         }
                     }
-                    if method == koko_protocol::projects::methods::NOTES_TIDY_START {
+                    if method == koko_protocol::projects::methods::NOTES_TIDY_START
+                        && let Some((project, generation)) = self.settle_m8_mutation_call(&method)
+                        && project == self.m8_tidy_project
+                        && generation == self.m8_tidy_gen
+                    {
                         // Started: the Coordinator thread id is in
                         // the untyped answer, so claim no more
                         // than that the tidy was handed over.
+                        // Only the issuing check's own done
+                        // claims it: a check switched or
+                        // re-issued since keeps its offer.
+                        self.m8_tidy_starting = false;
                         self.m8_tidy_offer = None;
                         self.m8_tidy_note = format!(
                             "Tidy started for {} \u{2014} the Coordinator has the stale notes.",
@@ -352,6 +368,24 @@ impl Koko {
                             | "threads.update"
                     ) {
                         self.settle_m8_editor_call(&method, false);
+                    }
+                    // A failed surface-settling mutation
+                    // settles its counted call the same
+                    // way; a tidy start's failure hands
+                    // its own check's offer back for a
+                    // retry, without releasing a newer
+                    // check's in-flight guard.
+                    if matches!(
+                        method.as_str(),
+                        "projects.members.retry" | "projects.update"
+                    ) {
+                        self.settle_m8_mutation_call(&method);
+                    } else if method == koko_protocol::projects::methods::NOTES_TIDY_START
+                        && let Some((project, generation)) = self.settle_m8_mutation_call(&method)
+                        && project == self.m8_tidy_project
+                        && generation == self.m8_tidy_gen
+                    {
+                        self.m8_tidy_starting = false;
                     }
                     // A cleared search's in-flight failure
                     // settles nothing and paints no error

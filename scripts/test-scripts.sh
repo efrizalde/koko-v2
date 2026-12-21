@@ -6762,6 +6762,123 @@ printf 'problem: perf_gate crashed\nperf gate: PASS\n' \
 run bash "$ROOT/scripts/release/check-perf-medians.sh" "$TMP/q51-perf.log"
 expect_status "perf problem diagnostic rejected" 1
 
+echo "== q52 silent-pass gates =="
+# Remaining ASCII punctuation separators and the labelled-noun
+# spelling counted zero diagnostics; beside one canonical
+# warning each must push the count over the ceiling (or, for
+# the error spellings, fail as an error at all).
+for diag in 'warning? x' 'error? boom' 'warning& x' \
+            'warning* x' 'warning% x' 'warning^ x' \
+            'warning+ x' 'warning$ x' 'warning\ x' \
+            'warning message: x' 'error message: boom'; do
+  printf 'warning: canonical\n%s\n' "$diag" > "$TMP/q52-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q52-exact.log"
+  expect_status "exact diagnostic '$diag' counted" 1
+done
+# Labelled spelled summaries, bound/approx prefixes, a
+# leading-dot exponent and superscript/circled/subscript
+# digits read as zero or one warning.
+for summary in 'warnings: .5e1' 'warning count: five' \
+               'error count: five' 'warnings total five' \
+               'warnings total: five' 'five total warnings' \
+               'warnings found five' 'warnings: ~5' \
+               'warnings: >5' 'warnings: >=5' 'warnings: #5' \
+               'warnings: ⁵' 'warnings: ⑤' 'warnings: ₅'; do
+  printf 'check ok\n%s\n' "$summary" > "$TMP/q52-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q52-exact.log"
+  expect_status "exact summary '$summary' counted" 1
+done
+# The digit fold is a fold, not a blanket failure.
+printf 'check ok\nwarnings: ¹\n' > "$TMP/q52-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q52-exact.log"
+expect_status "exact superscript one under ceiling" 0
+# Warning-level and separator-less diagnostics spliced beside
+# the canonical PASS were ignored outright.
+for perf_extra in 'warning: something broke' 'error - boom' \
+                  'error boom' 'fatal error occurred' \
+                  'render_frame: 2 min' 'render_frame: 1 hr' \
+                  'render_frame: 999 millis' \
+                  'render_frame: 999 ㎳' \
+                  'render_frame: 999 m s' 'stddev: 999' \
+                  'throughput: 999 ops' \
+                  'build_rows blew the ceiling'; do
+  { cat "$perf_log"; echo "$perf_extra"; } > "$TMP/q52-perf.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/q52-perf.log"
+  expect_status "perf spliced line caught: $perf_extra" 1
+done
+# Coverage: inline pull_request_target satisfied the trigger
+# substring, NODE_OPTIONS/LD_LIBRARY_PATH were missing from
+# the env-hook lists, a duplicate toolchain:/steps: replaced
+# the guarded definition under a last-wins reader, a label
+# inside a Rust block comment counted as a measurement, and
+# an honesty marker inside an HTML comment counted as a doc
+# claim.
+q52cov="$TMP/q52cov"
+mkdir -p "$q52cov/crates/koko-core/examples" "$q52cov/docs" \
+  "$q52cov/.github/workflows" "$q52cov/scripts/release"
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$q52cov/crates/koko-core/examples/"
+cp "$ROOT/docs/release-perf-gate.md" "$q52cov/docs/"
+cp "$ROOT/.github/workflows/ci.yml" "$q52cov/.github/workflows/"
+cp "$ROOT/scripts/release/measure-idle.sh" "$q52cov/scripts/release/"
+cp "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$q52cov/scripts/release/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "q52 coverage fixture copy" 0
+sed -i -e 's/^on:$/on: [push, pull_request_target]/' \
+  -e '/^  pull_request:$/d' "$q52cov/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "inline pull_request_target trigger caught" 1
+expect_contains "pull_request_target named" "no pull_request trigger"
+cp "$ROOT/.github/workflows/ci.yml" "$q52cov/.github/workflows/"
+sed -i 's/^  CARGO_INCREMENTAL.*/  NODE_OPTIONS: --require .\/evil.js\n&/' \
+  "$q52cov/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "workflow NODE_OPTIONS caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$q52cov/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    env:\n      LD_LIBRARY_PATH: /tmp/evil' \
+  "$q52cov/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "perf job LD_LIBRARY_PATH caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$q52cov/.github/workflows/"
+python3 - "$q52cov/.github/workflows/ci.yml" <<'PYEOF'
+import sys
+path = sys.argv[1]
+lines = open(path).read().split("\n")
+perf = next(i for i, l in enumerate(lines) if l == "  perf:")
+tool = next(i for i in range(perf, len(lines))
+            if lines[i].strip() == "toolchain: 1.100.1")
+lines.insert(tool + 1, "          toolchain: nightly")
+open(path, "w").write("\n".join(lines))
+PYEOF
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "duplicate perf toolchain caught" 1
+expect_contains "duplicate toolchain named" "toolchain defined 2 times"
+cp "$ROOT/.github/workflows/ci.yml" "$q52cov/.github/workflows/"
+sed -i 's|^        run: bash scripts/release/check-perf-medians.sh perf-gate.log$|&\n    steps: []|' \
+  "$q52cov/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "duplicate perf steps caught" 1
+expect_contains "duplicate steps named" "defines 'steps:' 2 times"
+cp "$ROOT/.github/workflows/ci.yml" "$q52cov/.github/workflows/"
+sed -i 's|"build_rows (all blocks, live announce)",|/* "build_rows (all blocks, live announce)", */ "renamed_thing",|' \
+  "$q52cov/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "block-comment measurement label caught" 1
+expect_contains "block-comment label named" "build_rows"
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$q52cov/crates/koko-core/examples/"
+sed -i 's/Painted scroll/<!-- Painted scroll -->/g' \
+  "$q52cov/docs/release-perf-gate.md"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "HTML-comment honesty marker caught" 1
+expect_contains "HTML-comment marker named" \
+  "painted-scroll section missing"
+cp "$ROOT/docs/release-perf-gate.md" "$q52cov/docs/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
+expect_status "q52 coverage fixture restored" 0
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
