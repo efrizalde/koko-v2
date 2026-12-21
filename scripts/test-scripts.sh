@@ -3676,6 +3676,9 @@ echo "== parity compare =="
 run python3 "$ROOT/scripts/parity/test_parity.py"
 expect_status "parity compare self-tests" 0
 expect_contains "parity self-tests all pass" "0 failed"
+run python3 "$ROOT/scripts/parity/test_fakedaemon.py"
+expect_status "parity fakedaemon self-tests" 0
+expect_contains "fakedaemon self-tests all pass" "0 failed"
 run bash "$ROOT/scripts/parity/run.sh" --help
 expect_status "parity run.sh --help passthrough" 0
 run bash "$ROOT/scripts/parity/run.sh" --bogus-flag
