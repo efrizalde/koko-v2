@@ -384,6 +384,21 @@ impl Koko {
                                     self.m8_editor.roots_preview_project.clear();
                                 }
                             }
+                            m if m == koko_protocol::projects::methods::PROJECTS_BROWSE => {
+                                // The typed/picked folder changed
+                                // before this ask; the previous
+                                // folder's listing under it would
+                                // offer picks from the wrong place.
+                                self.m8_browse = None;
+                            }
+                            m if m == koko_protocol::projects::methods::PROJECTS_SCAN_REPOS => {
+                                // A stale scan stays applicable
+                                // (member replace / group create
+                                // for the old folder) while the
+                                // typed path names the new one.
+                                self.m8_scan = None;
+                                self.m8_scan_selected.clear();
+                            }
                             m if m == koko_protocol::projects::methods::SCHEDULES_PREVIEW => {
                                 // A stale \"Next runs\" line must
                                 // not read as the failed

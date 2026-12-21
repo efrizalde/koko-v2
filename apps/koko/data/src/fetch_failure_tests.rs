@@ -316,3 +316,147 @@ fn handoff_create_failure_and_success_settle_dialog() {
     assert!(koko.shell.handoff.is_none(), "dialog closed on success");
     assert_eq!(koko.selected_id.as_deref(), Some("t2"));
 }
+
+#[test]
+fn settings_first_load_failures_settle_instead_of_loading_forever() {
+    // Each section checks `!loaded` before its problem
+    // line, so a failure that only set the problem left
+    // "Loading…" up and the error unreachable.
+    type Case = (&'static str, fn(&Koko) -> bool, fn(&Koko) -> &str);
+    let cases: [Case; 6] = [
+        (
+            "settings.accounts",
+            |k| k.settings_page.accounts_loaded,
+            |k| &k.settings_page.accounts_problem,
+        ),
+        (
+            "settings.providers",
+            |k| k.settings_page.providers_loaded,
+            |k| &k.settings_page.providers_problem,
+        ),
+        (
+            "settings.acp.agents",
+            |k| k.settings_page.acp_loaded,
+            |k| &k.settings_page.acp_problem,
+        ),
+        (
+            "settings.acp.registry",
+            |k| k.settings_page.acp_registry_loaded,
+            |k| &k.settings_page.acp_problem,
+        ),
+        (
+            "settings.tokens",
+            |k| k.settings_page.tokens_loaded,
+            |k| &k.settings_page.tokens_problem,
+        ),
+        (
+            "settings.integrations",
+            |k| k.settings_page.integrations_loaded,
+            |k| &k.settings_page.integrations_problem,
+        ),
+    ];
+    for (tag, loaded, problem) in cases {
+        let mut koko = Koko::default();
+        assert!(!loaded(&koko), "{tag} starts unloaded");
+        koko.settings_surface_failed(&mut Store::default(), tag, "daemon said no");
+        assert!(loaded(&koko), "{tag} failure settles the loading line");
+        assert_eq!(problem(&koko), "daemon said no", "{tag} problem shows");
+    }
+
+    // The rendered rows agree: problem, no loading line.
+    let mut koko = Koko::default();
+    koko.settings_page.store = Some(koko_core::settings_model::SettingsStore::new(
+        koko_protocol::settings::Settings::default(),
+    ));
+    for (tag, tab, loading_id) in [
+        (
+            "settings.accounts",
+            koko_core::settings_model::SettingsTab::Accounts,
+            "accounts-loading",
+        ),
+        (
+            "settings.skills",
+            koko_core::settings_model::SettingsTab::Skills,
+            "skills-loading",
+        ),
+        (
+            "settings.plugins",
+            koko_core::settings_model::SettingsTab::Plugins,
+            "plugins-loading",
+        ),
+        (
+            "settings.tokens",
+            koko_core::settings_model::SettingsTab::Devices,
+            "tokens-loading",
+        ),
+    ] {
+        koko.settings_surface_failed(&mut Store::default(), tag, "daemon said no");
+        koko.settings_page.tab = tab;
+        let rows: Vec<_> = koko
+            .settings_page
+            .sections(&settings_ui::SettingsCtx::default())
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .collect();
+        assert!(
+            !rows.iter().any(|row| row.id == loading_id),
+            "{tag} failure leaves no {loading_id} row"
+        );
+        assert!(
+            rows.iter().any(|row| row.title == "daemon said no"),
+            "{tag} failure shows its problem row"
+        );
+    }
+}
+
+#[test]
+fn share_failure_clears_waiting_lines() {
+    let mut koko = Koko::default();
+    koko.settings_page.share_waiting.insert(
+        "notifications".to_string(),
+        "Waiting for your other machines".to_string(),
+    );
+    koko.settings_page.share_base = Some(koko_protocol::settings::Settings::default());
+    koko.settings_surface_failed(&mut Store::default(), "settings.share", "daemon said no");
+    assert!(
+        koko.settings_page.share_waiting.is_empty(),
+        "a dead share does not read queued forever"
+    );
+    assert!(koko.settings_page.share_base.is_none());
+}
+
+#[test]
+fn failed_browse_and_scan_drop_the_stale_listing() {
+    let mut koko = Koko::default();
+    koko.m8_editor.kind = "roots".to_string();
+    koko.m8_editor.body = "/new/folder".to_string();
+    koko.m8_browse = Some(koko_protocol::projects::ProjectsBrowseResult {
+        path: "/old".to_string(),
+        parent: None,
+        directories: Vec::new(),
+        has_more: false,
+    });
+    m8_failed(&mut koko, "projects.browse");
+    assert!(
+        koko.m8_browse.is_none(),
+        "the old folder's listing is not the new folder's answer"
+    );
+
+    koko.m8_scan = Some(koko_protocol::projects::ProjectsScanReposResult {
+        path: "/old".to_string(),
+        name: "old".to_string(),
+        is_git: false,
+        candidates: Vec::new(),
+        rejected: Vec::new(),
+        existing_project_id: None,
+        truncated: false,
+    });
+    koko.m8_scan_selected = vec!["member".to_string()];
+    m8_failed(&mut koko, "projects.scan_repos");
+    assert!(
+        koko.m8_scan.is_none(),
+        "a stale scan must not stay applicable to the old folder"
+    );
+    assert!(koko.m8_scan_selected.is_empty());
+    assert_eq!(koko.m8_error, "daemon said no");
+}

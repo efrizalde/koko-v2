@@ -469,3 +469,55 @@ fn disconnect_settles_loading_detail_surfaces() {
     assert!(koko.m8_editor.preview.is_empty());
     assert!(koko.m8_editor.roots_preview_project.is_empty());
 }
+
+#[test]
+fn disconnect_settles_tidy_check_and_settings_first_loads() {
+    let mut koko = Koko {
+        m8_tidy_project: "p1".to_string(),
+        ..Koko::default()
+    };
+    assert!(koko.tidy_summary().starts_with("Checking stale notes"));
+    disconnect(&mut koko);
+    assert!(
+        koko.m8_tidy_project.is_empty(),
+        "the tidy check died with the socket; reconnect never re-asks it"
+    );
+    assert!(koko.tidy_summary().is_empty());
+
+    // A landed offer stays across the drop.
+    let mut koko = Koko {
+        m8_tidy_project: "p1".to_string(),
+        m8_tidy_offer: Some(koko_protocol::projects::TidyOffer {
+            stale: vec!["n1".to_string()],
+            offer: true,
+            snoozed_until: None,
+        }),
+        ..Koko::default()
+    };
+    disconnect(&mut koko);
+    assert_eq!(koko.m8_tidy_project, "p1");
+    assert!(koko.m8_tidy_offer.is_some());
+
+    // Settings first loads in flight settle like their
+    // failure folds; nothing re-asks them while the page
+    // stays open after reconnect.
+    let mut koko = Koko::default();
+    disconnect(&mut koko);
+    let page = &koko.settings_page;
+    assert!(page.accounts_loaded && page.accounts_problem == "connection lost");
+    assert!(page.providers_loaded && page.providers_problem == "connection lost");
+    assert!(page.acp_loaded && page.acp_registry_loaded);
+    assert!(page.tokens_loaded && page.tokens_problem == "connection lost");
+    assert!(page.integrations_loaded && page.integrations_problem == "connection lost");
+    assert_eq!(page.skills_problem, "connection lost");
+    assert_eq!(page.plugins_problem, "connection lost");
+    assert_eq!(page.computer_problem, "connection lost");
+
+    // Loaded rows keep their state: no problem over them.
+    let mut koko = Koko::default();
+    koko.settings_page.accounts_loaded = true;
+    koko.settings_page.skills = Some(json!({}));
+    disconnect(&mut koko);
+    assert!(koko.settings_page.accounts_problem.is_empty());
+    assert!(koko.settings_page.skills_problem.is_empty());
+}

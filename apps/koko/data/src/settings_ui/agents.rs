@@ -516,6 +516,8 @@ impl SettingsUi {
         let mut rows = Vec::new();
         if !self.providers_loaded && ctx.providers.is_empty() {
             rows.push(note_row("agents-loading", "Looking for agents\u{2026}", ""));
+        } else if !self.providers_problem.is_empty() {
+            rows.push(note_row("agents-problem", &self.providers_problem, ""));
         }
         for provider in &ctx.providers {
             if provider.kind == "acp" {

@@ -161,6 +161,16 @@ impl Koko {
             }
             self.m8_editor.roots_preview_project.clear();
         }
+        // A tidy check in flight reads "Checking stale
+        // notes…" until its offer lands; reconnect never
+        // re-asks it, so the banner would check forever. A
+        // landed offer (or the started note) stays.
+        if !self.m8_tidy_project.is_empty()
+            && self.m8_tidy_offer.is_none()
+            && self.m8_tidy_note.is_empty()
+        {
+            self.m8_tidy_project.clear();
+        }
         // PR details still in flight retry on the next fold;
         // ones already cached stay requested.
         self.pr_requested
@@ -288,6 +298,46 @@ impl Koko {
         }
         page.share_waiting.clear();
         page.share_base = None;
+        // Settings first loads in flight die with the
+        // socket and nothing re-asks them while the page
+        // stays open: settle them like their failure folds
+        // (loaded rows stay, no problem line over them),
+        // or their sections read "Loading…" for the session.
+        if !page.accounts_loaded {
+            page.accounts_loaded = true;
+            page.accounts_problem = "connection lost".to_string();
+        }
+        if !page.providers_loaded {
+            page.providers_loaded = true;
+            page.providers_problem = "connection lost".to_string();
+        }
+        if !page.acp_loaded {
+            page.acp_loaded = true;
+            page.acp_problem = "connection lost".to_string();
+        }
+        if !page.acp_registry_loaded {
+            page.acp_registry_loaded = true;
+            if page.acp_problem.is_empty() {
+                page.acp_problem = "connection lost".to_string();
+            }
+        }
+        if !page.tokens_loaded {
+            page.tokens_loaded = true;
+            page.tokens_problem = "connection lost".to_string();
+        }
+        if !page.integrations_loaded {
+            page.integrations_loaded = true;
+            page.integrations_problem = "connection lost".to_string();
+        }
+        if page.skills.is_none() && page.skills_problem.is_empty() {
+            page.skills_problem = "connection lost".to_string();
+        }
+        if page.plugins.is_none() && page.plugins_problem.is_empty() {
+            page.plugins_problem = "connection lost".to_string();
+        }
+        if page.computer.is_none() && page.computer_problem.is_empty() {
+            page.computer_problem = "connection lost".to_string();
+        }
         // `waiting`/`verifying` are daemon-driven too: left
         // set, they block restarting sign-in (the start
         // guard refuses while a login reads in flight).
