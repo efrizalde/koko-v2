@@ -190,7 +190,7 @@ impl Koko {
                 .share_waiting
                 .insert(path.clone(), "Waiting for your other machines".to_string());
         }
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "settings.share",
             "settings.share",
@@ -204,7 +204,7 @@ impl Koko {
             self.settings_page.loading = true;
             self.surface_call(store, "settings.get", methods::settings::GET, json!({}));
         }
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "settings.network_view",
             "settings.network_view",
@@ -212,37 +212,37 @@ impl Koko {
         );
         match self.settings_page.tab {
             SettingsTab::General | SettingsTab::Agents | SettingsTab::Accounts => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.providers",
                     methods::providers::LIST,
                     json!({}),
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.accounts",
                     methods::providers::ACCOUNTS_LIST,
                     json!({ "refresh": false }),
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.harness_updates",
                     "harness_updates.list",
                     json!({}),
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.agents",
                     methods::acp::AGENTS_LIST,
                     json!({ "probe": true }),
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.registry",
                     methods::acp::REGISTRY_LIST,
                     json!({ "force_refresh": false }),
                 );
-                self.surface_call(store, "settings.offers", "accounts.offers", json!({}));
+                self.surface_call_tagged(store, "settings.offers", "accounts.offers", json!({}));
                 self.surface_call_tagged(
                     store,
                     "settings.daemon_update.status",
@@ -262,10 +262,10 @@ impl Koko {
                 }
             }
             SettingsTab::Skills => {
-                self.surface_call(store, "settings.skills", "skills.inventory", json!({}));
+                self.surface_call_tagged(store, "settings.skills", "skills.inventory", json!({}));
             }
             SettingsTab::Plugins => {
-                self.surface_call(store, "settings.plugins", "plugins.inventory", json!({}));
+                self.surface_call_tagged(store, "settings.plugins", "plugins.inventory", json!({}));
             }
             SettingsTab::Projects => {
                 let project = self.settings_projects_selected();
@@ -279,8 +279,8 @@ impl Koko {
                 }
             }
             SettingsTab::Computer => {
-                self.surface_call(store, "settings.computer", "computer.status", json!({}));
-                self.surface_call(
+                self.surface_call_tagged(store, "settings.computer", "computer.status", json!({}));
+                self.surface_call_tagged(
                     store,
                     "settings.computer.notes",
                     "computer.notes.list",
@@ -288,7 +288,7 @@ impl Koko {
                 );
             }
             SettingsTab::Machines => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.network.status",
                     methods::network::STATUS,
@@ -302,16 +302,21 @@ impl Koko {
                 );
             }
             SettingsTab::Devices => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.tokens",
                     methods::access::TOKENS_LIST,
                     json!({}),
                 );
-                self.surface_call(store, "settings.exposure", "access.exposure.get", json!({}));
+                self.surface_call_tagged(
+                    store,
+                    "settings.exposure",
+                    "access.exposure.get",
+                    json!({}),
+                );
             }
             SettingsTab::Background => {
-                self.surface_call(store, "settings.activity", "daemon.activity", json!({}));
+                self.surface_call_tagged(store, "settings.activity", "daemon.activity", json!({}));
             }
             SettingsTab::Storage => {
                 self.settings_page.storage_phase = StoragePhase::Loading;
@@ -323,7 +328,7 @@ impl Koko {
                 );
             }
             SettingsTab::About => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.daemon.info",
                     methods::daemon::INFO,

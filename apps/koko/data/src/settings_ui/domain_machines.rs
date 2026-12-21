@@ -89,7 +89,7 @@ impl Koko {
             }
             "tokenRevoke" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.tokens.changed",
                         methods::access::TOKENS_REVOKE,
@@ -99,7 +99,7 @@ impl Koko {
                 self.announce();
             }
             "tokenRevokeAll" => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.tokens.changed",
                     methods::access::TOKENS_REVOKE_ALL,
@@ -111,7 +111,7 @@ impl Koko {
                 // A bogus switch read as off and
                 // disconnected Tailscale exposure.
                 if let Some(on) = arg_bool_opt(args, 0) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.exposure",
                         "access.exposure.set",
@@ -127,7 +127,7 @@ impl Koko {
                         "magic_dns_https" | "magic_dns_ws" | "tailscale_ip_ws"
                     )
                 }) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.exposure",
                         "access.exposure.set",
@@ -211,7 +211,7 @@ impl Koko {
                 // A bogus switch read as off and disabled
                 // networking the user never turned off.
                 if let Some(on) = arg_bool_opt(args, 0) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.set_enabled",
@@ -224,7 +224,7 @@ impl Koko {
                 // A bogus switch read as off and disabled
                 // networking the user never turned off.
                 if let Some(on) = arg_bool_opt(args, 0) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.follow_updates.set",
@@ -237,7 +237,7 @@ impl Koko {
                 // A bogus switch read as off and disabled
                 // networking the user never turned off.
                 if let Some(on) = arg_bool_opt(args, 0) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.keep_reachable.set",
@@ -265,7 +265,7 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.network.changed",
                     "network.pause",
@@ -280,7 +280,7 @@ impl Koko {
                     arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)),
                     arg_str_opt(args, 1).filter(|name| !name.trim().is_empty()),
                 ) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.rename",
@@ -307,7 +307,7 @@ impl Koko {
             "machineRemoveConfirm" => {
                 let id = self.settings_page.remove_machine.clone();
                 if !id.is_empty() {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.remove",
@@ -328,6 +328,9 @@ impl Koko {
                 self.announce();
             }
             "machineShowCode" => {
+                // A status/mutation answer asked before
+                // this code must not clear it when it lands.
+                self.invalidate_surface("settings.network.status");
                 self.surface_call_tagged(
                     store,
                     "settings.network.code",
@@ -361,7 +364,7 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 }
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.network.changed",
                     "network.join",
@@ -371,7 +374,7 @@ impl Koko {
             }
             "machineAddFound" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.add",
@@ -382,7 +385,7 @@ impl Koko {
             }
             "machineMergeFound" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.merge",
@@ -392,7 +395,7 @@ impl Koko {
                 self.announce();
             }
             "machinesUpdateAll" => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.network.changed",
                     "network.update_all",
@@ -418,7 +421,7 @@ impl Koko {
             }
             "outboxRetry" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.outbox.retry",
@@ -429,7 +432,7 @@ impl Koko {
             }
             "outboxCancel" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.network.changed",
                         "network.outbox.cancel",

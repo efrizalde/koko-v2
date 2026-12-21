@@ -258,7 +258,7 @@ impl Koko {
             let now = crate::host::monotonic_ms(store);
             if now - self.settings_page.last_tokens_poll_ms >= 5000.0 {
                 self.settings_page.last_tokens_poll_ms = now;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.tokens",
                     methods::access::TOKENS_LIST,

@@ -434,7 +434,7 @@ impl Koko {
             let Some(enabled) = value.as_bool() else {
                 return;
             };
-            self.surface_call(
+            self.surface_call_tagged(
                 store,
                 "settings.network.changed",
                 "network.set_enabled",
@@ -465,7 +465,7 @@ impl Koko {
             path.to_string(),
             format!("Waiting for {}", item.machines.join(", ")),
         );
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "settings.share",
             "settings.share",

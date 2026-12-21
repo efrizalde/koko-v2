@@ -17,7 +17,8 @@ impl Koko {
         // A superseded ask (the integrations/worktrees
         // project or agent since switched, a pairing or
         // machine code since re-asked, a newer storage or
-        // daemon-update call) drops instead of painting
+        // daemon-update call, an older list/status fetch
+        // or changed mutation) drops instead of painting
         // its slot over the current one.
         let Some(base) = self.surface_tag_current(tag) else {
             return;
@@ -58,7 +59,7 @@ impl Koko {
             }
             "settings.share" => {
                 self.settings_page.share_waiting.clear();
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.network_view",
                     "settings.network_view",
@@ -192,13 +193,13 @@ impl Koko {
                         .harness_busy
                         .retain(|busy| busy.trim() != kind);
                 }
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.harness_updates",
                     "harness_updates.list",
                     json!({}),
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.providers",
                     methods::providers::LIST,
@@ -257,13 +258,13 @@ impl Koko {
                 self.settings_page.acp_install_confirm.clear();
                 self.settings_page.acp_remove_confirm.clear();
                 self.settings_page.acp_panel.clear();
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.agents",
                     methods::acp::AGENTS_LIST,
                     json!({ "probe": true }),
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.accounts",
                     methods::providers::ACCOUNTS_LIST,
@@ -273,7 +274,7 @@ impl Koko {
             "settings.accounts.changed" => {
                 self.settings_page.remove_account.clear();
                 self.settings_page.sign_out_account.clear();
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.accounts",
                     methods::providers::ACCOUNTS_LIST,
@@ -350,7 +351,7 @@ impl Koko {
                 }
             }
             "settings.tokens.changed" => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.tokens",
                     methods::access::TOKENS_LIST,
@@ -562,8 +563,8 @@ impl Koko {
                 .collect();
             }
             "settings.computer.changed" => {
-                self.surface_call(store, "settings.computer", "computer.status", json!({}));
-                self.surface_call(
+                self.surface_call_tagged(store, "settings.computer", "computer.status", json!({}));
+                self.surface_call_tagged(
                     store,
                     "settings.computer.notes",
                     "computer.notes.list",
@@ -855,7 +856,7 @@ impl Koko {
             if add.name.trim().is_empty() {
                 add.name = json_str(result, "suggested_name").trim().to_string();
             }
-            self.surface_call(
+            self.surface_call_tagged(
                 store,
                 "settings.accounts",
                 methods::providers::ACCOUNTS_LIST,

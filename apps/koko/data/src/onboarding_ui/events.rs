@@ -14,7 +14,9 @@ impl Koko {
         // for a folder since left would repaint the picker
         // (and the add target) with that folder, and a
         // scan for a folder since backed out of would arm
-        // its members under the new scan.
+        // its members under the new scan. A superseded
+        // providers/accounts detect likewise drops
+        // instead of reverting the tiles to the older list.
         let Some(base) = self.surface_tag_current(tag) else {
             return;
         };

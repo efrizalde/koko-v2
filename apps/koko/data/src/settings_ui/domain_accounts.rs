@@ -262,7 +262,7 @@ impl Koko {
                         name: Some(name),
                         color: None,
                     };
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.accounts.changed",
                         methods::providers::ACCOUNTS_UPDATE,
@@ -291,7 +291,7 @@ impl Koko {
                         name: None,
                         color: Some(color),
                     };
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.accounts.changed",
                         methods::providers::ACCOUNTS_UPDATE,
@@ -428,6 +428,9 @@ impl Koko {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_account_id(x))
                 {
                     self.settings_page.sign_out_account = id;
+                    // A changed answer still in flight must
+                    // not clear this confirm when it lands.
+                    self.invalidate_surface("settings.accounts.changed");
                 }
                 self.announce();
             }
@@ -443,7 +446,7 @@ impl Koko {
                         instance: instance.to_string(),
                         confirm_terminal: true,
                     };
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.accounts.changed",
                         methods::providers::ACCOUNTS_SIGN_OUT,
@@ -458,6 +461,7 @@ impl Koko {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_account_id(x))
                 {
                     self.settings_page.remove_account = id;
+                    self.invalidate_surface("settings.accounts.changed");
                 }
                 self.announce();
             }
@@ -466,7 +470,7 @@ impl Koko {
                 // re-sent the destructive remove.
                 let id = std::mem::take(&mut self.settings_page.remove_account);
                 if let Some((kind, instance)) = id.split_once(':') {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.accounts.changed",
                         methods::providers::ACCOUNTS_REMOVE,
@@ -493,7 +497,7 @@ impl Koko {
                     name,
                     directory: None,
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.accounts.changed",
                     methods::providers::ACCOUNTS_CREATE,
@@ -538,6 +542,9 @@ impl Koko {
             "acpInstall" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.acp_install_confirm = id;
+                    // A changed answer still in flight must
+                    // not clear this confirm/panel on landing.
+                    self.invalidate_surface("settings.acp.changed");
                 }
                 self.announce();
             }
@@ -546,7 +553,7 @@ impl Koko {
                 // re-sent the install.
                 let id = std::mem::take(&mut self.settings_page.acp_install_confirm);
                 if !id.is_empty() {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.acp.changed",
                         methods::acp::AGENTS_INSTALL,
@@ -567,7 +574,7 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.changed",
                     methods::acp::AGENTS_INSTALL,
@@ -577,6 +584,7 @@ impl Koko {
             }
             "acpAddLocalOpen" => {
                 self.settings_page.acp_panel = ":local".to_string();
+                self.invalidate_surface("settings.acp.changed");
                 self.announce();
             }
             "acpAddLocal" => {
@@ -594,7 +602,7 @@ impl Koko {
                     args: extra.split_whitespace().map(str::to_string).collect(),
                     env: std::collections::BTreeMap::new(),
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.changed",
                     methods::acp::AGENTS_ADD_LOCAL,
@@ -608,6 +616,7 @@ impl Koko {
                     arg_str_opt(args, 1),
                 ) {
                     self.settings_page.acp_panel = format!("{instance}:{panel}");
+                    self.invalidate_surface("settings.acp.changed");
                 }
                 self.announce();
             }
@@ -642,7 +651,7 @@ impl Koko {
                     env: std::collections::BTreeMap::new(),
                     upgrade: false,
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.changed",
                     methods::acp::AGENTS_UPDATE,
@@ -664,7 +673,7 @@ impl Koko {
                     env: std::collections::BTreeMap::new(),
                     upgrade: true,
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.changed",
                     methods::acp::AGENTS_UPDATE,
@@ -693,7 +702,7 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 }
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.acp.changed",
                     "acp.agents.set_secret",
@@ -705,6 +714,7 @@ impl Koko {
             "acpRemoveOpen" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
                     self.settings_page.acp_remove_confirm = id;
+                    self.invalidate_surface("settings.acp.changed");
                 }
                 self.announce();
             }
@@ -717,7 +727,7 @@ impl Koko {
                 // re-sent the destructive remove.
                 let instance = std::mem::take(&mut self.settings_page.acp_remove_confirm);
                 if !instance.is_empty() {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.acp.changed",
                         methods::acp::AGENTS_REMOVE,
@@ -728,7 +738,7 @@ impl Koko {
             }
             "acpSignIn" => {
                 if let Some(instance) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.acp.changed",
                         methods::providers::ACCOUNTS_SIGN_IN,

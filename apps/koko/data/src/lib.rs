@@ -190,6 +190,8 @@ mod stale_editor_tests;
 #[cfg(test)]
 mod stale_fold_tests;
 #[cfg(test)]
+mod stale_list_tests;
+#[cfg(test)]
 mod stale_login_tests;
 #[cfg(test)]
 mod stale_m8_tests;

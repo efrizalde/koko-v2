@@ -587,8 +587,19 @@ impl Koko {
     pub(crate) fn fold_settings(&mut self, event: &LinkEvent) {
         match event {
             LinkEvent::Surface { tag, result } => {
+                // The usage page tags its limits fetch by
+                // generation; a superseded fetch drops here
+                // too instead of repainting the panel (and
+                // settling its loading) with older limits.
+                // The panel's own untagged fetch and the
+                // changed push fold as before.
+                let base = match self.surface_tag_current(tag) {
+                    Some(base) if base == methods::USAGE_LIMITS => base,
+                    Some(_) => tag.clone(),
+                    None => return,
+                };
                 let ui = &mut self.settings_panel;
-                match tag.as_str() {
+                match base.as_str() {
                     methods::USAGE_LIMITS | methods::USAGE_LIMITS_CHANGED => {
                         if let Ok(limits) = UsageLimitsResult::deserialize(result) {
                             ui.limits = Some(limits);
@@ -611,9 +622,16 @@ impl Koko {
             }
             LinkEvent::SurfaceFailed { tag, message } => {
                 // Only failures from calls this surface issued; other
-                // surfaces report on their own pages.
+                // surfaces report on their own pages. A
+                // superseded usage-page limits fetch paints
+                // no error over the panel either.
+                let base = match self.surface_tag_current(tag) {
+                    Some(base) if base == methods::USAGE_LIMITS => base,
+                    Some(_) => tag.clone(),
+                    None => return,
+                };
                 if !matches!(
-                    tag.as_str(),
+                    base.as_str(),
                     methods::USAGE_SUMMARY | methods::USAGE_LIMITS | methods::ACCOUNTS_LIST
                 ) {
                     return;
