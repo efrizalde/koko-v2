@@ -675,7 +675,22 @@ latest seeded Geist numbers unchanged, transcript
 ~85.5% largest gap, nothing re-captured; device test
 still zero, unsigned exe/installer device-untested,
 not release-ready; honest estimate ~89-90%, not
-verified 90++)
+verified 90++), and again at `8760d09` (round 96
+merged — docs68 `106ab6b`, tests80 `624d6e2`
+invalidate cleared searches/settle malformed
+verdicts, data 862 tests; testscore70 `56e0b89`
+network-device space-separated privacy leaks,
+core 635; quality42 `a71250d` font-face
+structure/set silent passes closed, test-scripts
+1202; CI run 50786137011 success 10/10 at
+`8760d09`, superseding the rerun-pending/
+not-claimed-green note; latest seeded Geist
+numbers unchanged (sidebar ~94.6, transcript
+~85.5, composer ~93.5, model picker ~90.5-91.3),
+transcript ~85.5% largest gap, nothing
+re-captured; device test still zero, unsigned
+exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
