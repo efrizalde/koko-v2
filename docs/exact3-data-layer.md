@@ -1,7 +1,11 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `d80727f`
-(round 79 merged — docs51 `f06418c`,
+State as of 2026-12-21 at integration HEAD `6ab0ab7`
+(round 80 merged — docs52 `74ffbc0`, testscore54
+`ff25558` (blank models/picks, alias shadowing,
+notes count), tests64 `c97a5a6` (settings first
+loads and stale listings settle; data 778 tests,
+core 595 / client 121); round 79 — docs51 `f06418c`,
 testscore53 `f49ddf2` (queue order, tie-break tied
 rows/equal seqs), tests63 `89d879f`
 (detail/preview/handoff failures settle; data 774
@@ -11,7 +15,7 @@ testscore52 `3e5b263`, tests62 `62a5993`, then
 `6d203eb`, tests61, testscore51, `cb0c385`
 blank-name fix; round 76 — docs48 `46e93e0`,
 tests60 `d41008b`, testscore50 `2ef337a`; CI run
-50708701535 success 10/10; quality40 scripts
+50714249238 success 10/10; quality40 scripts
 slice still dirty/in flight; fork slice 18 landed
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,

@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `d80727f` (2026-12-21): M1–M4 done;
+Status at integration HEAD `6ab0ab7` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,8 +29,12 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (CI run
-50708701535 success, all 10 passing;
-round 79 merged — docs51 `f06418c`, testscore53
+50714249238 success, all 10 passing;
+round 80 merged — docs52 `74ffbc0`, testscore54
+`ff25558` (blank models/picks, alias shadowing,
+notes count), tests64 `c97a5a6` (settings first
+loads and stale listings settle; data 778 tests,
+core 595 / client 121); round 79 — docs51 `f06418c`, testscore53
 `f49ddf2` (queue order, tie-break tied rows/equal
 seqs), tests63 `89d879f` (detail/preview/handoff
 failures settle; data 774 tests, core 595 / client
