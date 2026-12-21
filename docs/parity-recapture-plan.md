@@ -720,6 +720,21 @@ transcript ~85.5% largest gap, nothing
 re-captured; device test still zero, unsigned
 exe/installer device-untested, not
 release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `1513bbd` (round 99
+merged — docs71 `cc5e42d`, tests83 `2568810`
+settle answers naming the wrong slot, data
+885 tests; testscore73 `70d094f` mask split
+and concatenated secret values, core 640;
+quality45 `7a8042d` collect-artifacts identity
+gates, test-scripts 1299; mdcomplete merged
+`e43096a` markdown link fork tests on Windows;
+CI run 50808588508 success 10/10 at `1513bbd`;
+latest seeded Geist numbers unchanged (sidebar
+~94.6, transcript ~85.5, composer ~93.5, model
+picker ~90.5-91.3), transcript ~85.5% largest
+gap, nothing re-captured; device test still zero,
+unsigned exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
