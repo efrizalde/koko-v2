@@ -152,6 +152,13 @@ impl Koko {
             self.composer.provider_commands.clear();
             self.composer.queue = QueueState::default();
         } else {
+            // The tray (and usage/commands) belong to the
+            // open thread: left set, the previous thread's
+            // queue painted over the draft surface and its
+            // editing row consumed the draft send below.
+            self.composer.queue = QueueState::default();
+            self.composer.usage = UsageProjection::default();
+            self.composer.provider_commands.clear();
             if let Some(project_id) = self.composer_project() {
                 frames.extend(self.link.git_branches(&project_id).send);
             } else {
@@ -203,8 +210,19 @@ impl Koko {
         };
         let now_ms = crate::host::unix_ms(store) as i64;
         // Editing a queued message: replace it in place.
+        // A row delivered/removed elsewhere while the draft
+        // was open is a ghost: updating it would resurrect
+        // it, and clearing the draft into no send loses the
+        // text, so the send falls through as a new message.
         if let Some(editing_id) = self.composer.queue.editing.clone() {
-            if let Some(thread_id) = self.selected_id.clone() {
+            let live_row =
+                self.selected_id.clone().filter(|thread_id| {
+                    self.composer.queue.items.iter().any(|item| {
+                        item.id == editing_id && crate::same_id(&item.thread_id, thread_id)
+                    })
+                });
+            self.composer.queue.editing = None;
+            if let Some(thread_id) = live_row {
                 let queued = QueuedMessage {
                     id: editing_id,
                     thread_id,
@@ -212,10 +230,9 @@ impl Koko {
                 };
                 self.composer.queue.upsert(queued.clone());
                 frames.extend(self.link.queue_update(&queued).send);
+                self.clear_draft(&key);
+                return frames;
             }
-            self.composer.queue.editing = None;
-            self.clear_draft(&key);
-            return frames;
         }
         if self.selected_id.is_none() {
             // Draft create.
@@ -345,6 +362,13 @@ impl Koko {
         if !matches!(send.state, PendingState::Failed { .. }) {
             return frames;
         }
+        // Offline the retry frame drops unsent and the
+        // bubble reads Sending until the reconnect unwedge
+        // fails it again; keep it failed and retryable.
+        if !self.link.is_live() {
+            self.composer.feedback = "Connection lost. Try again.".to_string();
+            return frames;
+        }
         let message = UserMessage {
             parts: send.parts.clone(),
         };
@@ -377,6 +401,22 @@ impl Koko {
         } else {
             create.key
         };
+        self.merge_restored_draft(key, restored, restored_refs);
+        self.composer.feedback = feedback;
+    }
+
+    /// Merges a restored message ahead of the draft on
+    /// `key` instead of replacing it (see
+    /// `restore_failed_create`): the same clobber held for
+    /// editing a failed send or a queued message over a
+    /// newer draft. Repaints the editor only when `key`
+    /// is the open surface.
+    pub(crate) fn merge_restored_draft(
+        &mut self,
+        key: String,
+        restored: ComposerDraft,
+        restored_refs: DraftRefs,
+    ) {
         let current = self.composer.drafts.remove(&key).unwrap_or_default();
         let mut refs = self.composer.refs.remove(&key).unwrap_or_default();
         let draft = if current.is_empty() {
@@ -445,24 +485,23 @@ impl Koko {
         if key == self.composer_key() {
             self.restore_editor(text, caret);
         }
-        self.composer.feedback = feedback;
         self.composer.persist_dirty = true;
     }
 
-    /// Restores a failed send into the composer for editing.
+    /// Restores a failed send into its own thread's draft
+    /// for editing, merging ahead of any newer draft
+    /// there instead of replacing whatever surface is
+    /// open when the edit is pressed.
     pub fn edit_send(&mut self, message_id: &str) {
         let Some(send) = self.pending_sends.get(message_id).cloned() else {
             return;
         };
         self.pending_sends.remove(message_id);
         let (draft, refs) = draft_from_parts(&send.parts);
-        let key = self.composer_key();
-        let text = draft.text.clone();
-        let caret = utf16_len(&text);
-        self.composer.drafts.insert(key.clone(), draft);
-        self.composer.refs.insert(key, refs);
-        self.restore_editor(text, caret);
-        self.composer.persist_dirty = true;
+        let key = canonical_id(&send.thread_id)
+            .map(|id| format!("thread:{id}"))
+            .unwrap_or_else(|| self.composer_key());
+        self.merge_restored_draft(key, draft, refs);
     }
 
     /// Prompt recall (↑ older / ↓ newer).
@@ -531,8 +570,15 @@ impl Koko {
         self.restore_editor(text, caret);
     }
 
-    /// Queue tray actions.
+    /// Queue tray actions. Editing loads the queued
+    /// message ahead of the open draft (never replacing
+    /// it); a row naming another thread is a stale tray
+    /// and edits nothing, and re-editing the row already
+    /// loaded would merge it twice.
     pub fn queue_edit(&mut self, id: &str) {
+        if self.composer.queue.editing.as_deref() == Some(id) {
+            return;
+        }
         let Some(item) = self
             .composer
             .queue
@@ -543,14 +589,17 @@ impl Koko {
         else {
             return;
         };
+        if !self
+            .selected_id
+            .as_deref()
+            .is_some_and(|selected| same_id(selected, &item.thread_id))
+        {
+            return;
+        }
         let (draft, refs) = draft_from_parts(&item.message.parts);
         let key = self.composer_key();
-        let text = draft.text.clone();
-        let caret = utf16_len(&text);
-        self.composer.drafts.insert(key.clone(), draft);
-        self.composer.refs.insert(key, refs);
+        self.merge_restored_draft(key, draft, refs);
         self.composer.queue.editing = Some(id.to_string());
-        self.restore_editor(text, caret);
     }
 
     /// Steers a queued message now.
@@ -566,6 +615,14 @@ impl Koko {
         else {
             return frames;
         };
+        // Offline the steer frame drops unsent: removing
+        // the row locally resurrects it on the reconnect
+        // queue list beside the failed bubble the unwedge
+        // settles, and retrying that duplicates it.
+        if !self.link.is_live() {
+            self.composer.feedback = "Connection lost. Try again.".to_string();
+            return frames;
+        }
         self.composer.queue.remove(id);
         self.pending_sends.add(PendingSend {
             message_id: item.id.clone(),
@@ -585,15 +642,28 @@ impl Koko {
         // An id naming no queued row removes nothing; sending
         // it would ask the daemon to drop a message nobody
         // picked (as queue_edit/queue_steer already refuse).
-        if !self.composer.queue.items.iter().any(|m| m.id == id) {
+        let Some(item) = self
+            .composer
+            .queue
+            .items
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+        else {
+            return frames;
+        };
+        // Offline the remove frame drops unsent and the
+        // row resurrects on the reconnect queue list;
+        // refuse instead of applying locally only.
+        if !self.link.is_live() {
+            self.composer.feedback = "Connection lost. Try again.".to_string();
             return frames;
         }
-        // The tray row goes away locally even with no thread
-        // selected; only the daemon frame needs the thread id.
         self.composer.queue.remove(id);
-        if let Some(thread_id) = self.selected_id.clone() {
-            frames.extend(self.link.queue_remove(&thread_id, id).send);
-        }
+        // The frame names the row's own thread: naming the
+        // selected one (or none) left the daemon row to
+        // resurrect on the next queue list.
+        frames.extend(self.link.queue_remove(&item.thread_id, id).send);
         frames
     }
 }

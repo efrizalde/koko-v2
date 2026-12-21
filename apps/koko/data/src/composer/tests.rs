@@ -398,7 +398,9 @@ fn load_composer_state_tolerates_malformed_fields() {
         koko_core::composer::AttachmentState::Ready
     );
     assert_eq!(restored.quotes[0].source_seq, 0);
-    assert_eq!(koko.composer.favorites, ["a:b"]);
+    // Existing picks union with the file's (a pick made
+    // while the read was in flight is newer than the file).
+    assert_eq!(koko.composer.favorites, ["keep:me", "a:b"]);
     assert_eq!(koko.composer.draft_target.provider.kind, "claude-code");
     assert_eq!(koko.composer.draft_target.provider.instance, "default");
     assert_eq!(koko.composer.draft_target.model, None);
@@ -690,13 +692,39 @@ fn queued(id: &str, text: &str) -> QueuedMessage {
     }
 }
 
-#[test]
-fn queue_remove_without_selected_thread_still_removes_locally() {
+fn live_koko() -> Koko {
     let mut koko = Koko::default();
+    koko.link.on_open();
+    for frame in [
+        json!({"id": 1, "result": {
+            "version": "0.1.6", "protocol_version": 1,
+            "environment_id": "env-1", "hostname": "box", "os": "linux",
+            "arch": "x86_64", "data_dir": "/tmp/k", "scopes": [],
+            "started_at": "2026-12-09T00:00:00Z",
+            "machine_id": "env-1", "features": []
+        }}),
+        json!({"id": 2, "result": {"projects": []}}),
+        json!({"id": 3, "result": {"threads": [], "head_seq": 5}}),
+        json!({"id": 4, "result": {
+            "subscription_id": "s1", "head_seq": 5, "replay_ready": true
+        }}),
+        json!({"method": "events.ready", "params": {
+            "subscription_id": "s1", "head_seq": 5
+        }}),
+    ] {
+        koko.link.on_frame(&frame.to_string());
+    }
+    assert!(koko.link.is_live());
+    koko
+}
+
+#[test]
+fn queue_remove_without_selected_thread_names_the_rows_thread() {
+    let mut koko = live_koko();
     koko.composer.queue.items = vec![queued("q1", "one"), queued("q2", "two")];
     koko.composer.queue.editing = Some("q1".to_string());
     let frames = koko.queue_remove("q1");
-    assert!(frames.is_empty(), "no thread selected, no daemon frame");
+    assert_eq!(frames.len(), 1, "daemon frame names the row's thread");
     assert_eq!(koko.composer.queue.items.len(), 1);
     assert_eq!(koko.composer.queue.items[0].id, "q2");
     assert_eq!(koko.composer.queue.editing, None);
@@ -704,7 +732,10 @@ fn queue_remove_without_selected_thread_still_removes_locally() {
 
 #[test]
 fn queue_edit_unknown_id_is_a_no_op_and_known_id_loads_draft() {
-    let mut koko = Koko::default();
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Koko::default()
+    };
     koko.composer.queue.items = vec![queued("q1", "queued text")];
     let rev = koko.composer.restore_rev;
     koko.queue_edit("missing");
@@ -713,7 +744,7 @@ fn queue_edit_unknown_id_is_a_no_op_and_known_id_loads_draft() {
 
     koko.queue_edit("q1");
     assert_eq!(koko.composer.queue.editing.as_deref(), Some("q1"));
-    assert_eq!(koko.composer.drafts["project:free"].text, "queued text");
+    assert_eq!(koko.composer.drafts["thread:t1"].text, "queued text");
     assert_eq!(koko.composer.restore_text, "queued text");
     assert_eq!(koko.composer.restore_caret, 11);
     // Editing loads the draft; the queue item stays until sent.
@@ -738,8 +769,10 @@ fn edit_send_unknown_id_is_a_no_op_and_known_id_restores_draft() {
 
     koko.edit_send("m1");
     assert!(koko.pending_sends.get("m1").is_none());
-    assert_eq!(koko.composer.drafts["project:free"].text, "send me again");
-    assert_eq!(koko.composer.restore_caret, 13);
+    // Restores into its own thread's draft, not the open
+    // (draft) surface, and does not repaint that editor.
+    assert_eq!(koko.composer.drafts["thread:t1"].text, "send me again");
+    assert_eq!(koko.composer.restore_rev, rev);
     assert!(koko.composer.persist_dirty);
 }
 

@@ -543,7 +543,14 @@ impl Koko {
         let now = crate::host::monotonic_ms(store);
         self.pending_sends
             .expire(crate::host::unix_ms(store) as i64);
-        if self.composer.persist_dirty && now - self.composer.last_persist_ms >= 400.0 {
+        // Never write before the persisted state loads:
+        // the tick runs from boot, and writing the
+        // not-yet-loaded state replaces the file (drafts,
+        // stash) the pending read is about to return.
+        if self.composer.loaded
+            && self.composer.persist_dirty
+            && now - self.composer.last_persist_ms >= 400.0
+        {
             self.composer.persist_dirty = false;
             self.composer.last_persist_ms = now;
             return Some(crate::host::storage_request(

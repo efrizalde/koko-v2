@@ -205,6 +205,10 @@ pub struct ComposerUi {
     pub model_cap: usize,
     /// Persisted state loaded.
     pub loaded: bool,
+    /// Persisted-state read already issued: a second ask
+    /// before it lands must not issue a second read whose
+    /// parse reloads the file over edits made since.
+    pub load_requested: bool,
     /// Persist pending.
     pub persist_dirty: bool,
     /// Last persist (monotonic ms).

@@ -206,7 +206,16 @@ impl Koko {
                     attachments: load_attachments(d.get("attachments")),
                     quotes: load_quotes(d.get("quotes")),
                 };
-                self.composer.drafts.insert(key.clone(), draft);
+                // A draft typed while the read was in
+                // flight is newer than the file's copy.
+                let typed = self
+                    .composer
+                    .drafts
+                    .get(key)
+                    .is_some_and(|current| !current.is_empty());
+                if !typed {
+                    self.composer.drafts.insert(key.clone(), draft);
+                }
             }
         }
         let list = |key: &str| -> Vec<String> {
@@ -248,6 +257,14 @@ impl Koko {
             let mut seen = std::collections::HashSet::new();
             loaded
                 .retain(|entry| crate::is_canonical_id(&entry.id) && seen.insert(entry.id.clone()));
+            // Entries stashed while the read was in flight
+            // are newer than the file's: keep both, loaded
+            // (older) first.
+            for entry in self.composer.stash.entries() {
+                if seen.insert(entry.id.clone()) {
+                    loaded.push(entry.clone());
+                }
+            }
             self.composer.stash = koko_core::composer::PromptStash::new(loaded);
         }
         // Picker memory is a set/order, not a bag: duplicates
@@ -264,10 +281,28 @@ impl Koko {
                 .filter(|entry| crate::is_canonical_account_id(entry) && seen.insert(entry.clone()))
                 .collect()
         };
-        self.composer.favorites = deduped(list("favorites"));
-        self.composer.recents = deduped(list("recents"));
+        // Picks made while the read was in flight are
+        // newer than the file's memory: union, current
+        // first, instead of replacing them.
+        let union = |current: &[String], loaded: Vec<String>| -> Vec<String> {
+            let mut out: Vec<String> = current.to_vec();
+            for entry in loaded {
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+            }
+            out
+        };
+        self.composer.favorites =
+            union(&self.composer.favorites.clone(), deduped(list("favorites")));
+        self.composer.recents = union(&self.composer.recents.clone(), deduped(list("recents")));
         self.composer.recents.truncate(8);
-        if let Some(target) = v.get("draftTarget") {
+        // A target picked while the read was in flight is
+        // newer than the file's; only the untouched
+        // default takes the persisted one.
+        if self.composer.draft_target == ComposerTarget::default()
+            && let Some(target) = v.get("draftTarget")
+        {
             self.composer.draft_target = ComposerTarget {
                 provider: ProviderInstance {
                     kind: str_field(target, "kind"),
@@ -302,14 +337,20 @@ impl Koko {
                 self.composer.draft_target.provider.instance = "default".to_string();
             }
         }
-        self.composer.use_worktree = v
-            .get("useWorktree")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        self.composer.base_branch = v
-            .get("baseBranch")
-            .and_then(|x| x.as_str())
-            .filter(|branch| crate::is_canonical_id(branch))
-            .map(str::to_string);
+        // As the target: a choice already made (worktree
+        // on, a base branch picked) survives the load.
+        if !self.composer.use_worktree {
+            self.composer.use_worktree = v
+                .get("useWorktree")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        }
+        if self.composer.base_branch.is_none() {
+            self.composer.base_branch = v
+                .get("baseBranch")
+                .and_then(|x| x.as_str())
+                .filter(|branch| crate::is_canonical_id(branch))
+                .map(str::to_string);
+        }
     }
 }
