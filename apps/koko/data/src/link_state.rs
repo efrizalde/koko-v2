@@ -132,6 +132,35 @@ impl Koko {
         self.git_graph_loading = false;
         self.m8.git_log_page_failed();
         self.m8_note_search_pending = false;
+        // Detail surfaces still loading across the drop get
+        // no answer and no re-ask on reconnect (the list
+        // refresh does not re-issue them), so they settle
+        // like their failure folds: a runs panel whose
+        // history never landed closes, a members/map panel
+        // with nothing loaded closes, and a roots check
+        // stops reading \"Checking folder…\". Loaded panels
+        // and previews stay.
+        if self.m8_schedule_runs_for != self.m8_schedule_detail_id {
+            self.m8_schedule_detail_id.clear();
+        }
+        if (self.m8_detail_kind == "members"
+            && (self.m8_members.is_none() || self.m8_members_project != self.m8_detail_project))
+            || (self.m8_detail_kind == "map"
+                && self
+                    .m8_project_map
+                    .as_ref()
+                    .is_none_or(|r| r.project_id != self.m8_detail_project))
+        {
+            self.m8_detail_kind.clear();
+            self.m8_detail_project.clear();
+            self.m8_retry_confirm = false;
+        }
+        if self.m8_editor.kind == "roots" && !self.m8_editor.roots_preview_project.is_empty() {
+            if self.m8_editor.preview == "Checking folder\u{2026}" {
+                self.m8_editor.preview.clear();
+            }
+            self.m8_editor.roots_preview_project.clear();
+        }
         // PR details still in flight retry on the next fold;
         // ones already cached stay requested.
         self.pr_requested

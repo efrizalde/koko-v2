@@ -334,6 +334,64 @@ impl Koko {
                                 self.m8_tidy_project.clear();
                                 self.m8_tidy_offer = None;
                             }
+                            m if m == koko_protocol::projects::methods::NOTES_GET => {
+                                // The editor holds only the list
+                                // title and an empty body: settle
+                                // like a \"gone\" detail, or it
+                                // spins and blocks save forever
+                                // (and clearing loading alone
+                                // would let save write the empty
+                                // body over the real one).
+                                if self.m8_editor.kind == "note" && self.m8_editor.loading {
+                                    self.m8_editor.loading = false;
+                                    self.m8_editor.target_missing = true;
+                                }
+                            }
+                            m if m == koko_protocol::projects::methods::PROJECTS_MEMBERS_STATUS => {
+                                // A first load that fails leaves
+                                // the panel on \"Loading…\" for the
+                                // session; close it (the error
+                                // line stays). A refresh over
+                                // loaded rows keeps the panel.
+                                if self.m8_detail_kind == "members"
+                                    && (self.m8_members.is_none()
+                                        || self.m8_members_project != self.m8_detail_project)
+                                {
+                                    self.m8_detail_kind.clear();
+                                    self.m8_detail_project.clear();
+                                    self.m8_retry_confirm = false;
+                                }
+                            }
+                            m if m == koko_protocol::projects::methods::PROJECTS_MAP => {
+                                if self.m8_detail_kind == "map"
+                                    && self
+                                        .m8_project_map
+                                        .as_ref()
+                                        .is_none_or(|r| r.project_id != self.m8_detail_project)
+                                {
+                                    self.m8_detail_kind.clear();
+                                    self.m8_detail_project.clear();
+                                    self.m8_retry_confirm = false;
+                                }
+                            }
+                            m if m == koko_protocol::projects::methods::PROJECTS_ROOTS_PREVIEW => {
+                                // \"Checking folder…\" must not
+                                // outlive the check that failed.
+                                if self.m8_editor.kind == "roots" {
+                                    if self.m8_editor.preview == "Checking folder\u{2026}" {
+                                        self.m8_editor.preview.clear();
+                                    }
+                                    self.m8_editor.roots_preview_project.clear();
+                                }
+                            }
+                            m if m == koko_protocol::projects::methods::SCHEDULES_PREVIEW => {
+                                // A stale \"Next runs\" line must
+                                // not read as the failed
+                                // preview's answer.
+                                if self.m8_editor.kind == "schedule" {
+                                    self.m8_editor.preview.clear();
+                                }
+                            }
                             _ => {}
                         }
                         self.m8_error = message;

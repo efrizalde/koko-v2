@@ -424,3 +424,48 @@ fn live_settles_state_set_by_offline_actions() {
         "offline settings edit rolls back instead of queueing forever"
     );
 }
+
+#[test]
+fn disconnect_settles_loading_detail_surfaces() {
+    // Schedule runs history in flight.
+    let mut koko = Koko {
+        m8_schedule_detail_id: "s1".to_string(),
+        m8_schedule_runs_for: "s0".to_string(),
+        ..Koko::default()
+    };
+    disconnect(&mut koko);
+    assert!(
+        koko.m8_schedule_detail_id.is_empty(),
+        "runs panel not loading forever"
+    );
+
+    // Members panel first load in flight.
+    let mut koko = Koko {
+        m8_detail_kind: "members".to_string(),
+        m8_detail_project: "p1".to_string(),
+        m8_members_project: "p1".to_string(),
+        ..Koko::default()
+    };
+    disconnect(&mut koko);
+    assert!(koko.m8_detail_kind.is_empty());
+    assert!(koko.m8_detail_project.is_empty());
+
+    // Map panel first load in flight.
+    let mut koko = Koko {
+        m8_detail_kind: "map".to_string(),
+        m8_detail_project: "p1".to_string(),
+        ..Koko::default()
+    };
+    disconnect(&mut koko);
+    assert!(koko.m8_detail_kind.is_empty());
+
+    // Roots check in flight.
+    let mut koko = Koko::default();
+    koko.m8_editor.kind = "roots".to_string();
+    koko.m8_editor.id = "p1".to_string();
+    koko.m8_editor.preview = "Checking folder\u{2026}".to_string();
+    koko.m8_editor.roots_preview_project = "p1".to_string();
+    disconnect(&mut koko);
+    assert!(koko.m8_editor.preview.is_empty());
+    assert!(koko.m8_editor.roots_preview_project.is_empty());
+}
