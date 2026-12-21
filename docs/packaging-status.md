@@ -284,9 +284,17 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-58 audit at
-integration `2e40413` (CI run 50730295908 success
-10/10; round 85 merged at `2e40413` — docs57
+fork-tests wired `5dfaffa`; round-59 audit at
+integration `b26eb5c` (CI run 50737126645 success
+10/10; round 86 merged at `b26eb5c` — docs58
+`7b938ca`, testscore60 `342114e` (foreign events,
+split utf8, privacy value leaks), tests70
+`0d8c11e` (stale projects.add picker answers
+drop); MVP run 50724873513 success;
+popover/transcript-pitch main-chat slices and
+quality40 scripts slice in flight, not merged;
+transcript ~85.5% remains the largest parity gap;
+round 85 merged at `2e40413` — docs57
 `25a1b7e`, testscore59 `2271ea6` (sigma fold,
 table escapes, ghost terminal toast), tests69
 `e0d5753` (stale list/status answers drop);

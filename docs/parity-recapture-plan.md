@@ -501,7 +501,24 @@ dirty/in flight; fork pin unchanged at
 `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested,
 not release-ready; honest estimate ~89-90%, not
-verified 90++)
+verified 90++), and again at `b26eb5c`
+(round 86 merged — docs58 `7b938ca`, testscore60
+`342114e` (foreign events, split utf8, privacy
+value leaks), tests70 `0d8c11e` (stale
+projects.add picker answers drop); CI run
+50737126645 success 10/10; MVP run 50724873513
+success; popover/transcript-pitch main-chat
+slices in flight, not merged, no recapture claimed
+from them; latest seeded Geist numbers unchanged
+from MVP run 50701718111 — sidebar 94.65% /
+94.58%, transcript 85.48% / 85.40% (~85.5%,
+largest parity gap), composer 93.45% / 93.57%,
+model-picker 90.45% / 91.34% light/dark, no parity
+claim; quality40 scripts slice still in flight;
+fork pin unchanged at `a6be2ba2be`; device test
+still zero, single-file `koko.exe` and unsigned
+installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
