@@ -2361,9 +2361,23 @@ expect_status "collect apk with empty manifest rejected" 1
 expect_contains "collect empty-manifest apk named" "AndroidManifest.xml"
 
 echo "== measure-idle =="
-sleep 5 &
-sleeper=$!
-run bash "$ROOT/scripts/release/measure-idle.sh" "$sleeper" 1 50
+# A fresh sleeper can transiently sit in D state on a loaded CI
+# runner; measure-idle rightly refuses that sample, so retry with a
+# fresh sleeper a few times before judging the idle path.
+sleeper=""
+for _idle_try in 1 2 3; do
+  sleep 5 &
+  sleeper=$!
+  run bash "$ROOT/scripts/release/measure-idle.sh" "$sleeper" 1 50
+  case "$OUT" in
+    *"already in state D"*)
+      kill "$sleeper" 2>/dev/null
+      wait "$sleeper" 2>/dev/null
+      sleeper=""
+      ;;
+    *) break ;;
+  esac
+done
 expect_status "idle sleeper under budget" 0
 expect_contains "idle report" "idle CPU"
 bash -c 'while :; do :; done' &
