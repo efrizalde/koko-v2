@@ -2591,6 +2591,9 @@ fn net_trailing(text: &str, tokens: &[NetToken], idx: usize) -> bool {
                 | "udp-port"
                 | "timeout"
                 | "login"
+                | "acl"
+                | "aes"
+                | "tkip"
                 | "{"
                 | "}"
                 | ";"
@@ -2638,14 +2641,32 @@ fn net_value_idx(text: &str, tokens: &[NetToken], mut idx: usize) -> usize {
         let key_id = !kw.is_empty()
             && kw.chars().all(|c| c.is_ascii_digit())
             && matches!(next.as_str(), "md5" | "sha1" | "sha256" | "sha512");
+        // WEP key size (`encryption key 1 size 128bit
+        // 0 …`) rides between the slot and the key.
+        let bit_size = kw
+            .strip_suffix("bit")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
         let modifier = type_digit
             || key_id
+            || bit_size
             || matches!(
                 kw.as_str(),
                 "sha512"
+                    | "sha384"
                     | "sha256"
+                    | "sha224"
                     | "sha1"
+                    | "sha"
                     | "md5"
+                    | "hmac-md5"
+                    | "hmac-sha1"
+                    | "hmac-sha256"
+                    | "hmac-sha512"
+                    | "aes128"
+                    | "aes192"
+                    | "aes256"
+                    | "des"
+                    | "3des"
                     | "ascii"
                     | "hex"
                     | "ascii-text"
@@ -2653,6 +2674,10 @@ fn net_value_idx(text: &str, tokens: &[NetToken], mut idx: usize) -> usize {
                     | "cipher"
                     | "irreversible-cipher"
                     | "simple"
+                    | "hash"
+                    | "hashed"
+                    | "encrypted"
+                    | "size"
                     | "enc"
                     | "local"
                     | "remote"
@@ -2686,6 +2711,90 @@ fn net_is_value(text: &str, tokens: &[NetToken], idx: usize, ranges: &mut Vec<Se
     }
 }
 
+/// Distinctive keyword shapes handled before the
+/// main keyword match; returns whether token `i`
+/// was claimed.
+fn network_mode_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    kw: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    // Huawei/H3C mode commands carry the value
+    // after algorithm + form words (`authentication-
+    // mode sha cipher …`, `privacy-mode aes128
+    // cipher …`, OSPF/IS-IS `…-authentication-mode
+    // md5 1 cipher …`). A stepped-over cipher/simple
+    // forces the value; a bare algorithm name at
+    // line end is public config, not a secret.
+    if kw == "privacy-mode" || kw == "authentication-mode" || kw.ends_with("-authentication-mode") {
+        let value = net_value_idx(text, tokens, i + 1);
+        let form = (i + 1..value).any(|j| {
+            matches!(
+                net_kw(text, tokens[j]).as_str(),
+                "cipher" | "simple" | "irreversible-cipher"
+            )
+        });
+        let bare_algo = value == tokens.len() - 1
+            && tokens.get(value).is_some_and(|token| {
+                matches!(
+                    net_kw(text, *token).as_str(),
+                    "md5"
+                        | "sha"
+                        | "sha224"
+                        | "sha256"
+                        | "sha384"
+                        | "sha512"
+                        | "hmac-md5"
+                        | "hmac-sha256"
+                        | "aes128"
+                        | "aes192"
+                        | "aes256"
+                        | "des"
+                        | "3des"
+                )
+            });
+        if !bare_algo {
+            net_mask_value(text, tokens, value, form, ranges);
+        }
+        return true;
+    }
+    // nmcli property names are distinctive enough
+    // to claim the next token (`wifi-sec.psk …`,
+    // `802-11-wireless-security.wep-key0 …`,
+    // `802-1x.password …`).
+    let dotted = kw.rsplit_once('.').map_or("", |(_, tail)| tail);
+    if matches!(dotted, "psk" | "password") || dotted.starts_with("wep-key") {
+        net_mask_value(text, tokens, i + 1, true, ranges);
+        return true;
+    }
+    // OpenWrt UCI WEP slots (`option key1 '…'`);
+    // the unnumbered `option key` is the `key` arm.
+    if matches!(kw, "key0" | "key1" | "key2" | "key3" | "key4")
+        && i > 0
+        && net_is(text, tokens, i - 1, "option")
+    {
+        net_mask_value(text, tokens, i + 1, false, ranges);
+        return true;
+    }
+    // iwconfig's `enc` spelling of the WEP key;
+    // mode words after it are public.
+    if kw == "enc" && net_is(text, tokens, 0, "iwconfig") {
+        if !matches!(
+            tokens
+                .get(i + 1)
+                .map(|token| net_kw(text, *token))
+                .as_deref(),
+            Some("open" | "restricted" | "off" | "on")
+        ) {
+            net_mask_value(text, tokens, i + 1, true, ranges);
+        }
+        return true;
+    }
+    false
+}
+
 /// Keyword-led network-device secrets on one line:
 /// `enable secret/password`, `username … secret`,
 /// bare `password`/`passphrase`/`psk` values, SNMP
@@ -2702,6 +2811,9 @@ fn network_keyword_ranges(
 ) {
     for i in 0..tokens.len() {
         let kw = net_kw(text, tokens[i]);
+        if network_mode_ranges(text, tokens, i, &kw, ranges) {
+            continue;
+        }
         match kw.as_str() {
             "enable"
                 if net_is(text, tokens, i + 1, "secret")
@@ -2726,7 +2838,7 @@ fn network_keyword_ranges(
                     }
                 }
             }
-            "password" | "passphrase" | "psk" | "psksecret" => {
+            "password" | "passphrase" | "pass-phrase" | "psk" | "psksecret" => {
                 if net_is(text, tokens, i + 1, "is") {
                     net_is_value(text, tokens, i + 2, ranges);
                 } else {
@@ -2771,6 +2883,8 @@ fn network_keyword_ranges(
             | "wpa-psk"
             | "authentication-key"
             | "message-digest-key"
+            | "shared-key"
+            | "shared-secret"
             | "encrypted-password"
             | "plain-text-password" => {
                 let value = net_value_idx(text, tokens, i + 1);
@@ -2828,6 +2942,50 @@ fn network_key_ranges(
     ranges: &mut Vec<SensitiveRange>,
 ) {
     if net_is(text, tokens, i + 2, "{") {
+        return;
+    }
+    // WEP key commands: Cisco `encryption key 1 size
+    // 128bit 0 <hex> transmit-key`, `wep key …`, and
+    // iwconfig `key s:…` / `key <hex>` (mode words
+    // stay). A hex-shaped value forces the mask even
+    // mid-line; prose (`encryption key management …`)
+    // is neither hex nor claimed by place.
+    let prev = (i > 0).then(|| net_kw(text, tokens[i - 1]));
+    if matches!(prev.as_deref(), Some("encryption" | "wep")) {
+        let value = net_value_idx(text, tokens, i + 1);
+        let hex = tokens.get(value).is_some_and(|token| {
+            let raw = &text[token.start..token.end];
+            raw.len() >= 10
+                && raw
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || matches!(c, '-' | ':'))
+        });
+        net_mask_value(text, tokens, value, hex, ranges);
+        return;
+    }
+    if net_is(text, tokens, 0, "iwconfig") {
+        if !matches!(
+            tokens
+                .get(i + 1)
+                .map(|token| net_kw(text, *token))
+                .as_deref(),
+            Some("open" | "restricted" | "off" | "on")
+        ) {
+            net_mask_value(text, tokens, i + 1, true, ranges);
+        }
+        return;
+    }
+    // H3C RADIUS scheme keys: `key authentication
+    // cipher …` / `key accounting simple …`.
+    if net_is(text, tokens, i + 1, "authentication") || net_is(text, tokens, i + 1, "accounting") {
+        let value = net_value_idx(text, tokens, i + 2);
+        let form = (i + 2..value).any(|j| {
+            matches!(
+                net_kw(text, tokens[j]).as_str(),
+                "cipher" | "simple" | "irreversible-cipher"
+            )
+        });
+        net_mask_value(text, tokens, value, form, ranges);
         return;
     }
     let value = net_value_idx(text, tokens, i + 1);
@@ -2982,7 +3140,11 @@ fn network_command_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<Sens
 /// NX-OS/Arista `enable secret 9 …`, `username …
 /// password 7 …`, `snmp-server community … RO`,
 /// AAA/ISAKMP/routing keys, WPA pre-shared keys,
-/// Junos `set … secret/pre-shared-key …`, and the
+/// Junos `set … secret/pre-shared-key …`, Huawei/H3C
+/// `pass-phrase`/`shared-key`/`authentication-mode …
+/// cipher`/`password hash`, WEP key commands
+/// (Cisco `encryption key …`, UCI `option key1`,
+/// iwconfig/nmcli), and the
 /// adjacent server spellings (BIND `secret "…"`,
 /// LDAP `rootpw`, net-snmp `defCommunity`/
 /// `createUser`, strongSwan `: PSK "…"`, `MikroTik`
@@ -5535,6 +5697,141 @@ mod tests {
             "secret ingredient is love",
             "set system host-name router1",
             "set system login user bob class super-user",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn network_huawei_h3c_forms_mask() {
+        for (text, expected) in [
+            (
+                "security wpa2 psk pass-phrase MyWifiPass1 aes",
+                format!("security wpa2 psk pass-phrase {MASK} aes"),
+            ),
+            (
+                "security wpa2 psk pass-phrase guestpass aes",
+                format!("security wpa2 psk pass-phrase {MASK} aes"),
+            ),
+            (
+                "pass-phrase cipher %$%$abcDEF123%$%$",
+                format!("pass-phrase cipher {MASK}"),
+            ),
+            (
+                "radius-server shared-key cipher MyRadiusKey1",
+                format!("radius-server shared-key cipher {MASK}"),
+            ),
+            (
+                "hwtacacs-server shared-key simple plainword",
+                format!("hwtacacs-server shared-key simple {MASK}"),
+            ),
+            (
+                "snmp-agent community read plainword acl 2000",
+                format!("snmp-agent community read {MASK} acl 2000"),
+            ),
+            (
+                "snmp-agent usm-user v3 bob authentication-mode sha cipher AuthPass123 privacy-mode aes128 cipher PrivPass123",
+                format!(
+                    "snmp-agent usm-user v3 bob authentication-mode sha cipher {MASK} privacy-mode aes128 cipher {MASK}"
+                ),
+            ),
+            (
+                "ospf 1 area 0 authentication-mode md5 1 cipher plainword",
+                format!("ospf 1 area 0 authentication-mode md5 1 cipher {MASK}"),
+            ),
+            (
+                "area-authentication-mode md5 cipher IsisKey123",
+                format!("area-authentication-mode md5 cipher {MASK}"),
+            ),
+            (
+                "authentication-mode hmac-sha256 cipher BgpKey12345",
+                format!("authentication-mode hmac-sha256 cipher {MASK}"),
+            ),
+            (
+                "local-user admin password hash $1$abcDEF123xyz456",
+                format!("local-user admin password hash {MASK}"),
+            ),
+            (
+                "super password hash MyHashValue123",
+                format!("super password hash {MASK}"),
+            ),
+            (
+                "key authentication cipher MyRadiusKey1",
+                format!("key authentication cipher {MASK}"),
+            ),
+            (
+                "key accounting simple plainword",
+                format!("key accounting simple {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "pass-phrase rotation is required",
+            "the shared-key is stored offline",
+            "shared-secret rotation is required",
+            "authentication-mode sha is required",
+            "authentication-mode sha256",
+            "privacy-mode aes128 is required",
+            "the password hash value is stored separately",
+            "key authentication is required",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn network_wep_forms_mask() {
+        for (text, expected) in [
+            (
+                "encryption key 1 size 128bit 0 0123456789ABCDEF0123456789AB transmit-key",
+                format!("encryption key 1 size 128bit 0 {MASK} transmit-key"),
+            ),
+            (
+                "encryption key 1 0 abcdefabcdefabcdefabcdefab transmit-key",
+                format!("encryption key 1 0 {MASK} transmit-key"),
+            ),
+            (
+                "encryption key 2 size 40bit 7 0822455D0A16 transmit-key",
+                format!("encryption key 2 size 40bit 7 {MASK} transmit-key"),
+            ),
+            (
+                "\toption key1 '0123456789abcdef0123456789'",
+                format!("\toption key1 '{MASK}'"),
+            ),
+            (
+                "iwconfig wlan0 key s:MyWepPass123",
+                format!("iwconfig wlan0 key {MASK}"),
+            ),
+            (
+                "iwconfig wlan0 key 0123-4567-89AB-CDEF-0123-4567-89",
+                format!("iwconfig wlan0 key {MASK}"),
+            ),
+            (
+                "iwconfig wlan0 enc MyWepPass123",
+                format!("iwconfig wlan0 enc {MASK}"),
+            ),
+            (
+                "nmcli connection modify home wifi-sec.psk MyWifiPass1",
+                format!("nmcli connection modify home wifi-sec.psk {MASK}"),
+            ),
+            (
+                "nmcli connection modify home 802-11-wireless-security.wep-key0 0123456789abcdef",
+                format!("nmcli connection modify home 802-11-wireless-security.wep-key0 {MASK}"),
+            ),
+            (
+                "nmcli connection modify corp 802-1x.password CorpPass123",
+                format!("nmcli connection modify corp 802-1x.password {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "encryption key management is required",
+            "encryption mode wep mandatory",
+            "iwconfig wlan0 key restricted",
+            "iwconfig wlan0 enc off",
+            "option key1 is the first slot",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
