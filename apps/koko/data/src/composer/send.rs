@@ -246,6 +246,7 @@ impl Koko {
                 thread_id: thread_id.clone(),
                 message_id: message_id.clone(),
                 parts: parts.clone(),
+                key: key.clone(),
             });
             self.pending_sends.add(PendingSend {
                 message_id,
@@ -360,6 +361,92 @@ impl Koko {
                 .send,
         );
         frames
+    }
+
+    /// Restores a failed draft create into the draft it
+    /// cleared. The editor stays live while the create is
+    /// in flight (only the send gate disables), so text
+    /// typed meanwhile — or a surface switched to since —
+    /// must survive: the restored message merges ahead of
+    /// the newer draft on its own key instead of replacing
+    /// whatever draft is open when the failure lands.
+    pub(crate) fn restore_failed_create(&mut self, create: CreatePending, feedback: String) {
+        let (restored, restored_refs) = draft_from_parts(&create.parts);
+        let key = if create.key.is_empty() {
+            self.composer_key()
+        } else {
+            create.key
+        };
+        let current = self.composer.drafts.remove(&key).unwrap_or_default();
+        let mut refs = self.composer.refs.remove(&key).unwrap_or_default();
+        let draft = if current.is_empty() {
+            refs = restored_refs;
+            restored
+        } else {
+            let text = match (
+                restored.text.trim().is_empty(),
+                current.text.trim().is_empty(),
+            ) {
+                (true, _) => current.text.clone(),
+                (_, true) => restored.text.clone(),
+                _ => format!("{}\n\n{}", restored.text, current.text),
+            };
+            // The newer draft's chips keep their labels; a
+            // restored attachment whose label it took is
+            // relabelled, or remove/reattach by label would
+            // address the wrong copy.
+            let mut attachments = current.attachments.clone();
+            let mut taken: std::collections::BTreeSet<String> = attachments
+                .iter()
+                .map(|a| a.label.trim().to_string())
+                .collect();
+            for mut attachment in restored.attachments {
+                if taken.contains(attachment.label.trim()) {
+                    attachment.label = next_attachment_label(&attachment.media_type, &taken);
+                }
+                taken.insert(attachment.label.trim().to_string());
+                attachments.push(attachment);
+            }
+            let mut quotes = current.quotes.clone();
+            for quote in restored.quotes {
+                if !quotes.iter().any(|q| q.id == quote.id) {
+                    quotes.push(quote);
+                }
+            }
+            refs.file_paths.extend(restored_refs.file_paths);
+            // A restored token the newer draft already uses
+            // for another pick keeps the newer meaning; the
+            // restored ref would make the token ambiguous
+            // and drop both at assembly.
+            for thread_ref in restored_refs.thread_refs {
+                if !refs.thread_refs.iter().any(|r| r.token == thread_ref.token) {
+                    refs.thread_refs.push(thread_ref);
+                }
+            }
+            for mention_ref in restored_refs.mention_refs {
+                if !refs
+                    .mention_refs
+                    .iter()
+                    .any(|r| r.token == mention_ref.token)
+                {
+                    refs.mention_refs.push(mention_ref);
+                }
+            }
+            ComposerDraft {
+                text,
+                attachments,
+                quotes,
+            }
+        };
+        let text = draft.text.clone();
+        let caret = utf16_len(&text);
+        self.composer.drafts.insert(key.clone(), draft);
+        self.composer.refs.insert(key.clone(), refs);
+        if key == self.composer_key() {
+            self.restore_editor(text, caret);
+        }
+        self.composer.feedback = feedback;
+        self.composer.persist_dirty = true;
     }
 
     /// Restores a failed send into the composer for editing.

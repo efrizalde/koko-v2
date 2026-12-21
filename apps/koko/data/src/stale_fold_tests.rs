@@ -53,6 +53,7 @@ fn thread_created_other_thread_keeps_pending_create() {
         thread_id: "t-new".to_string(),
         message_id: "m1".to_string(),
         parts: Vec::new(),
+        key: "project:free".to_string(),
     });
     // Another thread landing first must not eat the create.
     fold_one(
@@ -338,6 +339,7 @@ fn workspace_progress_clamps_counts_and_drops_stale() {
         thread_id: "t-new".to_string(),
         message_id: "m1".to_string(),
         parts: Vec::new(),
+        key: "project:free".to_string(),
     });
     let progress = |thread_id: &str, done: u32, total: u32| LinkEvent::WorkspaceProgress {
         progress: Box::new(

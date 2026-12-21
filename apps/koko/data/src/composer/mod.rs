@@ -85,6 +85,10 @@ pub struct CreatePending {
     pub message_id: String,
     /// Parts sent (restores the draft on failure).
     pub parts: Vec<ContentPart>,
+    /// Draft key the send cleared: the failure restore
+    /// lands there, not on whatever surface is open when
+    /// the answer arrives.
+    pub key: String,
 }
 
 /// Current time as an ISO 8601 UTC string (stash timestamps).

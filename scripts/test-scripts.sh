@@ -6879,6 +6879,65 @@ cp "$ROOT/docs/release-perf-gate.md" "$q52cov/docs/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
 expect_status "q52 coverage fixture restored" 0
 
+echo "== q53 silent-pass gates =="
+# Danger/hazard/aborted/crash/timeout levels and bare
+# separator-less verdicts had no counter: an error-only log
+# in that vocabulary passed the ceiling.
+for verdict in 'danger: boom' 'hazard: boom' 'aborted: boom' \
+               'crash: boom' 'timeout: boom' 'check failed' \
+               'BUILD FAILED' 'FAILED'; do
+  printf 'check ok\n%s\n' "$verdict" > "$TMP/q53-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+  expect_status "exact verdict '$verdict' rejected" 1
+done
+# Advisory is a warning level: beside the canonical warning
+# it must push the count over the ceiling, and its plural
+# summary must floor.
+printf 'warning: canonical\nadvisory: boom\n' > "$TMP/q53-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+expect_status "exact advisory diagnostic counted" 1
+# Participle/tally summaries, roman numerals and spelled-out
+# repeat counts read as zero or one warning.
+for summary in 'warnings emitted: 5' 'warnings reported: five' \
+               'warnings detected 5' 'errors generated: 2' \
+               'warning tally: 5' 'warnings tally five' \
+               'warnings: V' 'warnings: XII' 'errors: II' \
+               'advisories: 5' \
+               'warning: x (repeated 5 times)' \
+               'warning repeated 5 times: x'; do
+  printf 'check ok\n%s\n' "$summary" > "$TMP/q53-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+  expect_status "exact summary '$summary' counted" 1
+done
+# The roman fold is a fold, not a blanket failure, and a
+# singular diagnostic message is not a roman summary:
+# "warning: x" twice is two warnings, not ten.
+printf 'check ok\nwarnings: I\n' > "$TMP/q53-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+expect_status "exact roman one under ceiling" 0
+printf 'warning: x\nwarning: y\n' > "$TMP/q53-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+expect_status "exact singular x message not roman" 1
+expect_contains "exact singular x counted as two" "warnings: 2"
+# perf_gate prints exactly seven lines; any other non-blank
+# line spliced beside the canonical ones was ignored
+# outright, whatever vocabulary it used.
+for perf_extra in 'result: ERROR' 'gate: ERROR' \
+                  'status: broken' 'build_rows 999' \
+                  'snapshot fold 999' 'quartile: 999' \
+                  'wall time: 999' 'samples: 3' 'warmup: 0' \
+                  'seed: 42' 'render: 999'; do
+  { cat "$perf_log"; echo "$perf_extra"; } > "$TMP/q53-perf.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/q53-perf.log"
+  expect_status "perf spliced line caught: $perf_extra" 1
+done
+# A blank line claims nothing and stays inert.
+{ cat "$perf_log"; echo; } > "$TMP/q53-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/q53-perf.log"
+expect_status "perf blank line inert" 0
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
