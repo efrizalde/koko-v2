@@ -365,12 +365,13 @@ impl Koko {
                         |agent| &mut agent.id,
                     );
                     self.settings_page.acp_registry_loaded = true;
+                    self.settings_page.acp_registry_problem.clear();
                 } else {
                     self.settings_page.acp_registry_loaded = true;
-                    self.settings_page.acp_problem = UNREADABLE_ANSWER.to_string();
+                    self.settings_page.acp_registry_problem = UNREADABLE_ANSWER.to_string();
                 }
                 if let Some(problem) = result.get("problem").and_then(Json::as_str) {
-                    self.settings_page.acp_problem = problem.to_string();
+                    self.settings_page.acp_registry_problem = problem.to_string();
                 }
             }
             "settings.acp.changed" => {
@@ -696,8 +697,9 @@ impl Koko {
                 // must not wipe the code already shown.
                 let code = json_str(result, "code").trim().to_string();
                 if code.is_empty() {
-                    self.settings_page.machines_problem = UNREADABLE_ANSWER.to_string();
+                    self.settings_page.machine_code_problem = UNREADABLE_ANSWER.to_string();
                 } else {
+                    self.settings_page.machine_code_problem.clear();
                     self.settings_page.machine_code = code;
                     let mut seen = std::collections::HashSet::new();
                     self.settings_page.machine_code_endpoints = result
@@ -720,9 +722,10 @@ impl Koko {
                     Some(checks) => {
                         self.settings_page.doctor_results =
                             crate::canonical_json_rows(checks.clone(), "id");
+                        self.settings_page.doctor_problem.clear();
                     }
                     None => {
-                        self.settings_page.machines_problem = UNREADABLE_ANSWER.to_string();
+                        self.settings_page.doctor_problem = UNREADABLE_ANSWER.to_string();
                     }
                 }
             }
@@ -855,9 +858,10 @@ impl Koko {
                                     note
                                 })
                                 .collect();
+                        self.settings_page.computer_notes_problem.clear();
                     }
                     None => {
-                        self.settings_page.computer_problem = UNREADABLE_ANSWER.to_string();
+                        self.settings_page.computer_notes_problem = UNREADABLE_ANSWER.to_string();
                     }
                 }
             }
@@ -952,7 +956,7 @@ impl Koko {
             }
             "settings.acp.registry" => {
                 self.settings_page.acp_registry_loaded = true;
-                self.settings_page.acp_problem = message.to_string();
+                self.settings_page.acp_registry_problem = message.to_string();
             }
             "settings.acp.changed" => {
                 self.settings_page.acp_problem = message.to_string();
@@ -964,12 +968,18 @@ impl Koko {
             "settings.share" => {
                 // The share never landed: its "Waiting for…"
                 // lines must not outlive the call, or every
-                // shared field reads queued forever.
+                // shared field reads queued forever. Clearing
+                // them silently read as shared, so say why.
                 self.settings_page.share_waiting.clear();
                 self.settings_page.share_base = None;
+                self.settings_page.toast(
+                    "settings-share",
+                    "Couldn\u{2019}t share with your other machines.",
+                    message,
+                );
             }
             "settings.network.code" => {
-                self.settings_page.machines_problem = message.to_string();
+                self.settings_page.machine_code_problem = message.to_string();
             }
             "settings.pairing.create" => {
                 self.settings_page.pairing.creating = false;
@@ -990,9 +1000,15 @@ impl Koko {
                 self.settings_page.daemon_update_busy = false;
                 self.settings_page.daemon_update_problem = message.to_string();
             }
-            "settings.network.status" | "settings.network.changed" | "settings.network.doctor" => {
-                self.settings_page.doctor_busy = false;
+            "settings.network.status" | "settings.network.changed" => {
+                // A status/mutation refusal must not settle
+                // the doctor's busy flag: its check is a
+                // separate ask still in flight.
                 self.settings_page.machines_problem = message.to_string();
+            }
+            "settings.network.doctor" => {
+                self.settings_page.doctor_busy = false;
+                self.settings_page.doctor_problem = message.to_string();
             }
             "settings.integrations" | "settings.integrations.changed" => {
                 self.settings_page.integrations_busy.clear();
@@ -1006,7 +1022,10 @@ impl Koko {
                 self.settings_page.worktrees_problem =
                     "Koko couldn\u{2019}t list this project\u{2019}s worktrees".to_string();
             }
-            "settings.computer" | "settings.computer.notes" | "settings.computer.changed" => {
+            "settings.computer.notes" => {
+                self.settings_page.computer_notes_problem = message.to_string();
+            }
+            "settings.computer" | "settings.computer.changed" => {
                 self.settings_page.computer_problem = message.to_string();
             }
             "settings.login" => {
@@ -1036,7 +1055,7 @@ impl Koko {
                 );
             }
             "settings.network_view" => {
-                self.settings_page.machines_problem = message.to_string();
+                self.settings_page.network_view_problem = message.to_string();
             }
             // No failure arm left the cached counters /
             // daemon info reading current with no word.
@@ -1099,7 +1118,7 @@ impl Koko {
         if result.get("machines").and_then(Json::as_array).is_none()
             || result.get("fields").and_then(Json::as_array).is_none()
         {
-            self.settings_page.machines_problem = UNREADABLE_ANSWER.to_string();
+            self.settings_page.network_view_problem = UNREADABLE_ANSWER.to_string();
             return;
         }
         // Machine ids key the field values below: a padded
@@ -1196,7 +1215,7 @@ impl Koko {
             .unwrap_or_default();
         self.settings_page.network_machines = machines;
         self.settings_page.network_loaded = true;
-        self.settings_page.machines_problem.clear();
+        self.settings_page.network_view_problem.clear();
     }
 
     /// Applies an account-login progress payload.

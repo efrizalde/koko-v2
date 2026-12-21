@@ -871,7 +871,12 @@ impl Koko {
                 if let Ok(summary) = UsageSummaryResult::deserialize(result) {
                     self.shell.usage.buckets =
                         crate::dedupe_by_id(summary.buckets, |bucket| &mut bucket.key);
-                    self.shell.usage.error.clear();
+                    // The error slot is shared with the
+                    // limits read issued beside this one:
+                    // clearing it here erased a limits
+                    // refusal that landed first, leaving
+                    // stale limit rows reading current. The
+                    // fetch clears the slot at issue time.
                 } else {
                     // Cached buckets stay, as on failure;
                     // an unreadable answer is not zero

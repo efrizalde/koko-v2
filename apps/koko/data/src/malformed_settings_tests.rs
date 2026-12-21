@@ -54,7 +54,7 @@ fn malformed_settings_lists_settle_loaded_with_problem() {
         json!({"agents": "x"}),
     );
     assert!(koko.settings_page.acp_registry_loaded);
-    assert!(!koko.settings_page.acp_problem.is_empty());
+    assert!(!koko.settings_page.acp_registry_problem.is_empty());
     event(
         &mut koko,
         &mut store,
@@ -236,7 +236,7 @@ fn malformed_settings_raw_lists_keep_the_cache() {
         json!({"notes": "x"}),
     );
     assert_eq!(koko.settings_page.computer_notes.len(), 1);
-    assert!(!koko.settings_page.computer_problem.is_empty());
+    assert!(!koko.settings_page.computer_notes_problem.is_empty());
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn malformed_machine_answers_keep_cache_and_code() {
         json!({"code": " "}),
     );
     assert_eq!(koko.settings_page.machine_code, "654321");
-    assert!(!koko.settings_page.machines_problem.is_empty());
+    assert!(!koko.settings_page.machine_code_problem.is_empty());
     // Doctor naming no checks is not a clean bill of
     // health: last results stay, busy settles.
     event(
@@ -285,7 +285,7 @@ fn malformed_machine_answers_keep_cache_and_code() {
     event(&mut koko, &mut store, "settings.network.doctor", json!({}));
     assert!(!koko.settings_page.doctor_busy);
     assert_eq!(koko.settings_page.doctor_results.len(), 1);
-    assert!(!koko.settings_page.machines_problem.is_empty());
+    assert!(!koko.settings_page.doctor_problem.is_empty());
 }
 
 #[test]

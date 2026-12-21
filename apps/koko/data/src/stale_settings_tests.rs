@@ -173,7 +173,7 @@ fn stale_codes_doctor_and_harness_answers_drop() {
     settings(&mut koko, &mut store, "machineDoctor", &[]);
     koko.settings_surface_failed(&mut store, "settings.network.doctor#1", "boom");
     assert!(koko.settings_page.doctor_busy);
-    assert!(koko.settings_page.machines_problem.is_empty());
+    assert!(koko.settings_page.doctor_problem.is_empty());
     koko.settings_surface_event(
         &mut store,
         "settings.network.doctor#2",

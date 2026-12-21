@@ -249,8 +249,11 @@ pub struct SettingsUi {
     pub acp_loaded: bool,
     /// Registry has answered.
     pub acp_registry_loaded: bool,
-    /// ACP problem line.
+    /// ACP agents problem line.
     pub acp_problem: String,
+    /// ACP registry problem line (its own slot: an agents
+    /// answer must not clear a registry refusal).
+    pub acp_registry_problem: String,
     /// Registry search text.
     pub acp_search: String,
     /// Registry shows all agents.
@@ -299,8 +302,15 @@ pub struct SettingsUi {
     pub activity_problem: String,
     /// `network.status` (raw) for the Machines tab.
     pub network_status: Option<Json>,
-    /// Machines problem line.
+    /// Machines status/mutation problem line.
     pub machines_problem: String,
+    /// Shared-fields view problem line (its own slot: a
+    /// status answer must not clear a view refusal).
+    pub network_view_problem: String,
+    /// Doctor problem line (its own slot).
+    pub doctor_problem: String,
+    /// Machine-code problem line (its own slot).
+    pub machine_code_problem: String,
     /// Doctor results (raw rows).
     pub doctor_results: Vec<Json>,
     /// Doctor is running.
@@ -365,10 +375,13 @@ pub struct SettingsUi {
     pub worktree_clean: HashMap<String, String>,
     /// Computer-use status (raw `computer.status`).
     pub computer: Option<Json>,
-    /// Computer problem line.
+    /// Computer status problem line.
     pub computer_problem: String,
     /// Computer notes (raw `computer.notes.list`).
     pub computer_notes: Vec<Json>,
+    /// Computer notes problem line (its own slot: a
+    /// status answer must not clear a notes refusal).
+    pub computer_notes_problem: String,
     /// Note being edited (app id).
     pub note_edit: String,
     /// Note editor text.
@@ -450,6 +463,7 @@ impl Default for SettingsUi {
             acp_loaded: false,
             acp_registry_loaded: false,
             acp_problem: String::new(),
+            acp_registry_problem: String::new(),
             acp_search: String::new(),
             acp_show_all: false,
             acp_panel: String::new(),
@@ -475,6 +489,9 @@ impl Default for SettingsUi {
             activity_problem: String::new(),
             network_status: None,
             machines_problem: String::new(),
+            network_view_problem: String::new(),
+            doctor_problem: String::new(),
+            machine_code_problem: String::new(),
             doctor_results: Vec::new(),
             doctor_busy: false,
             machine_code: String::new(),
@@ -509,6 +526,7 @@ impl Default for SettingsUi {
             computer: None,
             computer_problem: String::new(),
             computer_notes: Vec::new(),
+            computer_notes_problem: String::new(),
             note_edit: String::new(),
             note_text: String::new(),
             notification_status: "unsupported".to_string(),

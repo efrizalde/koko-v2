@@ -30,18 +30,19 @@ impl SettingsUi {
             &ctx.machine_name
         };
         let mut access_rows = Vec::new();
-        if self.computer.is_none() {
-            if self.computer_problem.is_empty() {
-                access_rows.push(note_row(
-                    "computer-loading",
-                    "Checking computer use\u{2026}",
-                    "",
-                ));
-            } else {
-                let mut problem = note_row("computer-problem", &self.computer_problem, "");
-                problem.test_id = "computer-problem".to_string();
-                access_rows.push(problem);
-            }
+        // The problem renders over a loaded status too:
+        // gated on no cache, a refused refresh (or note
+        // save) over loaded rows was silent.
+        if self.computer.is_none() && self.computer_problem.is_empty() {
+            access_rows.push(note_row(
+                "computer-loading",
+                "Checking computer use\u{2026}",
+                "",
+            ));
+        } else if !self.computer_problem.is_empty() {
+            let mut problem = note_row("computer-problem", &self.computer_problem, "");
+            problem.test_id = "computer-problem".to_string();
+            access_rows.push(problem);
         }
         access_rows.push(switch_row(
             "computer-enabled",
@@ -210,6 +211,13 @@ impl SettingsUi {
             "",
             "When an app needs a non-obvious approach, agents note what worked. A later conversation sees an app\u{2019}s notes the first time it uses that app.",
         )];
+        if !self.computer_notes_problem.is_empty() {
+            note_rows.push(note_row(
+                "computer-notes-problem",
+                &self.computer_notes_problem,
+                "",
+            ));
+        }
         if self.computer_notes.is_empty() {
             note_rows.push(note_row("computer-notes-empty", "No notes yet.", ""));
         }
