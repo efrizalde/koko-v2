@@ -284,6 +284,11 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     jwt_ranges(text, &mut ranges);
     pem_ranges(text, &mut ranges);
     xml_ranges(text, &mut ranges);
+    builder_append_ranges(text, &mut ranges);
+    wifi_qr_ranges(text, &mut ranges);
+    stdin_secret_ranges(text, &mut ranges);
+    terraform_block_ranges(text, &mut ranges);
+    encoded_separator_ranges(text, &mut ranges);
     ranges.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
     let mut merged: Vec<SensitiveRange> = Vec::new();
     for range in ranges {
@@ -908,6 +913,75 @@ fn assignment_suffix_len(rest: &str) -> usize {
     consumed
 }
 
+/// Whether an assignment name's suffix names where
+/// the secret lives (`_file`, `-path`, `_env`)
+/// rather than the secret itself.
+fn locator_suffix(suffix: &str) -> bool {
+    suffix.rsplit(['-', '_', '.']).next().is_some_and(|last| {
+        ["file", "path", "dir", "env"]
+            .iter()
+            .any(|word| last.eq_ignore_ascii_case(word))
+    })
+}
+
+/// Whether a component-only assignment name sits
+/// inside an ordinary word (`author=`, `passenger=`,
+/// `sessions=`): `AUTH` and the short names only
+/// count as their own name component (`AUTH=…`,
+/// `x-auth: …`, `oauth=…`, camelCase `otpCode=`),
+/// while the longer names keep their over-masking
+/// habit.
+fn assignment_word_inside(text: &str, upper: &str, name: &str, name_start: usize) -> bool {
+    let component_only = matches!(
+        name,
+        "AUTH"
+            | "SESSION"
+            | "SESSIONID"
+            | "JSESSIONID"
+            | "PHPSESSID"
+            | "PASSPHRASE"
+            | "PASSCODE"
+            | "PASS"
+            | "PWD"
+            | "OTP"
+            | "CSRF"
+            | "BEARER"
+            | "PIN"
+            | "PINCODE"
+            | "TOTP"
+            | "MFA"
+            | "JWT"
+            | "PSK"
+    );
+    if !component_only {
+        return false;
+    }
+    let after = name_start + name.len();
+    let run_start = text[..name_start]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !c.is_ascii_alphabetic())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let run_end = text[after..]
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_alphabetic())
+        .map_or(text.len(), |(i, _)| after + i);
+    let run = &upper[run_start..run_end];
+    // A camelCase suffix still names the secret
+    // (`otpCode=`, `passCode:`): the name is its
+    // own component when the next letter starts
+    // a new word. A lowercase continuation is an
+    // ordinary word (`passenger=`, `sessions=`).
+    let camel_suffix = run_start == name_start
+        && run.len() > name.len()
+        && run.starts_with(name)
+        && text[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase());
+    run != name && !camel_suffix && !(name == "AUTH" && run == "OAUTH")
+}
+
 /// `NAME=value` / `NAME: value` assignments with a secret-y name.
 fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     for name in [
@@ -961,58 +1035,7 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         while let Some(at) = upper[from..].find(name) {
             let name_start = from + at;
             let after = name_start + name.len();
-            // `AUTH` only counts as its own name component
-            // (`AUTH=…`, `x-auth: …`, `oauth=…`): inside
-            // `author=` / `authority:` it is an ordinary
-            // word. The short names above get the same
-            // treatment; the longer names keep their
-            // over-masking habit.
-            let component_only = matches!(
-                name,
-                "AUTH"
-                    | "SESSION"
-                    | "SESSIONID"
-                    | "JSESSIONID"
-                    | "PHPSESSID"
-                    | "PASSPHRASE"
-                    | "PASSCODE"
-                    | "PASS"
-                    | "PWD"
-                    | "OTP"
-                    | "CSRF"
-                    | "BEARER"
-                    | "PIN"
-                    | "PINCODE"
-                    | "TOTP"
-                    | "MFA"
-                    | "JWT"
-                    | "PSK"
-            );
-            let word_inside = component_only && {
-                let run_start = text[..name_start]
-                    .char_indices()
-                    .rev()
-                    .find(|(_, c)| !c.is_ascii_alphabetic())
-                    .map_or(0, |(i, c)| i + c.len_utf8());
-                let run_end = text[after..]
-                    .char_indices()
-                    .find(|(_, c)| !c.is_ascii_alphabetic())
-                    .map_or(text.len(), |(i, _)| after + i);
-                let run = &upper[run_start..run_end];
-                // A camelCase suffix still names the secret
-                // (`otpCode=`, `passCode:`): the name is its
-                // own component when the next letter starts
-                // a new word. A lowercase continuation is an
-                // ordinary word (`passenger=`, `sessions=`).
-                let camel_suffix = run_start == name_start
-                    && run.len() > name.len()
-                    && run.starts_with(name)
-                    && text[name_start + name.len()..]
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_uppercase());
-                run != name && !camel_suffix && !(name == "AUTH" && run == "OAUTH")
-            };
+            let word_inside = assignment_word_inside(text, &upper, name, name_start);
             let rest = &text[after..];
             let consumed = assignment_suffix_len(rest);
             let trimmed = &rest[consumed..];
@@ -1041,7 +1064,14 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 rest if rest.starts_with('=') || rest.starts_with(':') => 1,
                 _ => 0,
             };
-            if !word_inside && sep_len > 0 {
+            // `--key-file=<path>` / `password_file=…`
+            // name where the secret lives, not the
+            // secret; the space spelling already stayed
+            // readable, the `=` spelling masked the path.
+            // (`session_id=` still masks: the id is the
+            // credential there.)
+            let locator_suffix = locator_suffix(&text[after..after + consumed]);
+            if !word_inside && sep_len > 0 && !locator_suffix {
                 let colon = sep_len == 1 && rest.starts_with(':');
                 assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
             }
@@ -1274,8 +1304,161 @@ fn concat_operand_ranges(
     {
         continuation_segment(text, operand, ranges).or(Some((operand, prev_quoted)))
     } else {
-        skip_concat_operand(text, operand).map(|after| (after, false))
+        skip_concat_operand(text, operand).map(|after| {
+            // A method-concat operand (`suffix.concat("b")`)
+            // hides its literal inside the call the skip
+            // steps over; mask that literal, keep the name.
+            let operand_text = &text[operand..after];
+            for method in [".concat(", ".format(", ".join(", ".append(", ".Append("] {
+                if let Some(at) = operand_text.find(method) {
+                    mask_call_literal_args(
+                        text,
+                        operand + at + method.len() - 1,
+                        false,
+                        false,
+                        ranges,
+                    );
+                }
+            }
+            (after, false)
+        })
     }
+}
+
+/// Whether a format string is placeholders and
+/// punctuation only (`"{}"`, `"%s-%s"`, `"{a}{b}"`):
+/// it carries no secret chunk of its own, unlike
+/// `"hunter{}"` where the literal head is part of it.
+fn placeholder_only(inner: &str) -> bool {
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' => {
+                for next in chars.by_ref() {
+                    if next == '}' {
+                        break;
+                    }
+                }
+            }
+            '%' => {
+                while chars
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | '$' | '*' | '+' | '-'))
+                {
+                    chars.next();
+                }
+                chars.next();
+            }
+            '\\' => {
+                chars.next();
+            }
+            c if c.is_ascii_alphanumeric() => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Mask every quoted literal inside the call whose
+/// `(` sits at `open_at`, returning the offset just
+/// past its `)`. A format call's placeholder-only
+/// first literal and a join call's trailing separator
+/// literal stay readable; variable arguments stay.
+fn mask_call_literal_args(
+    text: &str,
+    open_at: usize,
+    skip_placeholder_first: bool,
+    skip_last: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) -> usize {
+    let mut literals: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut i = open_at;
+    while i < text.len() {
+        let c = text[i..].chars().next().unwrap_or(' ');
+        match c {
+            '"' | '\'' | '`' => {
+                match quoted_segment(text, i) {
+                    Some((start, end, after)) => {
+                        literals.push((start, end));
+                        i = after;
+                    }
+                    None => i += c.len_utf8(),
+                }
+                continue;
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    i += 1;
+                    break;
+                }
+            }
+            _ => {}
+        }
+        i += c.len_utf8();
+    }
+    let last = literals.len().saturating_sub(1);
+    for (idx, (start, end)) in literals.into_iter().enumerate() {
+        if skip_placeholder_first && idx == 0 && placeholder_only(&text[start..end]) {
+            continue;
+        }
+        if skip_last && idx == last {
+            continue;
+        }
+        if end > start {
+            ranges.push(SensitiveRange { start, end });
+        }
+    }
+    i
+}
+
+/// Method concat glued to the previous segment
+/// (`"a".concat("b")`, `"a{}".format("b")`,
+/// `"".join(["a", "b"])`, builder `.append("b")`
+/// chains) and Python `%` formatting (`"a%s" % "b"`,
+/// `"%s%s" % ("a", "b")`): the literal arguments are
+/// the rest of the secret. `.to_string()` and
+/// friends carry no literal and end the chain, as
+/// does a `%` with a variable operand (modulo).
+/// Returns the offset past the call/operand.
+fn method_continuation_ranges(
+    text: &str,
+    at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Option<usize> {
+    let rest = &text[at..];
+    if let Some(dotted) = rest.strip_prefix('.') {
+        let name_len = dotted
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .map_or(dotted.len(), |(i, _)| i);
+        let method = &dotted[..name_len];
+        let after_name = at + 1 + name_len;
+        let open = after_name + text[after_name..].len()
+            - text[after_name..].trim_start_matches([' ', '\t']).len();
+        if matches!(
+            method,
+            "concat" | "format" | "join" | "append" | "Append" | "push_str" | "WriteString"
+        ) && text[open..].starts_with('(')
+        {
+            return Some(mask_call_literal_args(text, open, false, false, ranges));
+        }
+    }
+    let spaced = at + rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    if text[spaced..].starts_with('%') && !text[spaced..].starts_with("%=") {
+        let operand = spaced + 1;
+        let operand =
+            operand + text[operand..].len() - text[operand..].trim_start_matches([' ', '\t']).len();
+        if quoted_segment(text, operand).is_some() {
+            return continuation_segment(text, operand, ranges).map(|(after, _)| after);
+        }
+        if text[operand..].starts_with('(') {
+            return Some(mask_call_literal_args(text, operand, false, false, ranges));
+        }
+    }
+    None
 }
 
 /// A secret value split across segments: the scalar scan
@@ -1342,6 +1525,14 @@ fn concat_continuation_ranges(
                 }
                 None => break,
             }
+        }
+        // Method concat and Python `%` formatting
+        // glued to the previous segment.
+        if let Some(after) = method_continuation_ranges(text, at, ranges) {
+            consumed = true;
+            at = after;
+            prev_quoted = true;
+            continue;
         }
         // Spaced forms: implicit adjacency (`'a' 'b'`,
         // only after a quoted segment — after a bare
@@ -1453,6 +1644,70 @@ fn folded_plain_ranges(
     }
 }
 
+/// A format/builder call at `at` building an assignment
+/// value: mask its literal arguments and return the
+/// offset past the call. Other calls (`get_password()`,
+/// `env::var("X")`) name where the secret comes from,
+/// not the secret, and stay readable.
+fn call_head_value_ranges(
+    text: &str,
+    at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Option<usize> {
+    let rest = &text[at..];
+    let rest = rest.strip_prefix("new ").unwrap_or(rest);
+    let head_at = text.len() - rest.len();
+    let head_len = rest
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '!')))
+        .map_or(rest.len(), |(i, _)| i);
+    if head_len == 0 {
+        return None;
+    }
+    let head = rest[..head_len].to_ascii_lowercase();
+    let after_head = head_at + head_len;
+    let open = after_head + text[after_head..].len()
+        - text[after_head..].trim_start_matches([' ', '\t']).len();
+    if !text[open..].starts_with('(') {
+        return None;
+    }
+    let format_head = head.ends_with("format!")
+        || head.ends_with("concat!")
+        || head == "sprintf"
+        || head.ends_with(".sprintf")
+        || head.ends_with("::sprintf")
+        || head == "string.format"
+        || head.ends_with(".string.format");
+    let builder_head = matches!(
+        head.rsplit(['.', ':']).next().unwrap_or(&head),
+        "stringbuilder" | "stringbuffer"
+    ) || head == "string::from"
+        || head == "strings.join";
+    // An env lookup names the variable, not the
+    // secret (`password = env::var("DB_PASSWORD")`);
+    // step over it so a `+ "tail"` chain still claims
+    // its literal.
+    if matches!(
+        head.as_str(),
+        "env::var" | "std::env::var" | "getenv" | "os.getenv" | "environ.get"
+    ) {
+        return skip_concat_operand(text, head_at);
+    }
+    if !format_head && !builder_head {
+        return None;
+    }
+    // `strings.Join(parts, "-")`: the trailing literal
+    // is the separator, not a secret part.
+    let skip_last = head == "strings.join";
+    Some(mask_call_literal_args(
+        text,
+        open,
+        format_head,
+        skip_last,
+        ranges,
+    ))
+}
+
 /// Mask an assignment's value: scalar, quoted, collection,
 /// or block, as written after the separator.
 fn assignment_value_ranges(
@@ -1494,6 +1749,17 @@ fn assignment_value_ranges(
         }
     }
     let after_sep_at = text.len() - after_sep.len();
+    // A format/builder call head builds the value from
+    // its literal arguments (`format!("{}{}", "a", "b")`,
+    // `fmt.Sprintf("a%s", "b")`, `new
+    // StringBuilder().append("a")`, `strings.Join(…)`):
+    // the scalar scan masked the call's head and left
+    // the arguments showing. Mask the literals, then
+    // let the chain claim any `+`/`.append` tail.
+    if let Some(after_call) = call_head_value_ranges(text, after_sep_at, ranges) {
+        concat_continuation_ranges(text, after_call, true, parenthesized, ranges);
+        return;
+    }
     // Collection and block values hold the secret
     // one level down: `{"token": ["…"]}`, a YAML
     // list under `tokens:`, or a block scalar
@@ -2898,6 +3164,58 @@ fn quoted_credential_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveR
     }
 }
 
+/// Single-dash long flags (Go/Java tool spelling:
+/// `influx -password …`, `tool -api-key …`,
+/// `keytool -storepass …`): the flag name carries
+/// the secret exactly as the `--` spelling does.
+fn single_dash_long_flag_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRange>) {
+    // Single-dash long flags (Go/Java tool spelling:
+    // `influx -password …`, `tool -api-key …`,
+    // `keytool -storepass …`): the flag name carries
+    // the secret exactly as the `--` spelling does.
+    let mut from = 0;
+    while let Some(at) = text[from..].find('-') {
+        let start = from + at;
+        let boundary = text[..start].chars().next_back().is_none_or(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&' | '(')
+        });
+        if !boundary || text[start..].starts_with("--") {
+            from = start + 1;
+            continue;
+        }
+        let name_start = start + 1;
+        let name_len = text[name_start..]
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-'))
+            .map_or(text.len() - name_start, |(i, _)| i);
+        let name = &lower[name_start..name_start + name_len];
+        let parts: Vec<&str> = name.split('-').collect();
+        // `dscl . -passwd /Users/bob <password>`:
+        // the value after `-passwd` is the user path,
+        // the password follows it (account commands).
+        let seg_start = text[..start]
+            .rfind(['\n', ';', '|', '&'])
+            .map_or(0, |i| i + 1);
+        let secret_flag = name_len > 1
+            && !(name == "passwd" && lower[seg_start..start].contains("dscl"))
+            && (cli_secret_flag(name, &parts)
+                || matches!(name, "storepass" | "keypass" | "truststorepass" | "pw"))
+            && !matches!(
+                parts.last(),
+                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env")
+            );
+        if secret_flag {
+            let after = name_start + name_len;
+            if text[after..].starts_with('=') {
+                cli_value_range(text, after + 1, ranges);
+            } else if text[after..].starts_with([' ', '\t']) {
+                cli_value_range(text, after, ranges);
+            }
+        }
+        from = name_start.max(start + 1);
+    }
+}
+
 /// Space-separated CLI credentials: `--password …`,
 /// `--api-key …`, `--access-token …`, the netrc
 /// `machine … login … password …` spelling, and the
@@ -2940,6 +3258,7 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         }
         from = name_start.max(start + 2);
     }
+    single_dash_long_flag_ranges(text, &lower, ranges);
     // netrc: `password <value>` after a machine/login
     // entry (entries may span lines).
     for word in ["password", "passwd"] {
@@ -2986,7 +3305,18 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let spaced = segment.contains("sshpass")
                 || segment.contains("mongo")
                 || segment.contains("twine")
-                || (segment.contains("docker") && segment.contains("login"));
+                || segment.contains("cqlsh")
+                || segment.contains("ncftp")
+                // Registry/cloud logins define `-p` as
+                // the password only under `login`
+                // (`podman run -p 8080:80` publishes).
+                || (segment.contains("login")
+                    && [
+                        "docker", "podman", "buildah", "nerdctl", "skopeo", "oras", "crane",
+                        "helm", "az ",
+                    ]
+                    .iter()
+                    .any(|cmd| segment.contains(cmd)));
             let attached_only = segment.contains("mysql") || segment.contains("mariadb");
             let after = start + 2;
             let attached = text[after..]
@@ -4118,6 +4448,209 @@ fn config_command_ranges(
     true
 }
 
+/// Command-scoped single-dash flags and positionals:
+/// the flag letter means password only under its own
+/// command (`sqlcmd -P`, `snmpwalk -A/-X/-c`,
+/// `ldapsearch -w`, `lftp -u user,pass`,
+/// `sqlplus user/pass@db`, `vault login <token>`),
+/// so `grep -P pattern` / `ls -c` stay readable.
+fn single_dash_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    // Mask the value of `flag` in spaced or attached
+    // spelling (`-P value`, `-Pvalue`).
+    let flag_value = |flag: &str, ranges: &mut Vec<SensitiveRange>| {
+        for j in i + 1..tokens.len() {
+            let raw = &text[tokens[j].start..tokens[j].end];
+            if raw == flag {
+                mask_cli_token(text, tokens, j + 1, ranges);
+            } else if raw.starts_with(flag) && !raw.starts_with("--") && raw.len() > flag.len() {
+                mask_attached(text, tokens[j], flag.len(), ranges);
+            }
+        }
+    };
+    match cmd {
+        "sqlcmd" | "osql" | "bcp" | "mosquitto_pub" | "mosquitto_sub" | "mosquitto_rr" => {
+            flag_value("-P", ranges);
+        }
+        _ if cmd.starts_with("snmp") => {
+            // `-A` auth passphrase, `-X` privacy
+            // passphrase, `-c` community string.
+            flag_value("-A", ranges);
+            flag_value("-X", ranges);
+            flag_value("-c", ranges);
+        }
+        _ if cmd.starts_with("ldap") => {
+            // `-w` simple-bind password; `-W` prompts
+            // and `-y <file>` names a file, both stay.
+            flag_value("-w", ranges);
+        }
+        _ => return positional_command_ranges(text, tokens, i, cmd, ranges),
+    }
+    true
+}
+
+/// Positional command credentials: `lftp -u
+/// user,pass`, `sqlplus user/pass@db`, `vault login
+/// <token>`, rclone/vercel/isql key-value and
+/// positional forms.
+fn positional_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "lftp" => {
+            // `-u user,password`: the comma carries it.
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                let value = if raw == "-u" {
+                    tokens.get(j + 1).map(|t| (0, *t))
+                } else if raw.starts_with("-u") && raw.len() > 2 {
+                    Some((2, tokens[j]))
+                } else {
+                    None
+                };
+                if let Some((skip, token)) = value {
+                    let raw = &text[token.start + skip..token.end];
+                    if let Some(comma) = raw.find(',') {
+                        let pass = raw[comma + 1..].trim_end_matches(['\'', '"', ';', ',']);
+                        if pass.len() >= 4 && !pass.starts_with(['<', '$', '*']) {
+                            ranges.push(SensitiveRange {
+                                start: token.start + skip + comma + 1,
+                                end: token.start + skip + comma + 1 + pass.len(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        "sqlplus" | "exp" | "imp" | "expdp" | "impdp" | "rman" => {
+            // `user/password@db` positional; the
+            // database name after `@` stays.
+            for token in &tokens[i + 1..] {
+                let raw = &text[token.start..token.end];
+                if raw.contains('=') || raw.contains("://") {
+                    continue;
+                }
+                if let Some(slash) = raw.find('/') {
+                    let user = raw[..slash].trim_start_matches(['\'', '"']);
+                    let rest = &raw[slash + 1..];
+                    let pass = rest
+                        .split('@')
+                        .next()
+                        .unwrap_or(rest)
+                        .trim_end_matches(['\'', '"', ';', ',']);
+                    if !user.is_empty()
+                        && user
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+                        && pass.len() >= 4
+                        && !pass.starts_with(['<', '$', '*'])
+                    {
+                        ranges.push(SensitiveRange {
+                            start: token.start + slash + 1,
+                            end: token.start + slash + 1 + pass.len(),
+                        });
+                    }
+                }
+            }
+        }
+        _ => return login_command_ranges(text, tokens, i, cmd, ranges),
+    }
+    true
+}
+
+/// Login/config positional credentials: `vault
+/// login <token>`, rclone config key/value pairs,
+/// `vercel env add`, `isql <dsn> <user> <password>`.
+fn login_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "vault" if net_is(text, tokens, i + 1, "login") => {
+            // `vault login <token>`; method logins take
+            // flags and `key=value` pairs instead, and
+            // a flag's own value is not the token.
+            let mut j = i + 2;
+            while j < tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw.starts_with('-') {
+                    j += if !raw.contains('=')
+                        && matches!(
+                            raw,
+                            "-address" | "-method" | "-path" | "-namespace" | "-format"
+                        ) {
+                        2
+                    } else {
+                        1
+                    };
+                    continue;
+                }
+                if !raw.contains('=') {
+                    mask_cli_token(text, tokens, j, ranges);
+                    break;
+                }
+                j += 1;
+            }
+        }
+        "rclone" if net_is(text, tokens, i + 1, "config") => {
+            // `rclone config create <name> <type>
+            // secret_access_key <value> …`: key/value
+            // pairs, the secret-named key claims its
+            // value; `access_key_id` stays.
+            for j in i + 2..tokens.len().saturating_sub(1) {
+                if secret_key_name(&net_kw(text, tokens[j])) {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        "vercel" if net_is(text, tokens, i + 1, "env") && net_is(text, tokens, i + 2, "add") => {
+            // `vercel env add API_TOKEN production
+            // <value>`; a non-secret name's value is
+            // ordinary configuration and stays.
+            if tokens
+                .get(i + 3)
+                .is_some_and(|t| xml_secret_name(&text[t.start..t.end]))
+            {
+                let pos: Vec<usize> = (i + 4..tokens.len())
+                    .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+                    .collect();
+                if let Some(last) = pos.last()
+                    && (pos.len() >= 2
+                        || !matches!(
+                            net_kw(text, tokens[*last]).as_str(),
+                            "production" | "preview" | "development"
+                        ))
+                {
+                    mask_cli_token(text, tokens, *last, ranges);
+                }
+            }
+        }
+        "isql" => {
+            // `isql [-v] <dsn> <user> <password>`.
+            let pos: Vec<usize> = (i + 1..tokens.len())
+                .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+                .collect();
+            if pos.len() >= 3 {
+                mask_cli_token(text, tokens, pos[2], ranges);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Command-led credentials on one line, where the
 /// command (not a flag name or separator) is the
 /// shape.
@@ -4139,7 +4672,8 @@ fn command_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<S
         let _ = account_command_ranges(text, tokens, i, cmd, ranges)
             || archive_command_ranges(text, tokens, i, cmd, ranges)
             || share_command_ranges(text, tokens, i, cmd, ranges)
-            || config_command_ranges(text, tokens, i, cmd, ranges);
+            || config_command_ranges(text, tokens, i, cmd, ranges)
+            || single_dash_command_ranges(text, tokens, i, cmd, ranges);
     }
 }
 
@@ -4975,6 +5509,485 @@ fn xml_attrs(tag: &str, at: usize) -> Vec<(&str, usize, usize)> {
         cursor = (value_at - at + value.len()).max(cursor + 1);
     }
     attrs
+}
+
+/// Builder appends on a secret-named receiver
+/// (`password.append("…")`, `secret.push_str("…")`,
+/// `token.WriteString("…")`): the receiver names the
+/// secret being built, so its literal argument is
+/// part of it. An ordinary builder (`sb.Append(…)`,
+/// `label.push_str(…)`) stays readable — nothing
+/// names what it builds.
+fn builder_append_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    for method in [
+        ".append(",
+        ".Append(",
+        ".push_str(",
+        ".push(",
+        ".WriteString(",
+        ".write_str(",
+    ] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(method) {
+            let dot = from + at;
+            let receiver_start = text[..dot]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let receiver = &text[receiver_start..dot];
+            if !receiver.is_empty() && xml_secret_name(receiver) {
+                mask_call_literal_args(text, dot + method.len() - 1, false, false, ranges);
+            }
+            from = dot + method.len();
+        }
+    }
+}
+
+/// Wi-Fi QR payloads (`WIFI:T:WPA;S:<ssid>;P:<pass>;;`):
+/// the `P:` field is the pre-shared key, backslash
+/// escapes and all; SSID and type stay readable, and
+/// an open network's payload has no `P:` to mask.
+fn wifi_qr_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("wifi:") {
+        let start = from + at;
+        let mut cursor = start + "wifi:".len();
+        let mut fields = 0usize;
+        let mut named = false;
+        let mut found: Vec<SensitiveRange> = Vec::new();
+        // Fields are `K:value;` with `\` escaping the
+        // separators inside a value (`P:a\;b`).
+        while cursor < text.len() {
+            let rest = &text[cursor..];
+            let mut chars = rest.char_indices();
+            let Some((_, key)) = chars.next() else { break };
+            if !key.is_ascii_alphabetic() || !rest[key.len_utf8()..].starts_with(':') {
+                break;
+            }
+            let value_start = cursor + key.len_utf8() + 1;
+            let mut end = value_start;
+            let mut escaped = false;
+            for (i, c) in text[value_start..].char_indices() {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == ';' || c.is_whitespace() || matches!(c, '"' | '\'') {
+                    break;
+                }
+                end = value_start + i + c.len_utf8();
+            }
+            fields += 1;
+            named |= matches!(key, 'S' | 's' | 'T' | 't');
+            if matches!(key, 'P' | 'p') && end > value_start {
+                found.push(SensitiveRange {
+                    start: value_start,
+                    end,
+                });
+            }
+            if text[end..].starts_with(';') {
+                cursor = end + 1;
+            } else {
+                break;
+            }
+        }
+        // A lone `wifi:p:…` in prose is not a payload:
+        // require the SSID/type field beside the key.
+        if fields >= 2 && named {
+            ranges.extend(found);
+        }
+        from = cursor.max(start + 5);
+    }
+}
+
+/// Whether a command segment reads its secret from
+/// stdin (`sudo -S`, `docker login
+/// --password-stdin`, `gh auth login --with-token`,
+/// `gpg --passphrase-fd 0`, `passwd --stdin`,
+/// `htpasswd -i`, `smbpasswd -s`, `openssl passwd
+/// -stdin`, `kinit`, mysql's bare `-p` prompt).
+fn stdin_secret_consumer(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let has = |word: &str| words.contains(&word);
+    lower.contains("--password-stdin")
+        || lower.contains("--with-token")
+        || lower.contains("--passphrase-fd 0")
+        || lower.contains("--passphrase-fd=0")
+        || (has("sudo") && has("-s"))
+        || (has("passwd") && has("--stdin"))
+        || (has("openssl") && has("passwd") && has("-stdin"))
+        || (has("htpasswd")
+            && words
+                .iter()
+                .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('i')))
+        || (has("smbpasswd") && has("-s"))
+        || has("kinit")
+        || ((has("mysql") || has("mariadb") || has("mysqladmin")) && has("-p"))
+        || (lower.contains("auth login") && has("--stdin"))
+}
+
+/// Mask the literal arguments of an `echo`/`printf`
+/// producer segment: what it prints is what the
+/// consumer reads as its secret. Variables and
+/// command substitutions stay; a printf format
+/// string stays unless it is itself the literal.
+fn stdin_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let trimmed = segment.trim_start();
+    let base = at + (segment.len() - trimmed.len());
+    let mut words = trimmed.split_whitespace();
+    let Some(word) = words.next() else { return };
+    let cmd = word.rsplit('/').next().unwrap_or(word);
+    if !matches!(cmd, "echo" | "printf") {
+        return;
+    }
+    // Token spans after the command word.
+    let mut cursor = base + word.len();
+    let mut args: Vec<(usize, usize)> = Vec::new();
+    while cursor < at + segment.len() {
+        let rest = &segment[cursor - at..];
+        let skipped = rest.len() - rest.trim_start().len();
+        cursor += skipped;
+        if cursor >= at + segment.len() {
+            break;
+        }
+        let rest = &segment[cursor - at..];
+        let len = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+            rest[q.len_utf8()..]
+                .find(q)
+                .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
+        } else {
+            rest.char_indices()
+                .find(|(_, c)| c.is_whitespace())
+                .map_or(rest.len(), |(i, _)| i)
+        };
+        args.push((cursor, cursor + len));
+        cursor += len.max(1);
+    }
+    let mut first = true;
+    for (start, end) in args {
+        let raw = &segment[start - at..end - at];
+        if raw.starts_with('-')
+            && raw.len() <= 3
+            && raw[1..].chars().all(|c| c.is_ascii_alphabetic())
+        {
+            continue;
+        }
+        let (value_start, value_end) = if raw.len() >= 2
+            && ((raw.starts_with('"') && raw.ends_with('"'))
+                || (raw.starts_with('\'') && raw.ends_with('\'')))
+        {
+            (start + 1, end - 1)
+        } else {
+            (start, end)
+        };
+        let value = &segment[value_start - at..value_end - at];
+        // A printf format (`'%s\n'`) is the template,
+        // not the secret; the arguments after it are.
+        if first && cmd == "printf" && value.contains('%') {
+            first = false;
+            continue;
+        }
+        first = false;
+        if !value.is_empty() && !value.starts_with(['$', '<', '*', '`']) {
+            ranges.push(SensitiveRange {
+                start: value_start,
+                end: value_end,
+            });
+        }
+    }
+}
+
+/// Secrets piped or herestring-fed into a command
+/// that reads them from stdin (`echo … | sudo -S`,
+/// `docker login --password-stdin <<< …`): no flag
+/// or assignment claims the literal, the consumer
+/// on the other side of the pipe does. The same
+/// echo into `grep`/`tee`/`base64` stays readable.
+fn stdin_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let line_start = offset;
+        offset += line.len();
+        if let Some(at) = body.find("<<<") {
+            if stdin_secret_consumer(&body[..at]) {
+                let rest = body[at + 3..].trim_start();
+                let rest_at = line_start + (body.len() - rest.len());
+                if !rest.is_empty() {
+                    // One word: quoted masks inside,
+                    // bare runs to whitespace.
+                    let len = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+                        rest[q.len_utf8()..]
+                            .find(q)
+                            .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
+                    } else {
+                        rest.char_indices()
+                            .find(|(_, c)| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+                            .map_or(rest.len(), |(i, _)| i)
+                    };
+                    let raw = &rest[..len];
+                    let (start, end) = if raw.len() >= 2
+                        && ((raw.starts_with('"') && raw.ends_with('"'))
+                            || (raw.starts_with('\'') && raw.ends_with('\'')))
+                    {
+                        (rest_at + 1, rest_at + len - 1)
+                    } else {
+                        (rest_at, rest_at + len)
+                    };
+                    if end > start && !text[start..end].starts_with(['$', '<', '*']) {
+                        ranges.push(SensitiveRange { start, end });
+                    }
+                }
+            }
+            continue;
+        }
+        // Producer | … | consumer: the consumer must
+        // sit after a pipe, the producer before the
+        // first one.
+        let Some(first_pipe) = body.find('|') else {
+            continue;
+        };
+        if body[first_pipe..].starts_with("||") {
+            continue;
+        }
+        let consumer_at = body.rfind('|').unwrap_or(first_pipe);
+        if stdin_secret_consumer(&body[consumer_at + 1..]) {
+            stdin_producer_ranges(&body[..first_pipe], line_start, ranges);
+        }
+    }
+}
+
+/// Terraform `variable`/`output` blocks: the secret
+/// is named by the block label, the value hides
+/// under `default =`/`value =` (`variable
+/// "db_password" { default = "…" }`), or the block
+/// declares `sensitive = true`. Only a literal
+/// value masks; a reference (`value =
+/// aws_db.main.password`) stays, as does a
+/// non-secret variable's default.
+fn terraform_block_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for keyword in ["variable", "output"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(keyword) {
+            let start = from + at;
+            let after = start + keyword.len();
+            from = after;
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            let rest = text[after..].trim_start();
+            if !boundary || !rest.starts_with('"') {
+                continue;
+            }
+            let label = &rest[1..];
+            let Some(close) = label.find('"') else {
+                continue;
+            };
+            let label = &label[..close];
+            let block_rest = rest[close + 2..].trim_start();
+            if !block_rest.starts_with('{') {
+                continue;
+            }
+            let block_at = text.len() - block_rest.len();
+            // Balanced braces, quote-aware, bounded.
+            let mut depth = 0usize;
+            let mut block_end = text.len();
+            let mut i = block_at;
+            while i < text.len() && i < block_at + 8192 {
+                let c = text[i..].chars().next().unwrap_or(' ');
+                match c {
+                    '"' | '\'' => {
+                        i = quoted_segment(text, i).map_or(text.len(), |(_, _, after)| after);
+                        continue;
+                    }
+                    '{' => depth += 1,
+                    '}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            block_end = i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += c.len_utf8();
+            }
+            let block = &lower[block_at..block_end];
+            let sensitive = block.split("sensitive").nth(1).is_some_and(|tail| {
+                tail.trim_start()
+                    .strip_prefix('=')
+                    .is_some_and(|tail| tail.trim_start().starts_with("true"))
+            });
+            if !xml_secret_name(label) && !sensitive {
+                continue;
+            }
+            let attr = if keyword == "variable" {
+                "default"
+            } else {
+                "value"
+            };
+            let mut scan = 0;
+            while let Some(at) = block[scan..].find(attr) {
+                let attr_at = scan + at;
+                let attr_after = attr_at + attr.len();
+                let attr_boundary = block[..attr_at]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+                let tail = block[attr_after..].trim_start();
+                if attr_boundary && tail.starts_with('=') && !tail.starts_with("==") {
+                    let value = tail[1..].trim_start();
+                    // Literal only: a reference or
+                    // expression names where the
+                    // secret comes from.
+                    if value.starts_with(['"', '\'', '[', '{'])
+                        || value.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    {
+                        let value_at =
+                            block_at + attr_after + (block[attr_after..].len() - value.len());
+                        assignment_value_ranges(
+                            text,
+                            block_at + attr_at,
+                            &text[value_at..],
+                            false,
+                            ranges,
+                        );
+                    }
+                    break;
+                }
+                scan = attr_after;
+            }
+        }
+    }
+}
+
+/// Encoded separators (`password%3D…`, `token\u003d…`,
+/// `password&#61;…`, `password&equals;…`): the name
+/// and value survive percent/JSON/HTML encoding of
+/// the `=`/`:` between them, so no assignment shape
+/// claims the value. The encoded parameter
+/// separators (`%26`/`%23`) end it.
+fn encoded_separator_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    const SEPARATORS: &[&str] = &[
+        "%3d", "%3a", "%253d", "%253a", "\\u003d", "\\u003a", "&#61;", "&#x3d;", "&#58;", "&#x3a;",
+        "&equals;", "&colon;",
+    ];
+    let lower = text.to_ascii_lowercase();
+    for name in [
+        "password",
+        "passwd",
+        "passphrase",
+        "passcode",
+        "token",
+        "secret",
+        "apikey",
+        "api_key",
+        "api-key",
+        "credential",
+        "privatekey",
+        "private_key",
+        "signature",
+        "session",
+        "oauth",
+        "auth",
+        "bearer",
+        "csrf",
+        "otp",
+        "psk",
+        "pwd",
+        "pass",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(name) {
+            let start = from + at;
+            let after = start + name.len();
+            from = after;
+            // An encoded parameter separator in front
+            // (`state=abc%26token%3D…`) is a boundary,
+            // a letter is not (`monkey%3D…`).
+            let before = &lower[..start];
+            let boundary = before
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric())
+                || ["%26", "%3f", "%23", "%2526"]
+                    .iter()
+                    .any(|sep| before.ends_with(sep));
+            // A letter straight after the name is an
+            // ordinary word (`author%3D…`, `tokens%3D…`);
+            // a separator component (`token_value%3D…`)
+            // still names the secret.
+            let word_continues = text[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+            if !boundary || word_continues {
+                continue;
+            }
+            // Suffix components ride along as in a
+            // plain assignment (`db_password%3D…` is
+            // found at `password`, `token_value%3D…`
+            // steps over `_value`).
+            let consumed = assignment_suffix_len(&text[after..]);
+            let rest = &lower[after + consumed..];
+            // A quoted key (`"password"%3A…`) steps
+            // over its closing quote first.
+            let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+            let Some(sep_len) = SEPARATORS
+                .iter()
+                .find(|sep| rest.starts_with(*sep))
+                .map(|sep| sep.len())
+            else {
+                continue;
+            };
+            let value = &text[text.len() - rest.len() + sep_len..];
+            // A space after an encoded colon
+            // (`password\u003a …`, `password%3A%20…`)
+            // is still the separator's spacing.
+            let value = value.trim_start_matches([' ', '\t']);
+            let value = value.strip_prefix("%20").unwrap_or(value);
+            // An encoded quote wraps the value
+            // (`password%3d%22…%22`).
+            let value = value
+                .strip_prefix("%22")
+                .or_else(|| value.strip_prefix("%27"))
+                .or_else(|| value.strip_prefix(['"', '\'']))
+                .unwrap_or(value);
+            let value_at = text.len() - value.len();
+            let lower_value = &lower[value_at..];
+            let mut end = value_at;
+            for (i, c) in value.char_indices() {
+                if c.is_whitespace()
+                    || matches!(c, '"' | '\'' | '<' | '>' | '&' | '#' | ';' | ',' | '}')
+                        && !lower_value[i..].starts_with("&#")
+                    || ["%26", "%23", "%22", "%27", "%3c", "%2526"]
+                        .iter()
+                        .any(|sep| lower_value[i..].starts_with(sep))
+                {
+                    break;
+                }
+                end = value_at + i + c.len_utf8();
+            }
+            let shown = &text[value_at..end];
+            if end - value_at >= 4
+                && !shown.starts_with(['$', '<', '*'])
+                && !matches!(
+                    shown.to_ascii_lowercase().as_str(),
+                    "true" | "false" | "null" | "none"
+                )
+            {
+                ranges.push(SensitiveRange {
+                    start: value_at,
+                    end,
+                });
+            }
+        }
+    }
 }
 
 /// `text` with every sensitive detail replaced by [`MASK`].
@@ -7188,6 +8201,363 @@ mod tests {
             let masked = mask_sensitive_text(text);
             assert!(masked.contains(readable), "{text}: {masked}");
             assert!(!masked.contains("hunter2secret"), "{text}: {masked}");
+        }
+    }
+
+    #[test]
+    fn method_builder_and_format_concat_values_mask() {
+        for (text, expected) in [
+            // Method concat / format / join glued to
+            // the first segment.
+            (
+                "password = \"hunter2secret\".concat(\"tailpart99\")",
+                format!("password = \"{MASK}\".concat(\"{MASK}\")"),
+            ),
+            (
+                "password = \"hunter2secret\".concat(suffix).concat(\"tailpart99\")",
+                format!("password = \"{MASK}\".concat(suffix).concat(\"{MASK}\")"),
+            ),
+            (
+                "password = \"hunter2secret{}\".format(\"tailpart99\")",
+                format!("password = \"{MASK}\".format(\"{MASK}\")"),
+            ),
+            (
+                "password = \"{a}{b}\".format(a=\"hunter2secret\", b=\"tailpart99\")",
+                format!("password = \"{MASK}\".format(a=\"{MASK}\", b=\"{MASK}\")"),
+            ),
+            (
+                "password = \"\".join([\"hunter2secret\", \"tailpart99\"])",
+                format!("password = \"\".join([\"{MASK}\", \"{MASK}\"])"),
+            ),
+            // Python `%` formatting, single and tuple.
+            (
+                "password = \"hunter2secret%s\" % \"tailpart99\"",
+                format!("password = \"{MASK}\" % \"{MASK}\""),
+            ),
+            (
+                "password = \"%s%s\" % (\"hunter2secret\", \"tailpart99\")",
+                format!("password = \"{MASK}\" % (\"{MASK}\", \"{MASK}\")"),
+            ),
+            // Format-call heads: a placeholder-only
+            // format string stays, its arguments and
+            // any literal chunk in it mask.
+            (
+                "password = format!(\"{}{}\", \"hunter2secret\", \"tailpart99\")",
+                format!("password = format!(\"{{}}{{}}\", \"{MASK}\", \"{MASK}\")"),
+            ),
+            (
+                "password = format!(\"hunter2secret{}\", \"tailpart99\")",
+                format!("password = format!(\"{MASK}\", \"{MASK}\")"),
+            ),
+            (
+                "password = fmt.Sprintf(\"%s%s\", \"hunter2secret\", \"tailpart99\")",
+                format!("password = fmt.Sprintf(\"%s%s\", \"{MASK}\", \"{MASK}\")"),
+            ),
+            (
+                "password = String.format(\"%s%s\", \"hunter2secret\", \"tailpart99\")",
+                format!("password = String.format(\"%s%s\", \"{MASK}\", \"{MASK}\")"),
+            ),
+            // Builder heads and appends on a
+            // secret-named receiver.
+            (
+                "password = new StringBuilder().append(\"hunter2secret\").append(\"tailpart99\")",
+                format!("password = new StringBuilder().append(\"{MASK}\").append(\"{MASK}\")"),
+            ),
+            (
+                "StringBuilder password = new StringBuilder(\"hunter2secret\"); password.append(\"tailpart99\");",
+                format!(
+                    "StringBuilder password = new StringBuilder(\"{MASK}\"); password.append(\"{MASK}\");"
+                ),
+            ),
+            (
+                "secret.push_str(\"hunter2secret\");",
+                format!("secret.push_str(\"{MASK}\");"),
+            ),
+            (
+                "password = strings.Join([]string{\"hunter2secret\", \"tailpart99\"}, \"\")",
+                format!("password = strings.Join([]string{{\"{MASK}\", \"{MASK}\"}}, \"\")"),
+            ),
+            (
+                "password = String::from(\"hunter2secret\") + \"tailpart99\"",
+                format!("password = String::from(\"{MASK}\") + \"{MASK}\""),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // Non-secret names, variable arguments, env
+        // lookups, and unnamed builders stay readable.
+        for text in [
+            "greeting = \"Hello \".concat(name)",
+            "greeting = format!(\"Hello {}\", name)",
+            "message = [\"hello\", \"world\"].join(\" \")",
+            "password = format!(\"{}\", get_password())",
+            "password = env::var(\"DB_PASSWORD\")",
+            "password = strings.Join(parts, \"-\")",
+            "builder.append(\"hello99\")",
+            "label.push_str(\"hello99\")",
+            "password = \"hunter2secret\".to_string()",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(
+                masked.contains("hello")
+                    || masked.contains("Hello")
+                    || masked.contains("get_password")
+                    || masked.contains("DB_PASSWORD")
+                    || masked.contains("parts")
+                    || masked.contains("to_string"),
+                "{text}: {masked}"
+            );
+            assert!(!masked.contains("hunter2secret"), "{text}: {masked}");
+        }
+    }
+
+    #[test]
+    fn single_dash_command_flags_mask() {
+        for (text, expected) in [
+            // Registry/cloud logins: `-p` is the
+            // password only under `login`.
+            (
+                "podman login -u bob -p hunter2secret quay.io",
+                format!("podman login -u bob -p {MASK} quay.io"),
+            ),
+            (
+                "helm registry login -p hunter2secret registry.example.com",
+                format!("helm registry login -p {MASK} registry.example.com"),
+            ),
+            (
+                "az login --service-principal -u appid -p hunter2secret --tenant t",
+                format!("az login --service-principal -u appid -p {MASK} --tenant t"),
+            ),
+            (
+                "cqlsh -u cassandra -p hunter2secret host",
+                format!("cqlsh -u cassandra -p {MASK} host"),
+            ),
+            // Single-dash long flags (Go/Java spelling).
+            (
+                "influx -password hunter2secret -host localhost",
+                format!("influx -password {MASK} -host localhost"),
+            ),
+            (
+                "tool -api-key hunter2secret",
+                format!("tool -api-key {MASK}"),
+            ),
+            (
+                "keytool -genkey -keypass hunter2secret -storepass tailpart99",
+                format!("keytool -genkey -keypass {MASK} -storepass {MASK}"),
+            ),
+            (
+                "plink -pw hunter2secret bob@host",
+                format!("plink -pw {MASK} bob@host"),
+            ),
+            // Command-scoped letters.
+            (
+                "sqlcmd -S host -U sa -P hunter2secret",
+                format!("sqlcmd -S host -U sa -P {MASK}"),
+            ),
+            (
+                "mosquitto_pub -h host -u bob -P hunter2secret -t topic -m hi",
+                format!("mosquitto_pub -h host -u bob -P {MASK} -t topic -m hi"),
+            ),
+            (
+                "snmpwalk -v3 -u bob -l authPriv -a SHA -A hunter2secret -x AES -X tailpart99 host",
+                format!("snmpwalk -v3 -u bob -l authPriv -a SHA -A {MASK} -x AES -X {MASK} host"),
+            ),
+            (
+                "snmpget -v2c -c hunter2secret host oid",
+                format!("snmpget -v2c -c {MASK} host oid"),
+            ),
+            (
+                "ldapsearch -x -D cn=admin -w hunter2secret -b dc=x",
+                format!("ldapsearch -x -D cn=admin -w {MASK} -b dc=x"),
+            ),
+            (
+                "lftp -u bob,hunter2secret ftp.example.com",
+                format!("lftp -u bob,{MASK} ftp.example.com"),
+            ),
+            (
+                "sqlplus bob/hunter2secret@db",
+                format!("sqlplus bob/{MASK}@db"),
+            ),
+            ("vault login hunter2secret99", format!("vault login {MASK}")),
+            (
+                "rclone config create remote s3 secret_access_key hunter2secret",
+                format!("rclone config create remote s3 secret_access_key {MASK}"),
+            ),
+            (
+                "vercel env add API_TOKEN production hunter2secret",
+                format!("vercel env add API_TOKEN production {MASK}"),
+            ),
+            (
+                "isql -v dsn user hunter2secret",
+                format!("isql -v dsn user {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // The same letters under other commands, and
+        // locator flags, stay readable.
+        for text in [
+            "grep -P pattern99 file",
+            "ls -c /tmp",
+            "mkdir -p /tmp/foo",
+            "podman run -p 8080:80 image",
+            "docker run -p 8080:80 image",
+            "tool -token-file /etc/token99 run",
+            "tool --key-file=key99.json run",
+            "password_file=/etc/pass99",
+            "ldapsearch -x -W -b dc=example99",
+            "vault login -method=userpass username=bob",
+            "vault login -address https://vault99.example.com",
+            "vercel env add REGION production us-east-199",
+            "isql -v dsn user",
+            "sqlplus / as sysdba",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // A session id is the credential, unlike a
+        // key file path.
+        assert_eq!(
+            mask_sensitive_text("session_id=abc12399"),
+            format!("session_id={MASK}")
+        );
+    }
+
+    #[test]
+    fn wifi_qr_and_stdin_piped_secrets_mask() {
+        for (text, expected) in [
+            (
+                "WIFI:T:WPA;S:HomeNet;P:hunter2secret;;",
+                format!("WIFI:T:WPA;S:HomeNet;P:{MASK};;"),
+            ),
+            (
+                "WIFI:S:HomeNet;T:WPA;P:hunter2secret;H:false;;",
+                format!("WIFI:S:HomeNet;T:WPA;P:{MASK};H:false;;"),
+            ),
+            (
+                "WIFI:T:WPA;S:Net\\;5G;P:hunter\\;2secret;;",
+                format!("WIFI:T:WPA;S:Net\\;5G;P:{MASK};;"),
+            ),
+            // Stdin consumers claim the echo/printf
+            // literal on the other side of the pipe.
+            (
+                "echo hunter2secret | sudo -S apt update",
+                format!("echo {MASK} | sudo -S apt update"),
+            ),
+            (
+                "echo 'hunter2secret' | docker login -u bob --password-stdin",
+                format!("echo '{MASK}' | docker login -u bob --password-stdin"),
+            ),
+            (
+                "printf %s hunter2secret | gpg --batch --passphrase-fd 0 -c file",
+                format!("printf %s {MASK} | gpg --batch --passphrase-fd 0 -c file"),
+            ),
+            (
+                "echo hunter2secret | gh auth login --with-token",
+                format!("echo {MASK} | gh auth login --with-token"),
+            ),
+            (
+                "echo hunter2secret | passwd --stdin bob",
+                format!("echo {MASK} | passwd --stdin bob"),
+            ),
+            (
+                "echo hunter2secret | mysql -u root -p",
+                format!("echo {MASK} | mysql -u root -p"),
+            ),
+            (
+                "sudo -S ls <<< 'hunter2secret'",
+                format!("sudo -S ls <<< '{MASK}'"),
+            ),
+            (
+                "docker login --password-stdin <<< hunter2secret",
+                format!("docker login --password-stdin <<< {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "WIFI:T:nopass;S:OpenNet;;",
+            "MECARD:N:Doe,John;TEL:123456789;;",
+            "echo hello | grep hello99",
+            "echo hunter2secret | tee file.txt",
+            "echo -n hunter2secret | base64",
+            "cat secret.txt | docker login --password-stdin",
+            "echo $PASSWORD | sudo -S ls",
+            "cat <<< hello99",
+            "sudo ls <<< hello99",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn terraform_defaults_and_encoded_separators_mask() {
+        for (text, expected) in [
+            (
+                "variable \"db_password\" {\n  type = string\n  default = \"hunter2secret\"\n}",
+                format!("variable \"db_password\" {{\n  type = string\n  default = \"{MASK}\"\n}}"),
+            ),
+            (
+                "variable \"api_token\" {\n  default = [\"hunter2secret\"]\n}",
+                format!("variable \"api_token\" {{\n  default = [\"{MASK}\"]\n}}"),
+            ),
+            (
+                "variable \"db\" {\n  default = \"hunter2secret\"\n  sensitive = true\n}",
+                format!("variable \"db\" {{\n  default = \"{MASK}\"\n  sensitive = true\n}}"),
+            ),
+            (
+                "output \"db_password\" {\n  value = \"hunter2secret\"\n}",
+                format!("output \"db_password\" {{\n  value = \"{MASK}\"\n}}"),
+            ),
+            // Encoded separators keep the name and
+            // value readable to whoever decodes them.
+            (
+                "https://x.test/?token%3Dhunter2secret",
+                format!("https://x.test/?token%3D{MASK}"),
+            ),
+            (
+                "https://x.test/callback?state=abc%26token%3Dhunter2secret",
+                format!("https://x.test/callback?state=abc%26token%3D{MASK}"),
+            ),
+            ("password%3Ahunter2secret", format!("password%3A{MASK}")),
+            (
+                "{\"password\"%3A\"hunter2secret\"}",
+                format!("{{\"password\"%3A\"{MASK}\"}}"),
+            ),
+            (
+                "password\\u003dhunter2secret",
+                format!("password\\u003d{MASK}"),
+            ),
+            (
+                "\"password\\u003a hunter2secret\"",
+                format!("\"password\\u003a {MASK}\""),
+            ),
+            ("password&#61;hunter2secret", format!("password&#61;{MASK}")),
+            (
+                "password&equals;hunter2secret",
+                format!("password&equals;{MASK}"),
+            ),
+            (
+                "db_password%3Dhunter2secret",
+                format!("db_password%3D{MASK}"),
+            ),
+            (
+                "password%3d%22hunter2secret%22",
+                format!("password%3d%22{MASK}%22"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "variable \"region\" { default = \"us-east-199\" }",
+            "output \"endpoint\" {\n  value = aws_db.main.endpoint\n}",
+            "output \"db_password\" {\n  value = aws_db.main.password\n}",
+            "https://x.test/?q=hello%3Dworld99",
+            "note: a%3Db is an equation99",
+            "author%3Dbob99",
+            "tokens%3Dcount99",
+            "monkey%3Dbanana99",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
     }
 
