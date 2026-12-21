@@ -144,6 +144,7 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     pairing_code_ranges(text, &mut ranges);
     link_param_ranges(text, &mut ranges);
     auth_ranges(text, &mut ranges);
+    cookie_ranges(text, &mut ranges);
     url_userinfo_ranges(text, &mut ranges);
     jwt_ranges(text, &mut ranges);
     pem_ranges(text, &mut ranges);
@@ -196,19 +197,32 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 continue;
             }
         }
-        let start = text[..at]
-            .char_indices()
-            .rev()
-            // RFC atext: `first!last@…` is one local part;
-            // stopping at `!` would mask only its tail and
-            // leave the head of the address showing. Unicode
-            // letters count too: stopping at `é` in
-            // `josé@…` left the whole address unmasked.
-            .find(|(_, c)| !(c.is_alphanumeric() || "._%+-!#$&*+/=?^`{|}~".contains(*c)))
-            .map_or(0, |(i, c)| i + c.len_utf8());
+        // RFC atext: `first!last@…` is one local part;
+        // stopping at `!` would mask only its tail and
+        // leave the head of the address showing. Unicode
+        // letters count too: stopping at `é` in
+        // `josé@…` left the whole address unmasked. An
+        // apostrophe between letters (`o'brien@…`) is part
+        // of the local part; a quoting apostrophe is not.
+        let mut start = at;
+        for (i, c) in text[..at].char_indices().rev() {
+            let apostrophe = c == '\''
+                && text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric);
+            if c.is_alphanumeric() || apostrophe || "._%+-!#$&*+/=?^`{|}~".contains(c) {
+                start = i;
+            } else {
+                break;
+            }
+        }
         let mut end = at + 1;
         for (i, c) in text[at + 1..].char_indices() {
-            if c.is_alphanumeric() || matches!(c, '.' | '-') {
+            // Underscores appear in internal hostnames
+            // (`a@my_host.example.com`); stopping at one
+            // left a dotless fragment and masked nothing.
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
                 end = at + 1 + i + c.len_utf8();
             } else {
                 break;
@@ -217,7 +231,7 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         // Sentence punctuation after the address (`…@example.com.`)
         // is not part of the domain; without trimming it the
         // whole address would slip past the mask.
-        while end > at + 1 && matches!(text.as_bytes()[end - 1], b'.' | b'-') {
+        while end > at + 1 && matches!(text.as_bytes()[end - 1], b'.' | b'-' | b'_') {
             end -= 1;
         }
         let domain = &text[at + 1..end];
@@ -229,17 +243,49 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 
 /// `NAME=value` / `NAME: value` assignments with a secret-y name.
 fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
-    for name in ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"] {
+    for name in [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "AUTH",
+    ] {
         let upper = text.to_ascii_uppercase();
         let mut from = 0;
         while let Some(at) = upper[from..].find(name) {
             let name_start = from + at;
             let after = name_start + name.len();
+            // `AUTH` only counts as its own name component
+            // (`AUTH=…`, `x-auth: …`, `oauth=…`): inside
+            // `author=` / `authority:` it is an ordinary
+            // word. The longer names keep their
+            // over-masking habit.
+            let auth_word = name == "AUTH" && {
+                let run_start = text[..name_start]
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| !c.is_ascii_alphabetic())
+                    .map_or(0, |(i, c)| i + c.len_utf8());
+                let run_end = text[after..]
+                    .char_indices()
+                    .find(|(_, c)| !c.is_ascii_alphabetic())
+                    .map_or(text.len(), |(i, _)| after + i);
+                !matches!(&upper[run_start..run_end], "AUTH" | "OAUTH")
+            };
             let rest = &text[after..];
             let trimmed = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
             let sep_at = after + (rest.len() - trimmed.len());
             let rest = trimmed.trim_start();
-            if rest.starts_with('=') || rest.starts_with(':') {
+            // A quoted key (`{"password": "…"}`) puts its
+            // closing quote between the name and the
+            // separator; without stepping over it the whole
+            // JSON assignment showed verbatim.
+            let rest = rest
+                .strip_prefix(['"', '\''])
+                .map_or(rest, |rest| rest.trim_start());
+            if !auth_word && (rest.starts_with('=') || rest.starts_with(':')) {
                 // Quoted env values mask inside the quotes,
                 // spaces and all: the closing quote ends the
                 // value, not the first non-token character.
@@ -311,6 +357,16 @@ fn pairing_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "login code",
         "confirmation code",
         "one-time code",
+        // Hyphenated spellings name the same code.
+        "pairing-code",
+        "invitation-code",
+        "guest-code",
+        "access-code",
+        "verification-code",
+        "security-code",
+        "login-code",
+        "confirmation-code",
+        "one-time-code",
     ] {
         let mut from = 0;
         while let Some(at) = lower[from..].find(label) {
@@ -397,7 +453,11 @@ fn auth_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         let start = from + (rest.len() - rest.trim_start().len());
         let mut end = start;
         for (i, c) in text[start..].char_indices() {
-            if is_token_char(c) {
+            // Opaque credentials carry punctuation the key
+            // shapes do not (`Bearer abcdefgh!ijklmnop`,
+            // `user:pass`-style values); stopping at it
+            // masked the head and left the tail showing.
+            if is_token_char(c) || matches!(c, '!' | '@' | '#' | ':') {
                 end = start + i + c.len_utf8();
             } else {
                 break;
@@ -446,6 +506,58 @@ fn auth_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 if !scheme && let Some(range) = token_at(value_at) {
                     ranges.push(range);
                 }
+            }
+        }
+        from = after;
+    }
+}
+
+/// Cookie header values: `Cookie: session=…; theme=…` and
+/// `Set-Cookie: sid=…; Path=/`. No assignment name or link
+/// parameter claims them, yet the values are session
+/// credentials. A `Cookie` header masks every pair's value;
+/// `Set-Cookie` only its first pair, the rest being
+/// attributes (`Path`, `Expires`, …) that stay readable.
+fn cookie_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("cookie") {
+        let start = from + at;
+        let after = start + "cookie".len();
+        let set_cookie = lower[..start].ends_with("set-");
+        let boundary = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let rest = text[after..].trim_start();
+        if boundary && let Some(pairs) = rest.strip_prefix([':', '=']) {
+            let pairs_at = text.len() - pairs.len();
+            let line_len = pairs.find(['\n', '\r']).unwrap_or(pairs.len());
+            let line = &pairs[..line_len];
+            let mut cursor = pairs_at;
+            for (index, pair) in line.split(';').enumerate() {
+                if set_cookie && index > 0 {
+                    break;
+                }
+                if let Some(eq) = pair.find('=') {
+                    let raw = &pair[eq + 1..];
+                    let value = raw.trim();
+                    // A quoted value masks inside its quotes.
+                    let value = value
+                        .strip_prefix('"')
+                        .and_then(|v| v.strip_suffix('"'))
+                        .unwrap_or(value);
+                    if !value.is_empty() {
+                        // Offset of the trimmed/unquoted value
+                        // within the raw pair value.
+                        let offset = pair[eq + 1..].find(value).unwrap_or(0);
+                        ranges.push(SensitiveRange {
+                            start: cursor + eq + 1 + offset,
+                            end: cursor + eq + 1 + offset + value.len(),
+                        });
+                    }
+                }
+                cursor += pair.len() + 1;
             }
         }
         from = after;
@@ -896,6 +1008,74 @@ mod tests {
         assert_eq!(
             mask_sensitive_text("https://x.test/?sig=abc123&session=def456&x=1"),
             format!("https://x.test/?sig={MASK}&session={MASK}&x=1")
+        );
+    }
+
+    #[test]
+    fn json_cookie_and_component_shapes_mask() {
+        // Quoted JSON keys: the closing quote between name
+        // and separator used to let the whole assignment
+        // through verbatim.
+        assert_eq!(
+            mask_sensitive_text(r#"{"password": "hunter2xyz", "token": "abcdefgh1234"}"#),
+            format!(r#"{{"password": "{MASK}", "token": "{MASK}"}}"#)
+        );
+        assert_eq!(
+            mask_sensitive_text("{'api_key': 'abcdefgh1234'}"),
+            format!("{{'api_key': '{MASK}'}}")
+        );
+        // `AUTH` as its own component masks; inside an
+        // ordinary word it does not.
+        assert_eq!(
+            mask_sensitive_text("AUTH=abcdefgh1234 done"),
+            format!("AUTH={MASK} done")
+        );
+        assert_eq!(
+            mask_sensitive_text("oauth=abcdefgh1234 done"),
+            format!("oauth={MASK} done")
+        );
+        for text in ["author=alice1234 done", "authority: alice1234 done"] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Cookie values are session credentials; Set-Cookie
+        // attributes after the first pair stay readable.
+        assert_eq!(
+            mask_sensitive_text("Cookie: session=abcdefgh1234; theme=dark"),
+            format!("Cookie: session={MASK}; theme={MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("Set-Cookie: sid=abcdefgh1234; Path=/; HttpOnly"),
+            format!("Set-Cookie: sid={MASK}; Path=/; HttpOnly")
+        );
+        assert_eq!(
+            mask_sensitive_text("cookie: session=\"abcdefgh1234\""),
+            format!("cookie: session=\"{MASK}\"")
+        );
+        // An apostrophe inside a local part and an
+        // underscore in an internal hostname are part of
+        // the address, not boundaries that unmask it.
+        assert_eq!(
+            mask_sensitive_text("mail o'brien@example.com today"),
+            format!("mail {MASK} today")
+        );
+        assert_eq!(
+            mask_sensitive_text("mail a@my_host.example.com today"),
+            format!("mail {MASK} today")
+        );
+        // A quoting apostrophe stays outside the mask.
+        assert_eq!(
+            mask_sensitive_text("mail 'a@example.com' today"),
+            format!("mail '{MASK}' today")
+        );
+        // Hyphenated code labels and punctuated bearer
+        // tokens mask like their plain spellings.
+        assert_eq!(
+            mask_sensitive_text("pairing-code: 123456"),
+            format!("pairing-code: {MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("Authorization: Bearer abcdefgh!ijklmnop done"),
+            format!("Authorization: Bearer {MASK} done")
         );
     }
 

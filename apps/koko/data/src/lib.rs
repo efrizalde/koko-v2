@@ -202,6 +202,8 @@ mod stale_picker_tests;
 #[cfg(test)]
 mod stale_settings_tests;
 #[cfg(test)]
+mod stale_slot_tests;
+#[cfg(test)]
 mod stale_surface_tests;
 #[cfg(test)]
 mod surfaces_bogus_tests;

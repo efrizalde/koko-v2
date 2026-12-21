@@ -27,12 +27,33 @@ impl Koko {
         // so runs of different agents supersede only their own.
         let tag = if base.starts_with("settings.harness_run:") {
             "settings.harness_run"
+        } else if base.starts_with("settings.account.usage:") {
+            "settings.account.usage"
+        } else if base.starts_with("settings.worktree.usage:") {
+            "settings.worktree.usage"
+        } else if base.starts_with("settings.worktree.clean:") {
+            "settings.worktree.clean"
         } else {
             base.as_str()
         };
         match tag {
             "settings.get" => {
                 self.settings_page.loading = false;
+                // A read landing over a store whose write
+                // is in flight (a retry issued before the
+                // edit) would replace the store wholesale,
+                // losing the optimistic edit and its
+                // flight; the write's own answer (or the
+                // changed push) re-syncs the document.
+                if self
+                    .settings_page
+                    .store
+                    .as_ref()
+                    .is_some_and(|store| store.write_in_flight())
+                {
+                    self.announce();
+                    return;
+                }
                 match Settings::deserialize(result) {
                     Ok(document) => {
                         self.settings_page.store = Some(SettingsStore::new(document));

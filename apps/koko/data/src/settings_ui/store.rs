@@ -54,7 +54,13 @@ impl Koko {
                 .map(|store| store.confirmed().clone());
         }
         let body = serde_json::to_value(&params).unwrap_or_else(|_| json!({}));
-        self.surface_call(store, "settings.update", methods::settings::UPDATE, body);
+        // Tagged: the store serializes writes, but a
+        // flight rolled back by the disconnect unwedge
+        // frees the slot for a newer edit; the dead
+        // flight's late answer must not consume the new
+        // flight (adopting its older document as
+        // current) or roll the new edit back.
+        self.surface_call_tagged(store, "settings.update", methods::settings::UPDATE, body);
     }
 
     /// Applies one settings edit by JSON path, with validation.
@@ -202,7 +208,7 @@ impl Koko {
     pub fn settings_fetch_tab(&mut self, store: &mut Store) {
         if self.settings_page.store.is_none() && !self.settings_page.loading {
             self.settings_page.loading = true;
-            self.surface_call(store, "settings.get", methods::settings::GET, json!({}));
+            self.surface_call_tagged(store, "settings.get", methods::settings::GET, json!({}));
         }
         self.surface_call_tagged(
             store,

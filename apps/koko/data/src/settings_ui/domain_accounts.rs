@@ -30,9 +30,12 @@ impl Koko {
                 if let Some((kind, instance)) = id.split_once(':')
                     && instance != "@agent"
                 {
-                    self.surface_call(
+                    // Tagged per account: re-picking the
+                    // same account supersedes its older
+                    // usage read, another account's does not.
+                    self.surface_call_tagged(
                         store,
-                        "settings.account.usage",
+                        &format!("settings.account.usage:{id}"),
                         "providers.accounts.usage",
                         json!({ "kind": kind, "instance": instance }),
                     );

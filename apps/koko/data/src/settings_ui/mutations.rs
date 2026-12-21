@@ -144,7 +144,7 @@ impl Koko {
             "settingsRetry" => {
                 self.settings_page.read_problem.clear();
                 self.settings_page.loading = true;
-                self.surface_call(store, "settings.get", methods::settings::GET, json!({}));
+                self.surface_call_tagged(store, "settings.get", methods::settings::GET, json!({}));
                 self.announce();
             }
             "settingsEdit" => {

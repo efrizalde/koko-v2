@@ -48,11 +48,18 @@ impl Koko {
         frames
     }
 
-    /// Sends a `projects.update` surface call.
+    /// Sends a `projects.update` surface call. Tagged
+    /// per project: rename, space move, and coordinator
+    /// reset fold the whole project back over the
+    /// optimistic row, so an older ask's answer landing
+    /// after a newer edit of the same project must drop
+    /// instead of restoring the old name/space/overrides
+    /// (a different project's ask supersedes nothing).
     pub(crate) fn shell_projects_update(&mut self, params: &ProjectsUpdateParams) -> Vec<String> {
         let value = serde_json::to_value(params).unwrap_or(Json::Null);
+        let tag = self.tagged_surface(&format!("projects.update:{}", params.project_id));
         self.link
-            .surface_call("projects.update", methods::projects::UPDATE, value)
+            .surface_call(&tag, methods::projects::UPDATE, value)
             .send
     }
 
@@ -355,10 +362,11 @@ impl Koko {
             }
             Some(Confirm::ResetCoordinator { project_id }) => {
                 self.shell.coord_overrides.remove(&project_id);
+                let tag = self.tagged_surface(&format!("projects.update:{project_id}"));
                 frames.extend(
                     self.link
                         .surface_call(
-                            "projects.update",
+                            &tag,
                             methods::projects::UPDATE,
                             json!({ "project_id": project_id, "coordinator": null }),
                         )

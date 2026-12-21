@@ -325,6 +325,10 @@ impl Koko {
         // select over the current thread. The retry re-asks
         // under a fresh generation.
         for surface in [
+            "settings.get",
+            "settings.update",
+            "settings.panel.summary",
+            "settings.panel.accounts",
             "coordinator.open",
             "coordinator.switch",
             "sessions.resume",
@@ -339,6 +343,17 @@ impl Koko {
         }
         if let Some(entry) = &mut self.shell.new_space {
             entry.sending = false;
+        }
+        // Project updates in flight died with the socket:
+        // a late answer must not restore the name/space/
+        // overrides the user has since re-edited.
+        let project_ids: Vec<String> = self
+            .projects
+            .iter()
+            .map(|project| project.id.clone())
+            .collect();
+        for project_id in project_ids {
+            self.invalidate_surface(&format!("projects.update:{project_id}"));
         }
         self.shell.coord_pending = None;
         self.shell.coord_refreshing = false;
