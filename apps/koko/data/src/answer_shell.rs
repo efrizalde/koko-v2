@@ -3,6 +3,57 @@
 use crate::*;
 
 impl Koko {
+    /// Resends the last user turn's prompt as a new send.
+    /// The failed turn stays in the transcript while the
+    /// retry is in flight, so a second press (either
+    /// retry surface) must not send the prompt again
+    /// behind it: an identical send for this thread that
+    /// is still sending/accepted/waiting already carries
+    /// it. A failed identical send retries freely.
+    pub(crate) fn retry_last_turn(&mut self, store: &Store) -> Vec<String> {
+        let message = self.transcript.as_ref().and_then(|state| {
+            state.blocks.iter().rev().find_map(|b| match b {
+                Block::User { message, .. } => Some(koko_protocol::transcript::UserMessage {
+                    parts: message
+                        .parts
+                        .iter()
+                        .filter(|p| !matches!(p, koko_protocol::transcript::ContentPart::Unknown))
+                        .cloned()
+                        .collect(),
+                }),
+                _ => None,
+            })
+        });
+        let (Some(message), Some(thread_id)) = (message, self.selected_id.clone()) else {
+            return Vec::new();
+        };
+        if !self.link.is_live() {
+            return Vec::new();
+        }
+        let parts = serde_json::to_value(&message.parts).ok();
+        let already = self.pending_sends.sends.iter().any(|send| {
+            send.thread_id == thread_id
+                && !matches!(send.state, koko_core::composer::PendingState::Failed { .. })
+                && parts.is_some()
+                && serde_json::to_value(&send.parts).ok() == parts
+        });
+        if already {
+            return Vec::new();
+        }
+        let message_id = self.next_id(store);
+        self.pending_sends.add(koko_core::composer::PendingSend {
+            thread_id: thread_id.clone(),
+            message_id: message_id.clone(),
+            parts: message.parts.clone(),
+            delivery: koko_core::composer::Delivery::Send,
+            state: koko_core::composer::PendingState::Sending,
+            created_ms: crate::host::unix_ms(store) as i64,
+        });
+        self.link
+            .send_message(&thread_id, &message, &message_id)
+            .send
+    }
+
     /// Answers the sources this module owns; `None` falls through
     /// to the next answer module (split from `lib.rs` `answer`).
     pub(crate) fn answer_shell(
@@ -260,42 +311,8 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "retryTurn" => {
-                // Resend the failed turn's prompt as a new send.
-                let message = self.transcript.as_ref().and_then(|state| {
-                    state.blocks.iter().rev().find_map(|b| match b {
-                        Block::User { message, .. } => {
-                            Some(koko_protocol::transcript::UserMessage {
-                                parts: message
-                                    .parts
-                                    .iter()
-                                    .filter(|p| {
-                                        !matches!(
-                                            p,
-                                            koko_protocol::transcript::ContentPart::Unknown
-                                        )
-                                    })
-                                    .cloned()
-                                    .collect(),
-                            })
-                        }
-                        _ => None,
-                    })
-                });
-                if let (Some(message), Some(thread_id)) = (message, self.selected_id.clone())
-                    && self.link.is_live()
-                {
-                    let message_id = self.next_id(store);
-                    self.pending_sends.add(koko_core::composer::PendingSend {
-                        thread_id: thread_id.clone(),
-                        message_id: message_id.clone(),
-                        parts: message.parts.clone(),
-                        delivery: koko_core::composer::Delivery::Send,
-                        state: koko_core::composer::PendingState::Sending,
-                        created_ms: crate::host::unix_ms(store) as i64,
-                    });
-                    let out = self.link.send_message(&thread_id, &message, &message_id);
-                    self.send_frames(store, &out.send);
-                }
+                let frames = self.retry_last_turn(store);
+                self.send_frames(store, &frames);
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "stopTurn" => {
@@ -423,45 +440,7 @@ impl Koko {
                     "open_machines" => self.settings_open(store, "machines", ""),
                     "update" | "report-problem" => self.settings_open(store, "about", ""),
                     "retry" => {
-                        let message = self.transcript.as_ref().and_then(|state| {
-                            state.blocks.iter().rev().find_map(|b| match b {
-                                Block::User { message, .. } => {
-                                    Some(koko_protocol::transcript::UserMessage {
-                                        parts: message
-                                            .parts
-                                            .iter()
-                                            .filter(|p| {
-                                                !matches!(
-                                                    p,
-                                                    koko_protocol::transcript::ContentPart::Unknown
-                                                )
-                                            })
-                                            .cloned()
-                                            .collect(),
-                                    })
-                                }
-                                _ => None,
-                            })
-                        });
-                        if let (Some(message), Some(thread_id)) =
-                            (message, self.selected_id.clone())
-                            && self.link.is_live()
-                        {
-                            let message_id = self.next_id(store);
-                            self.pending_sends.add(koko_core::composer::PendingSend {
-                                thread_id: thread_id.clone(),
-                                message_id: message_id.clone(),
-                                parts: message.parts.clone(),
-                                delivery: koko_core::composer::Delivery::Send,
-                                state: koko_core::composer::PendingState::Sending,
-                                created_ms: crate::host::unix_ms(store) as i64,
-                            });
-                            frames.extend(
-                                self.link
-                                    .send_message(&thread_id, &message, &message_id)
-                                    .send,
-                            );
-                        }
+                        frames.extend(self.retry_last_turn(store));
                     }
                     _ => {}
                 }

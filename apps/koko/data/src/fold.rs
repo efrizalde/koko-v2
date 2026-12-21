@@ -326,14 +326,34 @@ impl Koko {
                         // Only the issuing check's own done
                         // claims it: a check switched or
                         // re-issued since keeps its offer.
-                        self.m8_tidy_starting = false;
+                        self.m8_tidy_busy = false;
                         self.m8_tidy_offer = None;
                         self.m8_tidy_note = format!(
                             "Tidy started for {} \u{2014} the Coordinator has the stale notes.",
                             self.tidy_project_name()
                         );
                     }
-                    self.m8_error.clear();
+                    // A row run/delete done settles its
+                    // counted call, releasing the row's
+                    // double-press guard for a later press.
+                    if matches!(
+                        method.as_str(),
+                        "schedules.run"
+                            | "schedules.delete"
+                            | "notes.delete"
+                            | "tasks.items.delete"
+                    ) {
+                        self.settle_m8_mutation_call(&method);
+                    }
+                    // Only this call's own done clears the
+                    // error line, and only an error that
+                    // already showed when it was issued: a
+                    // done naming no counted call, or one
+                    // issued before the showing error was
+                    // raised, must not erase that failure.
+                    if self.settle_m8_done_call(&method) {
+                        self.m8_error.clear();
+                    }
                     // Re-list the mutated surface for exactness.
                     let list_method = if method.starts_with("schedules.") {
                         Some(koko_protocol::projects::methods::SCHEDULES_LIST)
@@ -353,6 +373,12 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::M8CallFailed { method, message } => {
+                    // A failed done-answering call settles
+                    // its counted entry the same way: left
+                    // counted, a later same-method done
+                    // would settle against the failure and
+                    // could clear the error it raised.
+                    self.settle_m8_done_call(&method);
                     // A failed editor save (or pin/org) settles
                     // its counted call without closing: left
                     // counted, the next same-method answer
@@ -377,15 +403,27 @@ impl Koko {
                     // check's in-flight guard.
                     if matches!(
                         method.as_str(),
-                        "projects.members.retry" | "projects.update"
+                        "projects.members.retry"
+                            | "projects.update"
+                            | "projects.add"
+                            | "schedules.run"
+                            | "schedules.delete"
+                            | "notes.delete"
+                            | "tasks.items.delete"
                     ) {
                         self.settle_m8_mutation_call(&method);
+                    } else if method == koko_protocol::projects::methods::NOTES_TIDY_SNOOZE {
+                        // A snooze failure reaching here is
+                        // the current tidy ask's (a superseded
+                        // one drops above), so it hands its
+                        // own check's offer back for a retry.
+                        self.m8_tidy_busy = false;
                     } else if method == koko_protocol::projects::methods::NOTES_TIDY_START
                         && let Some((project, generation)) = self.settle_m8_mutation_call(&method)
                         && project == self.m8_tidy_project
                         && generation == self.m8_tidy_gen
                     {
-                        self.m8_tidy_starting = false;
+                        self.m8_tidy_busy = false;
                     }
                     // A cleared search's in-flight failure
                     // settles nothing and paints no error
@@ -508,7 +546,7 @@ impl Koko {
                             }
                             _ => {}
                         }
-                        self.m8_error = message;
+                        self.set_m8_error(message);
                     }
                     self.announce();
                 }

@@ -333,11 +333,17 @@ impl Koko {
     }
 
     /// Retries a failed pending send (same message id).
+    /// A send still sending/accepted/waiting already
+    /// carries its message: resending it behind itself
+    /// would duplicate the call the first press made.
     pub fn retry_send(&mut self, store: &Store, message_id: &str) -> Vec<String> {
         let mut frames = Vec::new();
         let Some(send) = self.pending_sends.get(message_id).cloned() else {
             return frames;
         };
+        if !matches!(send.state, PendingState::Failed { .. }) {
+            return frames;
+        }
         let message = UserMessage {
             parts: send.parts.clone(),
         };

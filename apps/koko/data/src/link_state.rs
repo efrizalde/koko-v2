@@ -288,6 +288,98 @@ impl Koko {
         Some((project, generation))
     }
 
+    /// Whether a counted surface-settling mutation of
+    /// `method` for `project` is still in flight: the
+    /// surface stays live until it answers, so a second
+    /// press must not send a duplicate behind it.
+    pub(crate) fn m8_mutation_in_flight(&self, method: &str, project: &str) -> bool {
+        self.m8_mutation_calls
+            .iter()
+            .any(|(sent, issued_for, _)| *sent == method && issued_for == project)
+    }
+
+    /// Whether the open editor's own save is still in
+    /// flight: the editor stays open until it answers,
+    /// so a second save press must not send a duplicate
+    /// (a second create would duplicate the row).
+    pub(crate) fn m8_editor_save_in_flight(&self) -> bool {
+        let tag = self.m8_editor_save_tag();
+        self.m8_editor_calls
+            .iter()
+            .any(|(_, save)| save.as_ref() == Some(&tag))
+    }
+
+    /// Raises the M8 error line, bumping its generation
+    /// so calls counted against an older error cannot
+    /// clear this one when their done lands.
+    pub(crate) fn set_m8_error(&mut self, message: String) {
+        self.m8_error_gen = self.m8_error_gen.wrapping_add(1);
+        self.m8_error = message;
+    }
+
+    /// Whether `method` answers as `M8CallDone` rather
+    /// than a typed event (mirrors the link's decode:
+    /// list/detail/search/org/add answers are typed,
+    /// mutations and unknown methods answer done).
+    fn m8_answers_done(method: &str) -> bool {
+        use koko_protocol::projects::methods as m8;
+        !matches!(
+            method,
+            m8::PROJECTS_LIST
+                | m8::SCHEDULES_LIST
+                | m8::NOTES_LIST
+                | m8::TASKS_ITEMS_LIST
+                | m8::THREADS_SEARCH
+                | m8::THREADS_FIND
+                | m8::GIT_LOG
+                | m8::SCHEDULES_PREVIEW
+                | m8::PROJECTS_ROOTS_PREVIEW
+                | m8::NOTES_GET
+                | m8::THREADS_UPDATE
+                | m8::THREADS_FORK
+                | m8::SCHEDULES_GET
+                | m8::TASKS_ITEMS_GET
+                | m8::NOTES_SEARCH
+                | m8::NOTES_TIDY_OFFER
+                | m8::NOTES_TIDY_SNOOZE
+                | m8::PROJECTS_BROWSE
+                | m8::PROJECTS_SCAN_REPOS
+                | m8::PROJECTS_MEMBERS_STATUS
+                | m8::PROJECTS_MAP
+                | m8::PROJECTS_ADD
+        )
+    }
+
+    /// Counts one done-answering call as issued, tagged
+    /// with the error generation showing now. A call the
+    /// link drops unsent (not live) never answers, so it
+    /// must not count: the next real done would settle
+    /// against it instead of its own.
+    pub(crate) fn note_m8_done_call(&mut self, method: &'static str) {
+        if self.link.is_live() && Self::m8_answers_done(method) {
+            self.m8_done_calls.push((method, self.m8_error_gen));
+        }
+    }
+
+    /// Settles the oldest in-flight done-answering call
+    /// of `method` against its answer. True only when a
+    /// counted call settled and the error generation is
+    /// still the one showing at its issue: that done may
+    /// clear the error line. An uncounted done, or one
+    /// issued before the showing error was raised,
+    /// clears nothing.
+    pub(crate) fn settle_m8_done_call(&mut self, method: &str) -> bool {
+        let Some(pos) = self
+            .m8_done_calls
+            .iter()
+            .position(|(sent, _)| *sent == method)
+        else {
+            return false;
+        };
+        let (_, generation) = self.m8_done_calls.remove(pos);
+        generation == self.m8_error_gen
+    }
+
     /// The socket died (or a fresh one replaced the link):
     /// every call that was in flight on it will never answer,
     /// and no failure event names them. Settle the loading /
@@ -310,7 +402,14 @@ impl Koko {
         // reconnect or re-ask a panel opened since, and
         // the tidy-start guard they held clears with them.
         self.m8_mutation_calls.clear();
-        self.m8_tidy_starting = false;
+        self.m8_tidy_busy = false;
+        // Dock mutations died too; their double-press
+        // guards must not wedge the dock after reconnect.
+        self.dock_mutation_calls.clear();
+        // Done-answering calls died too; a done after
+        // reconnect is no dead call's and must not clear
+        // an error raised since.
+        self.m8_done_calls.clear();
         // Cleared searches' in-flight answers died too;
         // their stale flags must not drop the first
         // answer after reconnect.
@@ -866,7 +965,7 @@ impl Koko {
                     if self.m8_schedule_runs_for != self.m8_schedule_detail_id {
                         self.m8_schedule_detail_id.clear();
                     }
-                    self.m8_error = "Unable to load run history.".to_string();
+                    self.set_m8_error("Unable to load run history.".to_string());
                     self.announce();
                     return true;
                 }
@@ -941,6 +1040,13 @@ impl Koko {
                 let current = self.m8_detail_answer_current("notes.tidy");
                 if current {
                     self.m8_tidy_offer = Some(canonical_tidy((**offer).clone()));
+                    // A current answer while a snooze holds
+                    // the guard is that snooze's own (a
+                    // newer check would have reset the
+                    // guard and staled this answer, and a
+                    // start's check already answered before
+                    // the offer could arm it): release it.
+                    self.m8_tidy_busy = false;
                 }
                 current
             }
@@ -1008,7 +1114,7 @@ impl Koko {
                         self.m8_detail_project.clear();
                         self.m8_retry_confirm = false;
                     }
-                    self.m8_error = "Unable to load project map.".to_string();
+                    self.set_m8_error("Unable to load project map.".to_string());
                     self.announce();
                     return true;
                 }

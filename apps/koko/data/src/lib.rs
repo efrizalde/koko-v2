@@ -287,6 +287,12 @@ type M8EditorCall = (&'static str, Option<(String, String, u64)>);
 /// start only) the tidy-check generation it rode.
 type M8MutationCall = (&'static str, String, u64);
 
+/// One counted call that answers as `M8CallDone`: its
+/// method and the `m8_error` generation showing when it
+/// was issued, so its done clears only an error that
+/// already showed then, never one raised since.
+type M8DoneCall = (&'static str, u64);
+
 pub struct Koko {
     link: Link,
     /// Resource index owning the daemon socket (captured from the
@@ -320,6 +326,16 @@ pub struct Koko {
     search_stale_answer: bool,
     /// Last M8 call failure, shown on its surface.
     m8_error: String,
+    /// Bumped every time `m8_error` is raised, so a call
+    /// counted against an older error never clears a
+    /// newer one when its done lands.
+    m8_error_gen: u64,
+    /// Calls in flight that answer as `M8CallDone`,
+    /// oldest first. The done names only the method, so
+    /// it settles in issue order against this queue and
+    /// clears `m8_error` only when the error generation
+    /// is still the one showing at issue.
+    m8_done_calls: Vec<M8DoneCall>,
     /// Commit-graph search text (Changes panel, M8).
     git_graph_query: String,
     /// A `git.log` graph fetch is in flight.
@@ -369,16 +385,20 @@ pub struct Koko {
     /// one check never settles the next check's offer
     /// (even a re-check of the same project).
     m8_tidy_gen: u64,
-    /// A tidy start is in flight for the current check:
-    /// the offer stays live until it answers, so a second
-    /// start (or a snooze) must not send behind it.
-    m8_tidy_starting: bool,
-    /// Mutation calls in flight whose done settles a
+    /// A tidy start or snooze is in flight for the
+    /// current check: the offer stays live until it
+    /// answers, so a second start or snooze must not
+    /// send behind it.
+    m8_tidy_busy: bool,
+    /// Mutation calls in flight whose answer settles a
     /// surface (tidy start, members retry, scan-apply
-    /// member update), oldest first. The done names only
-    /// the method, so it settles in issue order against
-    /// this queue and acts only for the surface that
-    /// issued it, never the one open when it lands.
+    /// member update or group create), oldest first.
+    /// The answer names only the method, so it settles
+    /// in issue order against this queue and acts only
+    /// for the surface that issued it, never the one
+    /// open when it lands; a second press of the same
+    /// mutation for the same surface sends nothing
+    /// while its first is counted here.
     m8_mutation_calls: Vec<M8MutationCall>,
     /// Last `projects.browse` listing (folders-editor picker).
     m8_browse: Option<koko_protocol::projects::ProjectsBrowseResult>,
@@ -521,6 +541,13 @@ pub struct Koko {
     dock_key: String,
     /// Parked dock states by key.
     dock_cache: std::collections::HashMap<String, koko_core::dock::DockState>,
+    /// Dock mutations in flight, in issue order:
+    /// (dock key, method, identity). The row/button that
+    /// issued one stays live until its answer folds, so a
+    /// second press of the same mutation sends no
+    /// duplicate behind it; the answer (or failure)
+    /// settles the oldest entry for its dock and method.
+    dock_mutation_calls: Vec<(String, &'static str, String)>,
     /// File a diff comment is being written for ("" = closed).
     comment_path: String,
     /// Line the comment targets (0 = file-level).
@@ -551,6 +578,8 @@ impl Default for Koko {
             search_append: false,
             search_stale_answer: false,
             m8_error: String::new(),
+            m8_error_gen: 0,
+            m8_done_calls: Vec::new(),
             git_graph_query: String::new(),
             git_graph_loading: false,
             git_graph_error: String::new(),
@@ -568,7 +597,7 @@ impl Default for Koko {
             m8_tidy_project: String::new(),
             m8_tidy_note: String::new(),
             m8_tidy_gen: 0,
-            m8_tidy_starting: false,
+            m8_tidy_busy: false,
             m8_mutation_calls: Vec::new(),
             m8_browse: None,
             m8_scan: None,
@@ -649,6 +678,7 @@ impl Default for Koko {
             dock: koko_core::dock::DockState::default(),
             dock_key: String::new(),
             dock_cache: std::collections::HashMap::new(),
+            dock_mutation_calls: Vec::new(),
             comment_path: String::new(),
             comment_line: 0,
             comment_side: "RIGHT".to_string(),

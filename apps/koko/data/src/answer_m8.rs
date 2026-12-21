@@ -302,7 +302,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::schedules_run(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -310,7 +310,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::schedules_delete(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -364,7 +364,7 @@ impl Koko {
                     // its in-flight guard no longer holds
                     // this check's start/snooze.
                     self.m8_tidy_gen = self.m8_tidy_gen.wrapping_add(1);
-                    self.m8_tidy_starting = false;
+                    self.m8_tidy_busy = false;
                     let req = projects::notes_tidy_offer(&id);
                     self.send_m8(store, req);
                 }
@@ -372,7 +372,7 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "tidyStart" => {
-                if !self.m8_tidy_starting
+                if !self.m8_tidy_busy
                     && !self.m8_tidy_project.is_empty()
                     && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
                 {
@@ -385,7 +385,7 @@ impl Koko {
                         // this check, not a later one. An
                         // unsent start (link down) holds
                         // nothing: it never answers.
-                        self.m8_tidy_starting = true;
+                        self.m8_tidy_busy = true;
                         self.note_m8_mutation_call(
                             koko_protocol::projects::methods::NOTES_TIDY_START,
                             &self.m8_tidy_project.clone(),
@@ -397,11 +397,19 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "tidySnooze" => {
-                if !self.m8_tidy_starting
+                if !self.m8_tidy_busy
                     && !self.m8_tidy_project.is_empty()
                     && self.m8_tidy_offer.as_ref().is_some_and(|o| o.offer)
                 {
                     let req = projects::notes_tidy_snooze(&self.m8_tidy_project);
+                    if req.is_some() && self.link.is_live() {
+                        // As tidyStart: the offer stays live
+                        // until the snoozed offer answers,
+                        // so hold the guard against a second
+                        // snooze (or a start) behind it. An
+                        // unsent snooze holds nothing.
+                        self.m8_tidy_busy = true;
+                    }
                     self.send_m8(store, req);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -429,7 +437,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::notes_delete(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -437,7 +445,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::tasks_delete(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
