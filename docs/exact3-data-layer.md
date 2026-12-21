@@ -1,8 +1,21 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `1513bbd`
+State as of 2026-12-21 at integration HEAD `7b5af4e`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 100 merged at `7b5af4e` — docs72 `f55e8a2`,
+tests84 `2dafa78` (settle unreadable info,
+activity, reclaim answers; data 892 tests),
+testscore74 `239e671` (mask builder, stdin,
+wifi, encoded secret forms; core 644),
+quality46 `bce997d` (font face identity
+silent passes closed; test-scripts 1315);
+CI run 50819233440 success all 10 jobs at
+`7b5af4e`; transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 99 merged at `1513bbd` — docs71 `cc5e42d`,
 tests83 `2568810` (settle answers naming the
 wrong slot; data 885 tests),

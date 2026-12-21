@@ -735,7 +735,21 @@ picker ~90.5-91.3), transcript ~85.5% largest
 gap, nothing re-captured; device test still zero,
 unsigned exe/installer device-untested, not
 release-ready; honest estimate ~89-90%, not
-verified 90++)
+verified 90++), and again at `7b5af4e` (round 100
+merged — docs72 `f55e8a2`, tests84 `2dafa78`
+settle unreadable info, activity, reclaim
+answers, data 892 tests; testscore74 `239e671`
+mask builder, stdin, wifi, encoded secret
+forms, core 644; quality46 `bce997d` font face
+identity silent passes closed, test-scripts
+1315; CI run 50819233440 success 10/10 at
+`7b5af4e`; latest seeded Geist numbers unchanged
+(sidebar ~94.6, transcript ~85.5, composer
+~93.5, model picker ~90.5-91.3), transcript
+~85.5% largest gap, nothing re-captured; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
