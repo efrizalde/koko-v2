@@ -320,7 +320,10 @@ impl Koko {
                 // blip breaks the image for the session.
                 self.drop_transient_image_errors();
                 self.link = Link::new();
-                self.refresh_in_flight = false;
+                // The replaced link's pendings die with it;
+                // settle their loading state (covers a link
+                // re-ask that never delivered a close).
+                self.unwedge_in_flight();
                 let out = self.link.on_open();
                 self.send_frames(store, &out.send);
                 Ok(Answer::Now(self.link_value()))
@@ -338,7 +341,11 @@ impl Koko {
             }
             Outcome::Closed { .. } | Outcome::Failed { .. } => {
                 self.socket_open = false;
-                self.refresh_in_flight = false;
+                // In-flight calls on the dead socket never
+                // answer; settle their loading state now so
+                // surfaces don't spin through the backoff.
+                self.unwedge_in_flight();
+                self.announce();
                 if self.fatal {
                     return Ok(Answer::Now(self.link_value()));
                 }

@@ -1,0 +1,302 @@
+//! Disconnect unwedge tests: a socket drop kills every
+//! in-flight call without a failure event, so the loading /
+//! busy / requested state those calls owned must settle on
+//! disconnect (and on link replacement), or surfaces spin
+//! or stay disabled for the whole session.
+
+use super::*;
+
+fn fold_one(koko: &mut Koko, event: LinkEvent) -> Vec<String> {
+    koko.fold(&mut Store::default(), vec![event])
+}
+
+fn disconnect(koko: &mut Koko) {
+    fold_one(
+        koko,
+        LinkEvent::Failed {
+            message: "dropped".to_string(),
+            fatal: false,
+        },
+    );
+}
+
+#[test]
+fn disconnect_settles_loading_busy_and_requested_state() {
+    let mut koko = Koko {
+        refresh_in_flight: true,
+        git_graph_loading: true,
+        m8_note_search_pending: true,
+        ..Koko::default()
+    };
+    // PR 7 detail in flight, PR 8 already cached.
+    koko.pr_requested.insert(7);
+    koko.pr_requested.insert(8);
+    koko.pr_details.insert(
+        8,
+        koko_protocol::surfaces::PullRequestDetail {
+            number: 8,
+            ..Default::default()
+        },
+    );
+    koko.transcript = Some(TranscriptState {
+        thread_id: "t1".to_string(),
+        page_in_flight: Some(42),
+        ..Default::default()
+    });
+    let state = koko.transcript.as_mut().unwrap();
+    state.hydrating.insert("tool-1".to_string());
+    state.patches.insert(
+        "turn:a.rs".to_string(),
+        koko_core::transcript::PatchState::Loading,
+    );
+    state.patches.insert(
+        "turn:b.rs".to_string(),
+        koko_core::transcript::PatchState::Loaded("diff".to_string()),
+    );
+    state.diffs.entry("turn".to_string()).or_default().requested = true;
+    // Composer pickers mid-fetch.
+    koko.composer.files_query = Some("src".to_string());
+    koko.composer.files_loading = true;
+    koko.composer.mention_query = Some("fix".to_string());
+    koko.composer.mention_loading = true;
+    koko.composer.skills_key = Some("codex".to_string());
+    koko.composer.skills_loading = true;
+    koko.composer
+        .catalog_requested
+        .insert("codex/default".to_string());
+    // Request card answer in flight.
+    koko.requests.sending_id = "req-1".to_string();
+    // Shell surfaces.
+    koko.shell.usage.loading = true;
+    koko.shell.archived.loading = true;
+    koko.shell.tasks_loading = true;
+    koko.shell.explorer_loading = true;
+    koko.shell.changes.loading = true;
+    koko.shell.changes.patch_state = "loading";
+    koko.shell.changes.commit_busy = true;
+    koko.shell.changes.pr_busy = true;
+    koko.shell.agents_checking = true;
+    koko.shell.palette.searching = true;
+    koko.shell.sessions.outstanding = 3;
+    koko.shell.coord_refreshing = true;
+    koko.shell.find.state.loading = true;
+    // Dock editor save in flight, current and parked.
+    koko.selected_id = Some("t1".to_string());
+    koko.dock_key = koko.dock_context().key();
+    koko.dock.editor_tabs.push(koko_core::dock::EditorTab {
+        path: "a.rs".to_string(),
+        save: koko_core::dock::SaveState::Saving,
+        ..Default::default()
+    });
+    let mut parked = koko_core::dock::DockState::default();
+    parked.editor_tabs.push(koko_core::dock::EditorTab {
+        path: "b.rs".to_string(),
+        save: koko_core::dock::SaveState::Saving,
+        ..Default::default()
+    });
+    koko.dock_cache.insert("thread:t2".to_string(), parked);
+    // Settings page/panel busy state.
+    koko.settings_panel.loading = true;
+    koko.settings_page.loading = true;
+    koko.settings_page.daemon_update_busy = true;
+    koko.settings_page.doctor_busy = true;
+    koko.settings_page.integrations_busy = "github".to_string();
+    koko.settings_page.notification_busy = true;
+    koko.settings_page.app_update_busy = true;
+    koko.settings_page.cli_busy = true;
+    koko.settings_page.harness_busy.push("codex".to_string());
+    koko.settings_page.pairing.creating = true;
+    koko.settings_page.storage_phase = settings_ui::StoragePhase::Loading;
+    koko.settings_page
+        .share_waiting
+        .insert("theme".to_string(), "Waiting".to_string());
+    koko.settings_page.add_account.phase = "starting".to_string();
+    // Onboarding picker scan in flight.
+    koko.onboarding.add_project.loading = true;
+    koko.onboarding.add_project.scan_loading = true;
+    koko.onboarding.add_project.step_scan = true;
+
+    disconnect(&mut koko);
+
+    assert!(!koko.refresh_in_flight);
+    assert!(!koko.git_graph_loading);
+    assert!(!koko.m8_note_search_pending);
+    assert!(
+        !koko.pr_requested.contains(&7),
+        "in-flight PR detail retries after reconnect"
+    );
+    assert!(
+        koko.pr_requested.contains(&8),
+        "cached PR detail stays requested"
+    );
+    let state = koko.transcript.as_ref().unwrap();
+    assert_eq!(state.page_in_flight, None);
+    assert!(state.hydrating.is_empty());
+    assert!(
+        !state.patches.contains_key("turn:a.rs"),
+        "loading patch drops so re-expanding refetches"
+    );
+    assert!(
+        state.patches.contains_key("turn:b.rs"),
+        "loaded patch stays"
+    );
+    assert!(
+        !state.diffs["turn"].requested,
+        "unloaded turn diff refetches after reconnect"
+    );
+    assert_eq!(koko.composer.files_query, None);
+    assert!(!koko.composer.files_loading);
+    assert_eq!(koko.composer.mention_query, None);
+    assert!(!koko.composer.mention_loading);
+    assert_eq!(koko.composer.skills_key, None);
+    assert!(!koko.composer.skills_loading);
+    assert!(koko.composer.catalog_requested.is_empty());
+    assert!(koko.requests.sending_id.is_empty());
+    assert!(!koko.shell.usage.loading);
+    assert!(!koko.shell.archived.loading);
+    assert!(!koko.shell.tasks_loading);
+    assert!(!koko.shell.explorer_loading);
+    assert!(!koko.shell.changes.loading);
+    assert_eq!(koko.shell.changes.patch_state, "failed");
+    assert!(!koko.shell.changes.commit_busy);
+    assert!(!koko.shell.changes.pr_busy);
+    assert!(!koko.shell.agents_checking);
+    assert!(!koko.shell.palette.searching);
+    assert_eq!(koko.shell.sessions.outstanding, 0);
+    assert!(!koko.shell.coord_refreshing);
+    assert!(!koko.shell.find.state.loading);
+    assert_eq!(
+        koko.dock.editor_tabs[0].save,
+        koko_core::dock::SaveState::Failed
+    );
+    assert_eq!(
+        koko.dock_cache["thread:t2"].editor_tabs[0].save,
+        koko_core::dock::SaveState::Failed
+    );
+    assert!(!koko.settings_panel.loading);
+    assert!(!koko.settings_page.loading);
+    assert!(!koko.settings_page.daemon_update_busy);
+    assert!(!koko.settings_page.doctor_busy);
+    assert!(koko.settings_page.integrations_busy.is_empty());
+    assert!(!koko.settings_page.notification_busy);
+    assert!(!koko.settings_page.app_update_busy);
+    assert!(!koko.settings_page.cli_busy);
+    assert!(koko.settings_page.harness_busy.is_empty());
+    assert!(!koko.settings_page.pairing.creating);
+    assert_eq!(
+        koko.settings_page.storage_phase,
+        settings_ui::StoragePhase::Failed
+    );
+    assert!(koko.settings_page.share_waiting.is_empty());
+    assert_eq!(koko.settings_page.add_account.phase, "failed");
+    assert!(!koko.onboarding.add_project.loading);
+    assert!(!koko.onboarding.add_project.scan_loading);
+    assert!(!koko.onboarding.add_project.step_scan);
+}
+
+#[test]
+fn disconnect_rolls_back_optimistic_settings_write() {
+    let mut koko = Koko::default();
+    let mut store =
+        koko_core::settings_model::SettingsStore::new(koko_protocol::settings::Settings::default());
+    // An edit goes out; a second edit queues behind it.
+    assert!(store.apply(|s| s.notifications = false).is_some());
+    assert!(store.write_in_flight());
+    koko.settings_page.store = Some(store);
+
+    disconnect(&mut koko);
+
+    let store = koko.settings_page.store.as_mut().unwrap();
+    assert!(
+        !store.write_in_flight(),
+        "the dead flight must not queue later edits forever"
+    );
+    assert!(
+        store.current().notifications,
+        "optimistic edit rolls back like a failed write"
+    );
+    assert!(
+        store.apply(|s| s.notifications = false).is_some(),
+        "the next edit sends again after reconnect"
+    );
+}
+
+#[test]
+fn agents_checking_clears_when_providers_settle() {
+    let mut koko = Koko::default();
+    koko.shell.agents_checking = true;
+    fold_one(
+        &mut koko,
+        LinkEvent::Providers {
+            providers: Vec::new(),
+        },
+    );
+    assert!(!koko.shell.agents_checking, "reload answered");
+
+    koko.shell.agents_checking = true;
+    fold_one(
+        &mut koko,
+        LinkEvent::ComposerCallFailed {
+            thread_id: None,
+            message: "boom".to_string(),
+        },
+    );
+    assert!(!koko.shell.agents_checking, "reload failed");
+}
+
+fn live_koko() -> Koko {
+    let mut koko = Koko::default();
+    koko.link.on_open();
+    for frame in [
+        json!({"id": 1, "result": {
+            "version": "0.1.6", "protocol_version": 1,
+            "environment_id": "env-1", "hostname": "box", "os": "linux",
+            "arch": "x86_64", "data_dir": "/tmp/k", "scopes": [],
+            "started_at": "2026-12-09T00:00:00Z",
+            "machine_id": "env-1", "features": []
+        }}),
+        json!({"id": 2, "result": {"projects": []}}),
+        json!({"id": 3, "result": {"threads": [], "head_seq": 5}}),
+        json!({"id": 4, "result": {
+            "subscription_id": "s1", "head_seq": 5, "replay_ready": true
+        }}),
+        json!({"method": "events.ready", "params": {
+            "subscription_id": "s1", "head_seq": 5
+        }}),
+    ] {
+        koko.link.on_frame(&frame.to_string());
+    }
+    assert!(koko.link.is_live());
+    koko
+}
+
+#[test]
+fn note_editor_refetches_detail_on_reconnect() {
+    let mut koko = live_koko();
+    koko.m8_editor.kind = "note".to_string();
+    koko.m8_editor.id = "note-1".to_string();
+    koko.m8_editor.loading = true;
+    let frames = fold_one(
+        &mut koko,
+        LinkEvent::Live {
+            subscription_id: "s1".to_string(),
+            head_seq: 5,
+        },
+    );
+    assert!(
+        frames.iter().any(|frame| frame.contains("notes.get")),
+        "still-loading note editor re-asks on Live: {frames:?}"
+    );
+    assert!(koko.m8_editor.loading, "still loading until it answers");
+
+    // A settled editor does not refetch.
+    koko.m8_editor.loading = false;
+    let frames = fold_one(
+        &mut koko,
+        LinkEvent::Live {
+            subscription_id: "s2".to_string(),
+            head_seq: 6,
+        },
+    );
+    assert!(!frames.iter().any(|frame| frame.contains("notes.get")));
+}

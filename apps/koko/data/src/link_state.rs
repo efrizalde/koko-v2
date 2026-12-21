@@ -118,6 +118,144 @@ impl Koko {
         self.socket_open = false;
     }
 
+    /// The socket died (or a fresh one replaced the link):
+    /// every call that was in flight on it will never answer,
+    /// and no failure event names them. Settle the loading /
+    /// busy / requested state those calls owned, mirroring
+    /// each surface's failure fold, so the next user action
+    /// retries instead of spinning or staying disabled for
+    /// the whole session. Optimistic sends and the create
+    /// pending stay: their outcome is unknown, not failed,
+    /// and the reconnect snapshot/list sync settles them.
+    pub(crate) fn unwedge_in_flight(&mut self) {
+        self.refresh_in_flight = false;
+        self.git_graph_loading = false;
+        self.m8.git_log_page_failed();
+        self.m8_note_search_pending = false;
+        // PR details still in flight retry on the next fold;
+        // ones already cached stay requested.
+        self.pr_requested
+            .retain(|number| self.pr_details.contains_key(number));
+        if let Some(state) = &mut self.transcript {
+            state.page_in_flight = None;
+            state.hydrating.clear();
+            // A patch row left Loading never refetches (the
+            // expand arm only fetches a vacant entry); drop
+            // it so re-expanding asks again.
+            state
+                .patches
+                .retain(|_, patch| *patch != koko_core::transcript::PatchState::Loading);
+            // A turn diff still in flight (or failed before
+            // the drop) refetches once after reconnect; a
+            // loaded diff stays.
+            for entry in state.diffs.values_mut() {
+                if entry.diff.is_none() {
+                    entry.requested = false;
+                }
+            }
+        }
+        // Composer pickers, as the unscoped-failure fold.
+        self.composer.files_query = None;
+        self.composer.files_loading = false;
+        self.composer.mention_query = None;
+        self.composer.mention_loading = false;
+        self.composer.skills_key = None;
+        self.composer.skills_loading = false;
+        self.composer.catalog_requested.clear();
+        self.composer.workspace_line.clear();
+        // Request card answer in flight: the card stays in
+        // the stack, so it must be answerable again.
+        self.requests.sending_id.clear();
+        if let Some(state) = &mut self.requests.question {
+            state.sending = false;
+        }
+        if let Some(state) = &mut self.requests.async_state {
+            state.sending = false;
+        }
+        // Shell surfaces.
+        self.shell.usage.loading = false;
+        self.shell.archived.loading = false;
+        self.shell.tasks_loading = false;
+        self.shell.explorer_loading = false;
+        self.shell.changes.loading = false;
+        if self.shell.changes.patch_state == "loading" {
+            self.shell.changes.patch_state = "failed";
+        }
+        self.shell.changes.commit_busy = false;
+        self.shell.changes.pr_busy = false;
+        self.shell.agents_checking = false;
+        self.shell.palette.searching = false;
+        self.shell.sessions.outstanding = 0;
+        self.shell.coord_pending = None;
+        self.shell.coord_refreshing = false;
+        self.shell.find.state.loading = false;
+        if let Some(fork) = &mut self.shell.fork {
+            fork.note_loading = false;
+        }
+        if let Some(entry) = &mut self.shell.new_space {
+            entry.sending = false;
+        }
+        if let Some(worktree) = &mut self.shell.worktree {
+            worktree.busy = false;
+        }
+        // Dock editor saves (current and parked docks): the
+        // buffer is kept, the save reads failed, not saving
+        // forever.
+        for dock in std::iter::once(&mut self.dock).chain(self.dock_cache.values_mut()) {
+            for tab in &mut dock.editor_tabs {
+                if matches!(tab.save, koko_core::dock::SaveState::Saving) {
+                    tab.save = koko_core::dock::SaveState::Failed;
+                }
+            }
+        }
+        // Settings page and panel.
+        self.settings_panel.loading = false;
+        let page = &mut self.settings_page;
+        page.loading = false;
+        page.daemon_update_busy = false;
+        page.doctor_busy = false;
+        page.integrations_busy.clear();
+        page.notification_busy = false;
+        page.app_update_busy = false;
+        page.cli_busy = false;
+        page.harness_busy.clear();
+        page.pairing.creating = false;
+        if matches!(
+            page.storage_phase,
+            settings_ui::StoragePhase::Loading | settings_ui::StoragePhase::Reclaiming
+        ) {
+            page.storage_phase = settings_ui::StoragePhase::Failed;
+        }
+        page.share_waiting.clear();
+        page.share_base = None;
+        if matches!(page.add_account.phase.as_str(), "starting" | "finishing") {
+            page.add_account.phase = "failed".to_string();
+        }
+        // An optimistic settings write in flight would queue
+        // every later edit behind a flight that never lands;
+        // roll back like a failed write (a write that did
+        // land re-syncs via `settings.changed`).
+        if let Some(store) = &mut page.store
+            && store.write_in_flight()
+        {
+            store.write_failed();
+        }
+        // Onboarding picker and sign-in transients. The
+        // scan/import polls resume on the tick after
+        // reconnect, and terminal installs are local, so
+        // those stay.
+        self.onboarding.add_project.loading = false;
+        if self.onboarding.add_project.scan_loading {
+            self.onboarding.add_project.scan_loading = false;
+            self.onboarding.add_project.step_scan = false;
+            self.onboarding.add_project.problem =
+                "Koko couldn\u{2019}t scan that folder.".to_string();
+        }
+        for transient in self.onboarding.transients.values_mut() {
+            transient.signing_in = false;
+        }
+    }
+
     pub(crate) fn announce(&self) {
         self.native.changed(TOPIC);
     }

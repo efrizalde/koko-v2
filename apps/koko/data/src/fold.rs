@@ -671,6 +671,16 @@ impl Koko {
                     frames.extend(self.shell_on_connected());
                     self.onboarding_refresh_gate(store);
                     frames.extend(self.link.refresh_m8_lists().send);
+                    // A note editor still loading across the
+                    // drop lost its detail fetch; re-ask, or
+                    // it spins (and blocks save) forever.
+                    if self.m8_editor.kind == "note"
+                        && self.m8_editor.loading
+                        && is_canonical_id(&self.m8_editor.id)
+                        && let Some(req) = projects::notes_get(&self.m8_editor.id.clone())
+                    {
+                        frames.extend(self.link.call_m8(req.method, req.params).send);
+                    }
                     self.announce();
                 }
                 LinkEvent::Event(ev) => {
@@ -684,13 +694,14 @@ impl Koko {
                     self.reconnect_now = true;
                 }
                 LinkEvent::Failed { message, fatal } => {
-                    self.refresh_in_flight = false;
-                    if let Some(state) = &mut self.transcript {
-                        if let Some(cursor) = state.page_in_flight.take() {
-                            state.note_page_failed(cursor, message.clone());
-                        }
-                        state.hydrating.clear();
+                    if let Some(state) = &mut self.transcript
+                        && let Some(cursor) = state.page_in_flight.take()
+                    {
+                        state.note_page_failed(cursor, message.clone());
                     }
+                    // The link is dead; every other in-flight
+                    // call settles like a socket close.
+                    self.unwedge_in_flight();
                     self.failure = Some(message);
                     if fatal {
                         self.fatal = true;

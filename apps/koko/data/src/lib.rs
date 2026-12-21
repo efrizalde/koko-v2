@@ -122,6 +122,8 @@ mod compound_bogus_tests;
 #[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]
+mod disconnect_unwedge_tests;
+#[cfg(test)]
 mod dock_notes_tests;
 #[cfg(test)]
 mod domain_bogus_tests;
