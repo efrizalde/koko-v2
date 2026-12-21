@@ -1,9 +1,13 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `935ca56`; CI is 10 jobs including `cargo-deny`
-> (CI run 50726855663 success, all 10 passing;
-> round 84 merged at `935ca56` — docs56 `568c081`,
+> HEAD `2e40413`; CI is 10 jobs including `cargo-deny`
+> (CI run 50730295908 success, all 10 passing;
+> round 85 merged at `2e40413` — docs57 `25a1b7e`,
+> testscore59 `2271ea6` (sigma fold, table escapes,
+> ghost terminal toast), tests69 `e0d5753`
+> (stale list/status answers drop); round 84 merged
+> at `935ca56` — docs56 `568c081`,
 > testscore58 `e6ffaf9` (seed dedupe, skill/task
 > ties, padded file tokens), tests68 `c5481c2`
 > (stale m8 detail answers drop); round 83 merged
