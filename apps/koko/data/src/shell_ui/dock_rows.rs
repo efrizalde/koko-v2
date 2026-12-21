@@ -155,6 +155,19 @@ impl Koko {
             }
             "explorer.search" => {
                 self.shell.explorer_loading = false;
+                // The cached files stay; without a word
+                // the panel reads them as this query's
+                // answer (or an empty project on first
+                // load).
+                self.shell_push_toast(
+                    store,
+                    ToastKind::Notice,
+                    "Unable to load files".to_string(),
+                    message.to_string(),
+                    self.selected_id.clone(),
+                    ToastAction::None,
+                    Some(DEFAULT_TOAST_TTL_MS),
+                );
             }
             "dock.gitstatus" => {
                 self.shell.changes.status_error = message.to_string();

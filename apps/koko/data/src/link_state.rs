@@ -735,7 +735,11 @@ impl Koko {
     /// List surfaces fold in `fold`; these answers were dropped
     /// to `M8CallDone` before typed events landed.
     pub(crate) fn fold_m8_detail(&mut self, event: &LinkEvent) -> bool {
-        match event {
+        // Only an answer that actually applied clears
+        // the error line: a superseded detail (or one
+        // naming nothing) clearing it erased the newer
+        // ask's failure while its panel stayed broken.
+        let applied = match event {
             LinkEvent::ScheduleDetail(detail) => {
                 // The schedule row upserts either way, but
                 // only the latest ask's history may become
@@ -764,6 +768,7 @@ impl Koko {
                     self.announce();
                     return true;
                 }
+                let answered_some = answered.is_some();
                 if let Some(id) = answered {
                     let mut schedule = canonical_schedule(detail.schedule.clone());
                     schedule.id = id.clone();
@@ -796,11 +801,14 @@ impl Koko {
                         self.m8_schedule_runs_for = id;
                     }
                 }
+                current && answered_some
             }
             LinkEvent::TaskDetail(detail) => {
+                let mut applied = false;
                 if let Some(task) = &detail.task
                     && let Some(id) = canonical_id(&task.id)
                 {
+                    applied = true;
                     let mut task = canonical_task(task.clone());
                     task.id = id.clone();
                     if let Some(existing) = self.m8.tasks.iter_mut().find(|t| same_id(&t.id, &id)) {
@@ -809,6 +817,7 @@ impl Koko {
                         self.m8.tasks.push(task);
                     }
                 }
+                applied
             }
             LinkEvent::NotesSearch(hits) => {
                 // The cleared query's in-flight answer: it
@@ -820,25 +829,32 @@ impl Koko {
                 }
                 self.m8_note_search = dedupe_by_id(hits.results.clone(), |hit| &mut hit.id);
                 self.m8_note_search_pending = false;
+                true
             }
             LinkEvent::NotesTidyOffer(offer) => {
                 // The offer carries no project id: a
                 // superseded check's offer must not show
                 // (or start/snooze) under the project
                 // since switched.
-                if self.m8_detail_answer_current("notes.tidy") {
+                let current = self.m8_detail_answer_current("notes.tidy");
+                if current {
                     self.m8_tidy_offer = Some(canonical_tidy((**offer).clone()));
                 }
+                current
             }
             LinkEvent::RootsPreview(preview) => {
-                if self.m8_detail_answer_current("projects.roots.preview") {
+                let current = self.m8_detail_answer_current("projects.roots.preview");
+                if current {
                     self.fold_roots_preview(preview);
                 }
+                current
             }
             LinkEvent::ProjectsBrowse(browse) => {
-                if self.m8_detail_answer_current("projects.browse") {
+                let current = self.m8_detail_answer_current("projects.browse");
+                if current {
                     self.m8_browse = Some(canonical_browse((**browse).clone()));
                 }
+                current
             }
             LinkEvent::ScanRepos(scan) => {
                 if !self.m8_detail_answer_current("projects.scan_repos") {
@@ -853,24 +869,31 @@ impl Koko {
                     .scan_group_project()
                     .map(|project| project.members.iter().map(|m| m.path.clone()).collect())
                     .unwrap_or_default();
+                true
             }
             LinkEvent::MembersStatus(status) => {
                 // No project id rides the answer: a
                 // superseded panel's members must not
                 // paint (or arm retry) under the project
                 // since opened.
-                if self.m8_detail_answer_current("projects.members.status") {
+                let current = self.m8_detail_answer_current("projects.members.status");
+                if current {
                     self.m8_members = Some(canonical_members((**status).clone()));
                 }
+                current
             }
             LinkEvent::ProjectMap(map) => {
-                if self.m8_detail_answer_current("projects.map") {
+                let current = self.m8_detail_answer_current("projects.map");
+                if current {
                     self.m8_project_map = Some(canonical_map((**map).clone()));
                 }
+                current
             }
             _ => return false,
+        };
+        if applied {
+            self.m8_error.clear();
         }
-        self.m8_error.clear();
         self.announce();
         true
     }

@@ -1178,18 +1178,31 @@ impl Koko {
             }
             "explorer.search" => {
                 self.shell.explorer_loading = false;
-                let mut seen = HashSet::new();
-                self.shell.explorer_files = result
-                    .get("files")
-                    .and_then(Json::as_array)
-                    .map(|files| {
-                        files
+                match result.get("files").and_then(Json::as_array) {
+                    Some(files) => {
+                        let mut seen = HashSet::new();
+                        self.shell.explorer_files = files
                             .iter()
                             .filter_map(|file| file.as_str().and_then(crate::canonical_id))
                             .filter(|file| seen.insert(file.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                            .collect();
+                    }
+                    // No list named is not an empty
+                    // project: the cached files stay and
+                    // the failure surfaces, as a refused
+                    // search now does.
+                    None => {
+                        self.shell_push_toast(
+                            store,
+                            ToastKind::Notice,
+                            "Unable to load files".to_string(),
+                            "The daemon returned no file list.".to_string(),
+                            self.selected_id.clone(),
+                            ToastAction::None,
+                            Some(DEFAULT_TOAST_TTL_MS),
+                        );
+                    }
+                }
             }
             "network.status" => {
                 if result.get("machines").and_then(Json::as_array).is_some() {

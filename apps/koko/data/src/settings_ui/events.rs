@@ -18,6 +18,19 @@ use serde::Deserialize;
 /// empty lie, or leaving stale rows reading current.
 const UNREADABLE_ANSWER: &str = "Koko sent an answer this build could not read.";
 
+/// The worktree row a usage/clean answer may paint: the
+/// path the tag asked for, unless the answer names a
+/// different one (then neither row is its slot). An
+/// untagged answer keys by its own path, as before.
+fn worktree_slot(asked: Option<&str>, answered: &str) -> Option<String> {
+    let answered = crate::canonical_id(answered);
+    match (asked.and_then(crate::canonical_id), answered) {
+        (Some(asked), Some(answered)) if asked != answered => None,
+        (Some(asked), _) => Some(asked),
+        (None, answered) => answered,
+    }
+}
+
 impl Koko {
     /// Folds a surface-call result for settings tags.
     pub fn settings_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
@@ -30,6 +43,22 @@ impl Koko {
         let Some(base) = self.surface_tag_current(tag) else {
             return;
         };
+        // Per-slot tags name the slot the answer must
+        // settle: an answer naming no (or another) kind,
+        // account, or path must not wedge the asked slot's
+        // busy row or paint its line under a stranger.
+        let harness_kind = base
+            .strip_prefix("settings.harness_run:")
+            .map(str::to_string);
+        let account_usage_id = base
+            .strip_prefix("settings.account.usage:")
+            .map(str::to_string);
+        let worktree_usage_path = base
+            .strip_prefix("settings.worktree.usage:")
+            .map(str::to_string);
+        let worktree_clean_path = base
+            .strip_prefix("settings.worktree.clean:")
+            .map(str::to_string);
         // A harness run tags its kind (`settings.harness_run:<kind>`)
         // so runs of different agents supersede only their own.
         let tag = if base.starts_with("settings.harness_run:") {
@@ -221,24 +250,58 @@ impl Koko {
                 }
             }
             "settings.harness_updates" => {
-                if let Some(list) = result.get("updates").and_then(Json::as_array) {
-                    for entry in list {
-                        // Keyed by provider kind: a padded
-                        // spelling matches no provider row.
-                        if let Some(kind) = crate::canonical_id(&json_str(entry, "kind")) {
-                            // The stored row's own kind reads
-                            // canonical too, not just its key.
-                            let mut entry = entry.clone();
-                            crate::trim_json_field(&mut entry, "kind");
-                            self.settings_page.harness_updates.insert(kind, entry);
+                match result.get("updates").and_then(Json::as_array) {
+                    Some(list) => {
+                        // The list is the whole reading: a
+                        // kind it no longer names has no
+                        // update left, so merging kept its
+                        // stale row offering one forever.
+                        let mut updates = std::collections::HashMap::new();
+                        for entry in list {
+                            // Keyed by provider kind: a padded
+                            // spelling matches no provider row.
+                            if let Some(kind) = crate::canonical_id(&json_str(entry, "kind")) {
+                                // The stored row's own kind reads
+                                // canonical too, not just its key.
+                                let mut entry = entry.clone();
+                                crate::trim_json_field(&mut entry, "kind");
+                                updates.insert(kind, entry);
+                            }
                         }
+                        self.settings_page.harness_updates = updates;
+                    }
+                    // No list named is not "no updates":
+                    // keep the cache and say so, as a
+                    // refused list now does.
+                    None => {
+                        self.settings_page.toast(
+                            "harness-updates",
+                            "Couldn\u{2019}t check for agent updates.",
+                            UNREADABLE_ANSWER,
+                        );
                     }
                 }
             }
             "settings.harness_run" | "settings.harness_run_all" => {
-                // A padded kind still settles its busy row;
-                // a blank one settles nothing.
-                if let Some(kind) = crate::canonical_id(&json_str(result, "kind")) {
+                // The tag names the run that settled: an
+                // answer naming no (or another) kind left
+                // the asked agent's row busy for the
+                // session. A padded result kind still
+                // settles its own row (run-all, untagged).
+                for kind in [
+                    harness_kind.as_deref().and_then(crate::canonical_id),
+                    // Only an untagged ask (run-all, legacy)
+                    // settles by the result's kind: a tagged
+                    // answer naming another agent must not
+                    // unbusy that agent's own run.
+                    harness_kind
+                        .is_none()
+                        .then(|| crate::canonical_id(&json_str(result, "kind")))
+                        .flatten(),
+                ]
+                .into_iter()
+                .flatten()
+                {
                     self.settings_page
                         .harness_busy
                         .retain(|busy| busy.trim() != kind);
@@ -338,20 +401,43 @@ impl Koko {
                 );
             }
             "settings.account.usage" => {
+                // No readable percent is not a reading of
+                // none: storing the -1 sentinel wiped the
+                // percent already shown. Out-of-range and
+                // non-finite values name no percent either.
                 let percent = result
                     .get("percent_left")
                     .and_then(Json::as_f64)
-                    .unwrap_or(-1.0);
+                    .filter(|percent| percent.is_finite() && (0.0..=100.0).contains(percent));
                 // Keyed `kind:instance` like the account
                 // rows: padded halves match no row, a blank
-                // half names no account.
-                if let (Some(kind), Some(instance)) = (
+                // half names no account. The tag names the
+                // account asked: an answer naming another
+                // must not paint its percent over that
+                // account, and one naming none settles the
+                // asked account's slot.
+                let answered = match (
                     crate::canonical_id(&json_str(result, "kind")),
                     crate::canonical_id(&json_str(result, "instance")),
                 ) {
-                    self.settings_page
-                        .account_usage
-                        .insert(format!("{kind}:{instance}"), percent);
+                    (Some(kind), Some(instance)) => Some(format!("{kind}:{instance}")),
+                    _ => None,
+                };
+                let asked = account_usage_id.as_deref().and_then(|asked| {
+                    let (kind, instance) = asked.split_once(':')?;
+                    Some(format!(
+                        "{}:{}",
+                        crate::canonical_id(kind)?,
+                        crate::canonical_id(instance)?
+                    ))
+                });
+                let slot = match (&asked, &answered) {
+                    (Some(asked), Some(answered)) if asked != answered => None,
+                    (Some(asked), _) => Some(asked.clone()),
+                    (None, answered) => answered.clone(),
+                };
+                if let (Some(slot), Some(percent)) = (slot, percent) {
+                    self.settings_page.account_usage.insert(slot, percent);
                 }
             }
             "settings.login" => self.settings_apply_login(store, result),
@@ -626,14 +712,22 @@ impl Koko {
             }
             "settings.worktree.usage" => {
                 // Keyed by worktree path: a padded spelling
-                // matches no row's lookup.
-                if let Some(folder) = crate::canonical_id(&json_str(result, "path")) {
+                // matches no row's lookup. The tag names
+                // the path asked: an answer naming another
+                // must not paint its size under that row,
+                // and one naming none settles the asked
+                // row's line instead of vanishing.
+                if let Some(folder) =
+                    worktree_slot(worktree_usage_path.as_deref(), &json_str(result, "path"))
+                {
                     let line = worktree_usage_line(result);
                     self.settings_page.worktree_usage.insert(folder, line);
                 }
             }
             "settings.worktree.clean" => {
-                if let Some(folder) = crate::canonical_id(&json_str(result, "path")) {
+                if let Some(folder) =
+                    worktree_slot(worktree_clean_path.as_deref(), &json_str(result, "path"))
+                {
                     let line = worktree_clean_line(result);
                     self.settings_page.worktree_clean.insert(folder, line);
                 }
@@ -826,6 +920,19 @@ impl Koko {
                     message,
                 );
             }
+            // A refused update check folded nowhere: the
+            // cached rows read current and the press
+            // looked ignored.
+            "settings.harness_updates" => {
+                self.settings_page.toast(
+                    "harness-updates",
+                    "Couldn\u{2019}t check for agent updates.",
+                    message,
+                );
+            }
+            "settings.network_view" => {
+                self.settings_page.machines_problem = message.to_string();
+            }
             _ => {}
         }
         self.announce();
@@ -833,6 +940,17 @@ impl Koko {
 
     /// Applies a `settings.network_view` result.
     pub(super) fn settings_apply_network_view(&mut self, result: &Json) {
+        // An answer naming no machine or field list is
+        // not an empty network: wiping both hid every
+        // shared field (and claimed the view loaded)
+        // until the next fetch. Keep the cache under
+        // the problem, as a refused view now does.
+        if result.get("machines").and_then(Json::as_array).is_none()
+            || result.get("fields").and_then(Json::as_array).is_none()
+        {
+            self.settings_page.machines_problem = UNREADABLE_ANSWER.to_string();
+            return;
+        }
         // Machine ids key the field values below: a padded
         // spelling twins the machine, a blank id names none,
         // and a repeat lists once.
@@ -927,6 +1045,7 @@ impl Koko {
             .unwrap_or_default();
         self.settings_page.network_machines = machines;
         self.settings_page.network_loaded = true;
+        self.settings_page.machines_problem.clear();
     }
 
     /// Applies an `accounts.offers` result (lender summary only;
@@ -948,14 +1067,40 @@ impl Koko {
         if let Some(id) = crate::canonical_id(&json_str(result, "id")) {
             add.login_id = id;
         }
-        add.phase = json_str(result, "phase").trim().to_string();
-        add.url = json_str(result, "url").trim().to_string();
-        add.handoff_port = result
+        let phase = json_str(result, "phase").trim().to_string();
+        if phase.is_empty() {
+            // No phase named is no progress word: folding
+            // it wiped the phase, sign-in url, and code
+            // already shown and read as idle over a live
+            // (or orphaned) session. With a live id the
+            // shown state stands; with none anywhere,
+            // settle like the failure fold.
+            if add.login_id.is_empty() {
+                add.phase = "failed".to_string();
+                add.problem = UNREADABLE_ANSWER.to_string();
+            }
+            return;
+        }
+        add.phase = phase;
+        // A later phase naming no url/code/port keeps
+        // the ones already shown instead of blanking
+        // the sign-in the person is mid-way through.
+        let url = json_str(result, "url").trim().to_string();
+        if !url.is_empty() {
+            add.url = url;
+        }
+        if let Some(port) = result
             .get("handoff")
             .and_then(|handoff| handoff.get("port"))
             .and_then(Json::as_u64)
-            .unwrap_or(0);
-        add.user_code = json_str(result, "user_code").trim().to_string();
+            .filter(|port| *port > 0)
+        {
+            add.handoff_port = port;
+        }
+        let user_code = json_str(result, "user_code").trim().to_string();
+        if !user_code.is_empty() {
+            add.user_code = user_code;
+        }
         if let Some(instance) = result
             .get("instance")
             .and_then(Json::as_str)

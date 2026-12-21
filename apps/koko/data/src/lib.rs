@@ -166,6 +166,8 @@ mod malformed_onboarding_tests;
 #[cfg(test)]
 mod malformed_settings_tests;
 #[cfg(test)]
+mod malformed_slot_tests;
+#[cfg(test)]
 mod missing_number_tests;
 #[cfg(test)]
 mod numeric_edge_tests;
