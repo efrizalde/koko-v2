@@ -1050,6 +1050,409 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// One quoted literal at `at`, with an optional Python
+/// string prefix (`f"…"`, `rb'…'`): inner range and the
+/// offset just past the closing quote. Triple quotes end
+/// at the closing triple; an escaped quote is inside.
+fn quoted_segment(text: &str, at: usize) -> Option<(usize, usize, usize)> {
+    let rest = &text[at..];
+    let prefix_len = {
+        let letters: usize = rest
+            .chars()
+            .take(2)
+            .take_while(|c| matches!(c, 'f' | 'F' | 'r' | 'R' | 'b' | 'B' | 'u' | 'U'))
+            .map(char::len_utf8)
+            .sum();
+        if letters > 0 && rest[letters..].starts_with(['"', '\'']) {
+            letters
+        } else {
+            0
+        }
+    };
+    let rest = &rest[prefix_len..];
+    let quote = if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
+        &rest[..3]
+    } else if rest.starts_with(['"', '\'', '`']) {
+        &rest[..1]
+    } else {
+        return None;
+    };
+    let inner_start = at + prefix_len + quote.len();
+    let inner = &text[inner_start..];
+    let mut search = 0;
+    loop {
+        match inner[search..].find(quote) {
+            Some(found) => {
+                let close = search + found;
+                let slashes = inner[..close]
+                    .chars()
+                    .rev()
+                    .take_while(|c| *c == '\\')
+                    .count();
+                if slashes % 2 == 0 {
+                    return Some((
+                        inner_start,
+                        inner_start + close,
+                        inner_start + close + quote.len(),
+                    ));
+                }
+                search = close + quote.len();
+            }
+            None => return Some((inner_start, text.len(), text.len())),
+        }
+    }
+}
+
+/// An unquoted splice/continuation token at `at`: runs to
+/// whitespace or a shell/statement delimiter or quote.
+fn splice_token_end(text: &str, at: usize) -> usize {
+    let len = text[at..]
+        .char_indices()
+        .find(|(_, c)| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&' | '<' | '>' | ')')
+        })
+        .map_or(text.len() - at, |(i, _)| i);
+    at + len
+}
+
+/// Mask one continuation segment at `at` (quoted literal
+/// or bare token), returning the offset past it. Even a
+/// short segment masks: it is part of a secret whose
+/// other parts already claimed the value.
+fn continuation_segment(
+    text: &str,
+    at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Option<(usize, bool)> {
+    if let Some((start, end, after)) = quoted_segment(text, at) {
+        if end > start {
+            ranges.push(SensitiveRange { start, end });
+        }
+        return Some((after, true));
+    }
+    let end = splice_token_end(text, at);
+    if end > at {
+        // A trailing continuation backslash is syntax,
+        // not secret; the next line carries the rest.
+        let mask_end = if text[at..end].ends_with('\\') && text[end..].starts_with('\n') {
+            end - 1
+        } else {
+            end
+        };
+        if mask_end > at {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: mask_end,
+            });
+        }
+        return Some((end, false));
+    }
+    None
+}
+
+/// Whether a glued quoted segment is really a splice
+/// part, not the closing quote of a string the value
+/// sits inside (`echo "password=..." done`, where the
+/// next quote opens ` done`): a closed segment with
+/// content counts, an unclosed one only as a bare
+/// truncated tail with no whitespace.
+fn splice_quoted_ok(text: &str, at: usize) -> bool {
+    let Some((start, end, after)) = quoted_segment(text, at) else {
+        return false;
+    };
+    let inner = &text[start..end];
+    if after > end {
+        inner.is_empty() || !inner.trim().is_empty()
+    } else {
+        !inner.is_empty()
+            && !inner.contains(char::is_whitespace)
+            && inner
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+}
+
+/// Step over a non-literal concat operand (`suffix_var`,
+/// `get_suffix()`, `std::env::var("X")`): its name is not
+/// the secret, but a literal after the next operator is.
+fn skip_concat_operand(text: &str, at: usize) -> Option<usize> {
+    let mut end = at;
+    for (i, c) in text[at..].char_indices() {
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '$') {
+            end = at + i + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == at {
+        return None;
+    }
+    // A call/index tail rides along, quote-aware enough
+    // that a `)` inside a string does not end it early.
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if text[end..].starts_with(open) {
+            let mut depth = 0usize;
+            let mut i = end;
+            while i < text.len() {
+                let c = text[i..].chars().next().unwrap_or(' ');
+                match c {
+                    '"' | '\'' | '`' => {
+                        i = quoted_segment(text, i).map_or(text.len(), |(_, _, after)| after);
+                        continue;
+                    }
+                    c if c == open => depth += 1,
+                    c if c == close => {
+                        depth -= 1;
+                        if depth == 0 {
+                            i += c.len_utf8();
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                i += c.len_utf8();
+            }
+            end = i;
+        }
+    }
+    Some(end)
+}
+
+/// A concat operator at `at`, if the operand after it can
+/// still belong to the value: `+`, PHP `.`, Lua `..`,
+/// Elixir `<>`, SQL `||`, VB `&`. A `.` before a method
+/// name (`.to_string()`) is not an operator here.
+fn concat_operator_len(text: &str, at: usize) -> Option<usize> {
+    let rest = &text[at..];
+    for op in ["..", "<>", "||", "+", "&"] {
+        if rest.starts_with(op) {
+            return Some(op.len());
+        }
+    }
+    if rest.starts_with('.') {
+        let after = rest
+            .strip_prefix('.')
+            .unwrap_or(rest)
+            .trim_start_matches([' ', '\t']);
+        if quoted_segment(after, 0).is_some() {
+            return Some(1);
+        }
+    }
+    None
+}
+
+/// One concat operator and its operand at `op_at`: a
+/// literal operand masks (quoted, parenthesized, or
+/// numeric), a variable/call operand stays readable
+/// but the chain continues past it.
+fn concat_operand_ranges(
+    text: &str,
+    op_at: usize,
+    prev_quoted: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Option<(usize, bool)> {
+    let op_len = concat_operator_len(text, op_at)?;
+    let operand = op_at + op_len;
+    let operand = operand + text[operand..].len() - text[operand..].trim_start().len();
+    let operand = if text[operand..].starts_with('(') {
+        let inner = operand + 1;
+        let inner = inner + text[inner..].len() - text[inner..].trim_start().len();
+        if quoted_segment(text, inner).is_some() {
+            inner
+        } else {
+            operand
+        }
+    } else {
+        operand
+    };
+    if quoted_segment(text, operand).is_some()
+        || text[operand..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+    {
+        continuation_segment(text, operand, ranges).or(Some((operand, prev_quoted)))
+    } else {
+        skip_concat_operand(text, operand).map(|after| (after, false))
+    }
+}
+
+/// A secret value split across segments: the scalar scan
+/// masked only the first part and left the rest showing
+/// (`password = "hunter" + "tail"`, Python/C implicit
+/// `'a' 'b'`, shell splicing `TOKEN=abc""def` /
+/// `'abc'def`, backslash line continuation). Mask every
+/// literal segment the chain claims; a variable operand
+/// stays readable, and a statement boundary (`,`/`;`/
+/// comment/next line) ends the chain. Returns whether
+/// any continuation segment was consumed, so a short
+/// first segment masks too.
+fn concat_continuation_ranges(
+    text: &str,
+    mut at: usize,
+    mut prev_quoted: bool,
+    parenthesized: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let mut consumed = false;
+    for _ in 0..32 {
+        let rest = &text[at..];
+        // Backslash-newline: the value resumes on the
+        // next line, quoted or bare (`TOKEN=abc\` then
+        // `def`, `"a" \` then `"b"`). The backslash may
+        // already sit at the end of an unquoted scalar.
+        let continued = if rest.starts_with("\\\r\n") {
+            Some(at + 3)
+        } else if rest.starts_with("\\\n") {
+            Some(at + 2)
+        } else if rest.starts_with('\n') && text[..at].ends_with('\\') {
+            Some(at + 1)
+        } else {
+            None
+        };
+        if let Some(next) = continued {
+            let next =
+                next + text[next..].len() - text[next..].trim_start_matches([' ', '\t']).len();
+            match continuation_segment(text, next, ranges) {
+                Some((after, quoted)) => {
+                    consumed = true;
+                    at = after;
+                    prev_quoted = quoted;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        // Shell splicing: a segment glued straight onto
+        // the previous one with no space between.
+        if splice_quoted_ok(text, at)
+            || (prev_quoted
+                && rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            match continuation_segment(text, at, ranges) {
+                Some((after, quoted)) => {
+                    consumed = true;
+                    at = after;
+                    prev_quoted = quoted;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        // Spaced forms: implicit adjacency (`'a' 'b'`,
+        // only after a quoted segment — after a bare
+        // word the next quoted string is a new word),
+        // a concat operator, or a spaced continuation.
+        let spaced = at + rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let rest = &text[spaced..];
+        if rest.starts_with("\\\n") || rest.starts_with("\\\r\n") {
+            at = spaced;
+            continue;
+        }
+        if spaced > at && prev_quoted && quoted_segment(text, spaced).is_some() {
+            let (after, quoted) =
+                continuation_segment(text, spaced, ranges).unwrap_or((spaced, prev_quoted));
+            consumed = true;
+            at = after;
+            prev_quoted = quoted;
+            continue;
+        }
+        // Inside parentheses the chain may wrap lines
+        // with no operator (`("a"\n "b")`); an operator
+        // may also lead the next line.
+        let wrapped = if parenthesized || rest.starts_with('\n') {
+            let next = spaced + rest.len() - rest.trim_start().len();
+            if (parenthesized && prev_quoted && quoted_segment(text, next).is_some())
+                || concat_operator_len(text, next).is_some()
+            {
+                Some(next)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let op_at = match wrapped {
+            Some(next) if quoted_segment(text, next).is_some() => {
+                let (after, quoted) =
+                    continuation_segment(text, next, ranges).unwrap_or((next, prev_quoted));
+                consumed = true;
+                at = after;
+                prev_quoted = quoted;
+                continue;
+            }
+            Some(next) => next,
+            None => spaced,
+        };
+        match concat_operand_ranges(text, op_at, prev_quoted, ranges) {
+            Some((after, quoted)) => {
+                consumed = true;
+                at = after;
+                prev_quoted = quoted;
+            }
+            None => break,
+        }
+    }
+    consumed
+}
+
+/// YAML plain scalars fold: an indented continuation
+/// line is part of the same value (`password: hunter`
+/// then `  tail`), which the scalar scan left showing.
+/// A mapping-shaped line is a sibling key, not a fold.
+fn folded_plain_ranges(
+    text: &str,
+    name_start: usize,
+    value_end: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let line_start = text[..name_start].rfind('\n').map_or(0, |i| i + 1);
+    let name_indent = text[line_start..name_start]
+        .chars()
+        .take_while(|c| matches!(c, ' ' | '\t'))
+        .count();
+    let mut cursor = match text[value_end..].find('\n') {
+        Some(at) => value_end + at + 1,
+        None => return,
+    };
+    // Only fold when nothing but spaces follows the
+    // scalar on its own line.
+    if !text[value_end..cursor]
+        .trim_end_matches(['\n', '\r'])
+        .trim()
+        .is_empty()
+    {
+        return;
+    }
+    while cursor < text.len() {
+        let line_end = text[cursor..]
+            .find('\n')
+            .map_or(text.len(), |at| cursor + at);
+        let line = text[cursor..line_end].trim_end_matches('\r');
+        let indent = line.chars().take_while(|c| matches!(c, ' ' | '\t')).count();
+        let body = line.trim();
+        let mapping = body.split_once(':').is_some_and(|(key, _)| {
+            !key.is_empty()
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
+        });
+        if indent <= name_indent || body.is_empty() || body.starts_with('#') || mapping {
+            break;
+        }
+        let start = cursor + (line.len() - line.trim_start().len());
+        ranges.push(SensitiveRange {
+            start,
+            end: start + body.len(),
+        });
+        cursor = line_end + 1;
+    }
+}
+
 /// Mask an assignment's value: scalar, quoted, collection,
 /// or block, as written after the separator.
 fn assignment_value_ranges(
@@ -1079,6 +1482,17 @@ fn assignment_value_ranges(
     if colon {
         after_sep = strip_type_annotation(after_sep);
     }
+    // A parenthesized literal (`password = ("a" "b")`)
+    // is still the value; the paren only lets the
+    // chain wrap lines.
+    let mut parenthesized = false;
+    if after_sep.starts_with('(') {
+        let inner = after_sep[1..].trim_start();
+        if quoted_segment(inner, 0).is_some() {
+            parenthesized = true;
+            after_sep = inner;
+        }
+    }
     let after_sep_at = text.len() - after_sep.len();
     // Collection and block values hold the secret
     // one level down: `{"token": ["…"]}`, a YAML
@@ -1099,50 +1513,21 @@ fn assignment_value_ranges(
     {
         block_value_ranges(text, after_sep_at, ranges);
     } else {
-        // Triple-quoted values (`TOKEN = '''…'''`) end at
-        // the closing triple, not the second quote: the
-        // single-quote scan saw an empty value and masked
-        // nothing.
-        let (value, quote) = if let Some(rest) = after_sep
-            .strip_prefix("\"\"\"")
-            .map(|rest| (rest, "\"\"\""))
-            .or_else(|| after_sep.strip_prefix("'''").map(|rest| (rest, "'''")))
-        {
-            (rest.0, Some(rest.1))
+        // Triple-quoted and prefixed values end at
+        // their closing quote, not the second quote
+        // or the prefix: the plain scan saw an empty
+        // or truncated value and masked nothing.
+        let quoted = quoted_segment(text, after_sep_at);
+        let (value_start, end, after_value) = if let Some((start, end, after)) = quoted {
+            (start, end, after)
         } else {
-            match after_sep.chars().next() {
-                Some(q @ ('"' | '\'' | '`')) => {
-                    (&after_sep[q.len_utf8()..], Some(&after_sep[..q.len_utf8()]))
-                }
-                _ => (after_sep, None),
-            }
-        };
-        let value_start = text.len() - value.len();
-        let end = if let Some(q) = quote {
-            // An escaped quote (`\"`) is inside the
-            // value, not its end: stopping there
-            // left the tail of the secret showing.
-            let mut search = 0;
-            loop {
-                match value[search..].find(q) {
-                    Some(at) => {
-                        let at = search + at;
-                        let slashes = value[..at].chars().rev().take_while(|c| *c == '\\').count();
-                        if slashes % 2 == 0 {
-                            break value_start + at;
-                        }
-                        search = at + q.len();
-                    }
-                    None => break text.len(),
-                }
-            }
-        } else {
+            let value_start = after_sep_at;
             let mut end = value_start;
-            let mut chars = value.char_indices().peekable();
+            let mut chars = after_sep.char_indices().peekable();
             while let Some((i, c)) = chars.next() {
                 // `&`/`;` end an unquoted value too:
                 // the assignment detector also sees
-                // `token=` inside a link, where the
+                // `token=...` inside a link, where the
                 // next parameter is not part of it.
                 // A quote with more value after it
                 // (`abc'defgh`) is part of the
@@ -1155,7 +1540,7 @@ fn assignment_value_ranges(
                         .is_some_and(|(_, next)| next.is_ascii_alphanumeric());
                 // A matrix parameter's value ends
                 // where the path resumes
-                // (`;jsessionid=…/home`).
+                // (`;jsessionid=.../home`).
                 let matrix = name_start > 0 && text.as_bytes()[name_start - 1] == b';';
                 if !quote_inside
                     && (c.is_whitespace()
@@ -1166,13 +1551,44 @@ fn assignment_value_ranges(
                 }
                 end = value_start + i + c.len_utf8();
             }
-            end
+            (value_start, end, end)
         };
-        if end > value_start && end - value_start >= 4 {
-            ranges.push(SensitiveRange {
-                start: value_start,
-                end,
-            });
+        // The value may continue past this scalar:
+        // concatenated, spliced, line-continued, or
+        // (YAML plain scalars) folded onto indented
+        // lines. Masking only the first part left
+        // the rest of the secret showing.
+        // A punctuation-only first scalar (`secretkey==`
+        // read as a name plus `=`) claims no chain.
+        let chained = (quoted.is_some()
+            || text[value_start..end]
+                .chars()
+                .any(|c| c.is_ascii_alphanumeric()))
+            && concat_continuation_ranges(
+                text,
+                after_value,
+                quoted.is_some(),
+                parenthesized,
+                ranges,
+            );
+        if end > value_start && (end - value_start >= 4 || chained) {
+            let mask_end = if chained
+                && text[value_start..end].ends_with('\\')
+                && text[end..].starts_with('\n')
+            {
+                end - 1
+            } else {
+                end
+            };
+            if mask_end > value_start {
+                ranges.push(SensitiveRange {
+                    start: value_start,
+                    end: mask_end,
+                });
+            }
+        }
+        if colon && quoted.is_none() {
+            folded_plain_ranges(text, name_start, end, ranges);
         }
     }
 }
@@ -2268,6 +2684,72 @@ fn cli_user_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 /// the quotes, unquoted runs to a shell delimiter.
 /// Placeholders (`<password>`, `$TOKEN`, `***`) and a
 /// following flag are not values.
+/// Spliced/continued tail of a CLI credential value:
+/// `--password 'abc'"def"`, `--token abc""def`, or a
+/// backslash-newline resumption. A spaced next word is
+/// the next argument, not part of this value, so only
+/// glued segments (and a glued `+` literal) claim it.
+fn cli_splice_ranges(
+    text: &str,
+    mut at: usize,
+    mut prev_quoted: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let mut consumed = false;
+    for _ in 0..32 {
+        let rest = &text[at..];
+        let continued = if rest.starts_with("\\\r\n") {
+            Some(at + 3)
+        } else if rest.starts_with("\\\n") {
+            Some(at + 2)
+        } else if rest.starts_with('\n') && text[..at].ends_with('\\') {
+            Some(at + 1)
+        } else {
+            None
+        };
+        if let Some(next) = continued {
+            let next =
+                next + text[next..].len() - text[next..].trim_start_matches([' ', '\t']).len();
+            match continuation_segment(text, next, ranges) {
+                Some((after, quoted)) => {
+                    consumed = true;
+                    at = after;
+                    prev_quoted = quoted;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if rest.starts_with('+') && quoted_segment(text, at + 1).is_some() {
+            let (after, quoted) =
+                continuation_segment(text, at + 1, ranges).unwrap_or((at + 1, prev_quoted));
+            consumed = true;
+            at = after;
+            prev_quoted = quoted;
+            continue;
+        }
+        if splice_quoted_ok(text, at)
+            || (prev_quoted
+                && rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            match continuation_segment(text, at, ranges) {
+                Some((after, quoted)) => {
+                    consumed = true;
+                    at = after;
+                    prev_quoted = quoted;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        break;
+    }
+    consumed
+}
+
 fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     let rest = &text[at..];
     let rest = rest.trim_start_matches([' ', '\t']);
@@ -2278,7 +2760,9 @@ fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     if let Some(q @ ('"' | '\'')) = rest.chars().next() {
         let inner = &rest[q.len_utf8()..];
         let inner = &inner[..inner.find(q).unwrap_or(inner.len())];
-        if inner.len() >= 4 {
+        let after = at + q.len_utf8() + inner.len() + q.len_utf8();
+        let spliced = cli_splice_ranges(text, after.min(text.len()), true, ranges);
+        if inner.len() >= 4 || (spliced && !inner.is_empty()) {
             ranges.push(SensitiveRange {
                 start: at + q.len_utf8(),
                 end: at + q.len_utf8() + inner.len(),
@@ -2297,11 +2781,20 @@ fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
             c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&' | '<' | '>' | ')')
         })
         .map_or(rest.len(), |(i, _)| i);
-    if len >= 4 {
-        ranges.push(SensitiveRange {
-            start: at,
-            end: at + len,
-        });
+    let spliced = rest[..len].chars().any(|c| c.is_ascii_alphanumeric())
+        && cli_splice_ranges(text, at + len, false, ranges);
+    if len >= 4 || (spliced && len > 0) {
+        let mask_end = if spliced && rest[..len].ends_with('\\') && rest[len..].starts_with('\n') {
+            at + len - 1
+        } else {
+            at + len
+        };
+        if mask_end > at {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: mask_end,
+            });
+        }
     }
 }
 
@@ -6544,6 +7037,157 @@ mod tests {
             "user default on nopass allcommands",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn split_concat_assignment_values_mask() {
+        for (text, expected) in [
+            (
+                "password = \"hunter2secret\" + \"tailpart99\"",
+                format!("password = \"{MASK}\" + \"{MASK}\""),
+            ),
+            // A short first segment is still part of
+            // the secret once a chain claims it.
+            (
+                "password = \"hu\" + \"nter2secret99\"",
+                format!("password = \"{MASK}\" + \"{MASK}\""),
+            ),
+            (
+                "password = \"hunter2secret\" + \"x9\"",
+                format!("password = \"{MASK}\" + \"{MASK}\""),
+            ),
+            // A variable operand stays readable; the
+            // literal after it does not.
+            (
+                "password = \"hunter2secret\" + suffix_var + \"tailpart99\"",
+                format!("password = \"{MASK}\" + suffix_var + \"{MASK}\""),
+            ),
+            (
+                "password = \"hunter2secret\" + get_suffix() + \"tailpart99\"",
+                format!("password = \"{MASK}\" + get_suffix() + \"{MASK}\""),
+            ),
+            (
+                "password = prefix_var + \"tailpart99\"",
+                format!("password = {MASK} + \"{MASK}\""),
+            ),
+            // Other languages' concat operators.
+            (
+                "password = \"hunter2secret\" . \"tailpart99\"",
+                format!("password = \"{MASK}\" . \"{MASK}\""),
+            ),
+            (
+                "password = \"hunter2secret\" .. \"tailpart99\"",
+                format!("password = \"{MASK}\" .. \"{MASK}\""),
+            ),
+            (
+                "password = \"hunter2secret\" <> \"tailpart99\"",
+                format!("password = \"{MASK}\" <> \"{MASK}\""),
+            ),
+            (
+                "password = \"hunter2secret\" || \"tailpart99\"",
+                format!("password = \"{MASK}\" || \"{MASK}\""),
+            ),
+            (
+                "password = \"hunter2secret\" & \"tailpart99\"",
+                format!("password = \"{MASK}\" & \"{MASK}\""),
+            ),
+            // Implicit adjacency (Python/C) and
+            // prefixed literals.
+            (
+                "api_key = 'abc123secret' 'def456tail'",
+                format!("api_key = '{MASK}' '{MASK}'"),
+            ),
+            (
+                "token = f\"abc123secret\" f\"tailpart99\"",
+                format!("token = f\"{MASK}\" f\"{MASK}\""),
+            ),
+            (
+                "password = (\n  \"hunter2secret\"\n  \"tailpart99\"\n)",
+                format!("password = (\n  \"{MASK}\"\n  \"{MASK}\"\n)"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "label = \"hello\" + \"world99\"",
+            "password = \"hunter2secret\"\nlabel = \"tailpart99\"",
+            "password = \"hunter2secret\", label = \"tailpart99\"",
+            "password = \"hunter2secret\" # comment \"tailpart99\"",
+            "password = \"hunter2secret\"; label = \"tailpart99\"",
+            "password = \"hunter2secret\" + suffix_var",
+            "password = \"hunter2secret\".to_string()",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(
+                masked.contains("tailpart99")
+                    || masked.contains("world99")
+                    || masked.contains("suffix_var")
+                    || masked.contains("to_string"),
+                "{text}: {masked}"
+            );
+            assert!(!masked.contains("hunter2secret"), "{text}: {masked}");
+        }
+    }
+
+    #[test]
+    fn split_spliced_continued_and_folded_values_mask() {
+        for (text, expected) in [
+            // Shell quote splicing.
+            (
+                "TOKEN=abc123secret\"\"tailpart99",
+                format!("TOKEN={MASK}\"\"{MASK}"),
+            ),
+            (
+                "TOKEN='hunter2secret'tailpart99",
+                format!("TOKEN='{MASK}'{MASK}"),
+            ),
+            (
+                "curl --password 'hunter2secret'\"tailpart99\" https://example.com",
+                format!("curl --password '{MASK}'\"{MASK}\" https://example.com"),
+            ),
+            // Backslash line continuation.
+            (
+                "export TOKEN=abc123secret\\\ndef456tail99",
+                format!("export TOKEN={MASK}\\\n{MASK}"),
+            ),
+            (
+                "password = \"hunter2secret\" \\\n    \"tailpart99\"",
+                format!("password = \"{MASK}\" \\\n    \"{MASK}\""),
+            ),
+            (
+                "tool --token abc123secret\\\ndef456tail99 --verbose",
+                format!("tool --token {MASK}\\\n{MASK} --verbose"),
+            ),
+            // YAML plain scalars fold onto indented
+            // continuation lines.
+            (
+                "password: hunter2secret\n  tailpart99\nnext: value",
+                format!("password: {MASK}\n  {MASK}\nnext: value"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // A spaced next word is the next argument or
+        // a sibling key, not part of the value; the
+        // closing quote of a surrounding string does
+        // not start a splice.
+        for (text, readable) in [
+            ("tool --password hunter2secret tailpart99", "tailpart99"),
+            (
+                "tool --password \"hunter2secret\" \"tailpart99\"",
+                "tailpart99",
+            ),
+            (
+                "db:\n  password: hunter2secret\n  host: example.com",
+                "example.com",
+            ),
+            ("echo \"password=hunter2secret\" done", "done"),
+            ("secret \"base64secretkeymaterial0123456789==\";", ";"),
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(masked.contains(readable), "{text}: {masked}");
+            assert!(!masked.contains("hunter2secret"), "{text}: {masked}");
         }
     }
 
