@@ -209,11 +209,7 @@ impl Koko {
     /// none. A call the link drops unsent (not live)
     /// never answers, so it must not count: the next real
     /// answer would settle against it instead of its own.
-    pub(crate) fn note_m8_editor_call(
-        &mut self,
-        method: &'static str,
-        save: Option<(String, String, u64)>,
-    ) {
+    pub(crate) fn note_m8_editor_call(&mut self, method: &'static str, save: Option<M8EditorSave>) {
         if self.link.is_live() {
             self.m8_editor_calls.push((method, save));
         }
@@ -238,21 +234,83 @@ impl Koko {
         if !answered {
             return;
         }
-        let Some((kind, id, generation)) = save else {
+        let Some(save) = save else {
             return;
         };
-        if kind != self.m8_editor.kind
-            || id != self.m8_editor.id
-            || generation != self.m8_editor_gen
+        if save.kind != self.m8_editor.kind
+            || save.id != self.m8_editor.id
+            || save.generation != self.m8_editor_gen
         {
             return;
         }
+        // Edits made while the save was in flight are
+        // not in what landed: closing would discard
+        // them silently, so the editor stays open
+        // holding them. A schedule create is the
+        // exception — it has no id to update, and a
+        // second save would create a duplicate — so
+        // it closes as before.
+        if save.snapshot != self.m8_editor_snapshot()
+            && !(save.kind == "schedule" && save.id.is_empty())
+        {
+            self.m8_editor.problems =
+                "Saved. Edits made while saving are still unsaved.".to_string();
+            if matches!(save.kind.as_str(), "note" | "task" | "roots") {
+                // The landed save bumped the revision;
+                // adopt the re-listed row's before the
+                // next save writes against the stale one.
+                self.m8_editor.saved_revision_pending = true;
+                self.adopt_saved_editor_revision();
+            }
+            return;
+        }
+        let kind = save.kind;
         self.replace_m8_editor(M8Editor::default());
         self.invalidate_m8_editor_asks();
         if kind != "tags" {
             self.m8_browse = None;
             self.m8_scan = None;
             self.m8_scan_selected.clear();
+        }
+    }
+
+    /// Adopts the re-listed row's revision into an
+    /// editor kept open by edits made during its save,
+    /// once the list carries a newer one than the
+    /// editor holds. Until then the pending flag stays:
+    /// the row showing the pre-save revision is not
+    /// yet the refresh the save asked for.
+    pub(crate) fn adopt_saved_editor_revision(&mut self) {
+        if !self.m8_editor.saved_revision_pending {
+            return;
+        }
+        let id = self.m8_editor.id.clone();
+        match self.m8_editor.kind.as_str() {
+            "note" => {
+                if let Some(note) = self.m8.notes.iter().find(|n| same_id(&n.id, &id))
+                    && note.revision != self.m8_editor.revision
+                {
+                    self.m8_editor.revision = note.revision;
+                    self.m8_editor.saved_revision_pending = false;
+                }
+            }
+            "task" => {
+                if let Some(task) = self.m8.tasks.iter().find(|t| same_id(&t.id, &id))
+                    && task.revision != self.m8_editor.revision
+                {
+                    self.m8_editor.revision = task.revision;
+                    self.m8_editor.saved_revision_pending = false;
+                }
+            }
+            "roots" => {
+                if let Some(project) = self.m8.projects.iter().find(|p| same_id(&p.id, &id))
+                    && project.roots_revision != self.m8_editor.roots_revision
+                {
+                    self.m8_editor.roots_revision = project.roots_revision;
+                    self.m8_editor.saved_revision_pending = false;
+                }
+            }
+            _ => self.m8_editor.saved_revision_pending = false,
         }
     }
 
@@ -303,10 +361,13 @@ impl Koko {
     /// so a second save press must not send a duplicate
     /// (a second create would duplicate the row).
     pub(crate) fn m8_editor_save_in_flight(&self) -> bool {
-        let tag = self.m8_editor_save_tag();
-        self.m8_editor_calls
-            .iter()
-            .any(|(_, save)| save.as_ref() == Some(&tag))
+        self.m8_editor_calls.iter().any(|(_, save)| {
+            save.as_ref().is_some_and(|save| {
+                save.kind == self.m8_editor.kind
+                    && save.id == self.m8_editor.id
+                    && save.generation == self.m8_editor_gen
+            })
+        })
     }
 
     /// Raises the M8 error line, bumping its generation
@@ -406,6 +467,15 @@ impl Koko {
         // Dock mutations died too; their double-press
         // guards must not wedge the dock after reconnect.
         self.dock_mutation_calls.clear();
+        // Queue mutations in flight died too, outcome
+        // unknown: their overlays must not fight the
+        // reconnect queue list, which is authoritative
+        // for what actually landed.
+        self.composer.queue_pending.clear();
+        // A generated commit draft in flight died too;
+        // its stale-answer guard must not drop the next
+        // ask's answer after reconnect.
+        self.dock_commit_draft_asked.clear();
         // Done-answering calls died too; a done after
         // reconnect is no dead call's and must not clear
         // an error raised since.
@@ -490,6 +560,33 @@ impl Koko {
         self.composer.skills_loading = false;
         self.composer.catalog_requested.clear();
         self.composer.workspace_line.clear();
+        // Composer sends in flight died with the socket and
+        // no SendFailed follows: a pending create left
+        // counted disables the send gate for the session
+        // (its draft already cleared), and a Sending bubble
+        // wedges its thread the same way. Settle both like
+        // their failure folds — the create's message back
+        // into its draft, bubbles failed with their
+        // retry/edit affordance. Accepted sends keep their
+        // state: their real event may still land.
+        if let Some(create) = self.composer.create_pending.take() {
+            self.pending_sends.remove(&create.message_id);
+            self.restore_failed_create(
+                create,
+                "Connection lost. Your message is saved.".to_string(),
+            );
+        }
+        let sending: Vec<String> = self
+            .pending_sends
+            .sends
+            .iter()
+            .filter(|send| matches!(send.state, koko_core::composer::PendingState::Sending))
+            .map(|send| send.message_id.clone())
+            .collect();
+        for message_id in sending {
+            self.pending_sends
+                .fail(&message_id, "Connection lost.".to_string());
+        }
         // Request card answer in flight: the card stays in
         // the stack, so it must be answerable again.
         self.requests.sending_id.clear();
@@ -620,7 +717,18 @@ impl Koko {
             // confirm must be retryable, not wedged.
             fork.sending = false;
         }
-        if let Some(handoff) = &mut self.shell.handoff {
+        // A hand-off create in flight died too: left
+        // pending, a later unrelated send failure naming
+        // that thread would settle a dialog it never
+        // asked, and the dialog itself stays sending.
+        if self.shell.pending_handoff_thread.take().is_some()
+            && let Some(handoff) = &mut self.shell.handoff
+        {
+            handoff.sending = false;
+            if handoff.error.is_empty() {
+                handoff.error = "Connection lost. Try again.".to_string();
+            }
+        } else if let Some(handoff) = &mut self.shell.handoff {
             handoff.sending = false;
         }
         // A login catch in flight falls back to the

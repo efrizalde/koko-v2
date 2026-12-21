@@ -33,7 +33,10 @@
 # Usage: check-perf-medians.sh [perf-gate-log]   (default stdin)
 # Exit 1: a median over its ceiling, a missing/duplicate/
 # unknown measurement, a missing/duplicate/drifted fixture
-# line, a FAIL line, or no final PASS line.
+# line, a FAIL line, no final PASS line, or any other
+# non-blank line (perf_gate prints exactly the fixture, the
+# five medians and the verdict; anything else is spliced or
+# drifted evidence, never silence).
 # Exit 2: usage error or unreadable input.
 set -u
 
@@ -410,7 +413,24 @@ while IFS= read -r line || [ -n "$line" ]; do
       fail=1
       continue ;;
     *": median "*" ms, budget "*" ms, "*) ;;
-    *) continue ;;
+    *)
+      # perf_gate prints exactly seven lines: the fixture,
+      # five medians and the verdict, all handled above. Any
+      # other non-blank line is spliced or drifted evidence
+      # the drift patterns above did not name -- a labelled
+      # verdict in another vocabulary ('result: ERROR',
+      # 'gate: ERROR', 'status: broken'), a canonical label
+      # with a bare space-separated value ('build_rows 999'),
+      # a statistic or elapsed synonym with a unitless value
+      # ('quartile: 999', 'wall time: 999'), a run-shape claim
+      # ('samples: 3', 'warmup: 0') -- and ignoring it let a
+      # log carrying it pass on the canonical lines alone.
+      # Blank lines stay inert: they claim nothing.
+      if [ -n "$trimmed" ]; then
+        echo "perf medians: unparseable line: $line" >&2
+        fail=1
+      fi
+      continue ;;
   esac
   if [ "$pass_line" -ne 0 ]; then
     echo "perf medians: measurement after 'perf gate: PASS' line" >&2

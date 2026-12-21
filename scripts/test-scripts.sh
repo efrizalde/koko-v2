@@ -6879,6 +6879,407 @@ cp "$ROOT/docs/release-perf-gate.md" "$q52cov/docs/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$q52cov"
 expect_status "q52 coverage fixture restored" 0
 
+echo "== q53 silent-pass gates =="
+# Danger/hazard/aborted/crash/timeout levels and bare
+# separator-less verdicts had no counter: an error-only log
+# in that vocabulary passed the ceiling.
+for verdict in 'danger: boom' 'hazard: boom' 'aborted: boom' \
+               'crash: boom' 'timeout: boom' 'check failed' \
+               'BUILD FAILED' 'FAILED'; do
+  printf 'check ok\n%s\n' "$verdict" > "$TMP/q53-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+  expect_status "exact verdict '$verdict' rejected" 1
+done
+# Advisory is a warning level: beside the canonical warning
+# it must push the count over the ceiling, and its plural
+# summary must floor.
+printf 'warning: canonical\nadvisory: boom\n' > "$TMP/q53-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+expect_status "exact advisory diagnostic counted" 1
+# Participle/tally summaries, roman numerals and spelled-out
+# repeat counts read as zero or one warning.
+for summary in 'warnings emitted: 5' 'warnings reported: five' \
+               'warnings detected 5' 'errors generated: 2' \
+               'warning tally: 5' 'warnings tally five' \
+               'warnings: V' 'warnings: XII' 'errors: II' \
+               'advisories: 5' \
+               'warning: x (repeated 5 times)' \
+               'warning repeated 5 times: x'; do
+  printf 'check ok\n%s\n' "$summary" > "$TMP/q53-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+  expect_status "exact summary '$summary' counted" 1
+done
+# The roman fold is a fold, not a blanket failure, and a
+# singular diagnostic message is not a roman summary:
+# "warning: x" twice is two warnings, not ten.
+printf 'check ok\nwarnings: I\n' > "$TMP/q53-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+expect_status "exact roman one under ceiling" 0
+printf 'warning: x\nwarning: y\n' > "$TMP/q53-exact.log"
+run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q53-exact.log"
+expect_status "exact singular x message not roman" 1
+expect_contains "exact singular x counted as two" "warnings: 2"
+# perf_gate prints exactly seven lines; any other non-blank
+# line spliced beside the canonical ones was ignored
+# outright, whatever vocabulary it used.
+for perf_extra in 'result: ERROR' 'gate: ERROR' \
+                  'status: broken' 'build_rows 999' \
+                  'snapshot fold 999' 'quartile: 999' \
+                  'wall time: 999' 'samples: 3' 'warmup: 0' \
+                  'seed: 42' 'render: 999'; do
+  { cat "$perf_log"; echo "$perf_extra"; } > "$TMP/q53-perf.log"
+  run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+    "$TMP/q53-perf.log"
+  expect_status "perf spliced line caught: $perf_extra" 1
+done
+# A blank line claims nothing and stays inert.
+{ cat "$perf_log"; echo; } > "$TMP/q53-perf.log"
+run bash "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$TMP/q53-perf.log"
+expect_status "perf blank line inert" 0
+
+echo "== quoted-text silent-pass gates =="
+# Quoted/commented text counted as live config: TOML multiline
+# strings, Inno block comments/#include/wrong-section values,
+# changelog headings in fences/HTML comments, and Rust char
+# literals/raw strings disabling block-comment stripping.
+QFIX="$TMP/quoted-version-fixture"
+mkdir -p "$QFIX/scripts/release" "$QFIX/crates/x" \
+  "$QFIX/apps/koko/data" "$QFIX/apps/koko/logic" \
+  "$QFIX/mvp/tauri/src-tauri" "$QFIX/packaging/windows"
+cp "$ROOT/scripts/release/check-version.sh" "$QFIX/scripts/release/"
+qfix_root() {
+  printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$QFIX/Cargo.toml"
+}
+qfix_member() {
+  printf '[package]\nname = "x"\nversion.workspace = true\n' \
+    > "$QFIX/crates/x/Cargo.toml"
+}
+qfix_root; qfix_member
+for f in apps/koko/data apps/koko/logic; do
+  printf '[package]\nname = "x"\nversion.workspace = true\n' \
+    > "$QFIX/$f/Cargo.toml"
+done
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
+  > "$QFIX/mvp/tauri/src-tauri/Cargo.toml"
+printf '{"version": "0.1.0"}\n' \
+  > "$QFIX/mvp/tauri/src-tauri/tauri.conf.json"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "quoted-text fixture consistent" 0
+# Inheritance that exists only inside a multiline description
+# inherits nothing; the line scans counted it as the real key.
+printf '[package]\nname = "x"\ndescription = """\nversion.workspace = true\n"""\n' \
+  > "$QFIX/crates/x/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "member inheritance in multiline string" 1
+printf "[package]\nname = \"x\"\ndescription = '''\nversion.workspace = true\n'''\n" \
+  > "$QFIX/crates/x/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "member inheritance in literal multiline string" 1
+printf '[package]\nname = "x"\ndescription = """\nversion.workspace = true\n"""\nversion.workspace = true\n' \
+  > "$QFIX/crates/x/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "multiline description beside real inheritance" 0
+qfix_member
+# A version carrier that exists only inside a multiline string.
+printf '[package]\nname = "koko-mvp"\ndescription = """\nversion = "0.1.0"\n"""\n' \
+  > "$QFIX/mvp/tauri/src-tauri/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "tauri version in multiline string" 1
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
+  > "$QFIX/mvp/tauri/src-tauri/Cargo.toml"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\ndescription = """\nversion = "0.1.0"\n"""\n' \
+  > "$QFIX/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "workspace version in multiline string" 1
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = """0.1.0"""\n' \
+  > "$QFIX/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "workspace version as multiline value" 1
+qfix_root
+# Unterminated strings are invalid TOML; the lines after one
+# are not live config however canonical they look.
+printf '[package]\nname = "x\ndescription = "y"\nversion.workspace = true\n' \
+  > "$QFIX/crates/x/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "unterminated single-line string" 1
+printf '[package]\nname = "x"\ndescription = """\nversion.workspace = true\n' \
+  > "$QFIX/crates/x/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "unterminated multiline string" 1
+# A """ mentioned in a comment or a single-line string opens
+# no multiline string.
+printf '[package]\nname = "x"\n# see """ docs\ndescription = "see \\"\\"\\" docs"\nversion.workspace = true\n' \
+  > "$QFIX/crates/x/Cargo.toml"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "multiline delimiter mentioned in comment/string" 0
+qfix_member
+# Inno: #include imports unseen redefinitions, defines inside
+# a block comment define nothing, and AppVersion outside
+# [Setup] stamps nothing.
+qfix_iss() { printf '%s\n' "$1" > "$QFIX/packaging/windows/koko.iss"; }
+iss_defines='#ifndef KokoVersion
+  #define KokoVersion "0.1.0"
+#endif
+#ifndef KokoVersionInfo
+  #define KokoVersionInfo "0.1.0.0"
+#endif'
+iss_setup='[Setup]
+AppVersion={#KokoVersion}
+VersionInfoVersion={#KokoVersionInfo}'
+qfix_iss "$iss_defines
+#include \"evil.iss\"
+$iss_setup"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "iss include unseen redefinition" 1
+qfix_iss "$iss_defines
+#emit \"AppVersion=9.9.9\"
+$iss_setup"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "iss emit unseen AppVersion" 1
+qfix_iss "/*
+$iss_defines
+*/
+$iss_setup"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "iss defines in block comment" 1
+qfix_iss "$iss_defines
+[Setup]
+AppName=Koko
+[Messages]
+AppVersion={#KokoVersion}
+VersionInfoVersion={#KokoVersionInfo}"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "iss AppVersion outside Setup section" 1
+qfix_iss "; note /* not a block
+$iss_defines
+/* old: #define KokoVersion \"9.9.9\" */
+$iss_setup"
+run bash "$QFIX/scripts/release/check-version.sh"
+expect_status "iss block comment beside real defines" 0
+rm "$QFIX/packaging/windows/koko.iss"
+# Changelog headings inside fences/HTML comments are example
+# text, not sections; a setext heading is a real section.
+DFIX="$TMP/quoted-dry-fixture"
+mkdir -p "$DFIX/scripts/release" "$DFIX/crates/x" \
+  "$DFIX/apps/koko/data" "$DFIX/apps/koko/logic" \
+  "$DFIX/mvp/tauri/src-tauri" "$DFIX/docs"
+cp "$ROOT/scripts/release/dry-run.sh" \
+  "$ROOT/scripts/release/check-version.sh" "$DFIX/scripts/release/"
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\nversion = "0.1.0"\n' > "$DFIX/Cargo.toml"
+for f in crates/x apps/koko/data apps/koko/logic; do
+  printf '[package]\nname = "x"\nversion.workspace = true\n' \
+    > "$DFIX/$f/Cargo.toml"
+done
+printf '[package]\nname = "koko-mvp"\nversion = "0.1.0"\n' \
+  > "$DFIX/mvp/tauri/src-tauri/Cargo.toml"
+printf '{"version": "0.1.0"}\n' \
+  > "$DFIX/mvp/tauri/src-tauri/tauri.conf.json"
+make_text "$DFIX/README.md" "not released"
+make_text "$DFIX/docs/release-checklist.md" "not release-ready"
+dfix_changelog() { printf '%s\n' "$1" > "$DFIX/CHANGELOG.md"; }
+git -C "$DFIX" init -q
+dfix_changelog '# Changelog
+
+Not released yet.
+
+```markdown
+## [Unreleased]
+```'
+run bash "$DFIX/scripts/release/dry-run.sh"
+expect_status "dry-run fenced-only Unreleased heading" 1
+dfix_changelog '# Changelog
+
+Not released yet.
+
+~~~
+## [Unreleased]
+~~~'
+run bash "$DFIX/scripts/release/dry-run.sh"
+expect_status "dry-run tilde-fenced-only Unreleased heading" 1
+dfix_changelog '# Changelog
+
+Not released yet.
+
+<!--
+## [Unreleased]
+-->'
+run bash "$DFIX/scripts/release/dry-run.sh"
+expect_status "dry-run commented-only Unreleased heading" 1
+dfix_changelog '# Changelog
+
+Not released yet.
+
+## [Unreleased]
+
+```markdown
+## [Unreleased]
+```
+
+- work'
+run bash "$DFIX/scripts/release/dry-run.sh"
+expect_status "dry-run real heading beside fenced example" 0
+dfix_changelog '# Changelog
+
+Not released yet.
+
+[Unreleased]
+---
+
+- work'
+run bash "$DFIX/scripts/release/dry-run.sh"
+expect_status "dry-run setext Unreleased heading" 0
+dfix_changelog '# Changelog
+
+Not released yet.
+
+## [Unreleased]
+
+[Unreleased]
+---'
+run bash "$DFIX/scripts/release/dry-run.sh"
+expect_status "dry-run ATX plus setext duplicate heading" 1
+# dry-run reads its own workspace version: a fake version in a
+# multiline string before the real key must not steer the
+# heading/tag checks to a version nothing carries.
+printf '[workspace]\nmembers = ["crates/x", "apps/koko/data", "apps/koko/logic"]\n\n[workspace.package]\ndescription = """\nversion = "9.9.9"\n"""\nversion = "0.1.0"\n' > "$DFIX/Cargo.toml"
+dfix_changelog '# Changelog
+
+Not released yet.
+
+## [Unreleased]
+
+- work'
+run bash "$DFIX/scripts/release/dry-run.sh"
+expect_status "dry-run multiline fake version ignored" 0
+expect_contains "dry-run tag check on real version" "no v0.1.0 tag"
+# A '"' char literal or a lone quote in a raw string left the
+# Rust comment stripper in string state for the rest of the
+# file, so a renamed measurement's old label inside a block
+# comment counted as present.
+CFIX="$TMP/quoted-covfix"
+mkdir -p "$CFIX/crates/koko-core/examples" "$CFIX/docs" \
+  "$CFIX/.github/workflows" "$CFIX/scripts/release"
+cp "$ROOT/docs/release-perf-gate.md" "$CFIX/docs/"
+cp "$ROOT/.github/workflows/ci.yml" "$CFIX/.github/workflows/"
+cp "$ROOT/scripts/release/measure-idle.sh" \
+  "$ROOT/scripts/release/check-perf-medians.sh" \
+  "$CFIX/scripts/release/"
+cfix_gate() { # <head-line>
+  { printf '%s\n' "$1"
+    printf '/* snapshot fold (1000 messages) */\n'
+    cat "$ROOT/crates/koko-core/examples/perf_gate.rs"
+  } > "$CFIX/crates/koko-core/examples/perf_gate.rs"
+  sed -i 's/measure("snapshot fold (1000 messages)"/measure("snapshot fold (10 messages)"/' \
+    "$CFIX/crates/koko-core/examples/perf_gate.rs"
+}
+cfix_gate "const QUOTE: char = '\"';"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "char literal keeps block comment stripped" 1
+cfix_gate 'const S: &str = r#"a " b"#;'
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "raw string quote keeps block comment stripped" 1
+{ printf "const QUOTE: char = '\"';\n"
+  printf 'const S: &str = r#"a " /* b"#;\n'
+  printf "fn f<'a>(x: &'a str) -> &'a str { x }\n"
+  cat "$ROOT/crates/koko-core/examples/perf_gate.rs"
+} > "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "char/raw/lifetime beside real measurements" 0
+# Comment strippers were quote-blind: a # or // inside a
+# quoted string truncated the line, hiding live config after
+# it -- a shell reassignment, a Rust shadow declaration, and
+# a YAML env hook in a flow mapping all passed unseen.
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+printf '\necho "x #"; seconds=5\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides idle reassignment" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf "\necho 'x #'; budget=99\n" \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "single-quoted hash hides budget reassignment" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\necho //x; seconds=5\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "shell slashes hide idle reassignment" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\n# seconds=5 in a comment\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "commented idle reassignment beside real default" 0
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+# select/getopts reassign with no var= text, like read/for.
+printf '\nselect seconds in 5; do break; done\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "select idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\ngetopts "s" seconds\n' \
+  >> "$CFIX/scripts/release/measure-idle.sh"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "getopts idle reassignment caught" 1
+cp "$ROOT/scripts/release/measure-idle.sh" "$CFIX/scripts/release/"
+printf '\nfn shadow3() { let _s = "x //"; let TURNS = 5; }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted slashes hide fixture shadow" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+printf '\nfn shadow4() { let _s = "x #"; let TURNS = 5; }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides fixture shadow" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+# A parameter or for binding shadows the fixture const with
+# no declaration keyword for the count to see.
+printf '\nfn shadow5(TURNS: i64) -> i64 { TURNS }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "parameter-shadowed fixture constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+printf '\nfn shadow6() { for REPS in 0..5 { let _ = REPS; } }\n' \
+  >> "$CFIX/crates/koko-core/examples/perf_gate.rs"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "for-shadowed repetition constant caught" 1
+cp "$ROOT/crates/koko-core/examples/perf_gate.rs" \
+  "$CFIX/crates/koko-core/examples/"
+sed -i '/check-perf-medians/i\        env: { NOTES: "a #", BASH_ENV: /tmp/evil.sh }' \
+  "$CFIX/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides step env hook" 1
+cp "$ROOT/.github/workflows/ci.yml" "$CFIX/.github/workflows/"
+python3 - "$CFIX/.github/workflows/ci.yml" <<'PYEOF'
+import sys
+path = sys.argv[1]
+s = open(path).read()
+s = s.replace('env:\n  CARGO_INCREMENTAL: "0"\n'
+              '  CARGO_TERM_COLOR: always\n',
+              'env: { NOTES: "a #", BASH_ENV: /tmp/evil.sh }\n', 1)
+open(path, "w").write(s)
+PYEOF
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "quoted hash hides workflow env hook" 1
+cp "$ROOT/.github/workflows/ci.yml" "$CFIX/.github/workflows/"
+# A doc honesty marker inside a fenced block is example
+# text, not a claim; a <!-- inside a fence opens nothing.
+sed -i 's/unmeasured/measured/g' "$CFIX/docs/release-perf-gate.md"
+printf '\n```\nunmeasured\n```\n' >> "$CFIX/docs/release-perf-gate.md"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "fenced-only honesty marker caught" 1
+cp "$ROOT/docs/release-perf-gate.md" "$CFIX/docs/"
+printf '\n```\n<!--\n```\n' >> "$CFIX/docs/release-perf-gate.md"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "fenced comment opener beside real markers" 0
+cp "$ROOT/docs/release-perf-gate.md" "$CFIX/docs/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
+expect_status "perf coverage fixture restored after quoted round" 0
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

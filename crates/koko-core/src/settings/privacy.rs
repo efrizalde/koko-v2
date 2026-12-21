@@ -326,6 +326,7 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     builder_append_ranges(text, &mut ranges);
     wifi_qr_ranges(text, &mut ranges);
     stdin_secret_ranges(text, &mut ranges);
+    password_command_ranges(text, &mut ranges);
     terraform_block_ranges(text, &mut ranges);
     encoded_separator_ranges(text, &mut ranges);
     obfuscated_name_ranges(text, &mut ranges);
@@ -924,6 +925,23 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 continue;
             }
         }
+        // A protocol-relative authority (`//user@host`)
+        // is userinfo the same way; without this the
+        // address shape claimed user and host whole.
+        if let Some(slashes) = text[..at].rfind("//") {
+            let boundary = text[..slashes].chars().next_back().is_none_or(|c| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '=' | '<')
+            });
+            let authority = &text[slashes + 2..at];
+            if boundary
+                && !authority.is_empty()
+                && !authority
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+            {
+                continue;
+            }
+        }
         // RFC atext: `first!last@…` is one local part;
         // stopping at `!` would mask only its tail and
         // leave the head of the address showing. Unicode
@@ -1034,10 +1052,139 @@ fn assignment_suffix_len(rest: &str) -> usize {
 /// rather than the secret itself.
 fn locator_suffix(suffix: &str) -> bool {
     suffix.rsplit(['-', '_', '.']).next().is_some_and(|last| {
-        ["file", "path", "dir", "env", "eval", "cmd", "command"]
+        [
+            "file", "path", "dir", "env", "eval", "cmd", "command", "stdin",
+        ]
+        .iter()
+        .any(|word| last.eq_ignore_ascii_case(word))
+    })
+}
+
+/// Whether a helper/askpass assignment value is a
+/// producer command (`credential-helper = echo …`,
+/// `password_askpass = '!echo …'`): the command
+/// assignment detector masks only its literal, so
+/// the plain assignment claim (which masked the
+/// `echo` and left the literal) must stand down.
+/// A bare helper value (`…_helper = hunter2…`)
+/// still masks whole.
+fn assignment_command_value(suffix: &str, value: &str) -> bool {
+    let helper = suffix.rsplit(['-', '_', '.']).next().is_some_and(|last| {
+        ["helper", "askpass", "extpass"]
             .iter()
             .any(|word| last.eq_ignore_ascii_case(word))
-    })
+    });
+    if !helper {
+        return false;
+    }
+    let value = value.trim_start_matches([' ', '\t']);
+    let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+    let value = value.strip_prefix('!').unwrap_or(value).trim_start();
+    let word_len = value
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_alphanumeric())
+        .map_or(value.len(), |(i, _)| i);
+    matches!(&value[..word_len], "echo" | "printf" | "yes" | "cat")
+}
+
+/// A command-substitution assignment value
+/// (`PASSWORD=$(echo …)`, `TOKEN=<(printf …)`,
+/// with a glued literal prefix/suffix): the
+/// command names where the secret lives and
+/// stays readable (`$(pass show …)`), only a
+/// producer literal inside it and any glued
+/// literal around it mask. Returns whether the
+/// value was claimed whole; a spaced prefix
+/// still goes through the plain assignment
+/// claim for its own first word.
+fn assignment_substitution_ranges(
+    text: &str,
+    value_at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let value = &text[value_at..];
+    let line = &value[..value.find('\n').unwrap_or(value.len())];
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let base = value_at + (line.len() - trimmed.len());
+    let Some(opener) = ["$(", "<("]
+        .iter()
+        .filter_map(|opener| trimmed.find(opener))
+        .min()
+    else {
+        return false;
+    };
+    let prefix = &trimmed[..opener];
+    if prefix.contains(['"', '\'', '`', '=', ';', '|', '&', '<', '>', '(', ')']) {
+        return false;
+    }
+    let attached = !prefix.chars().any(char::is_whitespace);
+    let mut at = opener;
+    loop {
+        // Matching close, quote-aware.
+        let inner_at = at + 2;
+        let bytes = trimmed.as_bytes();
+        let mut depth = 1usize;
+        let mut quote: Option<u8> = None;
+        let mut i = inner_at;
+        while i < bytes.len() && depth > 0 {
+            match quote {
+                Some(q) => {
+                    if bytes[i] == q {
+                        quote = None;
+                    } else if bytes[i] == b'\\' && q == b'"' {
+                        i += 1;
+                    }
+                }
+                None => match bytes[i] {
+                    b'"' | b'\'' => quote = Some(bytes[i]),
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        let close = if depth == 0 { i - 1 } else { trimmed.len() };
+        stdin_producer_ranges(&trimmed[inner_at..close], base + inner_at, ranges);
+        if !attached {
+            return false;
+        }
+        // A variable prefix names where part of
+        // the secret lives (`$VAULT$(echo …)`);
+        // a literal prefix is part of it.
+        let variable_prefix = prefix.starts_with('$')
+            && prefix[1..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '{' | '}'));
+        if at == opener && !prefix.is_empty() && !variable_prefix {
+            ranges.push(SensitiveRange {
+                start: base,
+                end: base + opener,
+            });
+        }
+        let after = if depth == 0 { close + 1 } else { trimmed.len() };
+        let rest = &trimmed[after..];
+        if rest.starts_with("$(") || rest.starts_with("<(") {
+            at = after;
+            continue;
+        }
+        // A glued literal suffix is part of the
+        // secret (`$(pass show x)tail99`).
+        let suffix_len = rest
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace()
+                    || matches!(c, ';' | ',' | '&' | '|' | '"' | '\'' | ')' | ']' | '}')
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        if suffix_len > 0 {
+            ranges.push(SensitiveRange {
+                start: base + after,
+                end: base + after + suffix_len,
+            });
+        }
+        return true;
+    }
 }
 
 /// Whether a component-only assignment name sits
@@ -1348,6 +1495,45 @@ fn assignment_path_value(name: &str, value: &str) -> bool {
         .any(|ext| lower.ends_with(ext))
 }
 
+/// A command namespace (`heroku auth:token`
+/// prints a token; it assigns nothing):
+/// `auth:` glued to a bare secret noun is
+/// the subcommand name, not a value. A real
+/// value after `auth:` still masks.
+fn assignment_namespace(name: &str, rest: &str, sep_len: usize) -> bool {
+    name == "AUTH"
+        && rest.starts_with(':')
+        && [
+            "token",
+            "password",
+            "passwd",
+            "secret",
+            "credentials",
+            "passphrase",
+        ]
+        .iter()
+        .any(|noun| {
+            rest[sep_len..].strip_prefix(noun).is_some_and(|tail| {
+                tail.chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+            })
+        })
+}
+
+/// A quoted prompt label (`-p 'Password: '`) puts
+/// the name inside quotes and the label's closing
+/// quote where a value would start; the command
+/// after it is not the secret. A quoted key
+/// (`{"password": "…"}`) still claims its value.
+fn assignment_prompt_label(text: &str, name_start: usize, quoted_key: bool, value: &str) -> bool {
+    !quoted_key
+        && text[..name_start]
+            .chars()
+            .next_back()
+            .is_some_and(|q| matches!(q, '"' | '\'') && value.trim_start().starts_with(q))
+}
+
 fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     for name in [
         "KEY",
@@ -1469,33 +1655,23 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             // marker is distinctive enough to claim it.
             let word_inside = word_inside
                 && !(name == "PWD" && &text[name_start..after] == "Pwd" && rest.starts_with("::"));
-            // A command namespace (`heroku auth:token`
-            // prints a token; it assigns nothing):
-            // `auth:` glued to a bare secret noun is
-            // the subcommand name, not a value. A real
-            // value after `auth:` still masks.
-            let namespace = name == "AUTH"
-                && rest.starts_with(':')
-                && [
-                    "token",
-                    "password",
-                    "passwd",
-                    "secret",
-                    "credentials",
-                    "passphrase",
-                ]
-                .iter()
-                .any(|noun| {
-                    rest[sep_len..].strip_prefix(noun).is_some_and(|tail| {
-                        tail.chars()
-                            .next()
-                            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-                    })
-                });
+            let namespace = assignment_namespace(name, rest, sep_len);
             let path_value = assignment_path_value(name, &rest[sep_len..]);
-            if !word_inside && sep_len > 0 && !locator_suffix && !namespace && !path_value {
+            let prompt_label =
+                assignment_prompt_label(text, name_start, quoted_key, &rest[sep_len..]);
+            if !word_inside
+                && sep_len > 0
+                && !locator_suffix
+                && !namespace
+                && !path_value
+                && !prompt_label
+                && !assignment_command_value(&text[after..after + consumed], &rest[sep_len..])
+            {
                 let colon = rest.starts_with([':', '\u{ff1a}']);
-                assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
+                let value_at = text.len() - rest.len() + sep_len;
+                if !assignment_substitution_ranges(text, value_at, ranges) {
+                    assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
+                }
             }
             from = sep_at.max(name_start + name.len());
         }
@@ -3780,13 +3956,118 @@ fn cookie_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Whether a username-only userinfo is opaque
+/// enough to be the credential itself: long, or
+/// digit-heavy / hex / case-alternating at a
+/// shorter length. Word-shaped usernames
+/// (`alice-smith-99`, `user.name.longer99`,
+/// `AlexanderSmith99`) stay readable.
+fn opaque_url_username(user: &str) -> bool {
+    if user.len() >= 20 {
+        return true;
+    }
+    let lower = user.to_ascii_lowercase();
+    // Percent-encoded email (`alice%40example.com`)
+    // and user:password (`alice%3Ahunter2`) are the
+    // same credential with the separator encoded.
+    if let Some(at) = lower.find("%40")
+        && at > 0
+        && lower[at + 3..].contains('.')
+    {
+        return true;
+    }
+    if let Some(at) = lower.find("%3a")
+        && at > 0
+        && at + 3 < user.len()
+    {
+        return true;
+    }
+    // Percent-encoding is not a disguise: the
+    // decoded username (`abcdefgh%2D12345678`,
+    // `%61bcdefgh12345678`, double-encoded
+    // `alice%253Ahunter2`) is judged as itself.
+    if user.contains('%') {
+        let bytes = user.as_bytes();
+        let mut decoded = String::with_capacity(user.len());
+        let mut i = 0;
+        let mut changed = false;
+        while i < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+            {
+                decoded.push(u8::try_from(hi * 16 + lo).map_or('?', char::from));
+                i += 3;
+                changed = true;
+            } else {
+                decoded.push(bytes[i] as char);
+                i += 1;
+            }
+        }
+        if changed && decoded.len() < user.len() {
+            return opaque_url_username(&decoded);
+        }
+    }
+    if !user
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '+'))
+    {
+        return false;
+    }
+    let letters = user.chars().filter(char::is_ascii_alphabetic).count();
+    let digits = user.chars().filter(char::is_ascii_digit).count();
+    let segments: Vec<&str> = user.split(['-', '_', '.', '~', '+']).collect();
+    if segments.len() == 1 {
+        // Digit-heavy (`abcdefgh123456`), hex
+        // (`deadbeefcafebabe`), or case-alternating
+        // (`AbCdEfGhIjKlMnOp`) with no word shape.
+        let transitions = user
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .zip(user.chars().filter(char::is_ascii_alphabetic).skip(1))
+            .filter(|(a, b)| a.is_ascii_lowercase() != b.is_ascii_lowercase())
+            .count();
+        (user.len() >= 12 && letters >= 6 && digits >= 4)
+            || (user.len() >= 16 && user.chars().all(|c| c.is_ascii_hexdigit()))
+            || (user.len() >= 14 && transitions >= 8)
+    } else {
+        // Separated segments are a name unless the
+        // whole is long and digit-heavy with an
+        // opaque segment (`abcdefgh_12345678`), or
+        // one segment is opaque on its own.
+        let stripped = letters + digits;
+        (stripped >= 16
+            && letters >= 6
+            && digits >= 6
+            && segments.iter().any(|segment| segment.len() >= 8))
+            || segments.iter().any(|segment| {
+                segment.len() >= 12
+                    && segment.chars().filter(char::is_ascii_alphabetic).count() >= 6
+                    && segment.chars().filter(char::is_ascii_digit).count() >= 4
+            })
+    }
+}
+
 /// URL userinfo passwords: `scheme://user:password@host`.
 /// The password masks even on a dotless host, where no email
 /// shape would have caught it.
 fn url_userinfo_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     let mut from = 0;
-    while let Some(at) = text[from..].find("://") {
-        let authority_start = from + at + 3;
+    while let Some(at) = text[from..].find("//") {
+        let slashes = from + at;
+        // A scheme authority (`https://…`) or a
+        // protocol-relative one (`//user@host` at a
+        // word boundary); slashes inside a path
+        // (`a//b@c`) are not an authority.
+        let boundary = text[..slashes].chars().next_back().is_none_or(|c| {
+            c == ':' || c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '=' | '<')
+        });
+        if !boundary {
+            from = slashes + 2;
+            continue;
+        }
+        let authority_start = slashes + 2;
         let authority_len = text[authority_start..]
             .char_indices()
             .find(|(_, c)| {
@@ -3795,18 +4076,37 @@ fn url_userinfo_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             .map_or(text.len() - authority_start, |(i, _)| i);
         let authority = &text[authority_start..authority_start + authority_len];
         if let Some(userinfo_end) = authority.rfind('@') {
-            match authority[..userinfo_end].find(':') {
+            let userinfo = &authority[..userinfo_end];
+            match userinfo.find(':') {
                 Some(colon) if colon + 1 < userinfo_end => {
                     ranges.push(SensitiveRange {
                         start: authority_start + colon + 1,
                         end: authority_start + userinfo_end,
                     });
+                    // An opaque username beside the
+                    // password is an API key in the
+                    // user slot; it masks with it.
+                    if opaque_url_username(&userinfo[..colon]) {
+                        ranges.push(SensitiveRange {
+                            start: authority_start,
+                            end: authority_start + colon,
+                        });
+                    }
                 }
-                // A long opaque username is the credential
-                // itself (`https://<token>@host`, the git
-                // token-in-URL spelling); a short one is
-                // just a username and stays readable.
-                None if userinfo_end >= 20 => {
+                // Username-only userinfo (or an empty
+                // password): an opaque username is
+                // the credential itself
+                // (`https://<token>@host`, the git
+                // token-in-URL spelling); a
+                // word-shaped one is just a username
+                // and stays readable.
+                Some(colon) if opaque_url_username(&userinfo[..colon]) => {
+                    ranges.push(SensitiveRange {
+                        start: authority_start,
+                        end: authority_start + colon,
+                    });
+                }
+                None if opaque_url_username(userinfo) => {
                     ranges.push(SensitiveRange {
                         start: authority_start,
                         end: authority_start + userinfo_end,
@@ -3931,6 +4231,24 @@ fn cli_splice_ranges(
     consumed
 }
 
+/// A CLI secret flag's value that names where the
+/// secret is read from (`-pass stdin`,
+/// `-pass env:DB_PASS`, `--secret-string
+/// file:///dev/stdin`), not the secret itself.
+fn cli_locator_value(value: &str) -> bool {
+    matches!(
+        value,
+        "stdin" | "/dev/stdin" | "/dev/null" | "@-" | "@/dev/stdin"
+    ) || value.starts_with("/dev/fd/")
+        || value.starts_with("file:/")
+        || value.strip_prefix("env:").is_some_and(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        || value
+            .strip_prefix("fd:")
+            .is_some_and(|fd| !fd.is_empty() && fd.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     let rest = &text[at..];
     let rest = rest.trim_start_matches([' ', '\t']);
@@ -3941,6 +4259,9 @@ fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     if let Some(q @ ('"' | '\'')) = rest.chars().next() {
         let inner = &rest[q.len_utf8()..];
         let inner = &inner[..inner.find(q).unwrap_or(inner.len())];
+        if cli_locator_value(inner) {
+            return;
+        }
         let after = at + q.len_utf8() + inner.len() + q.len_utf8();
         let spliced = cli_splice_ranges(text, after.min(text.len()), true, ranges);
         if inner.len() >= 4 || (spliced && !inner.is_empty()) {
@@ -3962,6 +4283,9 @@ fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
             c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&' | '<' | '>' | ')')
         })
         .map_or(rest.len(), |(i, _)| i);
+    if cli_locator_value(&rest[..len]) {
+        return;
+    }
     let spliced = rest[..len].chars().any(|c| c.is_ascii_alphanumeric())
         && cli_splice_ranges(text, at + len, false, ranges);
     if len >= 4 || (spliced && len > 0) {
@@ -4473,6 +4797,13 @@ fn net_mask_value(
                 .get(idx + 1)
                 .is_some_and(|next| text[next.start..next.end].starts_with([':', '='])))
     {
+        return;
+    }
+    // A substitution value (`password: $(echo …)`,
+    // `secret $(printf …)`): the command stays,
+    // its producer literal masks.
+    if raw.starts_with("$(") || raw.starts_with("<(") {
+        assignment_substitution_ranges(text, token.start, ranges);
         return;
     }
     let claimed = force
@@ -5221,7 +5552,13 @@ fn pair_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<Sens
     // chpasswd reads `user:password` pairs, often
     // piped in (`echo 'bob:…' | chpasswd`), so the
     // pair may sit before the command token.
-    if tokens.iter().any(|t| net_kw(text, *t) == "chpasswd") {
+    // newusers reads the same pair as the first
+    // fields of a passwd-format line
+    // (`bob:…:1000:1000::/home/bob:/bin/bash`), so
+    // its password field ends at the next colon.
+    let chpasswd = tokens.iter().any(|t| net_kw(text, *t) == "chpasswd");
+    let newusers = tokens.iter().any(|t| net_kw(text, *t) == "newusers");
+    if chpasswd || newusers {
         for token in tokens {
             let raw = &text[token.start..token.end];
             if raw.starts_with('-') {
@@ -5230,6 +5567,11 @@ fn pair_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<Sens
             if let Some(colon) = raw.find(':') {
                 let user = raw[..colon].trim_start_matches(['\'', '"']);
                 let pass = raw[colon + 1..].trim_end_matches(['\'', '"', ';', ',']);
+                let pass = if newusers && !chpasswd {
+                    pass.split(':').next().unwrap_or(pass)
+                } else {
+                    pass
+                };
                 if !user.is_empty()
                     && user
                         .chars()
@@ -5263,6 +5605,32 @@ fn pair_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<Sens
     }
 }
 
+/// Batch-mode password-file commands: mask the
+/// last positional when `-b` is present and no
+/// delete/verify/update flag is.
+fn batch_password_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    excluded: &[char],
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let flags: String = (i + 1..tokens.len())
+        .map(|j| &text[tokens[j].start..tokens[j].end])
+        .filter(|raw| raw.starts_with('-'))
+        .collect();
+    let pos: Vec<usize> = (i + 1..tokens.len())
+        .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+        .collect();
+    if flags.contains('b')
+        && !flags.contains(excluded)
+        && pos.len() >= 2
+        && let Some(last) = pos.last()
+    {
+        mask_cli_token(text, tokens, *last, ranges);
+    }
+}
+
 /// Account-creation commands: `htpasswd -b`,
 /// `openssl passwd`, Windows `net user`, `dscl -passwd`.
 fn account_command_ranges(
@@ -5272,31 +5640,14 @@ fn account_command_ranges(
     cmd: &str,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
-    // Positional (non-flag) token indices after i.
-    let positionals = |from: usize| -> Vec<usize> {
-        (from..tokens.len())
-            .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
-            .collect()
-    };
     match cmd {
-        "htpasswd" => {
-            // Batch mode takes the password as the
-            // last positional (`-nb user pass`,
-            // `-b file user pass`); delete/verify
-            // positionals name no new secret.
-            let flags: String = (i + 1..tokens.len())
-                .map(|j| &text[tokens[j].start..tokens[j].end])
-                .filter(|raw| raw.starts_with('-'))
-                .collect();
-            let pos = positionals(i + 1);
-            if flags.contains('b')
-                && !flags.contains(['D', 'v'])
-                && pos.len() >= 2
-                && let Some(last) = pos.last()
-            {
-                mask_cli_token(text, tokens, *last, ranges);
-            }
-        }
+        // Batch mode takes the password as the
+        // last positional (`htpasswd -nb user
+        // pass`, `mosquitto_passwd -b file user
+        // pass`); delete/verify/update
+        // positionals name no new secret.
+        "htpasswd" => batch_password_ranges(text, tokens, i, &['D', 'v'], ranges),
+        "mosquitto_passwd" => batch_password_ranges(text, tokens, i, &['D', 'U'], ranges),
         "openssl" if net_is(text, tokens, i + 1, "passwd") => {
             // `openssl passwd [-apr1|-6] [-salt x]
             // <password>…`; without an algorithm
@@ -5805,7 +6156,13 @@ fn config_command_ranges(
             let mut j = i + 2;
             while j < tokens.len() {
                 let raw = &text[tokens[j].start..tokens[j].end];
-                if matches!(raw, "--name" | "--vault-id" | "--encrypt-vault-id") {
+                // `--stdin-name <name>` labels the
+                // stdin plaintext; the name itself
+                // is not the secret.
+                if matches!(
+                    raw,
+                    "--name" | "--vault-id" | "--encrypt-vault-id" | "--stdin-name"
+                ) {
                     j += 2;
                     continue;
                 }
@@ -5858,7 +6215,57 @@ fn config_command_ranges(
                 }
             }
         }
-        _ => return config_extra_ranges(text, tokens, i, cmd, ranges),
+        _ => {
+            return config_credential_ranges(text, tokens, i, cmd, ranges)
+                || config_extra_ranges(text, tokens, i, cmd, ranges);
+        }
+    }
+    true
+}
+
+/// Poetry/dotnet credential slots: `poetry
+/// config pypi-token.<repo> <token>`, `poetry
+/// config http-basic.<repo> <user> <password>`,
+/// `dotnet nuget add source … -p <password>`.
+fn config_credential_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let positionals = |from: usize| -> Vec<usize> {
+        (from..tokens.len())
+            .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+            .collect()
+    };
+    match cmd {
+        "poetry" if net_is(text, tokens, i + 1, "config") => {
+            // `poetry config pypi-token.<repo>
+            // <token>` and `poetry config
+            // http-basic.<repo> <user> <password>`:
+            // the key names the credential slot.
+            let pos = positionals(i + 2);
+            if pos.len() >= 2 {
+                let key = net_kw(text, tokens[pos[0]]);
+                if secret_key_name(&key) {
+                    mask_cli_token(text, tokens, pos[1], ranges);
+                } else if key.starts_with("http-basic.") && pos.len() >= 3 {
+                    mask_cli_token(text, tokens, pos[2], ranges);
+                }
+            }
+        }
+        "dotnet" if net_is(text, tokens, i + 1, "nuget") => {
+            // `dotnet nuget add source <url> -u
+            // <user> -p <password>`: the short
+            // flag is the password only here.
+            for j in i + 2..tokens.len() {
+                if matches!(net_kw(text, tokens[j]).as_str(), "-p" | "--password") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        _ => return false,
     }
     true
 }
@@ -6542,7 +6949,12 @@ fn login_command_ranges(
             // pairs, the secret-named key claims its
             // value; `access_key_id` stays.
             for j in i + 2..tokens.len().saturating_sub(1) {
-                if secret_key_name(&net_kw(text, tokens[j])) {
+                // A flag is not a config key:
+                // `--password-command 'cat …'`
+                // names how the secret is produced.
+                if !text[tokens[j].start..tokens[j].end].starts_with('-')
+                    && secret_key_name(&net_kw(text, tokens[j]))
+                {
                     mask_cli_token(text, tokens, j + 1, ranges);
                 }
             }
@@ -7785,6 +8197,232 @@ fn wifi_qr_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// A boolean flag that is actually on: `--stdin`
+/// claims the pipe, `--stdin=false` names the
+/// opposite and stays readable.
+fn flag_enabled(lower: &str, name: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = lower[from..].find(name) {
+        let after = from + at + name.len();
+        let tail = &lower[after..];
+        let disabled = ["=false", "=no", "=off", "=0"].iter().any(|value| {
+            tail.starts_with(value)
+                && tail[value.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric())
+        });
+        if !disabled {
+            return true;
+        }
+        from = after;
+    }
+    false
+}
+
+/// Whether a word names stdin itself (`-`,
+/// `/dev/stdin`, `file:///dev/stdin`, `fd:0`): the
+/// locator, never the secret.
+fn stdin_locator(word: &str) -> bool {
+    let word = word.trim_matches(['\'', '"', ';', ',', ')']);
+    matches!(
+        word,
+        "-" | "stdin"
+            | "/dev/stdin"
+            | "file:///dev/stdin"
+            | "file:/dev/stdin"
+            | "/proc/self/fd/0"
+            | "fd:0"
+            | "@-"
+            | "@/dev/stdin"
+    )
+}
+
+/// The index after a flag's value word, stepping
+/// over a quoted value split across words
+/// (`-p 'Password: '`).
+fn skip_flag_value(words: &[&str], mut j: usize) -> usize {
+    if let Some(word) = words.get(j)
+        && let Some(q @ ('\'' | '"')) = word.chars().next()
+        && !(word.len() >= 2 && word.ends_with(q))
+    {
+        j += 1;
+        while j < words.len() && !words[j].ends_with(q) {
+            j += 1;
+        }
+    }
+    j + 1
+}
+
+/// `sudo` reads the password from stdin only with
+/// `-S`/`--stdin` among its own flags: `-s` is the
+/// shell, and an `-S` after the command word is
+/// that command's flag (`sudo ls -S` sorts).
+fn sudo_stdin(words: &[&str]) -> bool {
+    let Some(at) = words
+        .iter()
+        .position(|w| w.rsplit('/').next() == Some("sudo"))
+    else {
+        return false;
+    };
+    let mut j = at + 1;
+    while j < words.len() {
+        let word = words[j];
+        if word == "--" {
+            return false;
+        }
+        // `sudo FOO=bar cmd` assignments precede the
+        // command; they are not the command word.
+        if !word.starts_with('-') {
+            if word.contains('=') {
+                j += 1;
+                continue;
+            }
+            return false;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let (name, value) = long
+                .split_once('=')
+                .map_or((long, None), |(n, v)| (n, Some(v)));
+            if name == "stdin" {
+                return !matches!(value, Some("false" | "no" | "off" | "0"));
+            }
+            if value.is_none()
+                && matches!(
+                    name,
+                    "user"
+                        | "group"
+                        | "host"
+                        | "prompt"
+                        | "chdir"
+                        | "close-from"
+                        | "command-timeout"
+                        | "other-user"
+                        | "role"
+                        | "type"
+                        | "login-class"
+                )
+            {
+                j = skip_flag_value(words, j + 1);
+                continue;
+            }
+            j += 1;
+            continue;
+        }
+        // Short bundle: `-S`, `-Sn`, `-nS`. A flag
+        // taking a value (`-u root`) ends the bundle;
+        // its value is the next word when it is last.
+        let bundle = &word[1..];
+        if bundle.contains('S') {
+            return true;
+        }
+        if let Some(pos) = bundle
+            .char_indices()
+            .find(|(_, c)| matches!(c, 'u' | 'g' | 'h' | 'p' | 'C' | 'T' | 'D' | 'R' | 't' | 'U'))
+            .map(|(i, _)| i)
+            && pos + 1 == bundle.len()
+        {
+            j = skip_flag_value(words, j + 1);
+            continue;
+        }
+        j += 1;
+    }
+    false
+}
+
+/// A secret-named file flag fed from stdin
+/// (`--password-file /dev/stdin`,
+/// `--key-file=-`, `--vault-password-file
+/// /dev/stdin`, openvpn's `--auth-user-pass
+/// /dev/stdin`, wg's `private-key /dev/stdin`):
+/// the flag names where the secret lives, and
+/// stdin is where it is coming from. A real path
+/// (`--key-file=/etc/key`) and a non-secret file
+/// (`--config-file /dev/stdin`, `--author-file
+/// /dev/stdin`) stay locators.
+fn secret_file_stdin(words: &[&str]) -> bool {
+    for (j, word) in words.iter().enumerate() {
+        let word = word.trim_matches(['\'', '"', ';', ',']);
+        // Flag spellings, plus wg's bare
+        // `private-key <file>` positional.
+        let flag = word.strip_prefix('-').unwrap_or(word);
+        let flag = flag.strip_prefix('-').unwrap_or(flag);
+        let (name, attached) = flag
+            .split_once('=')
+            .map_or((flag, None), |(n, v)| (n, Some(v)));
+        let parts: Vec<&str> = name.split(['-', '_']).collect();
+        let secret = parts.iter().any(|part| {
+            matches!(
+                *part,
+                "password"
+                    | "passwd"
+                    | "passphrase"
+                    | "passcode"
+                    | "token"
+                    | "secret"
+                    | "credential"
+                    | "credentials"
+                    | "key"
+                    | "auth"
+                    | "netrc"
+                    | "pass"
+                    | "identity"
+            )
+        }) || matches!(
+            name,
+            "passwordfile"
+                | "passphrasefile"
+                | "tokenfile"
+                | "keyfile"
+                | "passfile"
+                | "tls-crypt"
+                | "tls-auth"
+        );
+        // The file suffix is one spelling; the bare
+        // secret flag fed from stdin is the same
+        // claim (`--key /dev/stdin`, openvpn's
+        // `--secret`/`--tls-crypt`, wg's
+        // `preshared-key -`, age's `--identity -`,
+        // gocryptfs's `-passfile -`).
+        let file_shaped = matches!(parts.last(), Some(&"file" | &"path"))
+            || matches!(
+                name,
+                "auth-user-pass"
+                    | "private-key"
+                    | "preshared-key"
+                    | "tls-crypt"
+                    | "tls-auth"
+                    | "key"
+                    | "secret"
+                    | "identity"
+                    | "passwordfile"
+                    | "passphrasefile"
+                    | "tokenfile"
+                    | "keyfile"
+                    | "passfile"
+            );
+        if !secret || !file_shaped || parts.contains(&"public") {
+            continue;
+        }
+        let value = attached.or_else(|| words.get(j + 1).copied());
+        if value.is_some_and(stdin_locator) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a short flag is fed from stdin, spaced
+/// (`-f /dev/stdin`) or attached (`-f-`).
+fn short_flag_stdin(words: &[&str], flag: &str) -> bool {
+    words
+        .windows(2)
+        .any(|pair| pair[0] == flag && stdin_locator(pair[1]))
+        || words
+            .iter()
+            .any(|w| w.strip_prefix(flag).is_some_and(stdin_locator))
+}
+
 /// Whether a command segment reads its secret from
 /// stdin (`sudo -S`, `docker login
 /// --password-stdin`, `gh auth login --with-token`,
@@ -7793,33 +8431,324 @@ fn wifi_qr_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 /// -stdin`, `kinit`, mysql's bare `-p` prompt).
 fn stdin_secret_consumer(segment: &str) -> bool {
     let lower = segment.to_ascii_lowercase();
-    let words: Vec<&str> = lower.split_whitespace().collect();
-    let has = |word: &str| words.contains(&word);
-    lower.contains("--password-stdin")
-        || lower.contains("--with-token")
+    // Raw words for the case-sensitive flag scans
+    // (`sudo -S` vs `-s`, `curl -K` vs `-k`).
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let lower_words: Vec<&str> = lower
+        .split_whitespace()
+        .map(|w| w.trim_matches(['\'', '"', ';', ',']))
+        .collect();
+    let has = |word: &str| lower_words.contains(&word);
+    let has_cmd = |name: &str| {
+        lower_words
+            .iter()
+            .any(|w| w.rsplit('/').next() == Some(name))
+    };
+    let short_bundle = |flag: char| {
+        words.iter().any(|w| {
+            w.starts_with('-') && !w.starts_with("--") && w.len() > 1 && w[1..].contains(flag)
+        })
+    };
+    flag_enabled(&lower, "--password-stdin")
+        || flag_enabled(&lower, "--with-token")
         || lower.contains("--passphrase-fd 0")
         || lower.contains("--passphrase-fd=0")
-        || (has("sudo") && has("-s"))
-        || (has("passwd") && has("--stdin"))
-        || (has("openssl") && has("passwd") && has("-stdin"))
-        || (has("htpasswd")
-            && words
-                .iter()
-                .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('i')))
-        || (has("smbpasswd") && has("-s"))
-        || has("kinit")
-        || ((has("mysql") || has("mariadb") || has("mysqladmin")) && has("-p"))
-        || (lower.contains("auth login") && has("--stdin"))
+        || sudo_stdin(&words)
+        || (has_cmd("passwd") && flag_enabled(&lower, "--stdin"))
+        || (has_cmd("openssl") && has_cmd("passwd") && has("-stdin"))
+        // `openssl enc -pass stdin`, `-passin fd:0`:
+        // the source word is the locator, the pipe
+        // carries the passphrase.
+        || (has_cmd("openssl")
+            && lower_words.windows(2).any(|pair| {
+                matches!(pair[0], "-pass" | "-passin" | "-passout")
+                    && matches!(pair[1], "stdin" | "fd:0")
+            }))
+        || (has_cmd("htpasswd") && short_bundle('i'))
+        || (has_cmd("smbpasswd") && short_bundle('s'))
+        || (has_cmd("mkpasswd") && (short_bundle('s') || flag_enabled(&lower, "--stdin")))
+        || has_cmd("kinit")
+        || (lower_words
+            .iter()
+            .any(|w| {
+                let base = w.rsplit('/').next().unwrap_or(w);
+                base.starts_with("mysql") || base.starts_with("mariadb")
+            })
+            && (has("-p") || has("--password")))
+        || (lower.contains("auth login") && flag_enabled(&lower, "--stdin"))
         // `echo … | cryptsetup luksOpen … -` reads
         // the passphrase from stdin; a key file path
         // (`--key-file=/root/key`) stays a locator.
-        || (has("cryptsetup")
+        || (has_cmd("cryptsetup")
             && (has("-") || lower.contains("--key-file=-") || lower.contains("--keyfile=-")))
         // `printf … | kubectl create secret generic
         // x --from-file=password=/dev/stdin`.
         || (lower.contains("create secret") && lower.contains("/dev/stdin"))
-        // `echo <token> | vault login -`.
-        || (has("vault") && has("login") && has("-"))
+        // `echo <token> | vault login -`, and a
+        // `key=-` value read from stdin
+        // (`vault kv put secret/db password=-`).
+        || (has_cmd("vault") && has_cmd("login") && has("-"))
+        || (has_cmd("vault")
+            && (has("write") || lower.contains(" kv "))
+            && lower_words
+                .iter()
+                .any(|w| w.split_once('=').is_some_and(|(_, v)| v == "-")))
+        // `sshpass -d 0` / `-f /dev/stdin` reads the
+        // password from the pipe; `-e`/`-p` do not.
+        || (has_cmd("sshpass")
+            && (lower_words.windows(2).any(|pair| {
+                (pair[0] == "-d" && pair[1] == "0")
+                    || (pair[0] == "-f" && stdin_locator(pair[1]))
+            }) || lower_words
+                .iter()
+                .any(|w| matches!(*w, "-d0" | "-f-" | "-f/dev/stdin"))))
+        // Password-store inserts that read stdin:
+        // `pass insert -m`, `gopass insert`,
+        // `secret-tool store`. A bare `pass insert`
+        // prompts on the tty and stays readable.
+        || (has_cmd("pass")
+            && has("insert")
+            && (short_bundle('m') || flag_enabled(&lower, "--multiline")))
+        || (has_cmd("gopass") && has("insert"))
+        || (has_cmd("secret-tool") && has("store"))
+        // `docker secret create <name> -` reads the
+        // secret value from stdin.
+        || ((has_cmd("docker") || has_cmd("podman"))
+            && has("secret")
+            && has("create")
+            && (has("-") || has("/dev/stdin")))
+        // `ssh-add -` reads key material from stdin.
+        || (has_cmd("ssh-add") && has("-"))
+        // `curl -K -` / `--config /dev/stdin` reads
+        // the config (user/password lines) from the
+        // pipe; `-k` is the insecure switch.
+        || (has_cmd("curl")
+            && (words.contains(&"-K-")
+                || words.windows(2).any(|pair| {
+                    ((pair[0].starts_with('-')
+                        && !pair[0].starts_with("--")
+                        && pair[0][1..].contains('K'))
+                        || pair[0] == "--config")
+                        && stdin_locator(pair[1])
+                })
+                || lower.contains("--config=-")
+                || lower.contains("--config=/dev/stdin")))
+        // `smbclient -A /dev/stdin` reads the auth
+        // file (username/password lines) from stdin.
+        || (has_cmd("smbclient")
+            && words
+                .windows(2)
+                .any(|pair| pair[0] == "-A" && stdin_locator(pair[1])))
+        // `ansible-vault encrypt_string --stdin-name
+        // <name>` reads the plaintext from stdin;
+        // the name is a label, not the secret.
+        || (lower.contains("encrypt_string") && lower.contains("--stdin-name"))
+        || stdin_secret_consumer_extra(segment)
+        || secret_file_stdin(&lower_words)
+}
+
+/// More stdin secret consumers: svn/Bitwarden/
+/// keytool stdin spellings, bare `passwd`,
+/// token-paste logins, `aws configure`, LDAP
+/// `-y`, and key-file flags fed from stdin.
+fn stdin_secret_consumer_extra(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let lower_words: Vec<&str> = lower
+        .split_whitespace()
+        .map(|w| w.trim_matches(['\'', '"', ';', ',']))
+        .collect();
+    let has = |word: &str| lower_words.contains(&word);
+    let has_cmd = |name: &str| {
+        lower_words
+            .iter()
+            .any(|w| w.rsplit('/').next() == Some(name))
+    };
+    // svn's `--password-from-stdin` and
+    // Bitwarden's `--passwordstdin` name the
+    // pipe outright, as do keytool/jarsigner's
+    // `:stdin` password modifiers
+    // (`-storepass:stdin`; `:env`/`:file` name
+    // where it lives and stay).
+    flag_enabled(&lower, "--password-from-stdin")
+    || flag_enabled(&lower, "--passwordstdin")
+    || lower.contains("pass:stdin")
+    // Bare `passwd [user]` prompts through PAM,
+    // which reads the pipe when there is no
+    // tty; its read-only/aging flags consume
+    // no password and stay readable.
+    || (has_cmd("passwd")
+        && lower_words
+            .iter()
+            .all(|w| !w.starts_with('-') || *w == "--stdin"))
+    // Token-paste logins read the credential
+    // from stdin when no token argument is
+    // given (`cargo login`, `terraform login`,
+    // `pulumi login`); help text and an
+    // explicit access-token flag do not.
+    || ((has_cmd("cargo") || has_cmd("terraform") || has_cmd("tofu"))
+        && has("login")
+        && !has("--help")
+        && !has("-help")
+        && !has("-h"))
+    || (has_cmd("pulumi")
+        && has("login")
+        && !lower.contains("--access-token")
+        && !has("--help")
+        && !has("-h"))
+    // `aws configure` prompts for the access
+    // key pair on stdin; `set`/`list`/`get`
+    // and the SSO flow take no secret there.
+    || (has_cmd("aws")
+        && has("configure")
+        && !has("set")
+        && !has("list")
+        && !has("get")
+        && !has("sso"))
+    // `rclone obscure -` and `systemd-creds
+    // encrypt - …` read the plaintext secret
+    // itself from stdin.
+    || (has_cmd("rclone") && has("obscure") && has("-"))
+    || (has_cmd("systemd-creds") && has("encrypt") && has("-"))
+    // `zfs load-key` prompts for the
+    // passphrase unless a key location names
+    // a file; `-L prompt` is the same claim.
+    || (has_cmd("zfs")
+        && (has("load-key") || has("change-key"))
+        && (has("prompt")
+            || !lower_words
+                .iter()
+                .any(|w| *w == "-l" || w.starts_with("--key-location"))))
+    // LDAP tools read the bind password from
+    // the `-y` file; stdin there is the pipe.
+    || ([
+        "ldapsearch",
+        "ldapwhoami",
+        "ldapmodify",
+        "ldapadd",
+        "ldapdelete",
+        "ldapmodrdn",
+        "ldappasswd",
+        "ldapcompare",
+    ]
+    .iter()
+    .any(|cmd| has_cmd(cmd))
+        && (words
+            .windows(2)
+            .any(|pair| pair[0] == "-y" && stdin_locator(pair[1]))
+            || words.iter().any(|w| {
+                w.strip_prefix("-y").is_some_and(stdin_locator)
+            })))
+    // Key-file flags whose name carries no
+    // secret word: ssh-keygen's `-f`,
+    // minisign/signify's `-s`, age's `-i`,
+    // each fed from stdin.
+    || ((has_cmd("ssh-keygen")
+        && short_flag_stdin(&words, "-f"))
+        || ((has_cmd("minisign") || has_cmd("signify"))
+            && short_flag_stdin(&words, "-s"))
+        || ((has_cmd("age") || has_cmd("rage"))
+            && short_flag_stdin(&words, "-i")))
+}
+
+/// The index just after the last top-level command
+/// separator (`;`, `&&`, `||`) in a producer
+/// segment: `cd /tmp && echo …` pipes the echo,
+/// not the cd. Quoted separators stay inside
+/// their literal (`echo 'a;b'`).
+fn producer_tail(segment: &str) -> usize {
+    let bytes = segment.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut separators = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == b'\\' && q == b'"' {
+                    i += 1;
+                }
+            }
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'\\' => i += 1,
+                b';' => separators.push(i + 1),
+                b'&' | b'|' if bytes.get(i + 1) == Some(&c) => {
+                    separators.push(i + 2);
+                    i += 1;
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    // A group closer alone after the last separator
+    // (`{ echo …; }`) is not a new command; the
+    // producer is the command before it.
+    separators
+        .into_iter()
+        .rev()
+        .find(|tail| {
+            !segment[*tail..]
+                .trim_matches([' ', '\t', '}', ')', ';'])
+                .is_empty()
+        })
+        .unwrap_or(0)
+}
+
+/// Mask one herestring word (`<<< <word>`): quoted
+/// masks inside, bare runs to whitespace or the
+/// next operator. A variable stays a locator.
+fn herestring_word_ranges(rest: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let trimmed = rest.trim_start();
+    let at = at + (rest.len() - trimmed.len());
+    if trimmed.is_empty() {
+        return;
+    }
+    // `<<< $(echo …)` prints the literal through
+    // the substitution; mask the producer inside.
+    if let Some(inner) = trimmed.strip_prefix("$(") {
+        let end = inner.rfind(')').unwrap_or(inner.len());
+        stdin_producer_ranges(&inner[..end], at + 2, ranges);
+        return;
+    }
+    if let Some(inner) = trimmed.strip_prefix("\"$(") {
+        let end = inner.rfind(')').unwrap_or(inner.len());
+        stdin_producer_ranges(&inner[..end], at + 3, ranges);
+        return;
+    }
+    // ANSI-C/locale quoting (`<<< $'…'`) is a
+    // literal, not a variable.
+    let unquoted = trimmed
+        .strip_prefix('$')
+        .filter(|tail| tail.starts_with(['"', '\'']))
+        .unwrap_or(trimmed);
+    let dollar = trimmed.len() - unquoted.len();
+    let len = if let Some(q @ ('"' | '\'')) = unquoted.chars().next() {
+        dollar
+            + unquoted[q.len_utf8()..]
+                .find(q)
+                .map_or(unquoted.len(), |close| q.len_utf8() + close + q.len_utf8())
+    } else {
+        trimmed
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+            .map_or(trimmed.len(), |(i, _)| i)
+    };
+    let raw = &trimmed[..len];
+    let (start, end) = if raw.len() >= 2 + dollar
+        && ((raw[dollar..].starts_with('"') && raw.ends_with('"'))
+            || (raw[dollar..].starts_with('\'') && raw.ends_with('\'')))
+    {
+        (at + dollar + 1, at + len - 1)
+    } else {
+        (at, at + len)
+    };
+    if end > start && !trimmed[start - at..end - at].starts_with(['$', '<', '*', '`']) {
+        ranges.push(SensitiveRange { start, end });
+    }
 }
 
 /// Mask the literal arguments of an `echo`/`printf`
@@ -7827,30 +8756,157 @@ fn stdin_secret_consumer(segment: &str) -> bool {
 /// consumer reads as its secret. Variables and
 /// command substitutions stay; a printf format
 /// string stays unless it is itself the literal.
+/// Prefixes that still print the same literal
+/// (`command echo`, `FOO=bar echo`, `(echo …)`,
+/// `yes …`) claim it the same way.
+/// The producer command after its prefixes:
+/// `(cmd, segment, at, rest, base)` where `rest`
+/// starts at the command word and `base` is its
+/// offset in the full text.
+fn producer_command(segment: &str, at: usize) -> (String, &str, usize, &str, usize) {
+    let tail = producer_tail(segment);
+    let segment = &segment[tail..];
+    let at = at + tail;
+    // An inner pipe (`(echo … | cat)`) ends the
+    // producer's own arguments.
+    let segment = match segment.find('|') {
+        Some(pipe) if !segment[..pipe].contains(['"', '\'']) => &segment[..pipe],
+        _ => segment,
+    };
+    let mut rest = segment;
+    let mut base = at;
+    // Strip subshell/group openers, command
+    // prefixes, and environment assignments.
+    let cmd = loop {
+        let trimmed = rest.trim_start_matches([' ', '\t', '(', '{']);
+        base += rest.len() - trimmed.len();
+        rest = trimmed;
+        // Quote-aware: `FOO='a b' echo …` is one
+        // assignment word, spaces and all.
+        let mut quote: Option<char> = None;
+        let word_len = rest
+            .char_indices()
+            .find(|(_, c)| match quote {
+                Some(q) => {
+                    if *c == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None => {
+                    if matches!(c, '"' | '\'') {
+                        quote = Some(*c);
+                        false
+                    } else {
+                        c.is_whitespace()
+                    }
+                }
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        let word = &rest[..word_len];
+        let name = word.rsplit('/').next().unwrap_or(word);
+        let assignment = word.split_once('=').is_some_and(|(key, _)| {
+            !key.is_empty()
+                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && key.chars().next().is_some_and(|c| !c.is_ascii_digit())
+        });
+        if matches!(name, "command" | "builtin" | "exec" | "env") || assignment {
+            base += word_len;
+            rest = &rest[word_len..];
+            if name == "env" {
+                // `env -i FOO=bar echo …`: env's own
+                // flags ride along; `-u NAME` takes
+                // the next word with it.
+                loop {
+                    let trimmed = rest.trim_start();
+                    let skipped = rest.len() - trimmed.len();
+                    let flag_len = trimmed
+                        .char_indices()
+                        .find(|(_, c)| c.is_whitespace())
+                        .map_or(trimmed.len(), |(i, _)| i);
+                    let flag = &trimmed[..flag_len];
+                    if !flag.starts_with('-') || flag == "-" {
+                        break;
+                    }
+                    base += skipped + flag_len;
+                    rest = &trimmed[flag_len..];
+                    if flag == "-u" {
+                        let trimmed = rest.trim_start();
+                        let skipped = rest.len() - trimmed.len();
+                        let value_len = trimmed
+                            .char_indices()
+                            .find(|(_, c)| c.is_whitespace())
+                            .map_or(trimmed.len(), |(i, _)| i);
+                        base += skipped + value_len;
+                        rest = &trimmed[value_len..];
+                    }
+                }
+            }
+            continue;
+        }
+        break name.to_string();
+    };
+    (cmd, segment, at, rest, base)
+}
+
 fn stdin_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
-    let trimmed = segment.trim_start();
-    let base = at + (segment.len() - trimmed.len());
-    let mut words = trimmed.split_whitespace();
-    let Some(word) = words.next() else { return };
-    let cmd = word.rsplit('/').next().unwrap_or(word);
-    if !matches!(cmd, "echo" | "printf") {
+    // A nested substitution prints its own literal
+    // (`echo $(echo …)`, `cat <(printf …)`).
+    for opener in ["$(", "<("] {
+        let mut from = 0;
+        while let Some(found) = segment[from..].find(opener) {
+            let inner_at = from + found + opener.len();
+            let inner = &segment[inner_at..];
+            let end = inner.rfind(')').unwrap_or(inner.len());
+            if end > 0 {
+                stdin_producer_ranges(&inner[..end], at + inner_at, ranges);
+            }
+            from = inner_at;
+        }
+    }
+    let (cmd, segment, at, rest, base) = producer_command(segment, at);
+    if !matches!(cmd.as_str(), "echo" | "printf" | "yes") {
+        // `cat <<< …`, `base64 -d <<< …`, `rev
+        // <<< …`: the herestring literal is what
+        // reaches the consumer, decoded or not.
+        if let Some(found) = rest.find("<<<") {
+            herestring_word_ranges(&rest[found + 3..], base + found + 3, ranges);
+        }
         return;
     }
+    producer_arg_ranges(&cmd, segment, at, rest, base, ranges);
+}
+
+/// Token spans after the producer command word.
+fn producer_arg_spans(segment: &str, at: usize, rest: &str, base: usize) -> Vec<(usize, usize)> {
     // Token spans after the command word.
-    let mut cursor = base + word.len();
+    let word_len = rest
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(rest.len(), |(i, _)| i);
+    let mut cursor = base + word_len;
+    let limit = at + segment.len();
     let mut args: Vec<(usize, usize)> = Vec::new();
-    while cursor < at + segment.len() {
+    while cursor < limit {
         let rest = &segment[cursor - at..];
         let skipped = rest.len() - rest.trim_start().len();
         cursor += skipped;
-        if cursor >= at + segment.len() {
+        if cursor >= limit {
             break;
         }
         let rest = &segment[cursor - at..];
+        // ANSI-C/locale quoting (`$'…'`, `$"…"`)
+        // is one argument, spaces and all.
+        let rest = rest
+            .strip_prefix('$')
+            .filter(|tail| tail.starts_with(['"', '\'']))
+            .unwrap_or(rest);
+        let quoted_at = segment[cursor - at..].len() - rest.len();
         let len = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
-            rest[q.len_utf8()..]
-                .find(q)
-                .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
+            quoted_at
+                + rest[q.len_utf8()..]
+                    .find(q)
+                    .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
         } else {
             rest.char_indices()
                 .find(|(_, c)| c.is_whitespace())
@@ -7859,29 +8915,98 @@ fn stdin_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRan
         args.push((cursor, cursor + len));
         cursor += len.max(1);
     }
+    args
+}
+
+/// Mask a producer's literal arguments.
+fn producer_arg_ranges(
+    cmd: &str,
+    segment: &str,
+    at: usize,
+    rest: &str,
+    base: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let args = producer_arg_spans(segment, at, rest, base);
     let mut first = true;
+    let mut in_substitution = false;
     for (start, end) in args {
         let raw = &segment[start - at..end - at];
+        // A substitution argument names where the
+        // value comes from (`echo $(cat file)`):
+        // skip it whole, closing paren and all. A
+        // literal producer inside it was claimed by
+        // the nested scan above.
+        if in_substitution {
+            in_substitution = !raw.contains(')');
+            continue;
+        }
+        if (raw.starts_with("$(") || raw.starts_with("<(")) && !raw[2..].contains(')') {
+            in_substitution = true;
+            continue;
+        }
+        // `printf -v var …` prints into the
+        // variable, not the pipe.
+        if cmd == "printf" && raw == "-v" {
+            return;
+        }
         if raw.starts_with('-')
-            && raw.len() <= 3
+            && raw.len() <= 4
             && raw[1..].chars().all(|c| c.is_ascii_alphabetic())
         {
             continue;
         }
-        let (value_start, value_end) = if raw.len() >= 2
+        // ANSI-C/locale quoting prints its literal
+        // like plain quoting (`echo $'…'`); the
+        // `$` is syntax, not a variable.
+        let raw = raw
+            .strip_prefix('$')
+            .filter(|tail| tail.starts_with(['"', '\'']))
+            .map_or(raw, |_| &raw[1..]);
+        let start = end - raw.len();
+        let (value_start, mut value_end) = if raw.len() >= 2
             && ((raw.starts_with('"') && raw.ends_with('"'))
                 || (raw.starts_with('\'') && raw.ends_with('\'')))
         {
             (start + 1, end - 1)
         } else {
-            (start, end)
+            // A subshell/group closer or separator
+            // glued to the literal is syntax
+            // (`(echo …)`), not part of the secret.
+            let trimmed = raw.trim_end_matches([')', '}', ';']);
+            (start, start + trimmed.len())
         };
+        if value_end < value_start {
+            value_end = value_start;
+        }
         let value = &segment[value_start - at..value_end - at];
         // A printf format (`'%s\n'`) is the template,
-        // not the secret; the arguments after it are.
+        // not the secret; the arguments after it
+        // are. A format carrying a literal beside
+        // its specs (`'hunter2 %s\n'`) prints that
+        // literal into the consumer too.
         if first && cmd == "printf" && value.contains('%') {
             first = false;
-            continue;
+            let mut literal = String::new();
+            let mut chars = value.chars().peekable();
+            while let Some(c) = chars.next() {
+                match c {
+                    '%' => {
+                        for spec in chars.by_ref() {
+                            if spec.is_ascii_alphabetic() || spec == '%' {
+                                break;
+                            }
+                        }
+                    }
+                    '\\' => {
+                        let _ = chars.next();
+                    }
+                    _ => literal.push(c),
+                }
+            }
+            if literal.chars().filter(char::is_ascii_alphanumeric).count() < 4 {
+                continue;
+            }
         }
         first = false;
         if !value.is_empty() && !value.starts_with(['$', '<', '*', '`']) {
@@ -7893,6 +9018,183 @@ fn stdin_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRan
     }
 }
 
+/// Split a line into pipeline commands at
+/// top-level `|`, `;`, `&&`, `||` (quoted and
+/// parenthesized operators stay inside their
+/// command). Each entry is the command span and
+/// whether a pipe joins it to the previous one.
+fn pipeline_commands(body: &str) -> Vec<(usize, usize, bool)> {
+    let bytes = body.as_bytes();
+    let mut commands = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut depth = 0usize;
+    let mut start = 0;
+    let mut piped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == b'\\' && q == b'"' {
+                    i += 1;
+                }
+            }
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'\\' => i += 1,
+                b'(' | b'{' => depth += 1,
+                b')' | b'}' => depth = depth.saturating_sub(1),
+                b'|' if depth == 0 => {
+                    commands.push((start, i, piped));
+                    if bytes.get(i + 1) == Some(&b'|') {
+                        piped = false;
+                        i += 1;
+                    } else {
+                        piped = true;
+                    }
+                    start = i + 1;
+                }
+                b'&' if depth == 0 && bytes.get(i + 1) == Some(&b'&') => {
+                    commands.push((start, i, piped));
+                    piped = false;
+                    i += 1;
+                    start = i + 1;
+                }
+                b';' if depth == 0 => {
+                    commands.push((start, i, piped));
+                    piped = false;
+                    start = i + 1;
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    commands.push((start, body.len(), piped));
+    commands
+}
+
+/// The heredoc delimiter after a `<<` at `at`
+/// (`<<EOF`, `<<- 'EOF'`), if the shape is one.
+fn heredoc_delimiter(body: &str, at: usize) -> Option<String> {
+    let rest = body[at + 2..].strip_prefix('-').unwrap_or(&body[at + 2..]);
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest);
+    let len = rest
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')))
+        .map_or(rest.len(), |(i, _)| i);
+    let word = &rest[..len];
+    if word.is_empty()
+        || !word
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    {
+        return None;
+    }
+    Some(word.to_string())
+}
+
+/// A heredoc feeding a stdin consumer: mask
+/// its body and return the line index after
+/// the delimiter, or `None` when the heredoc
+/// feeds no secret consumer.
+fn heredoc_ranges(
+    lines: &[(usize, &str)],
+    mut index: usize,
+    body: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Option<usize> {
+    // Heredoc: the body lines are the stdin
+    // (`sudo -S <<EOF`, `cat <<EOF | sudo -S`,
+    // `chpasswd <<EOF`). A password consumer
+    // reads the first line; a store/create
+    // consumer takes the whole body; chpasswd
+    // and newusers take a pair per line.
+    let heredoc_at = body.match_indices("<<").find_map(|(at, _)| {
+        (!body[at..].starts_with("<<<"))
+            .then(|| heredoc_delimiter(body, at).map(|delim| (at, delim)))
+            .flatten()
+    });
+    if let Some((at, delimiter)) = heredoc_at {
+        let lower = body.to_ascii_lowercase();
+        let pair_lines = lower.contains("chpasswd") || lower.contains("newusers");
+        let pipe_consumer = pipeline_commands(body)
+            .iter()
+            .skip(1)
+            .any(|(start, end, piped)| *piped && stdin_secret_consumer(&body[*start..*end]));
+        if pair_lines || stdin_secret_consumer(&body[..at]) || pipe_consumer {
+            let whole_body = [
+                "insert",
+                "secret create",
+                "secret-tool",
+                "vault",
+                "encrypt_string",
+            ]
+            .iter()
+            .any(|word| lower.contains(word))
+                // `aws configure` prompts line by
+                // line; the secret key is not the
+                // first answer.
+                || lower.contains("aws configure");
+            let mut masked_first = false;
+            while index < lines.len() {
+                let (body_start, body_line) = lines[index];
+                index += 1;
+                if body_line.trim() == delimiter {
+                    break;
+                }
+                let trimmed = body_line.trim();
+                if trimmed.is_empty() || (masked_first && !whole_body && !pair_lines) {
+                    continue;
+                }
+                let at = body_start + (body_line.len() - body_line.trim_start().len());
+                if pair_lines {
+                    // `user:password[:…]`: the
+                    // password field only, the
+                    // account name stays.
+                    if let Some(colon) = trimmed.find(':') {
+                        let pass = &trimmed[colon + 1..];
+                        let pass = if lower.contains("newusers") {
+                            pass.split(':').next().unwrap_or(pass)
+                        } else {
+                            pass
+                        };
+                        if pass.len() >= 4 && !pass.starts_with(['$', '<', '*']) {
+                            ranges.push(SensitiveRange {
+                                start: at + colon + 1,
+                                end: at + colon + 1 + pass.len(),
+                            });
+                        }
+                    }
+                } else if trimmed.starts_with("$(") {
+                    stdin_producer_ranges(
+                        trimmed
+                            .strip_prefix("$(")
+                            .unwrap_or(trimmed)
+                            .trim_end_matches(')'),
+                        at + 2,
+                        ranges,
+                    );
+                } else if !trimmed.starts_with(['$', '<', '*', '`'])
+                    || trimmed[1..].starts_with(['"', '\''])
+                {
+                    ranges.push(SensitiveRange {
+                        start: at,
+                        end: at + trimmed.len(),
+                    });
+                }
+                masked_first = true;
+            }
+            return Some(index);
+        }
+    }
+    None
+}
+
 /// Secrets piped or herestring-fed into a command
 /// that reads them from stdin (`echo … | sudo -S`,
 /// `docker login --password-stdin <<< …`): no flag
@@ -7900,55 +9202,348 @@ fn stdin_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRan
 /// on the other side of the pipe does. The same
 /// echo into `grep`/`tee`/`base64` stays readable.
 fn stdin_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut lines: Vec<(usize, &str)> = Vec::new();
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let body = line.trim_end_matches(['\n', '\r']);
-        let line_start = offset;
+        lines.push((offset, line.trim_end_matches(['\n', '\r'])));
         offset += line.len();
-        if let Some(at) = body.find("<<<") {
-            if stdin_secret_consumer(&body[..at]) {
-                let rest = body[at + 3..].trim_start();
-                let rest_at = line_start + (body.len() - rest.len());
-                if !rest.is_empty() {
-                    // One word: quoted masks inside,
-                    // bare runs to whitespace.
-                    let len = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
-                        rest[q.len_utf8()..]
-                            .find(q)
-                            .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
-                    } else {
-                        rest.char_indices()
-                            .find(|(_, c)| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
-                            .map_or(rest.len(), |(i, _)| i)
-                    };
-                    let raw = &rest[..len];
-                    let (start, end) = if raw.len() >= 2
-                        && ((raw.starts_with('"') && raw.ends_with('"'))
-                            || (raw.starts_with('\'') && raw.ends_with('\'')))
-                    {
-                        (rest_at + 1, rest_at + len - 1)
-                    } else {
-                        (rest_at, rest_at + len)
-                    };
-                    if end > start && !text[start..end].starts_with(['$', '<', '*']) {
-                        ranges.push(SensitiveRange { start, end });
+    }
+    let mut index = 0;
+    while index < lines.len() {
+        let (line_start, body) = lines[index];
+        index += 1;
+        if let Some(next) = heredoc_ranges(&lines, index, body, ranges) {
+            index = next;
+            continue;
+        }
+        // Process substitution feeds stdin without a
+        // pipe (`sudo -S < <(echo …)`).
+        if let Some(at) = body.find("<(")
+            && stdin_secret_consumer(&body[..at])
+        {
+            let inner = &body[at + 2..];
+            let end = inner.rfind(')').unwrap_or(inner.len());
+            stdin_producer_ranges(&inner[..end], line_start + at + 2, ranges);
+            continue;
+        }
+        if let Some(at) = body.find("<<<")
+            && stdin_secret_consumer(&body[..at])
+        {
+            herestring_word_ranges(&body[at + 3..], line_start + at + 3, ranges);
+            continue;
+        }
+        // Output process substitution feeds the
+        // consumer without a pipe either
+        // (`echo … > >(sudo -S)`); the literal
+        // sits in the producer before the redirect.
+        if let Some(at) = body.find(">(") {
+            let inner = &body[at + 2..];
+            let end = inner.rfind(')').unwrap_or(inner.len());
+            if stdin_secret_consumer(&inner[..end]) {
+                let producer = body[..at].trim_end_matches([' ', '\t', '>']);
+                stdin_producer_ranges(producer, line_start, ranges);
+                continue;
+            }
+        }
+        // A herestring feeding a pipeline producer
+        // (`cat <<< … | sudo -S`) falls through to
+        // the pipeline claim below.
+        // Producer | … | consumer: any piped command
+        // after the pipeline's first may be the
+        // consumer (`echo … | tee log | sudo -S`);
+        // the literal sits in the first command.
+        let commands = pipeline_commands(body);
+        let mut pipeline_start = 0;
+        for (j, (start, end, piped)) in commands.iter().enumerate() {
+            if !piped {
+                pipeline_start = j;
+                continue;
+            }
+            if stdin_secret_consumer(&body[*start..*end]) {
+                let (first_start, first_end, _) = commands[pipeline_start];
+                stdin_producer_ranges(
+                    &body[first_start..first_end],
+                    line_start + first_start,
+                    ranges,
+                );
+            }
+        }
+    }
+}
+
+/// A password-producing command flag
+/// (`--password-command 'echo …'`, borg's
+/// `--passcommand`, gocryptfs's `-extpass`): the
+/// command's stdout is the password, so an
+/// echo/printf literal inside it is the secret.
+/// A command that reads it from elsewhere
+/// (`pass show …`, `cat /dev/stdin`) stays.
+fn password_command_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for flag in [
+        "--password-command",
+        "--passcommand",
+        "--passphrase-command",
+        "--secret-command",
+        "--token-command",
+        "--credential-command",
+        "--auth-command",
+        "--api-key-command",
+        "--password-cmd",
+        "--askpass",
+        "--extpass",
+        "-extpass",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(flag) {
+            let start = from + at;
+            from = start + flag.len();
+            let rest = &text[start + flag.len()..];
+            let rest = rest.trim_start_matches([' ', '\t', '=']);
+            let value_at = text.len() - rest.len();
+            if let Some((inner_start, inner_end, _)) = quoted_segment(text, value_at) {
+                stdin_producer_ranges(&text[inner_start..inner_end], inner_start, ranges);
+            }
+        }
+    }
+    password_command_assignment_ranges(text, &lower, ranges);
+}
+
+/// Whether a command-key stem names a secret:
+/// a component (`api_key_command`, `tokenCmd`,
+/// `BORG_PASSCOMMAND`) or a glued long word
+/// (`mypasswordcommand`). Short glued tails are
+/// ordinary words (`compasscommand`,
+/// `monkey_command`, `keyboard_command`).
+fn secret_command_stem(stem: &str) -> bool {
+    const SECRET: &[&str] = &[
+        "password",
+        "passwd",
+        "passphrase",
+        "passcode",
+        "pass",
+        "secret",
+        "token",
+        "credential",
+        "credentials",
+        "auth",
+        "oauth",
+        "key",
+        "pin",
+        "otp",
+        "totp",
+        "mfa",
+        "bearer",
+        "session",
+        "cookie",
+        "signature",
+        "csrf",
+        "jwt",
+        "psk",
+        "cred",
+        "creds",
+        "pw",
+        "sid",
+    ];
+    let lower = stem.to_ascii_lowercase();
+    let mut components: Vec<String> = Vec::new();
+    for part in stem.split(['-', '_', '.']) {
+        // Camel boundaries only (`tokenCmd`,
+        // `apiKey`); an all-caps component
+        // (`SECRET`, `BORG_PASS`) is one word.
+        let chars: Vec<char> = part.chars().collect();
+        let mut word = String::new();
+        for (i, c) in chars.iter().enumerate() {
+            let boundary = c.is_ascii_uppercase()
+                && !word.is_empty()
+                && (chars[i - 1].is_ascii_lowercase()
+                    || chars.get(i + 1).is_some_and(char::is_ascii_lowercase)
+                        && chars[i - 1].is_ascii_uppercase()
+                        && word.len() > 1);
+            if boundary {
+                components.push(word.to_ascii_lowercase());
+                word = String::new();
+            }
+            word.push(*c);
+        }
+        if !word.is_empty() {
+            components.push(word.to_ascii_lowercase());
+        }
+    }
+    if components.iter().any(|c| SECRET.contains(&c.as_str())) {
+        return true;
+    }
+    [
+        "password",
+        "passphrase",
+        "passcode",
+        "passwd",
+        "secret",
+        "token",
+        "credential",
+        "signature",
+    ]
+    .iter()
+    .any(|word| lower.len() > word.len() && lower.ends_with(word))
+}
+
+/// Mask a secret command's producer literal,
+/// including the git-helper function spelling
+/// (`!f() { echo …; }; f`): each brace/semicolon
+/// piece that is a bare producer claims its
+/// literal, while an assignment-shaped piece
+/// (`echo username=alice`) is left to the
+/// assignment claim for its secret names.
+fn secret_command_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    stdin_producer_ranges(segment, at, ranges);
+    if !segment.contains('{') {
+        return;
+    }
+    let mut offset = 0;
+    for piece in segment.split([';', '{']) {
+        let trimmed = piece.trim_start_matches([' ', '\t', '}', ')']);
+        let piece_at = at + offset + (piece.len() - trimmed.len());
+        let word_len = trimmed
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_alphanumeric())
+            .map_or(trimmed.len(), |(i, _)| i);
+        let producer = matches!(&trimmed[..word_len], "echo" | "printf" | "yes" | "cat");
+        let assignment_shaped = trimmed[word_len..]
+            .split_whitespace()
+            .next()
+            .is_some_and(|arg| arg.contains('='));
+        if producer && !assignment_shaped {
+            stdin_producer_ranges(trimmed, piece_at, ranges);
+        }
+        offset += piece.len() + 1;
+    }
+}
+
+/// The assignment spelling of a secret-producing
+/// command (`BORG_PASSCOMMAND='echo …'`,
+/// `RESTIC_PASSWORD_COMMAND="echo …"`,
+/// `passphrase_command: echo …`,
+/// `TOKEN_COMMAND='echo …'`, `SSH_ASKPASS=…`,
+/// `credential.helper = !echo …`, a JSON/YAML
+/// key, a quoted flag value): the locator suffix
+/// kept the whole value readable, echo literal
+/// and all. Only a producer literal inside the
+/// value masks; a command reading the secret
+/// from elsewhere (`pass show …`) stays. An
+/// ordinary command key (`build_command`,
+/// `monkey_command`) is not claimed.
+fn password_command_assignment_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRange>) {
+    for suffix in ["command", "cmd", "eval", "askpass", "helper", "extpass"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(suffix) {
+            let suffix_start = from + at;
+            let suffix_end = suffix_start + suffix.len();
+            from = suffix_end;
+            // The suffix ends the key: a glued or
+            // hyphenated continuation
+            // (`passcommander`, `password-command-file`)
+            // is a different key.
+            let after_ok = text[suffix_end..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'));
+            if !after_ok {
+                continue;
+            }
+            // The full key name, walking back over
+            // its components (`BORG_PASSCOMMAND`,
+            // `credential.helper`, `--token-command`).
+            let name_start = text[..suffix_start]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let stem = &text[name_start..suffix_start];
+            let bare_helper = suffix == "helper" && stem.is_empty();
+            let claimed = match suffix {
+                "askpass" => {
+                    stem.is_empty()
+                        || stem.ends_with(['_', '-', '.'])
+                        || matches!(stem.to_ascii_lowercase().as_str(), "ssh" | "sudo" | "git")
+                }
+                "extpass" => stem.is_empty() || stem.ends_with(['_', '-', '.']),
+                "helper" => bare_helper || secret_command_stem(stem),
+                _ => secret_command_stem(stem),
+            };
+            if !claimed {
+                continue;
+            }
+            let rest = &text[suffix_end..];
+            let spaced = rest.starts_with([' ', '\t']);
+            // A quoted key's closing quote sits
+            // between the name and its separator.
+            let rest = rest
+                .trim_start_matches([' ', '\t'])
+                .strip_prefix(['"', '\''])
+                .map_or(rest.trim_start_matches([' ', '\t']), |rest| {
+                    rest.trim_start_matches([' ', '\t'])
+                });
+            let value = rest
+                .strip_prefix('=')
+                .filter(|tail| !tail.starts_with('='))
+                .or_else(|| {
+                    rest.strip_prefix(':')
+                        .filter(|tail| !tail.starts_with([':', '/']))
+                })
+                .or_else(|| {
+                    // A quoted flag value
+                    // (`--token-command 'echo …'`,
+                    // `git config credential.helper
+                    // '!echo …'`) and a bare git
+                    // helper bang (`helper !echo …`)
+                    // carry no separator.
+                    let trimmed = rest.trim_start_matches([' ', '\t']);
+                    let quoted = quoted_segment(text, text.len() - trimmed.len()).is_some();
+                    (spaced && (quoted || trimmed.starts_with('!'))).then_some(trimmed)
+                });
+            let Some(value) = value else {
+                continue;
+            };
+            let value = value.trim_start_matches([' ', '\t']);
+            let value_at = text.len() - value.len();
+            if let Some((inner_start, inner_end, _)) = quoted_segment(text, value_at) {
+                let inner = &text[inner_start..inner_end];
+                if bare_helper && !inner.starts_with('!') {
+                    continue;
+                }
+                let bang = usize::from(inner.starts_with('!'));
+                secret_command_producer_ranges(&inner[bang..], inner_start + bang, ranges);
+                continue;
+            }
+            // Unquoted config value: the command
+            // runs to the end of the line (a `;`
+            // or `&&` ends it sooner, unless a
+            // helper function body spans them).
+            // A lone trailing quote is the
+            // enclosing string's
+            // (`Environment="…=echo …"`), not
+            // part of the command.
+            let mut end = value.find('\n').unwrap_or(value.len());
+            if !value[..end].contains('{') {
+                for sep in [";", " && ", " || "] {
+                    if let Some(at) = value[..end].find(sep) {
+                        end = end.min(at);
                     }
                 }
             }
-            continue;
-        }
-        // Producer | … | consumer: the consumer must
-        // sit after a pipe, the producer before the
-        // first one.
-        let Some(first_pipe) = body.find('|') else {
-            continue;
-        };
-        if body[first_pipe..].starts_with("||") {
-            continue;
-        }
-        let consumer_at = body.rfind('|').unwrap_or(first_pipe);
-        if stdin_secret_consumer(&body[consumer_at + 1..]) {
-            stdin_producer_ranges(&body[..first_pipe], line_start, ranges);
+            let mut segment = value[..end].trim_end();
+            for quote in ['"', '\''] {
+                if segment.ends_with(quote) && segment.matches(quote).count() == 1 {
+                    segment = segment[..segment.len() - 1].trim_end();
+                }
+            }
+            if bare_helper && !segment.starts_with('!') {
+                continue;
+            }
+            let bang = usize::from(segment.starts_with('!'));
+            if segment.len() > bang {
+                secret_command_producer_ranges(&segment[bang..], value_at + bang, ranges);
+            }
         }
     }
 }
@@ -12074,6 +13669,476 @@ mod tests {
     }
 
     #[test]
+    fn stdin_piped_secret_forms_mask() {
+        for (text, expected) in [
+            // sudo's stdin spellings: long flag and
+            // short bundles, flags after -u's value.
+            (
+                "echo hunter2secret | sudo --stdin apt update",
+                format!("echo {MASK} | sudo --stdin apt update"),
+            ),
+            (
+                "echo hunter2secret | sudo -Sn apt update",
+                format!("echo {MASK} | sudo -Sn apt update"),
+            ),
+            (
+                "echo hunter2secret | sudo -p 'Password: ' -S ls",
+                format!("echo {MASK} | sudo -p 'Password: ' -S ls"),
+            ),
+            (
+                "echo hunter2secret | sudo -u root -S ls",
+                format!("echo {MASK} | sudo -u root -S ls"),
+            ),
+            // Source-word consumers: the locator word
+            // stays, the piped literal masks.
+            (
+                "echo hunter2secret | openssl enc -aes-256-cbc -pass stdin -in f",
+                format!("echo {MASK} | openssl enc -aes-256-cbc -pass stdin -in f"),
+            ),
+            (
+                "echo hunter2secret | openssl pkcs12 -passin fd:0 -in f.p12",
+                format!("echo {MASK} | openssl pkcs12 -passin fd:0 -in f.p12"),
+            ),
+            (
+                "echo hunter2secret | gpg --batch --passphrase-file /dev/stdin -c file",
+                format!("echo {MASK} | gpg --batch --passphrase-file /dev/stdin -c file"),
+            ),
+            (
+                "echo hunter2secret | sshpass -d 0 ssh bob@host99",
+                format!("echo {MASK} | sshpass -d 0 ssh bob@host99"),
+            ),
+            (
+                "echo hunter2secret | sshpass -f /dev/stdin ssh bob@host99",
+                format!("echo {MASK} | sshpass -f /dev/stdin ssh bob@host99"),
+            ),
+            (
+                "echo hunter2secret | mkpasswd -s",
+                format!("echo {MASK} | mkpasswd -s"),
+            ),
+            (
+                "echo hunter2secret | secret-tool store --label=mail service mail",
+                format!("echo {MASK} | secret-tool store --label=mail service mail"),
+            ),
+            (
+                "echo hunter2secret | pass insert -m mail/bob",
+                format!("echo {MASK} | pass insert -m mail/bob"),
+            ),
+            (
+                "echo hunter2secret | gopass insert mail/bob",
+                format!("echo {MASK} | gopass insert mail/bob"),
+            ),
+            (
+                "echo hunter2secret | docker secret create dbpass -",
+                format!("echo {MASK} | docker secret create dbpass -"),
+            ),
+            (
+                "echo hunter2secret | vault kv put secret/db password=-",
+                "echo ".to_string() + MASK + " | vault kv put secret/db password=-",
+            ),
+            (
+                "echo hunter2secret | cryptsetup luksOpen --key-file=/dev/stdin /dev/sda vault",
+                format!("echo {MASK} | cryptsetup luksOpen --key-file=/dev/stdin /dev/sda vault"),
+            ),
+            (
+                "printf 'user = \"bob:hunter2secret\"' | curl -K - https://x99.test",
+                format!("printf '{MASK}' | curl -K - https://x99.test"),
+            ),
+            (
+                "echo hunter2secret | curl --netrc-file /dev/stdin https://x99.test",
+                format!("echo {MASK} | curl --netrc-file /dev/stdin https://x99.test"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_secret_file_forms_mask() {
+        for (text, expected) in [
+            (
+                "echo hunter2secret | ansible-vault encrypt_string --stdin-name db_password",
+                format!("echo {MASK} | ansible-vault encrypt_string --stdin-name db_password"),
+            ),
+            (
+                "echo hunter2secret | ansible-playbook --vault-password-file /dev/stdin site.yml",
+                format!("echo {MASK} | ansible-playbook --vault-password-file /dev/stdin site.yml"),
+            ),
+            (
+                "echo hunter2secret | openvpn --config vpn.ovpn --auth-user-pass /dev/stdin",
+                format!("echo {MASK} | openvpn --config vpn.ovpn --auth-user-pass /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | wg set wg0 private-key /dev/stdin",
+                format!("echo {MASK} | wg set wg0 private-key /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | tool --token-file /dev/stdin run",
+                format!("echo {MASK} | tool --token-file /dev/stdin run"),
+            ),
+            (
+                "echo hunter2secret | restic -r repo99 --password-file=- backup /data",
+                format!("echo {MASK} | restic -r repo99 --password-file=- backup /data"),
+            ),
+            (
+                "echo hunter2secret | mysql --password -u root",
+                format!("echo {MASK} | mysql --password -u root"),
+            ),
+            (
+                "echo hunter2secret | mysqldump -u root -p db99",
+                format!("echo {MASK} | mysqldump -u root -p db99"),
+            ),
+            (
+                "echo hunter2secret | ssh-add -",
+                format!("echo {MASK} | ssh-add -"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_producer_forms_mask() {
+        for (text, expected) in [
+            // Producer spellings that print the same
+            // literal into the pipe.
+            (
+                "command echo hunter2secret | sudo -S ls",
+                format!("command echo {MASK} | sudo -S ls"),
+            ),
+            (
+                "FOO=bar echo hunter2secret | sudo -S ls",
+                format!("FOO=bar echo {MASK} | sudo -S ls"),
+            ),
+            (
+                "env -i FOO=bar echo hunter2secret | sudo -S ls",
+                format!("env -i FOO=bar echo {MASK} | sudo -S ls"),
+            ),
+            (
+                "{ echo hunter2secret; } | sudo -S ls",
+                format!("{{ echo {MASK}; }} | sudo -S ls"),
+            ),
+            (
+                "(echo hunter2secret) | sudo -S ls",
+                format!("(echo {MASK}) | sudo -S ls"),
+            ),
+            (
+                "true; echo hunter2secret | sudo -S ls",
+                format!("true; echo {MASK} | sudo -S ls"),
+            ),
+            (
+                "cd /tmp && echo hunter2secret | sudo -S ls",
+                format!("cd /tmp && echo {MASK} | sudo -S ls"),
+            ),
+            (
+                "yes hunter2secret | sudo -S ls",
+                format!("yes {MASK} | sudo -S ls"),
+            ),
+            (
+                "echo hunter2secret | tee log99 | sudo -S ls",
+                format!("echo {MASK} | tee log99 | sudo -S ls"),
+            ),
+            (
+                "cat <<< hunter2secret | sudo -S ls",
+                format!("cat <<< {MASK} | sudo -S ls"),
+            ),
+            (
+                "base64 -d <<< aHVudGVyMnNlY3JldA== | sudo -S ls",
+                format!("base64 -d <<< {MASK} | sudo -S ls"),
+            ),
+            (
+                "printf 'hunter2secret %s\\n' \"$USER\" | sudo -S ls",
+                format!("printf '{MASK}' \"$USER\" | sudo -S ls"),
+            ),
+            // No pipe at all: process substitution,
+            // herestring substitution, heredocs.
+            (
+                "sudo -S ls < <(echo hunter2secret)",
+                format!("sudo -S ls < <(echo {MASK})"),
+            ),
+            (
+                "docker login --password-stdin < <(printf %s hunter2secret)",
+                format!("docker login --password-stdin < <(printf %s {MASK})"),
+            ),
+            (
+                "sudo -S ls <<< $(echo hunter2secret)",
+                format!("sudo -S ls <<< $(echo {MASK})"),
+            ),
+            (
+                "sudo -S ls <<EOF\nhunter2secret\nEOF",
+                format!("sudo -S ls <<EOF\n{MASK}\nEOF"),
+            ),
+            (
+                "docker login --password-stdin <<EOF\nhunter2secret\nEOF",
+                format!("docker login --password-stdin <<EOF\n{MASK}\nEOF"),
+            ),
+            (
+                "cat <<EOF | sudo -S ls\nhunter2secret\nEOF",
+                format!("cat <<EOF | sudo -S ls\n{MASK}\nEOF"),
+            ),
+            (
+                "chpasswd <<EOF\nbob:hunter2secret\nalice:hunter3secret\nEOF",
+                format!("chpasswd <<EOF\nbob:{MASK}\nalice:{MASK}\nEOF"),
+            ),
+            (
+                "echo 'bob:hunter2xyz99:1000:1000::/home/bob:/bin/bash' | newusers",
+                format!("echo 'bob:{MASK}:1000:1000::/home/bob:/bin/bash' | newusers"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_piped_readable_forms_stay() {
+        for text in [
+            // sudo's shell and a later command's -S
+            // read no password from the pipe.
+            "echo hello99 | sudo -s",
+            "echo hello99 | sudo ls -S",
+            "echo hello99 | sudo --stdin=false ls",
+            "echo hello99 | docker login --password-stdin=false -u bob",
+            "echo $PASSWORD | sudo --stdin ls",
+            "sudo -S ls <<< $PASSWORD",
+            "sudo -S ls <<EOF\n$PASSWORD\nEOF",
+            // Locator values and non-secret files.
+            "echo hello99 | tool --config-file /dev/stdin run",
+            "echo hello99 | tool --author-file /dev/stdin run",
+            "echo hello99 | tool --key-file=/etc/key99 run",
+            "echo hello99 | openssl enc -pass env:DB_PASS -in f",
+            "tool --secret-string file:///etc/secret99 run",
+            "ansible-vault encrypt_string --stdin-name db_password",
+            "rclone config --password-command 'cat /dev/stdin'",
+            // tty prompts and generic stdin data.
+            "echo hello99 | pass insert mail/bob",
+            "echo hello99 | curl -k https://x99.test",
+            "echo hello99 | grep hello99",
+            "printf '%s\\n' $PASSWORD | sudo -S ls",
+            "echo $(cat /etc/pass99) | sudo -S ls",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_consumer_and_producer_forms_mask() {
+        for (text, expected) in [
+            // Bare passwd prompts through PAM on the
+            // pipe; token-paste logins read stdin.
+            (
+                "echo hunter2secret | passwd alice",
+                format!("echo {MASK} | passwd alice"),
+            ),
+            (
+                "echo -e 'hunter2secret\\nhunter2secret' | passwd alice",
+                format!("echo -e '{MASK}' | passwd alice"),
+            ),
+            (
+                "echo hunter2secret | cargo login",
+                format!("echo {MASK} | cargo login"),
+            ),
+            (
+                "echo hunter2secret | terraform login",
+                format!("echo {MASK} | terraform login"),
+            ),
+            (
+                "echo hunter2secret | pulumi login",
+                format!("echo {MASK} | pulumi login"),
+            ),
+            // Flags naming stdin as the password
+            // source: svn, Bitwarden, keytool's
+            // `:stdin` modifier, LDAP's `-y` file.
+            (
+                "echo hunter2secret | svn --password-from-stdin --username alice update",
+                format!("echo {MASK} | svn --password-from-stdin --username alice update"),
+            ),
+            (
+                "svn update --username alice --password-from-stdin <<< hunter2secret",
+                format!("svn update --username alice --password-from-stdin <<< {MASK}"),
+            ),
+            (
+                "echo hunter2secret | bw unlock --passwordstdin --raw",
+                format!("echo {MASK} | bw unlock --passwordstdin --raw"),
+            ),
+            (
+                "echo hunter2secret | keytool -genkeypair -alias a -keystore ks.jks -storepass:stdin",
+                format!(
+                    "echo {MASK} | keytool -genkeypair -alias a -keystore ks.jks -storepass:stdin"
+                ),
+            ),
+            (
+                "echo hunter2secret | ldapsearch -x -D cn=admin,dc=x -y /dev/stdin -b dc=x",
+                format!("echo {MASK} | ldapsearch -x -D cn=admin,dc=x -y /dev/stdin -b dc=x"),
+            ),
+            (
+                "echo hunter2secret | ldapwhoami -x -D cn=admin,dc=x -y -",
+                format!("echo {MASK} | ldapwhoami -x -D cn=admin,dc=x -y -"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_secret_flag_forms_mask() {
+        for (text, expected) in [
+            // Bare secret flags fed from stdin, and
+            // key-file flags with no secret word.
+            (
+                "echo hunter2secret | wg set wg0 peer ABC= preshared-key /dev/stdin",
+                format!("echo {MASK} | wg set wg0 peer ABC= preshared-key /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | wg set wg0 peer ABC= preshared-key -",
+                format!("echo {MASK} | wg set wg0 peer ABC= preshared-key -"),
+            ),
+            (
+                "echo hunter2secret | openvpn --config client.conf --key /dev/stdin",
+                format!("echo {MASK} | openvpn --config client.conf --key /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | openvpn --tls-crypt /dev/stdin --config client.conf",
+                format!("echo {MASK} | openvpn --tls-crypt /dev/stdin --config client.conf"),
+            ),
+            (
+                "echo hunter2secret | curl --cert cert.pem --key /dev/stdin https://x99.test",
+                format!("echo {MASK} | curl --cert cert.pem --key /dev/stdin https://x99.test"),
+            ),
+            (
+                "echo hunter2secret | gocryptfs -passfile - cipher plain",
+                format!("echo {MASK} | gocryptfs -passfile - cipher plain"),
+            ),
+            (
+                "echo hunter2secret | ssh-keygen -y -f /dev/stdin",
+                format!("echo {MASK} | ssh-keygen -y -f /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | age -d -i - secret.age",
+                format!("echo {MASK} | age -d -i - secret.age"),
+            ),
+            (
+                "echo hunter2secret | age --decrypt --identity /dev/stdin secret.age",
+                format!("echo {MASK} | age --decrypt --identity /dev/stdin secret.age"),
+            ),
+            (
+                "echo hunter2secret | minisign -S -s /dev/stdin -m file.txt",
+                format!("echo {MASK} | minisign -S -s /dev/stdin -m file.txt"),
+            ),
+            // Plaintext-from-stdin consumers and the
+            // aws configure prompt sequence.
+            (
+                "echo hunter2secret | rclone obscure -",
+                format!("echo {MASK} | rclone obscure -"),
+            ),
+            (
+                "echo hunter2secret | systemd-creds encrypt - cred.cred",
+                format!("echo {MASK} | systemd-creds encrypt - cred.cred"),
+            ),
+            (
+                "echo hunter2secret | zfs load-key -L prompt tank/data",
+                format!("echo {MASK} | zfs load-key -L prompt tank/data"),
+            ),
+            (
+                "printf 'keyid99\\nhunter2secret\\nus-east-1\\njson\\n' | aws configure",
+                format!("printf '{MASK}' | aws configure"),
+            ),
+            (
+                "aws configure <<EOF\nkeyid99\nhunter2secret\nus-east-1\njson\nEOF",
+                format!("aws configure <<EOF\n{MASK}\n{MASK}\n{MASK}\n{MASK}\nEOF"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_producer_and_password_command_forms_mask() {
+        for (text, expected) in [
+            // ANSI-C/locale quoting and output
+            // process substitution print the same
+            // literal into the consumer.
+            (
+                "echo $'hunter2secret' | sudo -S true",
+                format!("echo $'{MASK}' | sudo -S true"),
+            ),
+            (
+                "printf %s $'hunter2secret' | sudo -S true",
+                format!("printf %s $'{MASK}' | sudo -S true"),
+            ),
+            (
+                "sudo -S true <<< $'hunter2secret'",
+                format!("sudo -S true <<< $'{MASK}'"),
+            ),
+            (
+                "echo $\"hunter2secret\" | sudo -S true",
+                format!("echo $\"{MASK}\" | sudo -S true"),
+            ),
+            (
+                "echo hunter2secret > >(sudo -S true)",
+                format!("echo {MASK} > >(sudo -S true)"),
+            ),
+            (
+                "printf hunter2secret > >(docker login --password-stdin -u alice)",
+                format!("printf {MASK} > >(docker login --password-stdin -u alice)"),
+            ),
+            // A password-command's echo literal is
+            // the password it produces.
+            (
+                "restic -r /repo --password-command 'echo hunter2secret' snapshots",
+                format!("restic -r /repo --password-command 'echo {MASK}' snapshots"),
+            ),
+            (
+                "borg list --passcommand 'echo hunter2secret' /repo",
+                format!("borg list --passcommand 'echo {MASK}' /repo"),
+            ),
+            (
+                "gocryptfs -extpass 'echo hunter2secret' cipher plain",
+                format!("gocryptfs -extpass 'echo {MASK}' cipher plain"),
+            ),
+            // Positional/config credential slots.
+            (
+                "mosquitto_passwd -b passwd.txt alice hunter2secret",
+                format!("mosquitto_passwd -b passwd.txt alice {MASK}"),
+            ),
+            (
+                "poetry config http-basic.myrepo alice hunter2secret",
+                format!("poetry config http-basic.myrepo alice {MASK}"),
+            ),
+            (
+                "dotnet nuget add source https://x99.test -n src -u alice -p hunter2secret",
+                format!("dotnet nuget add source https://x99.test -n src -u alice -p {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Read-only/help/locator spellings of the
+            // same commands consume no secret.
+            "echo hello99 | passwd -S alice",
+            "echo hello99 | cargo login --help",
+            "echo hello99 | terraform login -help",
+            "echo hello99 | aws configure list",
+            "echo hello99 | aws configure set region us-east-1",
+            "keytool -list -keystore ks.jks -storepass:env KS_PASS",
+            "echo hello99 | ldapsearch -x -b dc=x",
+            "echo hello99 | wg set wg0 peer ABC= preshared-key /etc/wg/psk",
+            "echo hello99 | zfs load-key -L file:///etc/key99 tank/data",
+            "echo hello99 | age -d -i /etc/age/key.txt secret.age",
+            "echo hello99 | ssh-keygen -y -f /etc/ssh/key99",
+            "echo hello99 | rclone copy src dst",
+            "echo $'hello99' | grep hello99",
+            "echo hello99 > >(cat)",
+            "restic -r /repo --password-command 'pass show restic' snapshots",
+            "mosquitto_passwd -c passwd.txt alice",
+            "mosquitto_passwd -D passwd.txt alice",
+            "poetry config virtualenvs.create true",
+            "dotnet nuget list source",
+            "dotnet build -p:Configuration=Release",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
     fn terraform_defaults_and_encoded_separators_mask() {
         for (text, expected) in [
             (
@@ -13665,6 +15730,420 @@ mod tests {
         assert_eq!(
             mask_sensitive_text("credentials = hunter2secretvalue"),
             format!("credentials = {MASK}")
+        );
+    }
+
+    #[test]
+    fn username_only_userinfo_opaque_forms_mask() {
+        for (text, expected) in [
+            // A username-only userinfo that is opaque
+            // (digit-heavy, hex, or case-alternating)
+            // is the credential itself, even under
+            // the long-username floor.
+            (
+                "open https://abcdefgh12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://AbCdEfGh12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh123456@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://a1b2c3d4e5f6a7b8@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://deadbeefcafebabe@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://AbCdEfGhIjKlMnOp@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh_12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "redis://abcdefgh12345678@localhost:6379/0",
+                format!("redis://{MASK}@localhost:6379/0"),
+            ),
+            // An empty password leaves the opaque
+            // username as the whole credential, and
+            // an opaque username beside a password
+            // masks with it.
+            (
+                "open https://abcdefgh12345678:@example.com/x now",
+                format!("open https://{MASK}:@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh12345678:extra99@example.com/x now",
+                format!("open https://{MASK}:{MASK}@example.com/x now"),
+            ),
+            // Percent-encoded email / user:password
+            // userinfo is the same credential.
+            (
+                "open https://alice%40example.com@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://alice%3Ahunter2@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Word-shaped usernames stay readable,
+            // separators, digits, and all.
+            "open https://alice@example.com/x now",
+            "open https://alice-smith-99@example.com/x now",
+            "open https://alice.smith99@example.com/x now",
+            "open https://alice_smith99@example.com/x now",
+            "open https://user.name.longer99@example.com/x now",
+            "open https://AlexanderSmith99@example.com/x now",
+            "open https://service-account-99@example.com/x now",
+            "open https://hunter2secret99@example.com/x now",
+            "open https://alice:@example.com/x now",
+            "git clone https://git@example.com/repo.git",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn passcommand_env_assignment_forms_mask() {
+        for (text, expected) in [
+            // A password-command assignment (env,
+            // config, JSON/YAML spellings) claims
+            // its echo/printf literal like the flag.
+            (
+                "BORG_PASSCOMMAND='echo hunter2secret' borg list /repo",
+                format!("BORG_PASSCOMMAND='echo {MASK}' borg list /repo"),
+            ),
+            (
+                "export BORG_PASSCOMMAND=\"echo hunter2secret\"",
+                format!("export BORG_PASSCOMMAND=\"echo {MASK}\""),
+            ),
+            (
+                "RESTIC_PASSWORD_COMMAND='printf %s hunter2secret' restic snapshots",
+                format!("RESTIC_PASSWORD_COMMAND='printf %s {MASK}' restic snapshots"),
+            ),
+            (
+                "PASSWORD_COMMAND='echo -n hunter2secret'",
+                format!("PASSWORD_COMMAND='echo -n {MASK}'"),
+            ),
+            (
+                "passcommand = echo hunter2secret",
+                format!("passcommand = echo {MASK}"),
+            ),
+            (
+                "passcommand: echo hunter2secret",
+                format!("passcommand: echo {MASK}"),
+            ),
+            (
+                "{ \"BORG_PASSCOMMAND\": \"echo hunter2secret\" }",
+                format!("{{ \"BORG_PASSCOMMAND\": \"echo {MASK}\" }}"),
+            ),
+            (
+                "BORG_PASSCOMMAND=echo hunter2secret",
+                format!("BORG_PASSCOMMAND=echo {MASK}"),
+            ),
+            (
+                "Environment=\"BORG_PASSCOMMAND=echo hunter2secret\"",
+                format!("Environment=\"BORG_PASSCOMMAND=echo {MASK}\""),
+            ),
+            (
+                "FOO_PASS_COMMAND='cat <<< hunter2secret'",
+                format!("FOO_PASS_COMMAND='cat <<< {MASK}'"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // A password command reading the secret
+            // from elsewhere names no literal.
+            "BORG_PASSCOMMAND='pass show borg' borg list /repo",
+            "RESTIC_PASSWORD_COMMAND='cat /etc/restic/pass' restic snapshots",
+            "BORG_PASSCOMMAND='gpg --decrypt /etc/borg/pass.gpg' borg list /repo",
+            "BORG_PASSCOMMAND='echo $BORG_PASS' borg list /repo",
+            "passcommander = echo hunter2secret",
+            "compasscommand = echo hunter2secret",
+            "the passcommand echo hunter2secret thing",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn secret_command_assignment_forms_mask() {
+        for (text, expected) in [
+            // Any secret stem with a command/cmd/eval
+            // suffix claims its producer literal, not
+            // just the password spellings.
+            (
+                "PASSPHRASE_COMMAND='echo hunter2secret'",
+                format!("PASSPHRASE_COMMAND='echo {MASK}'"),
+            ),
+            (
+                "passphrase-command = echo hunter2secret",
+                format!("passphrase-command = echo {MASK}"),
+            ),
+            (
+                "SECRET_COMMAND='echo hunter2secret'",
+                format!("SECRET_COMMAND='echo {MASK}'"),
+            ),
+            (
+                "TOKEN_COMMAND='echo hunter2secret'",
+                format!("TOKEN_COMMAND='echo {MASK}'"),
+            ),
+            (
+                "api_key_command = echo hunter2secret",
+                format!("api_key_command = echo {MASK}"),
+            ),
+            (
+                "apiKeyCommand = echo hunter2secret",
+                format!("apiKeyCommand = echo {MASK}"),
+            ),
+            (
+                "access-token-command = echo hunter2secret",
+                format!("access-token-command = echo {MASK}"),
+            ),
+            (
+                "auth-command = echo hunter2secret",
+                format!("auth-command = echo {MASK}"),
+            ),
+            (
+                "oauth_command = echo hunter2secret",
+                format!("oauth_command = echo {MASK}"),
+            ),
+            (
+                "key-command = echo hunter2secret",
+                format!("key-command = echo {MASK}"),
+            ),
+            (
+                "pin-command = echo hunter2secret",
+                format!("pin-command = echo {MASK}"),
+            ),
+            (
+                "PASSWORD_EVAL='echo hunter2secret'",
+                format!("PASSWORD_EVAL='echo {MASK}'"),
+            ),
+            (
+                "tokenCmd: echo hunter2secret",
+                format!("tokenCmd: echo {MASK}"),
+            ),
+            (
+                "--token-command 'echo hunter2secret'",
+                format!("--token-command 'echo {MASK}'"),
+            ),
+            (
+                "--secret-command='echo hunter2secret'",
+                format!("--secret-command='echo {MASK}'"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn askpass_and_helper_assignment_forms_mask() {
+        for (text, expected) in [
+            // Askpass programs and credential helpers
+            // print the secret the same way, git's
+            // bang and function spellings included.
+            (
+                "SSH_ASKPASS='echo hunter2secret'",
+                format!("SSH_ASKPASS='echo {MASK}'"),
+            ),
+            (
+                "GIT_ASKPASS='echo hunter2secret'",
+                format!("GIT_ASKPASS='echo {MASK}'"),
+            ),
+            (
+                "askpass = echo hunter2secret",
+                format!("askpass = echo {MASK}"),
+            ),
+            (
+                "credential.helper = !echo hunter2secret",
+                format!("credential.helper = !echo {MASK}"),
+            ),
+            (
+                "credential-helper = echo hunter2secret",
+                format!("credential-helper = echo {MASK}"),
+            ),
+            (
+                "credential-helper = \"echo hunter2secret\"",
+                format!("credential-helper = \"echo {MASK}\""),
+            ),
+            (
+                "helper = !echo hunter2secret",
+                format!("helper = !echo {MASK}"),
+            ),
+            (
+                "helper = !f() { echo hunter2secret; }; f",
+                format!("helper = !f() {{ echo {MASK}; }}; f"),
+            ),
+            (
+                "helper = !f() { echo username=alice; echo password=hunter2secret; }; f",
+                format!("helper = !f() {{ echo username=alice; echo password={MASK}; }}; f"),
+            ),
+            (
+                "git config credential.helper '!echo hunter2secret'",
+                format!("git config credential.helper '!echo {MASK}'"),
+            ),
+            // A bare helper value is still the secret
+            // itself, not a command.
+            (
+                "password_helper = hunter2secret",
+                format!("password_helper = {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Ordinary command keys and commands
+            // reading the secret from elsewhere stay.
+            "build_command = echo hello world",
+            "monkey_command = echo hello",
+            "keyboard_command = echo hello",
+            "TOKEN_COMMAND='pass show token'",
+            "SECRET_COMMAND='cat /etc/secret'",
+            "SSH_ASKPASS=/usr/lib/ssh/ssh-askpass",
+            "SSH_ASKPASS='pass show ssh'",
+            "helper = store",
+            "helper = echo hello",
+            "credential.helper = cache --timeout=3600",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn substitution_assignment_forms_mask() {
+        for (text, expected) in [
+            // A command substitution names where the
+            // secret lives; only its producer literal
+            // (and a glued literal around it) masks.
+            (
+                "PASSWORD=$(echo hunter2secret)",
+                format!("PASSWORD=$(echo {MASK})"),
+            ),
+            (
+                "TOKEN=$(printf %s hunter2secret)",
+                format!("TOKEN=$(printf %s {MASK})"),
+            ),
+            (
+                "export API_KEY=$(echo hunter2secret)",
+                format!("export API_KEY=$(echo {MASK})"),
+            ),
+            (
+                "PASSWORD=$(cat <<< hunter2secret)",
+                format!("PASSWORD=$(cat <<< {MASK})"),
+            ),
+            (
+                "PASSWORD=<(echo hunter2secret)",
+                format!("PASSWORD=<(echo {MASK})"),
+            ),
+            (
+                "password: $(echo hunter2secret)",
+                format!("password: $(echo {MASK})"),
+            ),
+            (
+                "api_key: $(echo hunter2secret)",
+                format!("api_key: $(echo {MASK})"),
+            ),
+            (
+                "password $(echo hunter2secret)",
+                format!("password $(echo {MASK})"),
+            ),
+            (
+                "PASSWORD=$(echo hunter2secret)tail99",
+                format!("PASSWORD=$(echo {MASK}){MASK}"),
+            ),
+            (
+                "PASSWORD=prefix99$(echo hunter2secret)",
+                format!("PASSWORD={MASK}$(echo {MASK})"),
+            ),
+            (
+                "PASSWORD=$(pass show borg)tail99",
+                format!("PASSWORD=$(pass show borg){MASK}"),
+            ),
+            (
+                "PASSWORD=$(echo hunter2secret)$(echo other2secret)",
+                format!("PASSWORD=$(echo {MASK})$(echo {MASK})"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "PASSWORD=$(pass show borg)",
+            "PASSWORD=$(cat /etc/pass)",
+            "PASSWORD=$(echo $VAULT_SECRET)",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn encoded_and_relative_userinfo_forms_mask() {
+        for (text, expected) in [
+            // Percent-encoding (even double) and
+            // `~`/`+` separators do not disguise an
+            // opaque username.
+            (
+                "open https://abcdefgh%2D12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh%5F12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://%61bcdefgh12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://alice%253Ahunter2@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh+12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh~12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            // A protocol-relative authority is
+            // userinfo: the credential masks, the
+            // host stays showing.
+            (
+                "open //abcdefgh12345678@example.com/x now",
+                format!("open //{MASK}@example.com/x now"),
+            ),
+            (
+                "open //alice:hunter2secret@example.com/x now",
+                format!("open //alice:{MASK}@example.com/x now"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "open https://alice%2Esmith99@example.com/x now",
+            "open https://alice+smith99@example.com/x now",
+            "open //alice@example.com/x now",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // A plain address still masks whole.
+        assert_eq!(
+            mask_sensitive_text("mail alice@example.com today"),
+            format!("mail {MASK} today")
         );
     }
 

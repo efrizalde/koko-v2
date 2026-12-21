@@ -993,6 +993,7 @@ pub struct ComposerState {
     pub show_at_chips: ::core::primitive::bool,
     pub model_label: ::std::string::String,
     pub provider_kind: ::std::string::String,
+    pub model_search_placeholder: ::std::string::String,
     pub effort_label: ::std::string::String,
     pub effort_levels: ::std::string::String,
     pub effort_index: ::core::primitive::f64,
@@ -1035,6 +1036,7 @@ impl ContractValue for ComposerState {
                 self.show_at_chips.to_value(),
                 self.model_label.to_value(),
                 self.provider_kind.to_value(),
+                self.model_search_placeholder.to_value(),
                 self.effort_label.to_value(),
                 self.effort_levels.to_value(),
                 self.effort_index.to_value(),
@@ -1061,7 +1063,7 @@ impl ContractValue for ComposerState {
         let ::exact_data_seam::Value::Record(fields) = value else {
             return None;
         };
-        if fields.len() != 37 {
+        if fields.len() != 38 {
             return None;
         }
         Some(Self {
@@ -1084,24 +1086,25 @@ impl ContractValue for ComposerState {
             show_at_chips: ContractValue::from_value(&fields[16])?,
             model_label: ContractValue::from_value(&fields[17])?,
             provider_kind: ContractValue::from_value(&fields[18])?,
-            effort_label: ContractValue::from_value(&fields[19])?,
-            effort_levels: ContractValue::from_value(&fields[20])?,
-            effort_index: ContractValue::from_value(&fields[21])?,
-            permission_label: ContractValue::from_value(&fields[22])?,
-            permission_mode: ContractValue::from_value(&fields[23])?,
-            permission_tone: ContractValue::from_value(&fields[24])?,
-            context_percent: ContractValue::from_value(&fields[25])?,
-            context_tone: ContractValue::from_value(&fields[26])?,
-            has_context: ContractValue::from_value(&fields[27])?,
-            branch_label: ContractValue::from_value(&fields[28])?,
-            checkout_label: ContractValue::from_value(&fields[29])?,
-            is_draft: ContractValue::from_value(&fields[30])?,
-            queue_count: ContractValue::from_value(&fields[31])?,
-            workspace_line: ContractValue::from_value(&fields[32])?,
-            editing_queue: ContractValue::from_value(&fields[33])?,
-            stash_open: ContractValue::from_value(&fields[34])?,
-            stash_count: ContractValue::from_value(&fields[35])?,
-            stash_label: ContractValue::from_value(&fields[36])?,
+            model_search_placeholder: ContractValue::from_value(&fields[19])?,
+            effort_label: ContractValue::from_value(&fields[20])?,
+            effort_levels: ContractValue::from_value(&fields[21])?,
+            effort_index: ContractValue::from_value(&fields[22])?,
+            permission_label: ContractValue::from_value(&fields[23])?,
+            permission_mode: ContractValue::from_value(&fields[24])?,
+            permission_tone: ContractValue::from_value(&fields[25])?,
+            context_percent: ContractValue::from_value(&fields[26])?,
+            context_tone: ContractValue::from_value(&fields[27])?,
+            has_context: ContractValue::from_value(&fields[28])?,
+            branch_label: ContractValue::from_value(&fields[29])?,
+            checkout_label: ContractValue::from_value(&fields[30])?,
+            is_draft: ContractValue::from_value(&fields[31])?,
+            queue_count: ContractValue::from_value(&fields[32])?,
+            workspace_line: ContractValue::from_value(&fields[33])?,
+            editing_queue: ContractValue::from_value(&fields[34])?,
+            stash_open: ContractValue::from_value(&fields[35])?,
+            stash_count: ContractValue::from_value(&fields[36])?,
+            stash_label: ContractValue::from_value(&fields[37])?,
         })
     }
 }

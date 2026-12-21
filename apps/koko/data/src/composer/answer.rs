@@ -266,6 +266,11 @@ impl Koko {
                 self.composer.model_cap = self.composer.model_cap.saturating_add(100);
                 ok()
             }
+            "refreshModels" => {
+                let frames = self.refresh_model_catalog();
+                self.send_frames(store, &frames);
+                ok()
+            }
             "toggleFavorite" => {
                 // An empty/missing id would persist a ":"
                 // favorite no row can ever toggle back off.
@@ -380,6 +385,12 @@ impl Koko {
                 Ok(Answer::Now(crate::shapes::Reply { ok: true }.to_value()))
             }
             "composerState" => {
+                // A second read issued before the first
+                // landed parses after edits made since;
+                // reloading would clobber them.
+                if self.composer.loaded {
+                    return Ok(Answer::Now(self.composer_value()));
+                }
                 self.composer.loaded = true;
                 if let Ok(result) = crate::host::storage_response(outcome)
                     && let Some(b64) = result.get("base64").and_then(|b| b.as_str())

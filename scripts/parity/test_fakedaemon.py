@@ -19,6 +19,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -429,8 +430,43 @@ def wire_checks():
           and "rpc providers.accounts.catalog" in out, out)
 
 
+def composer_state_checks():
+    # The M4 references carry stored client defaults (Codex /
+    # GPT-6.1-Sol / Low); the capture harness seeds the same
+    # composer.json so the picker renders that state. The
+    # seeded model must exist in the fakedaemon Codex catalog
+    # at the seeded effort, or the chip would fall back.
+    spec = importlib.util.spec_from_file_location(
+        "seed_composer_state",
+        os.path.join(HERE, "seed_composer_state.py"))
+    seed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(seed)
+    with tempfile.TemporaryDirectory() as data_dir:
+        path = seed.seed(data_dir)
+        check("composer state lands at data/composer.json",
+              path == os.path.join(data_dir, "data",
+                                   "composer.json"), path)
+        with open(path, encoding="utf-8") as fh:
+            state = json.load(fh)
+    target = state["draftTarget"]
+    check("seeded draft target is Codex/GPT-6.1-Sol/Low",
+          target == {"kind": "codex", "instance": "default",
+                     "model": "gpt-6.1-sol", "effort": "low",
+                     "mode": "supervised"}, str(target))
+    codex = fd.provider_status("codex")
+    model = next((m for m in codex["models"]
+                  if m["id"] == target["model"]), None)
+    check("seeded model/effort exist in the Codex catalog",
+          model is not None
+          and target["effort"] in model["efforts"], str(model))
+    check("seeded favorites/recents start empty",
+          state["favorites"] == [] and state["recents"] == [],
+          str(state))
+
+
 def main():
     seed_checks()
+    composer_state_checks()
     wire_checks()
     print("test_fakedaemon: %d passed, %d failed"
           % (pass_count, fail_count))

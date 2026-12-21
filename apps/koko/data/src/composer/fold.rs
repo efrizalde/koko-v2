@@ -76,6 +76,11 @@ impl Koko {
                 // A padded message id is the pending bubble's
                 // identity; a blank one names no send.
                 if let Some(message_id) = canonical_id(message_id) {
+                    // The send answer settles a steer of a
+                    // queued row: its overlay must not
+                    // suppress the row a queued fallback
+                    // just put back in the tray.
+                    self.clear_queue_pending(&message_id);
                     if *queued {
                         // Steer fell back to the queue: move the
                         // pending bubble into the tray. The
@@ -121,15 +126,10 @@ impl Koko {
                     && let Some(create) = self.composer.create_pending.take()
                 {
                     self.pending_sends.remove(&message_id);
-                    let (draft, refs) = draft_from_parts(&create.parts);
-                    let text = draft.text.clone();
-                    let caret = utf16_len(&text);
-                    let key = self.composer_key();
-                    self.composer.drafts.insert(key.clone(), draft);
-                    self.composer.refs.insert(key, refs);
-                    self.restore_editor(text, caret);
-                    self.composer.feedback = format!("{fallback} Your message is saved.");
-                    self.composer.persist_dirty = true;
+                    self.restore_failed_create(
+                        create,
+                        format!("{fallback} Your message is saved."),
+                    );
                     self.announce();
                     return frames;
                 }
@@ -153,6 +153,12 @@ impl Koko {
                     return frames;
                 }
                 if !message_id.is_empty() {
+                    // A failed steer settles its overlay:
+                    // the failed bubble carries the text,
+                    // and the daemon row (still queued)
+                    // returns on the next list instead of
+                    // being suppressed forever.
+                    self.clear_queue_pending(&message_id);
                     self.pending_sends.fail(&message_id, fallback);
                 }
                 self.announce();
@@ -166,18 +172,27 @@ impl Koko {
                     .as_deref()
                     .is_some_and(|id| same_id(id, thread_id))
                 {
-                    let thread_id = thread_id.trim();
-                    self.composer
-                        .queue
-                        .replace(canonical_queue(messages.clone(), thread_id));
+                    let thread_id = thread_id.trim().to_string();
+                    let messages = canonical_queue(messages.clone(), &thread_id);
+                    self.fold_queue_list(&thread_id, messages);
                     self.announce();
                 }
             }
             LinkEvent::QueueCallFailed {
-                thread_id, message, ..
+                thread_id,
+                message_id,
+                message,
             } => {
-                // A failure for a thread the person left must
-                // not banner (or refetch) the open thread.
+                // Roll the optimistic change back wherever
+                // the person is now: left recorded, it
+                // would overlay the next list for its
+                // thread and resurrect/suppress a row the
+                // daemon never changed. The banner and
+                // refetch still belong to the open thread
+                // only.
+                if let Some(message_id) = canonical_id(message_id) {
+                    self.rollback_queue_pending(&message_id);
+                }
                 if self
                     .selected_id
                     .as_deref()
@@ -506,6 +521,7 @@ impl Koko {
                     .next()
                 {
                     message.thread_id = thread_id.clone();
+                    self.settle_queue_pending_event(&message);
                     self.composer.queue.upsert(message);
                     self.announce();
                 }
@@ -548,7 +564,14 @@ impl Koko {
         let now = crate::host::monotonic_ms(store);
         self.pending_sends
             .expire(crate::host::unix_ms(store) as i64);
-        if self.composer.persist_dirty && now - self.composer.last_persist_ms >= 400.0 {
+        // Never write before the persisted state loads:
+        // the tick runs from boot, and writing the
+        // not-yet-loaded state replaces the file (drafts,
+        // stash) the pending read is about to return.
+        if self.composer.loaded
+            && self.composer.persist_dirty
+            && now - self.composer.last_persist_ms >= 400.0
+        {
             self.composer.persist_dirty = false;
             self.composer.last_persist_ms = now;
             return Some(crate::host::storage_request(

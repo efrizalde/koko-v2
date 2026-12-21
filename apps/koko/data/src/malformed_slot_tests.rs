@@ -279,6 +279,7 @@ fn workspace_progress_without_a_pending_create_drops() {
         thread_id: "t-new".to_string(),
         message_id: "m1".to_string(),
         parts: Vec::new(),
+        key: "project:free".to_string(),
     });
     koko.fold(store, vec![progress("  ")]);
     assert!(koko.composer.workspace_line.is_empty());

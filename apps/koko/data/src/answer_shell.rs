@@ -99,11 +99,14 @@ impl Koko {
             }
             "sidebarRows" => {
                 store.observe_topic(TOPIC);
-                if !self.ui_loaded {
+                if !self.ui_loaded && !self.ui_load_requested {
+                    self.ui_load_requested = true;
                     // First ask loads persisted sidebar state; the
                     // parse returns the rows with it applied. Storage
                     // absent (build, storeless drive) reads as
-                    // nothing kept.
+                    // nothing kept. A re-ask while the read is in
+                    // flight answers from memory instead of issuing
+                    // a second read that would reload over edits.
                     return Some(Ok(Answer::Later(crate::host::storage_request(
                         "fs.readFile",
                         json!({ "path": SIDEBAR_STATE_PATH }),
@@ -472,7 +475,12 @@ impl Koko {
                 if let Some(request) = self.settings_tick(store) {
                     return Some(Ok(Answer::Later(request)));
                 }
-                if self.shell.persist_dirty {
+                // Persist waits for the persisted state to
+                // load: writing the not-yet-loaded state
+                // would replace the file the pending read
+                // is about to return. The dirty flag stays
+                // owed and flushes on a tick after the load.
+                if self.shell.persist_dirty && self.ui_loaded {
                     self.shell.persist_dirty = false;
                     return Some(Ok(self.persist_ui()));
                 }

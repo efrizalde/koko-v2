@@ -845,7 +845,94 @@ Geist numbers are still the pre-delta ones
 model picker ~90.5-91.3), transcript ~85.5%
 largest gap; device test still zero, unsigned
 exe/installer device-untested, not release-ready;
-honest estimate ~89-90%, not verified 90++)
+honest estimate ~89-90%, not verified 90++), and again at
+`c212da2` (round 107 merged at `a0fdff3` —
+docs79 `4909fc9`, tests91 `70b88eb` row/dock/
+retry double-press guards, data 935;
+testscore81 `279f2da` mask storage/mail admin
+and provider token forms, core 667;
+picker-parity merged at `c212da2` — `d56d58e`
+model picker matched to reference panel +
+`fa3c253` seed stored composer defaults for
+captures; quality52 not landed; transcript
+parity still not re-captured after transcript-
+delta `373199a`; CI run 50880583602 pending at
+`a0fdff3`, result not claimed; MVP build
+50858931699 success at `53d32d0`; latest seeded
+Geist numbers are still the pre-delta ones
+(sidebar ~94.6, transcript ~85.5, composer ~93.5,
+model picker 91.22 light / 91.64 dark
+pre-picker-parity), transcript ~85.5% largest
+gap, picker re-capture owed after `d56d58e`;
+device test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-90%, not verified 90++), and again at
+`e38ac02` (round 108 merged — docs80 `39e7198`,
+tests92 `c128fb1` edits during editor saves kept,
+data 943; testscore82 `4e266b2` mask stdin-piped
+echo secrets in more forms; picker-parity merged
+before that at `c212da2`; quality52 not landed;
+transcript parity still not re-captured after
+transcript-delta `373199a`; CI run 50887780394
+in progress at `e38ac02`, result not claimed;
+CI run 50880897834 success all 10 jobs at
+`c212da2`; MVP build 50858931699 success at
+`53d32d0`; latest seeded Geist numbers are still
+the pre-delta ones (sidebar ~94.6, transcript
+~85.5, composer ~93.5, model picker 91.22 light /
+91.64 dark pre-picker-parity), transcript ~85.5%
+largest gap, picker re-capture owed after
+`d56d58e`; device test still zero, unsigned
+exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++), and again at
+`5a2bb2f` (round 109 merged — docs81 `c4b26ae`,
+tests93 `79627a7` composer sends killed by a
+socket drop settle, data 943->949; testscore83
+`e8f219d` mask more stdin-fed and
+password-command secrets, core 674; quality52
+`30dc67f` verdict/roman/spliced-line silent
+passes closed, test-scripts 1451/1451;
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker re-capture owed; transcript
+parity still not re-captured after transcript-
+delta `373199a`; CI run 50895748941 in progress
+at `5a2bb2f` at audit time, 8/10 pass, Release
+scripts + macos pending, result not claimed;
+prior round 108 CI run 50887780394 success all
+10 jobs at `e38ac02`; MVP build 50858931699
+success at `53d32d0`; latest seeded Geist
+numbers are still the pre-delta ones (sidebar
+~94.6, transcript ~85.5, composer ~93.5, model
+picker 91.22 light / 91.64 dark
+pre-picker-parity), transcript ~85.5% largest
+gap, picker re-capture owed after `d56d58e`;
+device test still zero, unsigned
+exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++), and again at
+`dbf142f` (round 110 merged at `b2f3312` — docs82
+`636d81c`, tests94 `e8f11b8` tray edits and
+composer load race settle, data 949->958;
+testscore84 `059fd63` mask opaque URL usernames
+and passcommand env echoes; quality53 `c7f5853`
+quoted-text silent passes closed, test-scripts
+1477/1477; transcript-parity2 merged at
+`dbf142f` — `0ec03d9` column offset, prose
+baseline, footer ink, rail + `242b0e9` seed
+previous turn the reference frames; transcript
+recapture still owed after it, picker recapture
+still owed after picker-parity `d56d58e`;
+CI run 50904597736 in progress at `dbf142f` at
+audit time, result not claimed; prior CI run
+50902392374 success all 10 jobs at `b2f3312`;
+MVP build 50858931699 success at `53d32d0`;
+latest seeded Geist numbers are still the
+pre-parity2 ones (sidebar ~94.6, transcript
+90.21/90.11 light/dark, composer ~93.5, model
+picker 91.22 light / 91.64 dark
+pre-picker-parity); device test still zero,
+unsigned exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
+verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

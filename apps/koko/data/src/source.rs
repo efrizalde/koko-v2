@@ -211,14 +211,21 @@ impl DataSource for Koko {
         match source {
             "sidebarRows" => {
                 // The persisted-state read. No storage here (build,
-                // storeless drive): nothing kept.
-                self.ui_loaded = true;
-                if let Ok(result) = crate::host::storage_response(outcome)
-                    && let Some(b64) = result.get("base64").and_then(|b| b.as_str())
-                    && let Ok(bytes) = base64_decode(b64)
-                    && let Ok(text) = String::from_utf8(bytes)
-                {
-                    self.load_ui_state(&text);
+                // storeless drive): nothing kept. A second read
+                // issued before the first landed parses after
+                // edits made since; reloading would clobber
+                // them, so only the first parse loads — merged
+                // against whatever changed while it was in
+                // flight.
+                if !self.ui_loaded {
+                    self.ui_loaded = true;
+                    if let Ok(result) = crate::host::storage_response(outcome)
+                        && let Some(b64) = result.get("base64").and_then(|b| b.as_str())
+                        && let Ok(bytes) = base64_decode(b64)
+                        && let Ok(text) = String::from_utf8(bytes)
+                    {
+                        self.load_ui_state_merged(&text);
+                    }
                 }
                 Ok(Answer::Now(self.rows_value()))
             }

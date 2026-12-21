@@ -85,6 +85,47 @@ pub struct CreatePending {
     pub message_id: String,
     /// Parts sent (restores the draft on failure).
     pub parts: Vec<ContentPart>,
+    /// Draft key the send cleared: the failure restore
+    /// lands there, not on whatever surface is open when
+    /// the answer arrives.
+    pub key: String,
+}
+
+/// What an in-flight queue mutation did optimistically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuePendingKind {
+    /// `queue.add`: the row stands in the tray.
+    Add,
+    /// `queue.update` (editing a queued message): the
+    /// edited row stands in the tray.
+    Update,
+    /// `queue.remove`: the row is gone from the tray.
+    Remove,
+    /// Steering a queued message: the row is gone and a
+    /// pending bubble carries it; settles on the send
+    /// answer, not a queue answer.
+    Steer,
+}
+
+/// One optimistic queue mutation awaiting its daemon
+/// answer. The success answer names no operation (the
+/// client only re-lists), and a `queue.list` issued
+/// before the mutation lands answers without it — so
+/// without this record the list replace drops an
+/// added/edited row or resurrects a removed one, and
+/// a failure (`QueueCallFailed`, which names only the
+/// message) cannot roll the optimistic change back.
+#[derive(Debug, Clone)]
+pub struct QueuePendingOp {
+    /// What was done optimistically.
+    pub kind: QueuePendingKind,
+    /// The optimistic row (add/update), or the row as
+    /// it stood before removal (remove/steer rollback).
+    pub row: QueuedMessage,
+    /// The row before an update (failure rollback).
+    pub prior: Option<QueuedMessage>,
+    /// Tray position before a removal (rollback).
+    pub index: usize,
 }
 
 /// Current time as an ISO 8601 UTC string (stash timestamps).
@@ -171,6 +212,11 @@ pub struct ComposerUi {
     pub usage: UsageProjection,
     /// Follow-up queue for the open thread.
     pub queue: QueueState,
+    /// Optimistic queue mutations awaiting their daemon
+    /// answer, in issue order (all threads: the tray
+    /// only shows the open one, but an answer can land
+    /// after the person leaves and returns).
+    pub queue_pending: Vec<QueuePendingOp>,
     /// Composer feedback line (call failures, refusals).
     pub feedback: String,
     /// Whole-editor replacement for the Contract to apply.
@@ -201,6 +247,10 @@ pub struct ComposerUi {
     pub model_cap: usize,
     /// Persisted state loaded.
     pub loaded: bool,
+    /// Persisted-state read already issued: a second ask
+    /// before it lands must not issue a second read whose
+    /// parse reloads the file over edits made since.
+    pub load_requested: bool,
     /// Persist pending.
     pub persist_dirty: bool,
     /// Last persist (monotonic ms).
@@ -236,6 +286,7 @@ mod fold;
 mod helpers;
 mod models;
 mod persist;
+mod queue_pending;
 mod send;
 mod state;
 mod value;

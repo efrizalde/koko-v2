@@ -646,6 +646,15 @@ jobs:
               port=${rest%%:*}
               clicks=${rest#*:}
               echo "=== seeded $name-$theme (port $port, clicks: ${clicks:-none}) ==="
+              # The M4 composer references carry stored client
+              # defaults (Codex/GPT-6.1-Sol/Low); seed the same
+              # composer.json or the picker renders the fresh
+              # Claude Code/Default state instead.
+              case "$name" in
+                composer-*)
+                  python3 "$GITHUB_WORKSPACE/scripts/parity/seed_composer_state.py" "$RUNNER_TEMP/seeded-data-$name-$theme"
+                  ;;
+              esac
               KOKO_CAPTURE_PLAN="$plan" \
               KOKO_CAPTURE_OUT="$GITHUB_WORKSPACE/dist-seeded-captures/seeded-$name-$theme.ppm" \
               KOKO_CAPTURE_DWRITE=1 \

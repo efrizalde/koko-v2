@@ -75,7 +75,7 @@ type CellRow = { text: string }
 
 type TranscriptRow = { kind: string, key: string, text: string, detail: string, meta: string, toggle: string, expanded: bool, live: bool, error: bool, icon: string, extra: string, tone: string, indent: bool, actionId: string, actionParams: string, secondaryId: string, detailText: string, hoverOnly: bool, canCopy: bool, canSave: bool, clamped: bool, depth: number, findSegs: SegRow[], cells: CellRow[], height: number }
 
-type ComposerState = { restoreText: string, restoreCaret: number, restoreRev: number, attachRev: number, placeholder: string, sendEnabled: bool, sendReason: string, sending: bool, running: bool, canSteer: bool, feedback: string, decorations: string, budgetLine: string, completionOpen: bool, completionEmpty: string, atFilter: string, showAtChips: bool, modelLabel: string, providerKind: string, effortLabel: string, effortLevels: string, effortIndex: number, permissionLabel: string, permissionMode: string, permissionTone: string, contextPercent: number, contextTone: string, hasContext: bool, branchLabel: string, checkoutLabel: string, isDraft: bool, queueCount: number, workspaceLine: string, editingQueue: bool, stashOpen: bool, stashCount: number, stashLabel: string }
+type ComposerState = { restoreText: string, restoreCaret: number, restoreRev: number, attachRev: number, placeholder: string, sendEnabled: bool, sendReason: string, sending: bool, running: bool, canSteer: bool, feedback: string, decorations: string, budgetLine: string, completionOpen: bool, completionEmpty: string, atFilter: string, showAtChips: bool, modelLabel: string, providerKind: string, modelSearchPlaceholder: string, effortLabel: string, effortLevels: string, effortIndex: number, permissionLabel: string, permissionMode: string, permissionTone: string, contextPercent: number, contextTone: string, hasContext: bool, branchLabel: string, checkoutLabel: string, isDraft: bool, queueCount: number, workspaceLine: string, editingQueue: bool, stashOpen: bool, stashCount: number, stashLabel: string }
 
 type StashRow = { id: string, preview: string, at: string }
 
@@ -1360,6 +1360,8 @@ component Koko
     send modelSearched = modelSearch(v)
   action modelMore
     send modelSearched = modelMore()
+  action refreshModels
+    send modelSearched = refreshModels()
   action toggleFavorite(kind: string, modelId: string)
     send modelPicked = toggleFavorite(kind, modelId)
   action toggleEffort
@@ -2969,22 +2971,28 @@ component Koko
                                 if perm.selected
                                   image "symbol:checkmark" color="text.secondary" width="15px" height="15px"
                         if modelOpen
-                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="404px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="6px" display="flex" flex-direction="row" gap=6 z-index=10 testId="model-picker"
-                            column width="150px" display="flex" flex-direction="column" gap=2
+                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="404px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="4px 6px" display="flex" flex-direction="row" gap=0 z-index=10 testId="model-picker"
+                            column width="145px" box-sizing="border-box" padding-right="5px" border-right="1px solid" border-color="border.hairline" display="flex" flex-direction="column" gap=2
                               row display="flex" align-items="center" gap=6 padding="4px 8px"
                                 image "symbol:star" color="text.secondary" width="15px" height="15px"
                                 text "Favorites" color="text.secondary" font-size="12px"
                               for m in models key=m.key
                                 if m.kind == "agent"
-                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "fill.agentSelected" : "transparent") display="flex" align-items="center" gap=8
-                                    image "symbol:sparkles" color=(m.selected ? "text.primary" : "text.secondary") width="15px" height="15px"
-                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlFg" : "text.primary")
-                            column flex=1 display="flex" flex-direction="column" gap=4
-                              row display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
-                                image "symbol:search" color="text.secondary" width="15px" height="15px"
-                                input value=modelSearchText input=editModelSearch placeholder="Search models" aria-label="Search models" testId="model-search" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="transparent" border="none"
-                                  ::placeholder
-                                    color="text.tertiary"
+                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="30px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "fill.agentSelected" : "transparent") display="flex" align-items="center" gap=8
+                                    image (m.providerKind == "claude-code" ? "symbol:sparkles" : m.providerKind == "codex" ? "symbol:layers" : m.providerKind == "opencode" ? "symbol:document" : m.providerKind == "cursor" ? "symbol:layers" : m.providerKind == "antigravity" ? "symbol:send" : m.providerKind == "grok-build" ? "symbol:refresh" : "symbol:sparkles") color=(m.providerKind == "claude-code" ? "provider.claude" : m.providerKind == "omp" ? "light-dark(#7c3aed, #c4b5fd)" : m.selected ? "text.primary" : "text.secondary") width="15px" height="15px"
+                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlFg" : "text.secondary")
+                            column flex=1 min-width=0 padding-left="8px" display="flex" flex-direction="column" gap=4
+                              row display="flex" align-items="center" gap=6
+                                row flex=1 min-width=0 display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
+                                  image "symbol:search" color="text.secondary" width="15px" height="15px"
+                                  input value=modelSearchText input=editModelSearch placeholder=composer.modelSearchPlaceholder aria-label=composer.modelSearchPlaceholder testId="model-search" color="text.primary" flex=1 min-width=0 height="32px" box-sizing="border-box" background-color="fill.hover" border="none"
+                                    ::placeholder
+                                      color="text.tertiary"
+                                  if modelSearchText != ""
+                                    button press=editModelSearch("") testId="model-search-clear" aria-label="Clear search" width="18px" height="18px" border-radius="999px" border="none" padding="0" background-color="fill.railActive" display="flex" align-items="center" justify-content="center"
+                                      image "symbol:close" color="text.secondary" width="11px" height="11px"
+                                button press=refreshModels testId="model-refresh" aria-label="Refresh models" width="24px" height="32px" border-radius="8px" border="none" padding="0" background-color="transparent" display="flex" align-items="center" justify-content="center"
+                                  image "symbol:refresh" color="text.secondary" width="15px" height="15px"
                               scroll flex=1 min-height=0
                                 column display="flex" flex-direction="column"
                                   for m, i in models key=m.key
@@ -2997,31 +3005,36 @@ component Koko
                                       elif m.kind == "info"
                                         text m.title color="text.tertiary" font-size="12px" padding="4px 8px"
                                       else
-                                        row display="flex" align-items="center" gap=4
-                                          button press=pickModel(m.providerKind, m.modelId) testId=`model-${m.key}` flex=1 min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(m.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
-                                            column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                        row display="flex" align-items="center" gap=4 hover=rowHover(m.key)
+                                          button press=pickModel(m.providerKind, m.modelId) testId=`model-${m.key}` flex=1 min-width=0 min-height=(m.detail == "" ? "20px" : "34px") border-radius="8px" border="none" padding="4px 5px" background-color=(m.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                                            column flex=1 min-width=0 display="flex" flex-direction="column" align-items="flex-start"
                                               text m.title line-clamp=1 font-size="13px"
                                               if m.detail != ""
                                                 text m.detail line-clamp=1 color="text.secondary" font-size="12px"
                                             if m.shortcut != ""
-                                              text m.shortcut color="text.tertiary" font-size="11px"
+                                              row display="flex" align-items="center" gap=3
+                                                column padding="1px 4px" border-radius="4px" border="1px solid" border-color="border.hairline"
+                                                  text "Ctrl" color="text.tertiary" font-size="10px"
+                                                column padding="1px 4px" border-radius="4px" border="1px solid" border-color="border.hairline"
+                                                  text m.shortcut.slice(5, 6) color="text.tertiary" font-size="10px"
                                           if m.kind == "model"
                                             button press=toggleFavorite(m.providerKind, m.modelId) testId=`model-fav-${m.key}` aria-label="Favorite model" width="24px" height="24px" background-color="transparent" border="none"
-                                              image "symbol:star" color=(m.favorite ? "status.warning" : "text.tertiary") width="15px" height="15px"
+                                              if m.favorite || hoveredRow == m.key
+                                                image "symbol:star" color=(m.favorite ? "status.warning" : "text.tertiary") width="15px" height="15px"
                               if composer.effortLevels != ""
-                                column gap=4 padding="4px 8px"
+                                column gap=6 margin-top="2px" padding="10px 0 2px 5px" border-top="1px solid" border-color="border.hairline"
                                   text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center" testId="effort-value"
-                                  row display="flex" align-items="center" gap=4
+                                  row height="24px" border-radius="999px" background-color="light-dark(rgba(21, 21, 21, 0.08), rgba(241, 240, 234, 0.08))" display="flex" align-items="center"
                                     for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
-                                      button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
-                                        column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                                      button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="24px" border-radius="999px" border="none" padding="0" background-color="transparent" display="flex" align-items="center" justify-content=(li == 0 ? "flex-start" : li == composer.effortLevels.slice(0, 1024).split(",").length - 1 ? "flex-end" : "center")
+                                        column width=(li == composer.effortIndex ? "24px" : "4px") height=(li == composer.effortIndex ? "24px" : "4px") border-radius="999px" border=(li == composer.effortIndex ? "1px solid" : "none") border-color="border.hairline" background-color=(li == composer.effortIndex ? "surface.composer" : "text.tertiary")
                         if effortOpen
                           column position="absolute" right="120px" bottom="47px" width="280px" max-width="calc(100% - 120px)" background-color="surface.popover" border-radius="12px" border="1px solid" border-color="border.raised" padding="10px" gap=6 z-index=10 testId="effort-panel"
                             text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
-                            row display="flex" align-items="center" gap=4
+                            row height="24px" border-radius="999px" background-color="light-dark(rgba(21, 21, 21, 0.08), rgba(241, 240, 234, 0.08))" display="flex" align-items="center"
                               for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
-                                button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
-                                  column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                                button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="24px" border-radius="999px" border="none" padding="0" background-color="transparent" display="flex" align-items="center" justify-content=(li == 0 ? "flex-start" : li == composer.effortLevels.slice(0, 1024).split(",").length - 1 ? "flex-end" : "center")
+                                  column width=(li == composer.effortIndex ? "24px" : "4px") height=(li == composer.effortIndex ? "24px" : "4px") border-radius="999px" border=(li == composer.effortIndex ? "1px solid" : "none") border-color="border.hairline" background-color=(li == composer.effortIndex ? "surface.composer" : "text.tertiary")
                         if contextOpen
                           column position="absolute" right="60px" bottom="47px" width="304px" max-width="calc(100% - 60px)" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.hairline" padding="12px" gap=8 z-index=10 testId="context-popover"
                             for line in contextRows key=line.key
@@ -3536,22 +3549,28 @@ component Koko
                                 if perm.selected
                                   image "symbol:checkmark" color="text.secondary" width="15px" height="15px"
                         if modelOpen
-                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="404px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="6px" display="flex" flex-direction="row" gap=6 z-index=10 testId="model-picker"
-                            column width="150px" display="flex" flex-direction="column" gap=2
+                          row position="absolute" right="52px" bottom="33px" width="452px" max-width="calc(100% - 52px)" height="404px" box-sizing="border-box" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.raised" padding="4px 6px" display="flex" flex-direction="row" gap=0 z-index=10 testId="model-picker"
+                            column width="145px" box-sizing="border-box" padding-right="5px" border-right="1px solid" border-color="border.hairline" display="flex" flex-direction="column" gap=2
                               row display="flex" align-items="center" gap=6 padding="4px 8px"
                                 image "symbol:star" color="text.secondary" width="15px" height="15px"
                                 text "Favorites" color="text.secondary" font-size="12px"
                               for m in models key=m.key
                                 if m.kind == "agent"
-                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="32px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "fill.agentSelected" : "transparent") display="flex" align-items="center" gap=8
-                                    image "symbol:sparkles" color=(m.selected ? "text.primary" : "text.secondary") width="15px" height="15px"
-                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlFg" : "text.primary")
-                            column flex=1 display="flex" flex-direction="column" gap=4
-                              row display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
-                                image "symbol:search" color="text.secondary" width="15px" height="15px"
-                                input value=modelSearchText input=editModelSearch placeholder="Search models" aria-label="Search models" testId="model-search" color="text.primary" flex=1 height="32px" box-sizing="border-box" background-color="transparent" border="none"
-                                  ::placeholder
-                                    color="text.tertiary"
+                                  button press=pickAgent(m.providerKind) testId=`agent-${m.providerKind}` height="30px" border-radius="8px" border="none" padding="0 8px" background-color=(m.selected ? "fill.agentSelected" : "transparent") display="flex" align-items="center" gap=8
+                                    image (m.providerKind == "claude-code" ? "symbol:sparkles" : m.providerKind == "codex" ? "symbol:layers" : m.providerKind == "opencode" ? "symbol:document" : m.providerKind == "cursor" ? "symbol:layers" : m.providerKind == "antigravity" ? "symbol:send" : m.providerKind == "grok-build" ? "symbol:refresh" : "symbol:sparkles") color=(m.providerKind == "claude-code" ? "provider.claude" : m.providerKind == "omp" ? "light-dark(#7c3aed, #c4b5fd)" : m.selected ? "text.primary" : "text.secondary") width="15px" height="15px"
+                                    text m.title line-clamp=1 font-size="13px" color=(m.selected ? "accent.controlFg" : "text.secondary")
+                            column flex=1 min-width=0 padding-left="8px" display="flex" flex-direction="column" gap=4
+                              row display="flex" align-items="center" gap=6
+                                row flex=1 min-width=0 display="flex" align-items="center" gap=6 background-color="fill.hover" border-radius="8px" padding="0 8px" height="32px"
+                                  image "symbol:search" color="text.secondary" width="15px" height="15px"
+                                  input value=modelSearchText input=editModelSearch placeholder=composer.modelSearchPlaceholder aria-label=composer.modelSearchPlaceholder testId="model-search" color="text.primary" flex=1 min-width=0 height="32px" box-sizing="border-box" background-color="fill.hover" border="none"
+                                    ::placeholder
+                                      color="text.tertiary"
+                                  if modelSearchText != ""
+                                    button press=editModelSearch("") testId="model-search-clear" aria-label="Clear search" width="18px" height="18px" border-radius="999px" border="none" padding="0" background-color="fill.railActive" display="flex" align-items="center" justify-content="center"
+                                      image "symbol:close" color="text.secondary" width="11px" height="11px"
+                                button press=refreshModels testId="model-refresh" aria-label="Refresh models" width="24px" height="32px" border-radius="8px" border="none" padding="0" background-color="transparent" display="flex" align-items="center" justify-content="center"
+                                  image "symbol:refresh" color="text.secondary" width="15px" height="15px"
                               scroll flex=1 min-height=0
                                 column display="flex" flex-direction="column"
                                   for m, i in models key=m.key
@@ -3564,31 +3583,36 @@ component Koko
                                       elif m.kind == "info"
                                         text m.title color="text.tertiary" font-size="12px" padding="4px 8px"
                                       else
-                                        row display="flex" align-items="center" gap=4
-                                          button press=pickModel(m.providerKind, m.modelId) testId=`model-${m.key}` flex=1 min-height="36px" border-radius="8px" border="none" padding="4px 8px" background-color=(m.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
-                                            column flex=1 display="flex" flex-direction="column" align-items="flex-start"
+                                        row display="flex" align-items="center" gap=4 hover=rowHover(m.key)
+                                          button press=pickModel(m.providerKind, m.modelId) testId=`model-${m.key}` flex=1 min-width=0 min-height=(m.detail == "" ? "20px" : "34px") border-radius="8px" border="none" padding="4px 5px" background-color=(m.selected ? "fill.selected" : "transparent") display="flex" align-items="center" gap=8
+                                            column flex=1 min-width=0 display="flex" flex-direction="column" align-items="flex-start"
                                               text m.title line-clamp=1 font-size="13px"
                                               if m.detail != ""
                                                 text m.detail line-clamp=1 color="text.secondary" font-size="12px"
                                             if m.shortcut != ""
-                                              text m.shortcut color="text.tertiary" font-size="11px"
+                                              row display="flex" align-items="center" gap=3
+                                                column padding="1px 4px" border-radius="4px" border="1px solid" border-color="border.hairline"
+                                                  text "Ctrl" color="text.tertiary" font-size="10px"
+                                                column padding="1px 4px" border-radius="4px" border="1px solid" border-color="border.hairline"
+                                                  text m.shortcut.slice(5, 6) color="text.tertiary" font-size="10px"
                                           if m.kind == "model"
                                             button press=toggleFavorite(m.providerKind, m.modelId) testId=`model-fav-${m.key}` aria-label="Favorite model" width="24px" height="24px" background-color="transparent" border="none"
-                                              image "symbol:star" color=(m.favorite ? "status.warning" : "text.tertiary") width="15px" height="15px"
+                                              if m.favorite || hoveredRow == m.key
+                                                image "symbol:star" color=(m.favorite ? "status.warning" : "text.tertiary") width="15px" height="15px"
                               if composer.effortLevels != ""
-                                column gap=4 padding="4px 8px"
+                                column gap=6 margin-top="2px" padding="10px 0 2px 5px" border-top="1px solid" border-color="border.hairline"
                                   text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center" testId="effort-value"
-                                  row display="flex" align-items="center" gap=4
+                                  row height="24px" border-radius="999px" background-color="light-dark(rgba(21, 21, 21, 0.08), rgba(241, 240, 234, 0.08))" display="flex" align-items="center"
                                     for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
-                                      button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
-                                        column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                                      button press=pickEffort(level) testId=`effort-${level}` aria-label=level flex=1 height="24px" border-radius="999px" border="none" padding="0" background-color="transparent" display="flex" align-items="center" justify-content=(li == 0 ? "flex-start" : li == composer.effortLevels.slice(0, 1024).split(",").length - 1 ? "flex-end" : "center")
+                                        column width=(li == composer.effortIndex ? "24px" : "4px") height=(li == composer.effortIndex ? "24px" : "4px") border-radius="999px" border=(li == composer.effortIndex ? "1px solid" : "none") border-color="border.hairline" background-color=(li == composer.effortIndex ? "surface.composer" : "text.tertiary")
                         if effortOpen
                           column position="absolute" right="120px" bottom="47px" width="280px" max-width="calc(100% - 120px)" background-color="surface.popover" border-radius="12px" border="1px solid" border-color="border.raised" padding="10px" gap=6 z-index=10 testId="effort-panel"
                             text composer.effortLabel color="accent.controlFg" font-size="13px" text-align="center"
-                            row display="flex" align-items="center" gap=4
+                            row height="24px" border-radius="999px" background-color="light-dark(rgba(21, 21, 21, 0.08), rgba(241, 240, 234, 0.08))" display="flex" align-items="center"
                               for level, li in composer.effortLevels.slice(0, 1024).split(",") key=level
-                                button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="28px" border-radius="999px" border="none" background-color=(li == composer.effortIndex ? "fill.selected" : "fill.hover") display="flex" align-items="center" justify-content="center"
-                                  column width=(li == composer.effortIndex ? "16px" : "6px") height=(li == composer.effortIndex ? "16px" : "6px") border-radius="999px" background-color=(li == composer.effortIndex ? "text.primary" : "text.tertiary")
+                                button press=pickEffort(level) testId=`effort-pick-${level}` aria-label=level flex=1 height="24px" border-radius="999px" border="none" padding="0" background-color="transparent" display="flex" align-items="center" justify-content=(li == 0 ? "flex-start" : li == composer.effortLevels.slice(0, 1024).split(",").length - 1 ? "flex-end" : "center")
+                                  column width=(li == composer.effortIndex ? "24px" : "4px") height=(li == composer.effortIndex ? "24px" : "4px") border-radius="999px" border=(li == composer.effortIndex ? "1px solid" : "none") border-color="border.hairline" background-color=(li == composer.effortIndex ? "surface.composer" : "text.tertiary")
                         if contextOpen
                           column position="absolute" right="60px" bottom="47px" width="304px" max-width="calc(100% - 60px)" background-color="surface.popover" border-radius="14px" border="1px solid" border-color="border.hairline" padding="12px" gap=8 z-index=10 testId="context-popover"
                             for line in contextRows key=line.key

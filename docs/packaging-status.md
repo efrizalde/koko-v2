@@ -284,9 +284,23 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-79 audit at
-integration `0a90028` (CI run 50860321930 success
-all 10 jobs at `0bf9c23`); earlier round-78 audit
+fork-tests wired `5dfaffa`; round-83 audit at
+integration `dbf142f` (CI run 50904597736 in
+progress at audit time, result not claimed;
+CI run 50902392374 success all 10 jobs at
+`b2f3312`); earlier
+round-82 audit at `5a2bb2f` (CI run 50895748941
+in progress at that audit, since 9/10 success,
+macos cancelled); earlier
+round-81 audit at `e38ac02` (CI run 50887780394
+in progress at that audit, since success);
+earlier
+round-80 audit at `c212da2` (CI run 50880583602
+pending at `a0fdff3` at that audit, since success);
+earlier
+round-79 audit at `0a90028` (CI run 50860321930
+success all 10 jobs at `0bf9c23`); earlier
+round-78 audit
 at `0bf9c23`; earlier round-77 audit at `8e1ba72`,
 CI run 50850054291 success all 10 jobs; earlier
 round-76 audit at `aa73c17`,
@@ -313,6 +327,105 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 110 merged at `b2f3312` — docs82 `636d81c`,
+tests94 `e8f11b8` (tray edits and composer load
+race settle; data 949->958 tests),
+testscore84 `059fd63` (mask opaque URL usernames
+and passcommand env echoes),
+quality53 `c7f5853` (quoted-text silent passes
+closed; test-scripts 1477/1477);
+transcript-parity2 merged at `dbf142f` —
+`0ec03d9` (column offset, prose baseline, footer
+ink, rail) + `242b0e9` (seed previous turn the
+reference frames); transcript recapture still
+owed after it (last seeded 90.21/90.11
+light/dark pre-parity2, MVP 50858931699);
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker recapture still owed;
+model-picker seeded 91.22 light / 91.64 dark
+pre-picker-parity (MVP 50858931699);
+CI run 50904597736 in progress at `dbf142f`
+at audit time, result not claimed; prior CI
+run 50902392374 success all 10 jobs at
+`b2f3312`; CI run 50895748941 at `5a2bb2f`
+ended 9/10 success, macos cancelled
+(superseding its in-progress note);
+MVP build 50858931699 success at `53d32d0`;
+honest estimate ~89-90%, not verified 90++,
+not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
+round 109 merged at `5a2bb2f` — docs81 `c4b26ae`,
+tests93 `79627a7` (composer sends killed by a
+socket drop settle: draft create, plain send, and
+hand-off; data 943->949 tests),
+testscore83 `e8f219d` (mask more stdin-fed and
+password-command secrets; core 674),
+quality52 `30dc67f` (verdict/roman/spliced-line
+silent passes closed; test-scripts 1451/1451);
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker re-capture owed;
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap); model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699), re-capture owed;
+CI run 50895748941 in progress at `5a2bb2f`
+at audit time, 8/10 pass, Release scripts +
+macos pending, result not claimed; prior round
+108 CI run 50887780394 success all 10 jobs at
+`e38ac02` (superseding its in-progress note);
+MVP build 50858931699 success at `53d32d0`;
+honest estimate ~89-90%, not verified 90++,
+not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
+round 108 merged at `e38ac02` — docs80 `39e7198`,
+tests92 `c128fb1` (edits made during editor saves
+kept: dock autosave, M8 editor, commit draft;
+data 943 tests),
+testscore82 `4e266b2` (mask stdin-piped echo
+secrets in more forms);
+picker-parity merged before that at `c212da2`;
+quality52 not landed at `e38ac02`;
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap); model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699), re-capture owed;
+CI run 50887780394 in progress at `e38ac02`,
+result not claimed; CI run 50880897834 success
+all 10 jobs at `c212da2` (superseding the
+50880583602-pending note, itself success at
+`a0fdff3`); MVP build 50858931699 success at
+`53d32d0`; honest estimate ~89-90%, not
+verified 90++, not release-ready, single-file
+`koko.exe` + unsigned installer device-untested
+by Grope (device test zero);
+round 107 merged at `a0fdff3` — docs79 `4909fc9`,
+tests91 `70b88eb` (row, dock, and retry
+double-press mutation guards; data 935 tests),
+testscore81 `279f2da` (mask storage/mail admin
+and provider token forms; core 667);
+picker-parity merged at `c212da2` — `d56d58e`
+(model picker matched to reference panel: 140px
+agent column + divider, effort slider, boxed
+Ctrl chips, hover/favorite stars) + `fa3c253`
+(seed stored composer defaults for captures);
+quality52 not landed at `c212da2`;
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap); model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699), re-capture owed;
+CI run 50880583602 pending at `a0fdff3`, result
+not claimed; last claimed CI run 50860321930
+success all 10 jobs at `0bf9c23`; MVP build
+50858931699 success at `53d32d0`; honest
+estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device
+test zero);
 round 106 merged at `0a90028` — docs78 `a5f9c8a`,
 tests90 `78fbb98` (in-flight mutation guards for
 tidy snooze, members retry, scan confirm, editor

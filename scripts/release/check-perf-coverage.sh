@@ -56,8 +56,96 @@ need() { # <file> <fixed-string> <what>
 # beside it shrank (const TURNS = 50; // const TURNS = 500;)
 # is the same silent shrinkage as commenting the line out.
 strip_comments() {
-  grep -vE '^[[:space:]]*(#|//)' "$1" |
-    sed -e 's|[[:space:]]//.*$||' -e 's|[[:space:]]#.*$||'
+  # Quote-aware: a # inside quotes is text, not a comment, so
+  # 'echo "x #"; seconds=5' truncated at the quoted # and the
+  # reassignment after it was never counted. // is not a shell
+  # comment at all ('echo //x; seconds=5' hid the same way).
+  # A # starts a comment only at a word boundary (line start
+  # or after whitespace/;/|/&/() outside quotes; ${x#y}, $#,
+  # foo#bar and >#file keep their #. $'...' escapes its
+  # quotes like a basic string; plain '...' does not.
+  awk '
+    BEGIN { in_sq = 0; in_dq = 0; ansi = 0 }
+    {
+      out = ""; i = 1; n = length($0)
+      while (i <= n) {
+        c = substr($0, i, 1)
+        if (in_sq) {
+          out = out c
+          if (ansi && c == "\\" && i < n) {
+            out = out substr($0, i + 1, 1); i += 2; continue
+          }
+          if (c == "\047") { in_sq = 0; ansi = 0 }
+          i++; continue
+        }
+        if (in_dq) {
+          out = out c
+          if (c == "\\" && i < n) {
+            out = out substr($0, i + 1, 1); i += 2; continue
+          }
+          if (c == "\"") in_dq = 0
+          i++; continue
+        }
+        if (c == "\\" && i < n) {
+          out = out substr($0, i, 2); i += 2; continue
+        }
+        if (c == "\047") {
+          in_sq = 1
+          ansi = (i > 1 && substr($0, i - 1, 1) == "$")
+          out = out c; i++; continue
+        }
+        if (c == "\"") { in_dq = 1; out = out c; i++; continue }
+        if (c == "#") {
+          prev = (i > 1) ? substr($0, i - 1, 1) : ""
+          if (prev == "" || prev ~ /[ \t;|&()]/) break
+        }
+        out = out c; i++
+      }
+      print out
+    }
+  ' "$1"
+}
+# YAML comments, quote-aware like strip_comments: a # inside
+# a quoted scalar is text, so a flow mapping
+# 'env: { NOTES: "a #", BASH_ENV: /tmp/evil.sh }' truncated
+# at the quoted # and the hook after it was never seen.
+# A quote only opens a scalar where YAML allows one to start
+# (after whitespace/:/[/{/,, or a list dash), so an
+# apostrophe in a plain scalar (don't) opens nothing; a #
+# starts a comment only at line start or after whitespace.
+yaml_code() { # [file] (default stdin)
+  awk '
+    {
+      out = ""; i = 1; n = length($0); q = ""
+      while (i <= n) {
+        c = substr($0, i, 1)
+        if (q != "") {
+          out = out c
+          if (q == "\"" && c == "\\" && i < n) {
+            out = out substr($0, i + 1, 1); i += 2; continue
+          }
+          if (c == q) {
+            if (q == "\047" && substr($0, i + 1, 1) == "\047") {
+              out = out "\047"; i += 2; continue
+            }
+            q = ""
+          }
+          i++; continue
+        }
+        if (c == "\"" || c == "\047") {
+          prev = (i > 1) ? substr($0, i - 1, 1) : ""
+          if (prev == "" || prev ~ /[ \t:[{,-]/) q = c
+          out = out c; i++; continue
+        }
+        if (c == "#") {
+          prev = (i > 1) ? substr($0, i - 1, 1) : ""
+          if (prev == "" || prev ~ /[ \t]/) break
+        }
+        out = out c; i++
+      }
+      print out
+    }
+  ' "$@"
 }
 # Rust block comments nest and span lines: a measurement
 # label left inside /* ... */ while the measurement itself
@@ -67,9 +155,15 @@ strip_comments() {
 # preserved so line anchoring holds) for Rust files only;
 # shell has no block comments, and /* in a guarded shell
 # script is code whose removal could hide a reassignment.
+# Char literals and raw strings are string state too: a
+# '"' char literal (or a lone quote inside r#"..."#) left
+# the scanner believing it was inside a string for the rest
+# of the file, so every later /* ... */ survived stripping
+# and a renamed measurement's old label inside one counted
+# as present.
 strip_rust_comments() {
   awk '
-    BEGIN { depth = 0; in_str = 0; in_line = 0 }
+    BEGIN { depth = 0; in_str = 0; in_line = 0; in_raw = 0 }
     {
       out = ""; i = 1; n = length($0)
       while (i <= n) {
@@ -81,6 +175,17 @@ strip_rust_comments() {
           continue
         }
         if (in_line) break
+        if (in_raw) {
+          if (c == "\"") {
+            hashes = 0
+            while (substr($0, i + 1 + hashes, 1) == "#") hashes++
+            if (hashes >= raw_hashes) {
+              out = out substr($0, i, 1 + raw_hashes)
+              i += 1 + raw_hashes; in_raw = 0; continue
+            }
+          }
+          out = out c; i++; continue
+        }
         if (in_str) {
           out = out c
           if (c == "\\") { out = out substr($0, i + 1, 1); i += 2; continue }
@@ -89,14 +194,42 @@ strip_rust_comments() {
         }
         if (d == "//") { in_line = 1; break }
         if (d == "/*") { depth = 1; i += 2; continue }
+        # Raw string opener: r"..." / r#"..."# / br##"..."##,
+        # not glued to an identifier (r#type is a raw ident).
+        prev = (i > 1) ? substr($0, i - 1, 1) : ""
+        if ((c == "r" || c == "b" || c == "c") &&
+            prev !~ /[A-Za-z0-9_]/) {
+          j = i
+          if (c == "b" || c == "c") j++
+          if (substr($0, j, 1) == "r") {
+            k = j + 1; hashes = 0
+            while (substr($0, k, 1) == "#") { hashes++; k++ }
+            if (substr($0, k, 1) == "\"") {
+              out = out substr($0, i, k - i + 1)
+              i = k + 1; in_raw = 1; raw_hashes = hashes
+              continue
+            }
+          }
+        }
+        # Char literal (lifetimes do not match: no closing
+        # quote after one char/escape).
+        if (c == "'\''" &&
+            match(substr($0, i),
+              /^'\''(\\u\{[0-9a-fA-F_]+\}|\\x[0-9a-fA-F][0-9a-fA-F]|\\.|[^'\''\\])'\''/)) {
+          out = out substr($0, i, RLENGTH); i += RLENGTH; continue
+        }
         if (c == "\"") in_str = 1
         out = out c; i++
       }
       in_line = 0
       print out
     }
-  ' "$1" | grep -vE '^[[:space:]]*(#|//)' |
-    sed -e 's|[[:space:]]//.*$||' -e 's|[[:space:]]#.*$||'
+  ' "$1"
+  # No second grep/sed pass: the awk above already removed
+  # // and /* */ comments, and a quote-blind sed pass after
+  # it truncated 'let _s = "x //"; let TURNS = 5;' (or the
+  # "x #" spelling) at the quoted marker, hiding the shadow
+  # declaration behind it. # is not a Rust comment.
 }
 strip_for() { # <file>: comment stripper for its language
   case "$1" in
@@ -238,15 +371,45 @@ fi
 # HTML comments are not doc claims: an honesty marker or a
 # ceiling-table row moved inside <!-- ... --> kept every
 # need() substring while no reader of the rendered doc saw
-# it, exactly like a commented-out CI step. Normalize the
-# doc once, stripping HTML comments (multi-line and
-# unterminated included, as a renderer treats them); all
-# doc checks below read the normalized copy.
+# it, exactly like a commented-out CI step. A fenced code
+# block is example text the same way (the changelog gate in
+# dry-run.sh already treats it so): a marker whose only
+# occurrence sat in a ``` fence passed here, and a <!--
+# inside a fence opened a comment that swallowed real
+# claims after it. Normalize the doc once, stripping HTML
+# comments (multi-line and unterminated included, as a
+# renderer treats them) and fenced blocks; all doc checks
+# below read the normalized copy.
 if [ -f "$doc" ]; then
   doc_norm=$(mktemp "${TMPDIR:-/tmp}/koko-perf-doc.XXXXXX") || doc_norm=""
   if [ -z "$doc_norm" ] || ! awk '
-    BEGIN { in_comment = 0 }
+    BEGIN { in_comment = 0; fence = "" }
+    function fence_run(line,   s, i, c, run) {
+      s = line; i = 0
+      while (substr(s, 1, 1) == " " && i < 4) { s = substr(s, 2); i++ }
+      if (i > 3) return 0
+      c = substr(s, 1, 1)
+      if (c != "`" && c != "~") return 0
+      run = 0
+      while (substr(s, run + 1, 1) == c) run++
+      if (run < 3) return 0
+      fr_char = c; fr_len = run; fr_rest = substr(s, run + 1)
+      return run
+    }
     {
+      if (fence != "") {
+        if (fence_run($0) && fr_char == fence &&
+            fr_len >= fence_len && fr_rest ~ /^[ \t]*$/)
+          fence = ""
+        print ""
+        next
+      }
+      if (!in_comment && fence_run($0) &&
+          (fr_char == "~" || index(fr_rest, "`") == 0)) {
+        fence = fr_char; fence_len = fr_len
+        print ""
+        next
+      }
       out = ""; rest = $0
       while (length(rest) > 0) {
         if (in_comment) {
@@ -282,7 +445,7 @@ fi
 # in the base-repo context on base code, never on the PR's
 # changes (pull_request_review and friends likewise).
 if [ -f "$ci" ] &&
-   ! grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
+   ! yaml_code "$ci" |
      grep -qE '^[[:space:]]*["'\'']?pull_request["'\'']?[[:space:]]*:|^on:.*pull_request([^_a-z]|$)'; then
   echo "perf coverage: ci.yml has no pull_request trigger; gate never runs on PRs" >&2
   fail=1
@@ -292,7 +455,7 @@ fi
 # never runs on the PRs it gates. Any filter child under
 # pull_request (block or flow spelling) narrows it.
 if [ -f "$ci" ]; then
-  pr_block=$(grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
+  pr_block=$(yaml_code "$ci" |
     awk '
       /^  ["'\'']?pull_request["'\'']?[[:space:]]*:/ { f = 1; print; next }
       f && /^  [^ ]/ { exit }
@@ -301,7 +464,7 @@ if [ -f "$ci" ]; then
     ')
   if printf '%s\n' "$pr_block" |
        grep -qE "(^[[:space:]]*(-[[:space:]]*)?|[{,][[:space:]]*)[\"']?(branches|branches-ignore|paths|paths-ignore|types)[\"']?[[:space:]]*:" ||
-     grep -vE '^[[:space:]]*#' "$ci" |
+     yaml_code "$ci" |
        grep -qE '^on:.*pull_request[^}]*[{,][[:space:]]*["'\'']?(branches|branches-ignore|paths|paths-ignore|types)["'\'']?[[:space:]]*:'; then
     echo "perf coverage: pull_request trigger is filtered; gate may not run on PRs" >&2
     fail=1
@@ -312,7 +475,7 @@ if [ -f "$ci" ]; then
   # working-directory moves them off the tree, and a PATH in
   # env (any level) shadows the cargo/bash the steps name.
   top_block() { # <key>: top-level block incl. flow-style line
-    grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
+    yaml_code "$ci" |
       awk -v key="$1" '
         $0 ~ "^[\"'\'']?" key "[\"'\'']?[[:space:]]*:" { f = 1; print; next }
         f && /^[^ ]/ { exit }
@@ -366,7 +529,7 @@ if [ -f "$ci" ]; then
   # keys spelled where the greps above look. Anchors defined
   # for other jobs are fine; merging one anywhere in this
   # workflow is not a spelling this guard can see through.
-  if grep -vE '^[[:space:]]*#' "$ci" | sed 's/[[:space:]]#.*$//' |
+  if yaml_code "$ci" |
        grep -qE "(^|[[:space:]{,])[\"']?<<[\"']?[[:space:]]*:"; then
     echo "perf coverage: ci.yml uses a YAML merge key; gate keys may be imported unseen" >&2
     fail=1
@@ -380,16 +543,14 @@ if [ -f "$ci" ]; then
   # replaced them under a last-wins YAML reader. Quoted keys
   # are the same key. Exactly one definition each.
   for dup_key in on env defaults jobs; do
-    dup_n=$(grep -vE '^[[:space:]]*#' "$ci" |
-      sed 's/[[:space:]]#.*$//' |
+    dup_n=$(yaml_code "$ci" |
       grep -cE "^[\"']?${dup_key}[\"']?[[:space:]]*:" || true)
     if [ "$dup_n" -gt 1 ]; then
       echo "perf coverage: ci.yml defines top-level '$dup_key:' $dup_n times; later definitions are unseen" >&2
       fail=1
     fi
   done
-  dup_n=$(grep -vE '^[[:space:]]*#' "$ci" |
-    sed 's/[[:space:]]#.*$//' |
+  dup_n=$(yaml_code "$ci" |
     grep -cE "^  [\"']?perf[\"']?[[:space:]]*:" || true)
   if [ "$dup_n" -gt 1 ]; then
     echo "perf coverage: ci.yml defines the perf job $dup_n times; later definitions are unseen" >&2
@@ -427,7 +588,7 @@ else
   # nothing; only uncommented lines count as CI running the gate.
   # Strip YAML comments (full-line and trailing, e.g. a step
   # neutralized to 'run: # cargo run ...') before matching.
-  perf_job_code=$(printf '%s\n' "$perf_job" | sed 's/[[:space:]]#.*$//')
+  perf_job_code=$(printf '%s\n' "$perf_job" | yaml_code)
   # A YAML block scalar (env: NOTES: |) holds plain text, not
   # steps: the two gate 'run:' lines inside one counted as
   # steps line-wise while CI ran neither. No block scalar is
@@ -667,8 +828,10 @@ for decl in TURNS REPS; do
   if [ -f "$gate_rs" ]; then
     # No type annotation needed to shadow: 'let TURNS = 5;'
     # shrinks the fixture exactly like the typed spelling.
+    # A fn/closure parameter ('fn f(TURNS: i64)') or a for
+    # binding shadows it with no declaration keyword at all.
     decl_count=$(strip_for "$gate_rs" |
-      grep -cE "(const|let|static)[[:space:]]+(mut[[:space:]]+)?$decl[[:space:]]*(:|=)" || true)
+      grep -cE "(const|let|static)[[:space:]]+(mut[[:space:]]+)?$decl[[:space:]]*(:|=)|[(,|][[:space:]]*(mut[[:space:]]+)?$decl[[:space:]]*:|for[[:space:]]+(mut[[:space:]]+)?$decl[[:space:]]+in([[:space:]]|$)" || true)
   fi
   if [ "$decl_count" -ne 1 ]; then
     echo "perf coverage: $decl declared $decl_count times in perf_gate.rs, want 1" >&2
@@ -771,12 +934,13 @@ for guarded in "$idle:seconds" "$idle:budget" "$medians:ceilings"; do
     gcount=$(strip_comments "$gfile" |
       grep -vE -- "-v[[:space:]]+$gvar\+?=" |
       grep -cE "(^|[[:space:];(])(export[[:space:]]+|readonly[[:space:]]+|local[[:space:]]+|declare[[:space:]]+(-[A-Za-z]+[[:space:]]+)?|typeset[[:space:]]+(-[A-Za-z]+[[:space:]]+)?)?$gvar\+?=([^=]|$)" || true)
-    # printf -v / read / mapfile / for-in / array-element
-    # spellings reassign with no 'var=' text at all: a
+    # printf -v / read / mapfile / for-in / select /
+    # getopts / array-element spellings reassign with no
+    # 'var=' text at all: a
     # 'printf -v ceilings ...' after the guarded block raised
     # every ceiling while this count stayed 1.
     gextra=$(strip_comments "$gfile" |
-      grep -cE "(^|[[:space:];|])(printf[[:space:]]+-v[[:space:]]+$gvar([[:space:]]|$)|read([[:space:]]+-[A-Za-z]+)*[[:space:]][^;|]*([[:space:]]|^)$gvar([[:space:]]|$|;)|(mapfile|readarray)([[:space:]]+-[A-Za-z]+)*[[:space:]]+$gvar([[:space:]]|$)|for[[:space:]]+$gvar[[:space:]]+in([[:space:]]|$))|(^|[[:space:];(])$gvar\[" || true)
+      grep -cE "(^|[[:space:];|])(printf[[:space:]]+-v[[:space:]]+$gvar([[:space:]]|$)|read([[:space:]]+-[A-Za-z]+)*[[:space:]][^;|]*([[:space:]]|^)$gvar([[:space:]]|$|;)|(mapfile|readarray)([[:space:]]+-[A-Za-z]+)*[[:space:]]+$gvar([[:space:]]|$)|for[[:space:]]+$gvar[[:space:]]+in([[:space:]]|$)|select[[:space:]]+$gvar([[:space:]]|$)|getopts[[:space:]][^;|]*[[:space:]]$gvar([[:space:]]|$|;))|(^|[[:space:];(])$gvar\[" || true)
     gcount=$((gcount + gextra))
     if [ "$gcount" -ne 1 ]; then
       echo "perf coverage: $gvar assigned $gcount times in ${gfile#"$root"/}, want 1" >&2

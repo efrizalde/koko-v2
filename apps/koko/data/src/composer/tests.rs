@@ -398,7 +398,9 @@ fn load_composer_state_tolerates_malformed_fields() {
         koko_core::composer::AttachmentState::Ready
     );
     assert_eq!(restored.quotes[0].source_seq, 0);
-    assert_eq!(koko.composer.favorites, ["a:b"]);
+    // Existing picks union with the file's (a pick made
+    // while the read was in flight is newer than the file).
+    assert_eq!(koko.composer.favorites, ["keep:me", "a:b"]);
     assert_eq!(koko.composer.draft_target.provider.kind, "claude-code");
     assert_eq!(koko.composer.draft_target.provider.instance, "default");
     assert_eq!(koko.composer.draft_target.model, None);
@@ -690,13 +692,39 @@ fn queued(id: &str, text: &str) -> QueuedMessage {
     }
 }
 
-#[test]
-fn queue_remove_without_selected_thread_still_removes_locally() {
+fn live_koko() -> Koko {
     let mut koko = Koko::default();
+    koko.link.on_open();
+    for frame in [
+        json!({"id": 1, "result": {
+            "version": "0.1.6", "protocol_version": 1,
+            "environment_id": "env-1", "hostname": "box", "os": "linux",
+            "arch": "x86_64", "data_dir": "/tmp/k", "scopes": [],
+            "started_at": "2026-12-09T00:00:00Z",
+            "machine_id": "env-1", "features": []
+        }}),
+        json!({"id": 2, "result": {"projects": []}}),
+        json!({"id": 3, "result": {"threads": [], "head_seq": 5}}),
+        json!({"id": 4, "result": {
+            "subscription_id": "s1", "head_seq": 5, "replay_ready": true
+        }}),
+        json!({"method": "events.ready", "params": {
+            "subscription_id": "s1", "head_seq": 5
+        }}),
+    ] {
+        koko.link.on_frame(&frame.to_string());
+    }
+    assert!(koko.link.is_live());
+    koko
+}
+
+#[test]
+fn queue_remove_without_selected_thread_names_the_rows_thread() {
+    let mut koko = live_koko();
     koko.composer.queue.items = vec![queued("q1", "one"), queued("q2", "two")];
     koko.composer.queue.editing = Some("q1".to_string());
     let frames = koko.queue_remove("q1");
-    assert!(frames.is_empty(), "no thread selected, no daemon frame");
+    assert_eq!(frames.len(), 1, "daemon frame names the row's thread");
     assert_eq!(koko.composer.queue.items.len(), 1);
     assert_eq!(koko.composer.queue.items[0].id, "q2");
     assert_eq!(koko.composer.queue.editing, None);
@@ -704,7 +732,10 @@ fn queue_remove_without_selected_thread_still_removes_locally() {
 
 #[test]
 fn queue_edit_unknown_id_is_a_no_op_and_known_id_loads_draft() {
-    let mut koko = Koko::default();
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Koko::default()
+    };
     koko.composer.queue.items = vec![queued("q1", "queued text")];
     let rev = koko.composer.restore_rev;
     koko.queue_edit("missing");
@@ -713,7 +744,7 @@ fn queue_edit_unknown_id_is_a_no_op_and_known_id_loads_draft() {
 
     koko.queue_edit("q1");
     assert_eq!(koko.composer.queue.editing.as_deref(), Some("q1"));
-    assert_eq!(koko.composer.drafts["project:free"].text, "queued text");
+    assert_eq!(koko.composer.drafts["thread:t1"].text, "queued text");
     assert_eq!(koko.composer.restore_text, "queued text");
     assert_eq!(koko.composer.restore_caret, 11);
     // Editing loads the draft; the queue item stays until sent.
@@ -738,8 +769,10 @@ fn edit_send_unknown_id_is_a_no_op_and_known_id_restores_draft() {
 
     koko.edit_send("m1");
     assert!(koko.pending_sends.get("m1").is_none());
-    assert_eq!(koko.composer.drafts["project:free"].text, "send me again");
-    assert_eq!(koko.composer.restore_caret, 13);
+    // Restores into its own thread's draft, not the open
+    // (draft) surface, and does not repaint that editor.
+    assert_eq!(koko.composer.drafts["thread:t1"].text, "send me again");
+    assert_eq!(koko.composer.restore_rev, rev);
     assert!(koko.composer.persist_dirty);
 }
 
@@ -1017,18 +1050,19 @@ fn models_value_sections_favorites_recents_and_stale_entries() {
             "model-default",
             "model-Favorites-gpt-z",
             "model-Recent-gpt-x",
-            "model-Models-gpt-x",
-            "model-Models-gpt-y",
-            "model-Models-gpt-z",
+            "model--gpt-x",
+            "model--gpt-y",
+            "model--gpt-z",
         ]
     );
     assert!(rows[0].selected, "target agent selected");
     assert!(!rows[1].selected);
     assert!(!rows[2].selected, "a model is picked, not the default");
-    // First row of each named section carries the header flag.
+    // First row of each named section carries the header flag;
+    // the main catalog list is unheaded in the reference.
     assert!(rows[3].first_in_section && rows[3].favorite);
     assert!(rows[4].first_in_section && !rows[4].favorite);
-    assert!(rows[5].first_in_section);
+    assert!(!rows[5].first_in_section && rows[5].section.is_empty());
     assert!(!rows[6].first_in_section && rows[6].selected);
     // Shortcuts number across sections in render order.
     assert_eq!(rows[3].shortcut, "Ctrl 1");
@@ -1051,7 +1085,9 @@ fn models_value_cap_more_row_and_search_truncation() {
 
     // Default cap floors at 12 even when model_cap is 0.
     let rows = model_rows(&koko);
-    let models = rows.iter().filter(|row| row.section == "Models");
+    let models = rows
+        .iter()
+        .filter(|row| row.section.is_empty() && row.kind != "agent" && row.kind != "default");
     assert_eq!(models.count(), 13, "12 models + the more row");
     let more = rows.last().expect("more row");
     assert_eq!(more.kind, "more");
@@ -1081,7 +1117,8 @@ fn models_value_cap_more_row_and_search_truncation() {
     let custom = rows.last().expect("custom row");
     assert_eq!(custom.kind, "custom");
     assert_eq!(custom.model_id, "MODEL-");
-    assert_eq!(custom.title, "Use \"MODEL-\"");
+    assert_eq!(custom.title, "MODEL-");
+    assert_eq!(custom.detail, "Use as model ID");
 
     // No match at all: just the custom row past the agent rows.
     koko.composer.model_search = "caf\u{e9}-only".to_string();
@@ -1111,6 +1148,33 @@ fn models_value_stale_agent_pick_falls_back_to_target() {
     // No providers at all: no rows, no panic.
     koko.composer.providers.clear();
     assert!(model_rows(&koko).is_empty());
+}
+
+#[test]
+fn model_search_placeholder_names_browsed_agent() {
+    let mut koko = Koko::default();
+    koko.composer.providers = vec![
+        ProviderStatus {
+            display_name: "Codex".to_string(),
+            ..provider_with_models("codex", &["gpt-x"])
+        },
+        ProviderStatus {
+            display_name: "Claude Code".to_string(),
+            ..provider_with_models("claude-code", &["opus"])
+        },
+    ];
+    koko.composer.draft_target.provider.kind = "codex".to_string();
+    assert_eq!(koko.model_search_placeholder(), "Search Codex models");
+    // Browsing another agent renames the search, not the target.
+    koko.composer.model_agent = "claude-code".to_string();
+    assert_eq!(koko.model_search_placeholder(), "Search Claude Code models");
+    // A stale browsed agent falls back to the target's label.
+    koko.composer.model_agent = "removed-agent".to_string();
+    assert_eq!(koko.model_search_placeholder(), "Search Codex models");
+    // Offline refresh sends nothing and marks nothing requested,
+    // so a later ensure can still fetch the catalog.
+    assert!(koko.refresh_model_catalog().is_empty());
+    assert!(koko.composer.catalog_requested.is_empty());
 }
 
 #[test]
