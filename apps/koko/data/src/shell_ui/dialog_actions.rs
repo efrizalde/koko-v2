@@ -325,9 +325,13 @@ impl Koko {
             force: false,
             delete_branch: false,
         });
+        let tag = format!(
+            "worktree.inspect#{}",
+            self.next_surface_generation("worktree")
+        );
         self.link
             .surface_call(
-                "worktree.inspect",
+                &tag,
                 "threads.worktree.inspect",
                 json!({ "thread_id": thread_id }),
             )

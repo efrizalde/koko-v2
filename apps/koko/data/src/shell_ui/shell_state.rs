@@ -470,6 +470,14 @@ pub struct ShellUi {
     pub pending_release: bool,
     /// UI state changed; the parent should persist.
     pub persist_dirty: bool,
+    /// Latest issued generation per repeated surface call
+    /// (palette/archived/explorer search, tasks, usage,
+    /// coordinator refresh, fork note, worktree, dock
+    /// changes reads, sessions list). Answers carry their
+    /// generation in the tag; an answer older than the
+    /// latest issue is stale and drops instead of folding
+    /// over the current query/thread/dialog.
+    pub surface_generations: HashMap<String, u64>,
 }
 
 impl Default for ShellUi {
@@ -535,6 +543,7 @@ impl Default for ShellUi {
             pending_handoff_thread: None,
             pending_release: false,
             persist_dirty: false,
+            surface_generations: HashMap::new(),
         }
     }
 }

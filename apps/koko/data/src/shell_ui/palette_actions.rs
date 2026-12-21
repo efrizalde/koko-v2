@@ -40,9 +40,11 @@ impl Koko {
         if let Some(cursor) = &self.shell.archived.cursor {
             params["cursor"] = json!(cursor);
         }
-        self.link
-            .surface_call("archived.search", "threads.search", params)
-            .send
+        let tag = format!(
+            "archived.search#{}",
+            self.next_surface_generation("archived.search")
+        );
+        self.link.surface_call(&tag, "threads.search", params).send
     }
 
     /// Opens an archived row without un-archiving it.
@@ -93,6 +95,11 @@ impl Koko {
         self.shell.palette.query.clear();
         self.shell.palette.selected = 0;
         self.shell.palette.hits.clear();
+        // A search still in flight from the last open
+        // answers a query this open cleared; its hits must
+        // not land in the fresh palette.
+        self.shell.palette.searching = false;
+        self.invalidate_surface("palette.search");
         self.shell_refresh_spaces()
     }
 
@@ -107,9 +114,13 @@ impl Koko {
             return Vec::new();
         }
         self.shell.palette.searching = true;
+        let tag = format!(
+            "palette.search#{}",
+            self.next_surface_generation("palette.search")
+        );
         self.link
             .surface_call(
-                "palette.search",
+                &tag,
                 "threads.search",
                 json!({
                     "all_projects": true,
@@ -476,10 +487,14 @@ impl Koko {
             return frames;
         }
         self.shell.coord_refreshing = true;
+        let tag = format!(
+            "coordinator.refresh#{}",
+            self.next_surface_generation("coordinator.refresh")
+        );
         frames.extend(
             self.link
                 .surface_call(
-                    "coordinator.refresh",
+                    &tag,
                     methods::coordinator::REFRESH_CONTEXT,
                     json!({ "project_id": project_id }),
                 )
@@ -624,6 +639,10 @@ impl Koko {
         self.shell.sessions.errors.clear();
         self.shell.sessions.outstanding = queries.len();
         self.shell.sessions.dialog.load = SessionsLoadState::Loading;
+        // One generation for the whole fetch: answers from
+        // a superseded fetch must not decrement this one's
+        // outstanding count or finish it early.
+        let generation = self.next_surface_generation("sessions.list");
         if queries.is_empty() {
             self.shell.sessions.all.clear();
             self.shell.sessions.page_to(0);
@@ -640,7 +659,7 @@ impl Koko {
             frames.extend(
                 self.link
                     .surface_call(
-                        &format!("sessions.list:{}", query.provider),
+                        &format!("sessions.list:{}#{generation}", query.provider),
                         methods::sessions::LIST,
                         params,
                     )

@@ -7,6 +7,51 @@ use serde::Deserialize;
 use super::*;
 
 impl Koko {
+    /// Bumps and returns the generation for a repeated
+    /// surface call; the issue site tags the call
+    /// `<base>#<generation>` so its answer can be told
+    /// apart from a newer ask of the same surface.
+    pub(crate) fn next_surface_generation(&mut self, key: &str) -> u64 {
+        let generation = self
+            .shell
+            .surface_generations
+            .entry(key.to_string())
+            .or_insert(0);
+        *generation = generation.wrapping_add(1);
+        *generation
+    }
+
+    /// Invalidates answers still in flight for a surface
+    /// without issuing a new ask (the surface closed or
+    /// its context moved on).
+    pub(crate) fn invalidate_surface(&mut self, key: &str) {
+        self.next_surface_generation(key);
+    }
+
+    /// The base tag to fold, or `None` when the answer is
+    /// stale: a newer ask of the same surface was issued
+    /// after this one, so folding it would paint the old
+    /// query/thread/dialog over the current one (and clear
+    /// the newer ask's loading state). Untagged calls fold
+    /// as before. `worktree.inspect`/`worktree.remove`
+    /// share one generation (both fold into the same
+    /// dialog), as do the per-provider `sessions.list`
+    /// calls of one fetch.
+    pub(crate) fn surface_tag_current(&self, tag: &str) -> Option<String> {
+        let Some((base, generation)) = tag.rsplit_once('#') else {
+            return Some(tag.to_string());
+        };
+        let Ok(generation) = generation.parse::<u64>() else {
+            return Some(tag.to_string());
+        };
+        let key = match base {
+            "worktree.inspect" | "worktree.remove" => "worktree",
+            _ if base.starts_with("sessions.list:") => "sessions.list",
+            _ => base,
+        };
+        (self.shell.surface_generations.get(key) == Some(&generation)).then(|| base.to_string())
+    }
+
     /// Folds a surface-call result for shell tags.
     #[allow(
         clippy::too_many_lines,
@@ -14,6 +59,10 @@ impl Koko {
     )]
     pub fn shell_on_surface(&mut self, store: &Store, tag: &str, result: &Json) -> Vec<String> {
         let mut frames = Vec::new();
+        let Some(base) = self.surface_tag_current(tag) else {
+            return frames;
+        };
+        let tag = base.as_str();
         match tag {
             "threads.archive" => {
                 // A padded id is the canonical thread, not
@@ -364,6 +413,18 @@ impl Koko {
             }
             "tasks.list" => {
                 self.shell.tasks_loading = false;
+                // The panel rows answer the selected thread:
+                // a list fetched for a thread since left (no
+                // newer fetch issued) must not paint its
+                // tasks under the new selection.
+                if !self.shell.tasks_thread.is_empty()
+                    && self
+                        .selected_id
+                        .as_deref()
+                        .is_none_or(|selected| !crate::same_id(selected, &self.shell.tasks_thread))
+                {
+                    return frames;
+                }
                 if let Some(items) = result.get("tasks").and_then(Json::as_array) {
                     let tasks: Vec<TaskSummary> = items
                         .iter()

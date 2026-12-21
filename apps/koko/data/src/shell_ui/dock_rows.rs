@@ -8,6 +8,12 @@ impl Koko {
     /// Folds a surface-call failure for shell tags.
     pub fn shell_on_surface_failed(&mut self, tag: &str, message: &str) -> Vec<String> {
         let frames = Vec::new();
+        // A stale failure must not clear the newer ask's
+        // loading state or paint its error over it.
+        let Some(base) = self.surface_tag_current(tag) else {
+            return frames;
+        };
+        let tag = base.as_str();
         match tag {
             "archived.search" => {
                 self.shell.archived.loading = false;
