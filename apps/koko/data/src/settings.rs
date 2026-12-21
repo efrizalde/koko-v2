@@ -617,33 +617,65 @@ impl Koko {
                 };
                 let untagged = tag == &base;
                 let ui = &mut self.settings_panel;
-                match base.as_str() {
-                    methods::USAGE_LIMITS | methods::USAGE_LIMITS_CHANGED => {
-                        if let Ok(limits) = UsageLimitsResult::deserialize(result) {
+                // An unreadable fetch answer settles like
+                // its failure: loading clears, the error
+                // shows, the cache stays. The changed
+                // push is no fetch: an unreadable one
+                // drops without settling the panel.
+                let readable = match base.as_str() {
+                    methods::USAGE_LIMITS => match UsageLimitsResult::deserialize(result) {
+                        Ok(limits) => {
                             ui.limits = Some(limits);
+                            true
                         }
+                        Err(_) => false,
+                    },
+                    methods::USAGE_LIMITS_CHANGED => {
+                        // Readable push folds and settles
+                        // loading as before; unreadable
+                        // drops with the panel untouched.
+                        let Ok(limits) = UsageLimitsResult::deserialize(result) else {
+                            return;
+                        };
+                        ui.limits = Some(limits);
+                        true
                     }
-                    "settings.panel.summary" => {
-                        if let Ok(summary) = UsageSummaryResult::deserialize(result) {
+                    "settings.panel.summary" => match UsageSummaryResult::deserialize(result) {
+                        Ok(summary) => {
                             ui.summary = Some(summary);
+                            true
                         }
-                    }
+                        Err(_) => false,
+                    },
                     methods::USAGE_SUMMARY if untagged => {
-                        if let Ok(summary) = UsageSummaryResult::deserialize(result) {
-                            ui.summary = Some(summary);
+                        match UsageSummaryResult::deserialize(result) {
+                            Ok(summary) => {
+                                ui.summary = Some(summary);
+                                true
+                            }
+                            Err(_) => false,
                         }
                     }
-                    "settings.panel.accounts" => {
-                        if let Ok(accounts) = AccountsListResult::deserialize(result) {
+                    "settings.panel.accounts" => match AccountsListResult::deserialize(result) {
+                        Ok(accounts) => {
                             ui.accounts = Some(accounts);
+                            true
                         }
-                    }
+                        Err(_) => false,
+                    },
                     methods::ACCOUNTS_LIST if untagged => {
-                        if let Ok(accounts) = AccountsListResult::deserialize(result) {
-                            ui.accounts = Some(accounts);
+                        match AccountsListResult::deserialize(result) {
+                            Ok(accounts) => {
+                                ui.accounts = Some(accounts);
+                                true
+                            }
+                            Err(_) => false,
                         }
                     }
                     _ => return,
+                };
+                if !readable {
+                    ui.error = "Koko sent an answer this build could not read.".to_string();
                 }
                 ui.loading = false;
                 self.announce();

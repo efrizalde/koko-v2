@@ -40,6 +40,7 @@ so a capture that never connected is visible in the job log.
 """
 
 import base64
+import binascii
 import hashlib
 import json
 import socket
@@ -260,6 +261,8 @@ def accounts():
 
 
 def result(method, params, profile="full"):
+    if not isinstance(params, dict):
+        params = {}
     if method == "daemon.info":
         return {"version": "0.3.2", "protocol_version": 1,
                 "environment_id": "parity", "hostname": "parity",
@@ -274,7 +277,9 @@ def result(method, params, profile="full"):
     if method == "events.subscribe":
         return {"subscription_id": "sub-1", "head_seq": 100}
     if method == "threads.get":
-        want = params.get("thread_id") or ""
+        want = params.get("thread_id")
+        if not isinstance(want, str):
+            want = ""
         row = next((r for r in threads(profile)["threads"]
                     if r["id"] == want),
                    {"id": want, "title": "", "project_id": "alpha"})
@@ -288,7 +293,10 @@ def result(method, params, profile="full"):
     if method == "providers.accounts.catalog":
         # The result is one ProviderStatus for the requested
         # account's kind, not a {models, efforts} wrapper.
-        kind = (params.get("provider") or {}).get("kind") or ""
+        provider = params.get("provider")
+        kind = provider.get("kind") if isinstance(provider, dict) else ""
+        if not isinstance(kind, str):
+            kind = ""
         return provider_status(kind)
     if method == "spaces.list":
         return {"spaces": []}
@@ -341,10 +349,26 @@ def ws_send(conn, opcode, payload):
     conn.sendall(head + payload)
 
 
+MAX_WS_PAYLOAD = 16 * 1024 * 1024
+
+
+class WsError(Exception):
+    """Protocol violation: log it and close, never guess."""
+
+
+def _no_dup_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate key %r" % key)
+        obj[key] = value
+    return obj
+
+
 def handle_ws(conn, buf, profile):
     """buf holds bytes already read past the upgrade headers."""
     log("ws connected")
-    fragments = b""
+    fragments = None  # None = no fragmented message in progress
     try:
         while True:
             head, buf = read_exact(conn, buf, 2)
@@ -352,65 +376,172 @@ def handle_ws(conn, buf, profile):
             opcode = head[0] & 0x0F
             masked = head[1] & 0x80
             length = head[1] & 0x7F
+            # Fail closed on framing no real client produces:
+            # unmasked client frames, RSV bits, unknown
+            # opcodes, fragmented/oversized control frames and
+            # non-minimal length encodings used to be answered
+            # like well-formed RPC, so a broken client stack
+            # captured a healthy-looking scene. A payload cap
+            # keeps a garbage length from buffering unboundedly.
+            if head[0] & 0x70:
+                raise WsError("RSV bits set")
+            if not masked:
+                raise WsError("unmasked client frame")
+            if opcode not in (0x0, 0x1, 0x2, 0x8, 0x9, 0xA):
+                raise WsError("unknown opcode 0x%x" % opcode)
             if length == 126:
                 raw, buf = read_exact(conn, buf, 2)
                 length = struct.unpack(">H", raw)[0]
+                if length < 126:
+                    raise WsError("non-minimal length encoding")
             elif length == 127:
                 raw, buf = read_exact(conn, buf, 8)
                 length = struct.unpack(">Q", raw)[0]
-            mask = b""
-            if masked:
-                mask, buf = read_exact(conn, buf, 4)
+                if length <= 0xFFFF or length >> 63:
+                    raise WsError("non-minimal length encoding")
+            if opcode >= 0x8 and (not fin or length > 125):
+                raise WsError("fragmented or oversized control frame")
+            if length > MAX_WS_PAYLOAD:
+                raise WsError("frame payload %d over cap" % length)
+            mask, buf = read_exact(conn, buf, 4)
             payload, buf = read_exact(conn, buf, length)
-            if masked:
-                payload = bytes(b ^ mask[i % 4]
-                                for i, b in enumerate(payload))
+            payload = bytes(b ^ mask[i % 4]
+                            for i, b in enumerate(payload))
             if opcode == 0x8:  # close
-                ws_send(conn, 0x8, b"")
+                if length == 1:
+                    raise WsError("close frame with 1-byte payload")
+                ws_send(conn, 0x8, payload)
                 break
             if opcode == 0x9:  # ping
                 ws_send(conn, 0xA, payload)
                 continue
-            if opcode in (0x1, 0x2, 0x0):
+            if opcode == 0xA:  # pong: nothing owed
+                continue
+            if opcode == 0x0:
+                if fragments is None:
+                    raise WsError("continuation without a message")
                 fragments += payload
-                if not fin:
-                    continue
-                text, fragments = fragments, b""
-                try:
-                    req = json.loads(text.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    continue
-                method = req.get("method") or ""
-                params = req.get("params") or {}
-                log("rpc %s params=%s" % (method, json.dumps(params)))
-                if "id" in req:
-                    reply = {"jsonrpc": "2.0", "id": req["id"],
-                             "result": result(method, params, profile)}
-                    ws_send(conn, 0x1, json.dumps(reply).encode("utf-8"))
+            else:
+                if fragments is not None:
+                    raise WsError("new message inside fragmented one")
+                fragments = payload
+            if len(fragments) > MAX_WS_PAYLOAD:
+                raise WsError("fragmented message over cap")
+            if not fin:
+                continue
+            text, fragments = fragments, None
+            # Malformed RPC gets a JSON-RPC error (or a logged
+            # close when there is no id to answer), never a
+            # silent drop or a thread traceback: a capture
+            # whose boot RPCs were garbage must read as broken
+            # in the job log, not hang or fake a scene.
+            try:
+                req = json.loads(text.decode("utf-8"),
+                                 object_pairs_hook=_no_dup_keys)
+            except (ValueError, UnicodeDecodeError) as exc:
+                log("rpc parse error: %s" % exc)
+                ws_send(conn, 0x1, json.dumps(
+                    {"jsonrpc": "2.0", "id": None,
+                     "error": {"code": -32700,
+                               "message": "parse error"}}).encode())
+                continue
+            if not isinstance(req, dict) \
+                    or not isinstance(req.get("method"), str) \
+                    or not isinstance(req.get("params", {}), dict):
+                log("rpc invalid request: %r" % (req,))
+                ws_send(conn, 0x1, json.dumps(
+                    {"jsonrpc": "2.0",
+                     "id": req.get("id") if isinstance(req, dict)
+                     else None,
+                     "error": {"code": -32600,
+                               "message": "invalid request"}}
+                    ).encode())
+                continue
+            method = req["method"]
+            params = req.get("params", {})
+            log("rpc %s params=%s" % (method, json.dumps(params)))
+            if "id" in req:
+                reply = {"jsonrpc": "2.0", "id": req["id"],
+                         "result": result(method, params, profile)}
+                ws_send(conn, 0x1, json.dumps(reply).encode("utf-8"))
+    except WsError as exc:
+        log("ws protocol error: %s" % exc)
+        try:
+            ws_send(conn, 0x8, struct.pack(">H", 1002))
+        except OSError:
+            pass
     except (ConnectionError, OSError) as exc:
         log("ws ended: %s" % exc)
     log("ws closed")
+
+
+def _http_error(conn, status, why):
+    log("http rejected: %s %s" % (status, why))
+    body = why.encode("ascii", "replace")
+    conn.sendall(
+        b"HTTP/1.1 %s\r\ncontent-type: text/plain\r\n"
+        b"content-length: %d\r\nconnection: close\r\n\r\n%s"
+        % (status.encode("ascii"), len(body), body))
 
 
 def handle(conn, profile):
     try:
         buf = b""
         while b"\r\n\r\n" not in buf:
+            if len(buf) > 65536:
+                _http_error(conn, "431 Request Header Fields Too Large",
+                            "header block over cap")
+                return
             chunk = conn.recv(65536)
             if not chunk:
                 return
             buf += chunk
         head, _, rest = buf.partition(b"\r\n\r\n")
         text = head.decode("latin-1")
-        log("http %s" % text.splitlines()[0])
+        lines = text.splitlines()
+        log("http %s" % (lines[0] if lines else ""))
+        parts = lines[0].split(" ") if lines else []
+        if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+            _http_error(conn, "400 Bad Request", "bad request line")
+            return
+        method, target = parts[0], parts[1]
+        path = target.split("?", 1)[0]
         headers = {}
-        for line in text.splitlines()[1:]:
-            if ":" in line:
-                key, _, value = line.partition(":")
-                headers[key.strip().lower()] = value.strip()
-        if headers.get("upgrade", "").lower() == "websocket":
+        for line in lines[1:]:
+            if ":" not in line or line[:1] in (" ", "\t"):
+                _http_error(conn, "400 Bad Request", "bad header line")
+                return
+            key, _, value = line.partition(":")
+            key = key.strip().lower()
+            if key in headers:
+                _http_error(conn, "400 Bad Request",
+                            "duplicate header %s" % key)
+                return
+            headers[key] = value.strip()
+
+        def tokens(name):
+            return {t.strip().lower()
+                    for t in headers.get(name, "").split(",")}
+
+        # Only the two boot exchanges are served. Anything else
+        # -- a wrong path, a GET wearing the session route, an
+        # upgrade missing its key/version -- used to get the
+        # session ticket with 200, so a client pointed at the
+        # wrong endpoint captured as if it had booted.
+        if "websocket" in tokens("upgrade"):
+            key = headers.get("sec-websocket-key", "")
+            try:
+                key_ok = len(base64.b64decode(key, validate=True)) == 16
+            except (ValueError, binascii.Error):
+                key_ok = False
+            if method != "GET" or "upgrade" not in tokens("connection") \
+                    or headers.get("sec-websocket-version") != "13" \
+                    or not key_ok:
+                _http_error(conn, "400 Bad Request",
+                            "malformed websocket upgrade")
+                return
             accept = base64.b64encode(hashlib.sha1(
-                (headers["sec-websocket-key"] + WS_GUID).encode("ascii")
+                (key + WS_GUID).encode("ascii")
             ).digest()).decode("ascii")
             conn.sendall((
                 "HTTP/1.1 101 Switching Protocols\r\n"
@@ -420,12 +551,16 @@ def handle(conn, profile):
             ).encode("ascii"))
             handle_ws(conn, rest, profile)
             return
+        if method != "POST" or path != "/session":
+            _http_error(conn, "404 Not Found",
+                        "only POST /session and websocket upgrade")
+            return
         body = b'{"ticket":"parity"}'
         conn.sendall(
             b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
             b"content-length: %d\r\nconnection: close\r\n\r\n%s"
             % (len(body), body))
-    except (ConnectionError, OSError, KeyError) as exc:
+    except (ConnectionError, OSError) as exc:
         log("handle ended: %s" % exc)
     finally:
         try:
@@ -436,7 +571,22 @@ def handle(conn, profile):
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 44173
+    # Extra args used to be ignored (a mistyped profile landed
+    # in argv[3] and the default seed served silently), a
+    # non-numeric port tracebacked, and port 0 bound an
+    # ephemeral port while the log claimed 127.0.0.1:0 -- the
+    # app then never connected and the capture hung.
+    if len(sys.argv) > 3:
+        print("error: usage: fakedaemon.py [port] [profile]",
+              file=sys.stderr)
+        return 2
+    port_text = sys.argv[1] if len(sys.argv) > 1 else "44173"
+    if not (port_text.isascii() and port_text.isdigit()) \
+            or not 1 <= int(port_text) <= 65535:
+        print("error: bad port %r (want 1-65535)" % port_text,
+              file=sys.stderr)
+        return 2
+    port = int(port_text)
     profile = sys.argv[2] if len(sys.argv) > 2 else "full"
     if profile not in PROFILES:
         print("error: unknown profile %r (want one of %s)"
@@ -444,7 +594,12 @@ def main():
         return 2
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("127.0.0.1", port))
+    try:
+        server.bind(("127.0.0.1", port))
+    except OSError as exc:
+        print("error: cannot bind 127.0.0.1:%d: %s" % (port, exc),
+              file=sys.stderr)
+        return 2
     server.listen(16)
     log("fakedaemon listening on 127.0.0.1:%d profile=%s"
         % (port, profile))

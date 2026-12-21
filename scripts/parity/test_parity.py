@@ -585,6 +585,42 @@ def main():
     code, out = run_cli("pair", plte_first, gray)
     check("PLTE before IHDR exits 2",
           code == 2 and "first chunk" in out, out)
+    # Text chunks are not compared (not rendering) but must be
+    # well-formed: a keyword with no terminator, a zTXt payload
+    # that is not zlib, or invalid iTXt UTF-8 used to compare
+    # as a clean screenshot. tIME must be a real calendar date.
+    for name, extra in (
+            ("text-no-nul", _chunk(b"tEXt", b"keywordonly")),
+            ("text-double-space", _chunk(b"tEXt", b"a  b\x00x")),
+            ("text-nul-in-text", _chunk(b"tEXt", b"k\x00a\x00b")),
+            ("ztxt-garbage", _chunk(b"zTXt", b"k\x00\x00notzlib")),
+            ("ztxt-bad-method",
+             _chunk(b"zTXt", b"k\x00\x01" + zlib.compress(b"x"))),
+            ("itxt-bad-utf8",
+             _chunk(b"iTXt", b"k\x00\x00\x00en\x00k\x00\xff\xfe")),
+            ("itxt-bad-flag",
+             _chunk(b"iTXt", b"k\x00\x02\x00en\x00k\x00x")),
+            ("time-feb31", _chunk(b"tIME", struct.pack(
+                ">HBBBBB", 2026, 2, 31, 0, 0, 0))),
+            ("time-year0", _chunk(b"tIME", struct.pack(
+                ">HBBBBB", 0, 1, 1, 0, 0, 0))),
+            ("time-short", _chunk(b"tIME", b"\x07\xea\x01"))):
+        bad = hand_png(name + ".png", 1, 1, 8, 2, b"\x00\x0a\x14\x1e",
+                       extra)
+        code, out = run_cli("pair", bad, rgb)
+        check("malformed %s exits 2" % name, code == 2, out)
+    # Well-formed text/tIME still passes and is not compared:
+    # differing timestamps or comments are not a rendering diff.
+    noted = hand_png(
+        "noted.png", 1, 1, 8, 2, b"\x00\x0a\x14\x1e",
+        _chunk(b"tEXt", b"Comment\x00seeded capture")
+        + _chunk(b"zTXt", b"Note\x00\x00" + zlib.compress(b"hi"))
+        + _chunk(b"iTXt", b"Title\x00\x00\x00en\x00Title\x00hi")
+        + _chunk(b"tIME", struct.pack(">HBBBBB", 2026, 2, 28,
+                                      12, 0, 0)))
+    code, out = run_cli("pair", noted, rgb)
+    check("well-formed text/tIME passes uncompared",
+          code == 0 and "similarity 100.00%" in out, out)
 
     print("test_parity: %d passed, %d failed" % (pass_count, fail_count))
     return 0 if fail_count == 0 else 1
