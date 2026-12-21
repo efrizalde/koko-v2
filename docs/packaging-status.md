@@ -284,15 +284,30 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-69 audit at
-integration `8760d09` (CI run 50786137011 success
-all 10 jobs, superseding the rerun-pending note;
+fork-tests wired `5dfaffa`; round-70 audit at
+integration `bf01c88` (CI run 50792566759 success
+all 10 jobs; earlier round-69 audit at `8760d09`,
+CI run 50786137011 success all 10 jobs,
+superseding the rerun-pending note;
 earlier CI run 50778325009 failed the Rust job on
 clippy `too_many_lines`, fixed at `b58b8d2`; earlier
 CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 97 merged at `bf01c88` — docs69 `2b76043`,
+tests81 `7d38b1c` (settle malformed onboarding
+answers like failures; data 868 tests),
+testscore71 `bda3d14` (Huawei/H3C and WEP
+space-separated privacy leaks; core 637),
+quality43 `0df3399` (logic-dll export silent
+passes closed; test-scripts 1224); CI run
+50792566759 success all 10 jobs at `bf01c88`;
+transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 96 merged at `8760d09` — docs68 `106ab6b`,
 tests80 `624d6e2` (invalidate cleared searches,
 settle malformed verdicts; data 862 tests),

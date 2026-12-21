@@ -690,7 +690,22 @@ numbers unchanged (sidebar ~94.6, transcript
 transcript ~85.5% largest gap, nothing
 re-captured; device test still zero, unsigned
 exe/installer device-untested, not release-ready;
-honest estimate ~89-90%, not verified 90++)
+honest estimate ~89-90%, not
+verified 90++), and again at `bf01c88` (round 97
+merged — docs69 `2b76043`, tests81 `7d38b1c`
+settle malformed onboarding answers like
+failures, data 868 tests; testscore71 `bda3d14`
+Huawei/H3C and WEP space-separated privacy
+leaks, core 637; quality43 `0df3399` logic-dll
+export silent passes closed, test-scripts 1224;
+CI run 50792566759 success 10/10 at `bf01c88`;
+latest seeded Geist numbers unchanged (sidebar
+~94.6, transcript ~85.5, composer ~93.5, model
+picker ~90.5-91.3), transcript ~85.5% largest
+gap, nothing re-captured; device test still zero,
+unsigned exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
+verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

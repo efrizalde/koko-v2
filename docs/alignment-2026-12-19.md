@@ -1,9 +1,22 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `8760d09`; CI is 10 jobs including `cargo-deny`
+> HEAD `bf01c88`; CI is 10 jobs including `cargo-deny`
 > (CI run 50764847410 failed only the measure-idle
 > D-state flake, fix pushed, re-verify pending;
+> round 97 merged at `bf01c88` — docs69 `2b76043`,
+> tests81 `7d38b1c` (settle malformed onboarding
+> answers like failures; data 868 tests),
+> testscore71 `bda3d14` (Huawei/H3C and WEP
+> space-separated privacy leaks; core 637),
+> quality43 `0df3399` (logic-dll export silent
+> passes closed; test-scripts 1224); CI run
+> 50792566759 success all 10 jobs at `bf01c88`;
+> transcript ~85.5% remains the largest
+> parity gap; honest estimate ~89-90%, not verified
+> 90++, not release-ready, single-file `koko.exe` +
+> unsigned installer device-untested by Grope
+> (device test zero);
 > round 96 merged at `8760d09` — docs68 `106ab6b`,
 > tests80 `624d6e2` (invalidate cleared searches,
 > settle malformed verdicts; data 862 tests),
