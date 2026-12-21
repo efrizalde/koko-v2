@@ -1372,6 +1372,27 @@ fn model_display_name_blank_and_padded_catalog_entries() {
         model_display_name(&statuses, " claude-code ", " opus "),
         "opus"
     );
+    // A resolved alias on an earlier row must not shadow a
+    // later row whose own id is the model.
+    statuses[0].models = vec![
+        ProviderModel {
+            id: "other".to_string(),
+            display_name: "Other".to_string(),
+            resolved_id: Some("opus".to_string()),
+            ..Default::default()
+        },
+        ProviderModel {
+            id: "opus".to_string(),
+            display_name: "   ".to_string(),
+            ..Default::default()
+        },
+    ];
+    assert_eq!(model_display_name(&statuses, "claude-code", "opus"), "opus");
+    statuses[0].models = vec![ProviderModel {
+        id: "opus".to_string(),
+        display_name: "   ".to_string(),
+        ..Default::default()
+    }];
     statuses[0].models[0].display_name = " Opus 5.5 ".to_string();
     assert_eq!(
         model_display_name(&statuses, "claude-code", "opus"),
@@ -1498,6 +1519,16 @@ fn accepted_paths_dedupe_and_drop_blank() {
     let blank_only = notes_card(vec![change("", true)]);
     assert_eq!(blank_only.accepted_paths(), Vec::<String>::new());
     assert!(!blank_only.accept_enabled());
+    // The notes title counts distinct real paths, not rows:
+    // duplicates and blanks must not inflate it past what
+    // applying can send.
+    let notes = notes_card(vec![
+        change("a.md", true),
+        change(" a.md ", false),
+        change("  ", true),
+        change("b.md", false),
+    ]);
+    assert_eq!(notes.title, "Apply 2 note changes?");
 }
 
 #[test]

@@ -73,7 +73,12 @@ impl QuestionState {
         let Some(question) = questions.get(i) else {
             return false;
         };
-        let has_text = self.picked.get(i).is_some_and(|p| !p.is_empty())
+        // A blank picked label is no answer, like blank
+        // custom text: advancing would only fail validation.
+        let has_text = self
+            .picked
+            .get(i)
+            .is_some_and(|p| p.iter().any(|label| !label.trim().is_empty()))
             || self.custom.get(i).is_some_and(|c| !c.trim().is_empty());
         has_text
             || (question.allow_custom && self.attachments.get(i).is_some_and(|a| !a.is_empty()))
@@ -183,7 +188,9 @@ impl AsyncState {
             let custom = self.custom.get(i).map_or_default(|c| c.trim());
             if !custom.is_empty() {
                 out.push(custom.to_string());
-            } else if let Some(Some(pick)) = self.picked.get(i) {
+            } else if let Some(Some(pick)) = self.picked.get(i)
+                && !pick.trim().is_empty()
+            {
                 out.push(pick.clone());
             } else {
                 return None;

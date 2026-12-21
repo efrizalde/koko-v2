@@ -250,11 +250,17 @@ pub fn find_model<'a>(
     // A blank selector names no model (it must not match a
     // blank-id catalog row); padding is not part of the id.
     let selector = selector.map(str::trim).filter(|s| !s.is_empty())?;
+    // A direct id beats another row's resolved alias, the
+    // same way it beats a variant id below.
     status
         .models
         .iter()
-        .find(|m| {
-            m.id.trim() == selector || m.resolved_id.as_deref().map(str::trim) == Some(selector)
+        .find(|m| m.id.trim() == selector)
+        .or_else(|| {
+            status
+                .models
+                .iter()
+                .find(|m| m.resolved_id.as_deref().map(str::trim) == Some(selector))
         })
         .or_else(|| {
             status
@@ -493,6 +499,12 @@ mod tests {
         }];
         let catalog = status(vec![first, model("shared")]);
         assert_eq!(find_model(&catalog, Some("shared")).unwrap().id, "shared");
+        // Same for a resolved alias on an earlier row.
+        let mut alias = model("first");
+        alias.resolved_id = Some("shared".to_string());
+        let catalog = status(vec![alias, model("shared")]);
+        assert_eq!(find_model(&catalog, Some("shared")).unwrap().id, "shared");
+        assert_eq!(find_model(&catalog, Some("first")).unwrap().id, "first");
     }
 
     #[test]
