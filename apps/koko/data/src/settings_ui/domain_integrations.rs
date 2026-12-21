@@ -65,7 +65,7 @@ impl Koko {
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
                 self.settings_page.integrations_busy = id.clone();
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.integrations.changed",
                     "integrations.change",
@@ -81,7 +81,7 @@ impl Koko {
             }
             "integrationsLogin" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.integrations.changed",
                         "integrations.login",

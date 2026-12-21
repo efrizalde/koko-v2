@@ -20,6 +20,23 @@ impl Koko {
         }
     }
 
+    /// Sends one surface call whose answer folds into a
+    /// single slot a newer ask can supersede (a switched
+    /// project/agent/folder, a re-asked code, a newer
+    /// storage or daemon-update call): the tag carries a
+    /// generation and a superseded answer drops in the
+    /// fold instead of painting over the current slot.
+    pub fn surface_call_tagged(
+        &mut self,
+        store: &mut Store,
+        base: &str,
+        method: &str,
+        params: Json,
+    ) {
+        let tag = self.tagged_surface(base);
+        self.surface_call(store, &tag, method, params);
+    }
+
     /// Queues a settings write the store produced.
     pub fn queue_settings_write(
         &mut self,
@@ -226,7 +243,7 @@ impl Koko {
                     json!({ "force_refresh": false }),
                 );
                 self.surface_call(store, "settings.offers", "accounts.offers", json!({}));
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.daemon_update.status",
                     methods::daemon_update::STATUS,
@@ -236,7 +253,7 @@ impl Koko {
             SettingsTab::Integrations => {
                 let project = self.settings_integrations_project();
                 if !project.is_empty() {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.integrations",
                         "integrations.list",
@@ -253,7 +270,7 @@ impl Koko {
             SettingsTab::Projects => {
                 let project = self.settings_projects_selected();
                 if !project.is_empty() {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.worktrees",
                         "cleanup.worktrees",
@@ -298,7 +315,7 @@ impl Koko {
             }
             SettingsTab::Storage => {
                 self.settings_page.storage_phase = StoragePhase::Loading;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.storage.stats",
                     methods::storage::STATS,
@@ -312,7 +329,7 @@ impl Koko {
                     methods::daemon::INFO,
                     json!({}),
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.daemon_update.status",
                     methods::daemon_update::STATUS,

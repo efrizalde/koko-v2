@@ -6,6 +6,22 @@ use serde::Deserialize;
 
 use super::*;
 
+/// The generation a surface tag (or an already-mapped key)
+/// counts under: bases folding into one slot share theirs,
+/// so a newer ask of any of them supersedes the rest.
+fn surface_generation_key(base: &str) -> &str {
+    match base {
+        "worktree.inspect" | "worktree.remove" => "worktree",
+        "settings.integrations.changed" => "settings.integrations",
+        "settings.daemon_update.status"
+        | "settings.daemon_update.check"
+        | "settings.daemon_update.run" => "settings.daemon_update",
+        "settings.storage.stats" | "settings.storage.reclaim" => "settings.storage",
+        _ if base.starts_with("sessions.list:") => "sessions.list",
+        _ => base,
+    }
+}
+
 impl Koko {
     /// Bumps and returns the generation for a repeated
     /// surface call; the issue site tags the call
@@ -15,7 +31,7 @@ impl Koko {
         let generation = self
             .shell
             .surface_generations
-            .entry(key.to_string())
+            .entry(surface_generation_key(key).to_string())
             .or_insert(0);
         *generation = generation.wrapping_add(1);
         *generation
@@ -28,15 +44,25 @@ impl Koko {
         self.next_surface_generation(key);
     }
 
+    /// The generation-tagged tag for one ask of a repeated
+    /// surface call, for issue sites outside the shell
+    /// (settings and the add-project picker fold through
+    /// `surface_tag_current` the same way).
+    pub(crate) fn tagged_surface(&mut self, base: &str) -> String {
+        format!("{base}#{}", self.next_surface_generation(base))
+    }
+
     /// The base tag to fold, or `None` when the answer is
     /// stale: a newer ask of the same surface was issued
     /// after this one, so folding it would paint the old
     /// query/thread/dialog over the current one (and clear
     /// the newer ask's loading state). Untagged calls fold
-    /// as before. `worktree.inspect`/`worktree.remove`
-    /// share one generation (both fold into the same
-    /// dialog), as do the per-provider `sessions.list`
-    /// calls of one fetch.
+    /// as before. Surfaces folding into one slot share a
+    /// generation (`surface_generation_key`): the worktree
+    /// dialog, the per-provider `sessions.list` calls of
+    /// one fetch, the integrations list and its change
+    /// call, the daemon-update busy slot, and the storage
+    /// phase.
     pub(crate) fn surface_tag_current(&self, tag: &str) -> Option<String> {
         let Some((base, generation)) = tag.rsplit_once('#') else {
             return Some(tag.to_string());
@@ -44,11 +70,7 @@ impl Koko {
         let Ok(generation) = generation.parse::<u64>() else {
             return Some(tag.to_string());
         };
-        let key = match base {
-            "worktree.inspect" | "worktree.remove" => "worktree",
-            _ if base.starts_with("sessions.list:") => "sessions.list",
-            _ => base,
-        };
+        let key = surface_generation_key(base);
         (self.shell.surface_generations.get(key) == Some(&generation)).then(|| base.to_string())
     }
 

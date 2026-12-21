@@ -14,6 +14,21 @@ use serde::Deserialize;
 impl Koko {
     /// Folds a surface-call result for settings tags.
     pub fn settings_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
+        // A superseded ask (the integrations/worktrees
+        // project or agent since switched, a pairing or
+        // machine code since re-asked, a newer storage or
+        // daemon-update call) drops instead of painting
+        // its slot over the current one.
+        let Some(base) = self.surface_tag_current(tag) else {
+            return;
+        };
+        // A harness run tags its kind (`settings.harness_run:<kind>`)
+        // so runs of different agents supersede only their own.
+        let tag = if base.starts_with("settings.harness_run:") {
+            "settings.harness_run"
+        } else {
+            base.as_str()
+        };
         match tag {
             "settings.get" => {
                 self.settings_page.loading = false;
@@ -169,7 +184,7 @@ impl Koko {
                     }
                 }
             }
-            "settings.harness_run" => {
+            "settings.harness_run" | "settings.harness_run_all" => {
                 // A padded kind still settles its busy row;
                 // a blank one settles nothing.
                 if let Some(kind) = crate::canonical_id(&json_str(result, "kind")) {
@@ -369,7 +384,7 @@ impl Koko {
             "settings.storage.reclaim" => {
                 self.settings_page.freed_bytes = json_u64(result, "freed_bytes");
                 self.settings_page.storage_phase = StoragePhase::Done;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.storage.stats",
                     methods::storage::STATS,
@@ -389,7 +404,7 @@ impl Koko {
             }
             "settings.daemon_update.run" => {
                 self.settings_page.daemon_update_busy = false;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.daemon_update.status",
                     methods::daemon_update::STATUS,
@@ -565,6 +580,22 @@ impl Koko {
 
     /// Folds a surface-call failure for settings tags.
     pub fn settings_surface_failed(&mut self, store: &mut Store, tag: &str, message: &str) {
+        // As the success fold: a superseded ask's failure
+        // neither paints its problem over the current slot
+        // nor settles the newer ask's busy/loading state.
+        let Some(base) = self.surface_tag_current(tag) else {
+            return;
+        };
+        // A harness run tags its kind; its failure settles
+        // only that agent's busy row, never every run's.
+        let harness_kind = base
+            .strip_prefix("settings.harness_run:")
+            .map(str::to_string);
+        let tag = if harness_kind.is_some() {
+            "settings.harness_run"
+        } else {
+            base.as_str()
+        };
         match tag {
             "settings.get" => {
                 self.settings_page.loading = false;
@@ -664,8 +695,12 @@ impl Koko {
                 self.settings_page.add_account.problem = message.to_string();
                 self.settings_page.add_account.phase = "failed".to_string();
             }
-            "settings.harness_run" => {
-                self.settings_page.harness_busy.clear();
+            "settings.harness_run" | "settings.harness_run_all" => {
+                if let Some(kind) = &harness_kind {
+                    self.settings_page
+                        .harness_busy
+                        .retain(|busy| busy.trim() != kind);
+                }
                 self.settings_page.toast(
                     "harness-update",
                     "Couldn\u{2019}t update the agent.",

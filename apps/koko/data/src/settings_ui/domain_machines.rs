@@ -74,7 +74,7 @@ impl Koko {
                     params["expires_in_secs"] = json!(pairing.expiry_secs);
                 }
                 self.settings_page.pairing.creating = true;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.pairing.create",
                     methods::access::PAIRING_CREATE,
@@ -138,7 +138,7 @@ impl Koko {
             }
             "storageRefresh" => {
                 self.settings_page.storage_phase = StoragePhase::Loading;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.storage.stats",
                     methods::storage::STATS,
@@ -148,7 +148,7 @@ impl Koko {
             }
             "storageReclaim" => {
                 self.settings_page.storage_phase = StoragePhase::Reclaiming;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.storage.reclaim",
                     methods::storage::RECLAIM,
@@ -158,7 +158,7 @@ impl Koko {
             }
             "daemonUpdateCheck" => {
                 self.settings_page.daemon_update_busy = true;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.daemon_update.check",
                     methods::daemon_update::CHECK,
@@ -168,7 +168,7 @@ impl Koko {
             }
             "daemonUpdateRun" => {
                 self.settings_page.daemon_update_busy = true;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.daemon_update.run",
                     methods::daemon_update::RUN,
@@ -182,18 +182,22 @@ impl Koko {
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
                 self.settings_page.harness_busy.push(kind.clone());
-                self.surface_call(
+                // The tag names the kind: a re-run supersedes
+                // only this agent's answer, and its failure
+                // settles only this agent's busy row.
+                let tag = format!("settings.harness_run:{kind}");
+                self.surface_call_tagged(
                     store,
-                    "settings.harness_run",
+                    &tag,
                     "harness_updates.run",
                     json!({ "kind": kind }),
                 );
                 self.announce();
             }
             "harnessUpdateAll" => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
-                    "settings.harness_run",
+                    "settings.harness_run_all",
                     "harness_updates.run_all",
                     json!({}),
                 );
@@ -315,7 +319,7 @@ impl Koko {
             }
             "machineDoctor" => {
                 self.settings_page.doctor_busy = true;
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.network.doctor",
                     "network.doctor",
@@ -324,7 +328,7 @@ impl Koko {
                 self.announce();
             }
             "machineShowCode" => {
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.network.code",
                     "network.code.create",

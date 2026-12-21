@@ -10,6 +10,15 @@ use super::*;
 impl Koko {
     /// Folds an onboarding surface result.
     pub fn onboarding_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
+        // A superseded picker ask drops: a browse answer
+        // for a folder since left would repaint the picker
+        // (and the add target) with that folder, and a
+        // scan for a folder since backed out of would arm
+        // its members under the new scan.
+        let Some(base) = self.surface_tag_current(tag) else {
+            return;
+        };
+        let tag = base.as_str();
         match tag {
             "onboarding.providers" => {
                 if let Ok(list) = koko_protocol::composer::ProvidersListResult::deserialize(result)
@@ -188,6 +197,12 @@ impl Koko {
 
     /// Folds an onboarding surface failure.
     pub fn onboarding_surface_failed(&mut self, tag: &str, message: &str) {
+        // As the success fold: a superseded ask's failure
+        // settles nothing and paints no problem.
+        let Some(base) = self.surface_tag_current(tag) else {
+            return;
+        };
+        let tag = base.as_str();
         match tag {
             "onboarding.scan" | "onboarding.scan_get" => {
                 self.onboarding.projects.scan = ScanState::Failed(message.to_string());
