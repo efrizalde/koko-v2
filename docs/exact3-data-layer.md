@@ -1,15 +1,26 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `b26eb5c`
-(CI run 50737126645 success 10/10;
-round 86 merged at `b26eb5c` — docs58 `7b938ca`,
+State as of 2026-12-21 at integration HEAD `e5f721f`
+(CI run 50740429525 success 10/10;
+round 87 merged at `e5f721f` — docs59 `8718103`,
+tests71 `202bc64` (stale dialog mutation answers
+drop; data 807->815 tests), testscore61 `7c6c1e8`
+(auth/url/jwt privacy leaks; core 605->612 tests),
+plus main-chat transcript-pitch `98155e4` +
+popover-fit `a07ba12` merged at `d684a15`; MVP run
+50740258258 in progress at audit on `d684a15`, no
+result claimed (prior MVP run 50724873513 success);
+quality40 scripts slice still dirty/in flight, not
+merged; transcript ~85.5% remains the largest parity
+gap; honest estimate ~89-90%, not verified 90++,
+not release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope; round 86 merged
+at `b26eb5c` — docs58 `7b938ca`,
 testscore60 `342114e` (foreign events, split utf8,
 privacy value leaks), tests70 `0d8c11e` (stale
 projects.add picker answers drop); MVP run
 50724873513 success; popover/transcript-pitch
-main-chat slices and quality40 scripts slice in
-flight, not merged; transcript ~85.5% remains the
-largest parity gap; round 85 merged at `2e40413`
+then in flight (landed round 87, above); round 85 merged at `2e40413`
 — docs57 `25a1b7e`,
 testscore59 `2271ea6` (sigma fold, table escapes,
 ghost terminal toast), tests69 `e0d5753`

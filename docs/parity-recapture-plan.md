@@ -508,8 +508,8 @@ value leaks), tests70 `0d8c11e` (stale
 projects.add picker answers drop); CI run
 50737126645 success 10/10; MVP run 50724873513
 success; popover/transcript-pitch main-chat
-slices in flight, not merged, no recapture claimed
-from them; latest seeded Geist numbers unchanged
+slices then in flight (landed round 87, below),
+no recapture claimed from them; latest seeded Geist numbers unchanged
 from MVP run 50701718111 — sidebar 94.65% /
 94.58%, transcript 85.48% / 85.40% (~85.5%,
 largest parity gap), composer 93.45% / 93.57%,
@@ -518,7 +518,26 @@ claim; quality40 scripts slice still in flight;
 fork pin unchanged at `a6be2ba2be`; device test
 still zero, single-file `koko.exe` and unsigned
 installer device-untested, not release-ready;
-honest estimate ~89-90%, not verified 90++)
+honest estimate ~89-90%, not verified 90++), and
+again at `e5f721f` (round 87 merged — docs59
+`8718103`, tests71 `202bc64` stale dialog mutation
+answers drop, data 807->815 tests; testscore61
+`7c6c1e8` auth/url/jwt privacy leaks, core 605->612
+tests; main-chat transcript-pitch `98155e4` +
+popover-fit `a07ba12` merged at `d684a15`, no
+recapture claimed from them; CI run 50740429525
+success 10/10; MVP run 50740258258 in progress at
+audit on `d684a15`, no result claimed, prior MVP
+50724873513 success; latest seeded Geist numbers
+unchanged from MVP run 50701718111 — sidebar
+94.65% / 94.58%, transcript 85.48% / 85.40%
+(~85.5%, largest parity gap), composer 93.45% /
+93.57%, model-picker 90.45% / 91.34% light/dark,
+no parity claim; quality40 scripts slice still
+dirty/in flight; device test still zero,
+single-file `koko.exe` and unsigned installer
+device-untested, not release-ready; honest
+estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
