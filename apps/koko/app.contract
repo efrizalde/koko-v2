@@ -2657,7 +2657,7 @@ component Koko
                                   // move the painted glyphs (the label
                                   // paints at its box origin), so the
                                   // baseline pad rides a wrapper column.
-                                  column padding="7px 0 0 0" margin="0 0 -3px 0" testId="prose"
+                                  column padding="3px 0 0 0" margin="0 0 -3px 0" testId="prose"
                                     text r.text markup="markdown" font-size="14px" line-height="23px"
                               elif r.kind == "image"
                                 column margin="6px 0" testId="image-card"
