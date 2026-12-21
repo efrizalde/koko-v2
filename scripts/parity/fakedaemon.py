@@ -29,9 +29,9 @@ Provider catalog contents mirror the model-picker reference
 Sonnet/Opus); model descriptions are reconstructed past the
 reference's truncation point. The reference's Codex/GPT-6.1-Sol
 composer default came from stored client defaults, not the
-daemon, so the seeded chip still reads Claude Code/Default;
-that gap is documented in docs/exact-fork-plan.md, not faked
-here by relabelling the Claude catalog.
+daemon; the capture harness seeds that stored state with
+scripts/parity/seed_composer_state.py instead of relabelling
+the Claude catalog here.
 
 Usage: fakedaemon.py [port] [profile]
 Point the app at it with KOKO_URL=http://127.0.0.1:<port>
