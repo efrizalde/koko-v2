@@ -88,7 +88,12 @@ landed at `0fb2172` from MVP run 50663825220 — sidebar
 94.68% / 94.61%, transcript 85.51% / 85.43%, composer draft
 93.47% / 93.60%, model-picker 90.45% / 91.36% light/dark,
 mean-delta better than the bitmap floor, still no parity
-claim));
+claim); latest seeded Geist numbers from MVP run
+50701718111 (succeeded, first success after failures
+50689079130, 50692839168, and 50696426391) — sidebar
+94.65% / 94.58%, transcript 85.48% / 85.40%, composer
+93.45% / 93.57%, model-picker 90.45% / 91.34%
+light/dark, still no parity claim);
 the build is still device-untested, not release-ready.
 
 Milestones M1–M4 are complete (shell, sidebar, transcript, composer).
