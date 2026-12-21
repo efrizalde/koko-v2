@@ -429,7 +429,13 @@ fork diff minimal for rebase.
     and the popover overflows the top of the frame (agent
     rows for Codex/Claude/OpenCode off screen, as in the M4
     new-app capture), so the Codex pane cannot be reached by
-    capture clicks until the popover fits; the free-chat
+    capture clicks until the popover fits (since
+    corrected at `ebdf6fa`, merged `cc17b06`: the panel
+    was clipped by the workspace card's
+    `overflow="hidden"` at y=47, not overflowing —
+    the authored bottom anchor places the restored
+    404px border-box picker at y=9..413 and the card
+    no longer clips popovers); the free-chat
     draft shows a Continue list the reference draft does not.
     Local bitmap A/B at the same plan/logic (light, old seed
     and clicks vs aligned): sidebar 94.68→95.07% (mean-delta

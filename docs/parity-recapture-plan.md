@@ -626,6 +626,85 @@ gap), composer 93.45% / 93.57%, model-picker
 re-captured; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested,
 not release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `22234bc` (round 93
+merged — docs65 `fd1e0d6`, tests77 `27ed320`
+terminals subscribe-on-list landed: terminals found
+by `terminals.list` subscribe once, already-subscribed
+never re-asked, refused/disconnect/close clear +
+stale so the next list retries, stopped settles,
+exited never resurrected; testscore67 `0644ab2`
+provider/payment/labelled-code privacy leaks;
+popover-host-placement `cc17b06`/`ebdf6fa` model
+picker restored to 404px border-box and workspace-
+card clip dropped so popovers paint unclipped, 322px
+cap superseded; idle-flake fix `22234bc`; CI run
+50764847410 failed only the measure-idle D-state
+flake, fix pushed, re-verify pending, last green CI
+run 50757086124 success 10/10 at `d73ced7`; MVP run
+50765089914 in progress at audit start, no result
+claimed; latest seeded Geist numbers unchanged —
+sidebar 94.65% / 94.58%, transcript 85.48% / 85.40%
+(~85.5%, largest parity gap), composer 93.45% /
+93.57%, model-picker 90.45% / 91.34% light/dark, no
+parity claim, nothing re-captured; device test still
+zero, single-file `koko.exe` and unsigned installer
+device-untested, not release-ready; honest estimate
+~89-90%, not verified 90++), and again at `77cf887`
+(round 94 merged — docs66 `c759e6f`, tests78 `0202725`
+malformed shell answers settle like failures, data 851
+tests; testscore68 `b33e5ae` hash/JWE/provider/path-token
+privacy leaks, core 629; CI run 50772530653 success
+10/10, measure-idle flake fix re-verified green;
+latest seeded Geist numbers unchanged, transcript
+~85.5% largest gap, nothing re-captured; device test
+still zero, unsigned exe/installer device-untested,
+not release-ready; honest estimate ~89-90%, not
+verified 90++; quality40 still unmerged/dirty), and
+again at `b58b8d2` (round 95 merged at `ac3d219` —
+docs67 `bf4070d`, tests79 `147412a` malformed
+settings answers settle like failures, data 857
+tests; testscore69 `88c18dd` structured credential
+format privacy leaks, core 630; quality41 `437a2e0`
+fakedaemon/text-chunk silent passes closed,
+test-scripts 1179, superseding the quality40
+unmerged/dirty note; CI run 50778325009 failed the
+Rust job on clippy `too_many_lines`, fixed at
+`b58b8d2`, rerun pending, not claimed green, last
+green CI run 50772530653 success 10/10 at `77cf887`;
+latest seeded Geist numbers unchanged, transcript
+~85.5% largest gap, nothing re-captured; device test
+still zero, unsigned exe/installer device-untested,
+not release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `8760d09` (round 96
+merged — docs68 `106ab6b`, tests80 `624d6e2`
+invalidate cleared searches/settle malformed
+verdicts, data 862 tests; testscore70 `56e0b89`
+network-device space-separated privacy leaks,
+core 635; quality42 `a71250d` font-face
+structure/set silent passes closed, test-scripts
+1202; CI run 50786137011 success 10/10 at
+`8760d09`, superseding the rerun-pending/
+not-claimed-green note; latest seeded Geist
+numbers unchanged (sidebar ~94.6, transcript
+~85.5, composer ~93.5, model picker ~90.5-91.3),
+transcript ~85.5% largest gap, nothing
+re-captured; device test still zero, unsigned
+exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not
+verified 90++), and again at `bf01c88` (round 97
+merged — docs69 `2b76043`, tests81 `7d38b1c`
+settle malformed onboarding answers like
+failures, data 868 tests; testscore71 `bda3d14`
+Huawei/H3C and WEP space-separated privacy
+leaks, core 637; quality43 `0df3399` logic-dll
+export silent passes closed, test-scripts 1224;
+CI run 50792566759 success 10/10 at `bf01c88`;
+latest seeded Geist numbers unchanged (sidebar
+~94.6, transcript ~85.5, composer ~93.5, model
+picker ~90.5-91.3), transcript ~85.5% largest
+gap, nothing re-captured; device test still zero,
+unsigned exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

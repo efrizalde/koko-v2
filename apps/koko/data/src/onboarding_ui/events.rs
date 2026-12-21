@@ -23,47 +23,79 @@ impl Koko {
         let tag = base.as_str();
         match tag {
             "onboarding.providers" => {
-                if let Ok(list) = koko_protocol::composer::ProvidersListResult::deserialize(result)
-                {
-                    // Kinds key tiles/transients verbatim:
-                    // padded twins, blank names no harness.
-                    self.onboarding.providers = crate::dedupe_by_id(
-                        list.providers
-                            .into_iter()
-                            .map(|mut provider| {
-                                provider.display_name = provider.display_name.trim().to_string();
-                                provider.binary_path = provider
-                                    .binary_path
-                                    .and_then(|path| crate::canonical_id(&path));
-                                provider.version = provider
-                                    .version
-                                    .and_then(|version| crate::canonical_id(&version));
-                                provider
-                            })
-                            .collect(),
-                        |provider| &mut provider.kind,
-                    );
-                    self.onboarding.detected = true;
+                match koko_protocol::composer::ProvidersListResult::deserialize(result) {
+                    Ok(list) => {
+                        // Kinds key tiles/transients verbatim:
+                        // padded twins, blank names no harness.
+                        self.onboarding.providers = crate::dedupe_by_id(
+                            list.providers
+                                .into_iter()
+                                .map(|mut provider| {
+                                    provider.display_name =
+                                        provider.display_name.trim().to_string();
+                                    provider.binary_path = provider
+                                        .binary_path
+                                        .and_then(|path| crate::canonical_id(&path));
+                                    provider.version = provider
+                                        .version
+                                        .and_then(|version| crate::canonical_id(&version));
+                                    provider
+                                })
+                                .collect(),
+                            |provider| &mut provider.kind,
+                        );
+                        self.onboarding.detected = true;
+                        self.onboarding
+                            .toasts
+                            .retain(|toast| toast.id != "onboarding-providers");
+                    }
+                    // An unreadable list folded nowhere: the
+                    // tiles read as no agents installed and a
+                    // recheck looked ignored. Keep any cache,
+                    // settle detection, and say so.
+                    Err(_) => {
+                        self.onboarding.detected = true;
+                        self.onboarding.toast(
+                            "onboarding-providers",
+                            "Couldn\u{2019}t check your agents",
+                            "Koko couldn\u{2019}t read the agent list. Try again.",
+                        );
+                    }
                 }
             }
             "onboarding.accounts" => {
-                if let Ok(list) = koko_protocol::composer::AccountsListResult::deserialize(result) {
-                    // `kind:instance` is the account identity
-                    // tiles/actions send, as in settings.
-                    let mut seen = std::collections::HashSet::new();
-                    self.onboarding.accounts = list
-                        .accounts
-                        .into_iter()
-                        .filter_map(|mut account| {
-                            account.name = account.name.trim().to_string();
-                            account.provider.kind = crate::canonical_id(&account.provider.kind)?;
-                            account.provider.instance =
-                                crate::canonical_id(&account.provider.instance)?;
-                            let id =
-                                format!("{}:{}", account.provider.kind, account.provider.instance);
-                            seen.insert(id).then_some(account)
-                        })
-                        .collect();
+                match koko_protocol::composer::AccountsListResult::deserialize(result) {
+                    Ok(list) => {
+                        // `kind:instance` is the account identity
+                        // tiles/actions send, as in settings.
+                        let mut seen = std::collections::HashSet::new();
+                        self.onboarding.accounts = list
+                            .accounts
+                            .into_iter()
+                            .filter_map(|mut account| {
+                                account.name = account.name.trim().to_string();
+                                account.provider.kind =
+                                    crate::canonical_id(&account.provider.kind)?;
+                                account.provider.instance =
+                                    crate::canonical_id(&account.provider.instance)?;
+                                let id = format!(
+                                    "{}:{}",
+                                    account.provider.kind, account.provider.instance
+                                );
+                                seen.insert(id).then_some(account)
+                            })
+                            .collect();
+                        self.onboarding
+                            .toasts
+                            .retain(|toast| toast.id != "onboarding-accounts");
+                    }
+                    Err(_) => {
+                        self.onboarding.toast(
+                            "onboarding-accounts",
+                            "Couldn\u{2019}t check your accounts",
+                            "Koko couldn\u{2019}t read the account list. Try again.",
+                        );
+                    }
                 }
             }
             "onboarding.login" => {
@@ -81,12 +113,31 @@ impl Koko {
                 let kind = crate::canonical_id(&json_str(result, "kind")).unwrap_or_default();
                 if matches!(phase.as_str(), "signed_in" | "failed" | "canceled") {
                     // A settled session is no longer the
-                    // one input/cancel may name.
+                    // one input/cancel may name. A settled
+                    // answer naming no kind settles the one
+                    // live slot, not a transient keyed "".
                     self.onboarding.login_id.clear();
-                    if let Some(transient) = self.onboarding.transients.get_mut(&kind) {
+                    if kind.is_empty() {
+                        for transient in self.onboarding.transients.values_mut() {
+                            transient.signing_in = false;
+                        }
+                    } else if let Some(transient) = self.onboarding.transients.get_mut(&kind) {
                         transient.signing_in = false;
                     }
                     self.onboarding_detect(store);
+                } else if phase.is_empty() && self.onboarding.login_id.is_empty() {
+                    // No phase and no session id anywhere:
+                    // input/cancel can name nothing, so the
+                    // signing-in transient would spin for
+                    // the session. Settle like the failure.
+                    for transient in self.onboarding.transients.values_mut() {
+                        transient.signing_in = false;
+                    }
+                    self.onboarding.toast(
+                        "onboarding-login",
+                        "Unable to sign in",
+                        "Koko couldn\u{2019}t read the sign-in answer. Try again.",
+                    );
                 }
             }
             "onboarding.sign_in" => {
@@ -180,19 +231,25 @@ impl Koko {
                 }
             }
             "onboarding.projects.add" => {
-                self.onboarding.add_project.open = false;
-                self.onboarding.add_project.step_scan = false;
-                self.onboarding.add_project.scan = None;
-                self.onboarding.add_project.scan_selected.clear();
-                let out = self.link.refresh_projects();
-                self.send_frames(store, &out.send);
-                // A blank id names no project: it must not
-                // become the draft target and clear the
-                // selection; padded folds canonical.
+                // A blank id names no project: closing the
+                // picker would discard the scan and its
+                // selection over an add nothing confirms.
+                // Settle like the failure fold instead;
+                // padded folds canonical.
                 if let Some(id) = crate::canonical_id(&json_str(result, "id")) {
+                    self.onboarding.add_project.open = false;
+                    self.onboarding.add_project.step_scan = false;
+                    self.onboarding.add_project.scan = None;
+                    self.onboarding.add_project.scan_selected.clear();
+                    self.onboarding.add_project.problem.clear();
+                    let out = self.link.refresh_projects();
+                    self.send_frames(store, &out.send);
                     self.draft_project_id = Some(id);
                     self.draft_chosen = true;
                     self.selected_id = None;
+                } else {
+                    self.onboarding.add_project.problem =
+                        "Koko couldn\u{2019}t add that folder.".to_string();
                 }
             }
             _ => {}
@@ -235,11 +292,32 @@ impl Koko {
                     "Koko couldn\u{2019}t add that folder.".to_string();
             }
             "onboarding.login" => {
+                // The failed session is dead: input/cancel
+                // must not keep naming it.
+                self.onboarding.login_id.clear();
                 for transient in self.onboarding.transients.values_mut() {
                     transient.signing_in = false;
                 }
                 self.onboarding
                     .toast("onboarding-login", "Unable to sign in", message);
+            }
+            // Detection failures folded nowhere: the tiles
+            // read as no agents/accounts and a recheck
+            // looked ignored, over whatever cache was held.
+            "onboarding.providers" => {
+                self.onboarding.detected = true;
+                self.onboarding.toast(
+                    "onboarding-providers",
+                    "Couldn\u{2019}t check your agents",
+                    message,
+                );
+            }
+            "onboarding.accounts" => {
+                self.onboarding.toast(
+                    "onboarding-accounts",
+                    "Couldn\u{2019}t check your accounts",
+                    message,
+                );
             }
             // The direct sign-in (terminal-less kinds,
             // Cursor install) folded its failure nowhere:
@@ -261,7 +339,10 @@ impl Koko {
             self.onboarding.scan_id = scan_id;
         }
         let state = json_str(result, "state").trim().to_string();
-        self.onboarding.chips = result
+        // An answer naming no provider list keeps the
+        // chips already shown; wiping them reads as no
+        // agents found mid-scan.
+        if let Some(chips) = result
             .get("providers")
             .and_then(Json::as_array)
             .map(|list| {
@@ -281,7 +362,9 @@ impl Koko {
                     })
                     .collect()
             })
-            .unwrap_or_default();
+        {
+            self.onboarding.chips = chips;
+        }
         if let Some(projects) = result.get("projects").and_then(Json::as_array) {
             let hand_added: Vec<ProjectCandidate> = self
                 .onboarding
@@ -315,6 +398,13 @@ impl Koko {
         self.onboarding.projects.scan = match state.as_str() {
             "done" => ScanState::Done,
             "failed" => ScanState::Failed(json_str(result, "error")),
+            // No state and no scan id anywhere: the tick
+            // polls by id, so nothing would ever settle
+            // the scanning line. An unknown state word
+            // with an id keeps polling as before.
+            "" if self.onboarding.scan_id.is_empty() => {
+                ScanState::Failed("Koko couldn\u{2019}t read that scan.".to_string())
+            }
             _ => ScanState::Scanning,
         };
     }
@@ -404,9 +494,16 @@ impl Koko {
                 }
             }
         }
-        self.onboarding.projects.import_done_projects = done_projects;
-        self.onboarding.projects.skipped_count = skipped_total;
-        self.onboarding.skipped = skipped_groups;
+        // An answer naming no project list keeps the
+        // progress already shown instead of zeroing it.
+        let has_projects = result.get("projects").and_then(Json::as_array).is_some();
+        if has_projects {
+            self.onboarding.projects.import_done_projects = done_projects;
+            self.onboarding.projects.skipped_count = skipped_total;
+            self.onboarding.skipped = skipped_groups;
+        } else {
+            skipped_total = self.onboarding.projects.skipped_count;
+        }
         let finished = matches!(state.as_str(), "done" | "failed" | "canceled");
         if finished && self.onboarding.projects.import_running {
             self.onboarding.projects.import_running = false;
@@ -419,6 +516,20 @@ impl Koko {
             self.send_frames(store, &out.send);
             let out = self.link.refresh_threads(None);
             self.send_frames(store, &out.send);
+        } else if state.is_empty()
+            && self.onboarding.import_job_id.is_empty()
+            && self.onboarding.projects.import_running
+        {
+            // No state and no job id anywhere: the tick
+            // polls by id, so the import would read as
+            // running for the session. Settle like the
+            // failure fold.
+            self.onboarding.projects.import_running = false;
+            self.onboarding.toast(
+                "onboarding-import",
+                "Couldn\u{2019}t import your chats",
+                "Koko couldn\u{2019}t read the import answer. Try again.",
+            );
         }
     }
 

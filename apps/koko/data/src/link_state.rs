@@ -209,6 +209,12 @@ impl Koko {
         // never answer; their counts must not stale the
         // first ask after reconnect.
         self.m8_detail_asks.clear();
+        // Cleared searches' in-flight answers died too;
+        // their stale flags must not drop the first
+        // answer after reconnect.
+        self.search_stale_answer = false;
+        self.m8_note_search_stale_answer = false;
+        self.shell.find.stale_answer = false;
         self.refresh_in_flight = false;
         self.git_graph_loading = false;
         self.m8.git_log_page_failed();
@@ -739,8 +745,26 @@ impl Koko {
                 let current = self.m8_detail_answer_current("schedules.get");
                 // A blank id names no schedule: pushing it
                 // would list a junk row and key the runs to
-                // nothing the detail pane can match.
-                if let Some(id) = canonical_id(&detail.schedule.id) {
+                // nothing the detail pane can match. A
+                // current answer naming no (or another)
+                // schedule settles like the failure fold:
+                // left open, the pane read "Loading run
+                // history…" forever and the error cleared.
+                let answered = canonical_id(&detail.schedule.id);
+                if current
+                    && !self.m8_schedule_detail_id.is_empty()
+                    && answered
+                        .as_deref()
+                        .is_none_or(|id| !same_id(id, &self.m8_schedule_detail_id))
+                {
+                    if self.m8_schedule_runs_for != self.m8_schedule_detail_id {
+                        self.m8_schedule_detail_id.clear();
+                    }
+                    self.m8_error = "Unable to load run history.".to_string();
+                    self.announce();
+                    return true;
+                }
+                if let Some(id) = answered {
                     let mut schedule = canonical_schedule(detail.schedule.clone());
                     schedule.id = id.clone();
                     if let Some(existing) =
@@ -755,6 +779,10 @@ impl Koko {
                             detail
                                 .runs
                                 .iter()
+                                .filter(|run| {
+                                    run.schedule_id.trim().is_empty()
+                                        || same_id(&run.schedule_id, &id)
+                                })
                                 .cloned()
                                 .map(|mut run| {
                                     run.schedule_id = run.schedule_id.trim().to_string();
@@ -783,6 +811,13 @@ impl Koko {
                 }
             }
             LinkEvent::NotesSearch(hits) => {
+                // The cleared query's in-flight answer: it
+                // must not repopulate the search (or clear
+                // an error since raised).
+                if std::mem::take(&mut self.m8_note_search_stale_answer) {
+                    self.announce();
+                    return true;
+                }
                 self.m8_note_search = dedupe_by_id(hits.results.clone(), |hit| &mut hit.id);
                 self.m8_note_search_pending = false;
             }

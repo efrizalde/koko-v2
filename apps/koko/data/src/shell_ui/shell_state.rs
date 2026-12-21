@@ -154,6 +154,12 @@ pub struct FindUi {
     /// search started: the first hit at/after it becomes
     /// current.
     pub reading: Option<(i64, u32)>,
+    /// The query was cleared with an answer still in
+    /// flight: clearing issues no new ask for the link to
+    /// stale-drop against, so the next find answer (or
+    /// failure) is the cleared query's and drops here.
+    /// Any new ask clears this first.
+    pub stale_answer: bool,
 }
 
 /// The jump target for a hit: the holding block's id (row keys

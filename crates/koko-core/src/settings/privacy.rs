@@ -163,6 +163,47 @@ const KEY_PREFIXES: &[&str] = &[
     "figd_",
     "rnd_",
     "HRKU-",
+    // Tailscale auth/api/client keys, Contentful
+    // personal access tokens, Plaid access tokens,
+    // and Doppler service/personal/config tokens:
+    // each prefix names its provider and purpose.
+    "tskey-api-",
+    "tskey-auth-",
+    "tskey-client-",
+    "CFPAT-",
+    "access-production-",
+    "access-sandbox-",
+    "access-development-",
+    "dp.st.",
+    "dp.pt.",
+    "dp.ct.",
+    "dp.scim.",
+    "dp.audit.",
+    "dp.sa.",
+    // GitLab's remaining token families (deploy, CI
+    // build, agent, SCIM, feed, incoming-mail), Matrix
+    // access tokens, Sourcegraph, Buildkite, CircleCI,
+    // Pinecone, LangSmith, Tavily, Perplexity, Sentry
+    // user tokens, and NIP-49 encrypted Nostr keys:
+    // each prefix names its provider and purpose.
+    "gldt-",
+    "glcbt-",
+    "glagent-",
+    "glsoat-",
+    "glft-",
+    "glimt-",
+    "syt_",
+    "sgp_",
+    "sgph_",
+    "bkua_",
+    "CCIPAT_",
+    "pcsk_",
+    "lsv2_pt_",
+    "lsv2_sk_",
+    "tvly-",
+    "pplx-",
+    "sntryu_",
+    "ncryptsec1",
 ];
 
 /// Prefixes that collide with ordinary identifiers at a
@@ -184,6 +225,27 @@ const KEY_PREFIXES_LONG: &[(&str, usize)] = &[
     // characters of ordinary identifier, so only the
     // full-length body counts.
     ("r8_", 30),
+    // 1Password service-account tokens (`ops_eyJ…`)
+    // and Square access tokens (`EAAA…`): the
+    // prefixes are ordinary letter runs, so only a
+    // full-length body is the credential.
+    ("ops_", 30),
+    ("EAAA", 56),
+    // Fireworks keys (`fw_…`) and the SLIP-132 extended
+    // private keys (`zprv…`/`yprv…`/`tprv…` and kin;
+    // the `…pub` spellings are public and stay): the
+    // prefixes open ordinary identifiers, so only a
+    // full-length body is the credential.
+    ("fw_", 24),
+    ("yprv", 40),
+    ("zprv", 40),
+    ("tprv", 40),
+    ("uprv", 40),
+    ("vprv", 40),
+    ("Yprv", 40),
+    ("Zprv", 40),
+    ("Uprv", 40),
+    ("Vprv", 40),
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -214,7 +276,11 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     url_userinfo_ranges(text, &mut ranges);
     cli_user_ranges(text, &mut ranges);
     cli_secret_ranges(text, &mut ranges);
+    network_device_ranges(text, &mut ranges);
     webhook_ranges(text, &mut ranges);
+    hash_ranges(text, &mut ranges);
+    path_token_ranges(text, &mut ranges);
+    structured_token_ranges(text, &mut ranges);
     jwt_ranges(text, &mut ranges);
     pem_ranges(text, &mut ranges);
     xml_ranges(text, &mut ranges);
@@ -341,6 +407,181 @@ fn provider_shape_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         } else {
             at += 1;
         }
+    }
+    provider_exact_ranges(text, ranges);
+}
+
+/// Exact-shape provider tokens: Twilio/Mailgun hex
+/// bodies, Mailchimp datacenter suffixes, Asana and
+/// `HubSpot` tokens, Resend and legacy Notion secrets,
+/// and Firebase server keys.
+fn provider_exact_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // Exact-shape provider tokens: a fixed-length hex
+    // body is the credential, so a shorter or longer
+    // run is an ordinary identifier and stays.
+    let hex_run = |from: usize| {
+        text[from..]
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_hexdigit())
+            .map_or(text.len() - from, |(i, _)| i)
+    };
+    let exact_hex = |start: usize, body_at: usize, len: usize, ranges: &mut Vec<SensitiveRange>| {
+        if hex_run(body_at) == len {
+            ranges.push(SensitiveRange {
+                start,
+                end: body_at + len,
+            });
+        }
+    };
+    // Twilio API key SIDs (`SK` + 32 hex) and Mailgun
+    // keys (`key-` + 32 hex; `pubkey-` is public and
+    // its boundary keeps it out).
+    for prefix in ["SK", "key-"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            if boundary(start) {
+                exact_hex(start, start + prefix.len(), 32, ranges);
+            }
+            from = start + prefix.len();
+        }
+    }
+    // Mailchimp keys: 32 hex, then the datacenter
+    // suffix (`-us14`) that no bare hex digest carries.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("-us") {
+        let suffix = from + at;
+        let digits = text[suffix + 3..]
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_digit())
+            .map_or(text.len() - suffix - 3, |(i, _)| i);
+        if (1..=2).contains(&digits) && suffix >= 32 {
+            let start = suffix - 32;
+            // `start` is arithmetic, not a found index:
+            // it can land inside a multibyte character.
+            if text.is_char_boundary(start) && boundary(start) && hex_run(start) == 32 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: suffix + 3 + digits,
+                });
+            }
+        }
+        from = suffix + 3;
+    }
+    // Asana personal access tokens (`1/<id>:<32 hex>`).
+    let mut from = 0;
+    while let Some(at) = text[from..].find("1/") {
+        let start = from + at;
+        let id_len = text[start + 2..]
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_digit())
+            .map_or(text.len() - start - 2, |(i, _)| i);
+        if boundary(start) && id_len >= 10 && text[start + 2 + id_len..].starts_with(':') {
+            exact_hex(start, start + 3 + id_len, 32, ranges);
+        }
+        from = start + 2;
+    }
+    provider_named_ranges(text, ranges);
+}
+
+/// Named provider tokens: `HubSpot` private-app,
+/// Resend, legacy Notion, and Firebase server keys.
+fn provider_named_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // HubSpot private-app tokens (`pat-na1-<uuid>`):
+    // `pat` alone is an ordinary word start, the
+    // region component plus a uuid body is the shape.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("pat-") {
+        let start = from + at;
+        let region = text.get(start + 4..start + 8);
+        if boundary(start)
+            && region.is_some_and(|region| {
+                let region = region.as_bytes();
+                region[0].is_ascii_lowercase()
+                    && region[1].is_ascii_lowercase()
+                    && region[2].is_ascii_digit()
+                    && region[3] == b'-'
+            })
+        {
+            let body = &text[start + 8..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-'))
+                .map_or(body.len(), |(i, _)| i);
+            if len >= 20 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + 8 + len,
+                });
+            }
+        }
+        from = start + 4;
+    }
+    // Resend keys (`re_` + 32 alphanumeric) and legacy
+    // Notion secrets (`secret_` + 43 alphanumeric):
+    // both prefixes open ordinary identifiers, so the
+    // body must be full-length with no underscore in
+    // it (`re_compile_the_pattern…` stays readable).
+    for (prefix, min_body) in [("re_", 30), ("secret_", 40)] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !c.is_ascii_alphanumeric())
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && len >= min_body {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    // Firebase Cloud Messaging server keys
+    // (`AAAA…:APA91b…`): the `APA91b` marker names
+    // the shape, and the head before the colon is
+    // part of the same credential.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("APA91b") {
+        let marker = from + at;
+        let body = &text[marker..];
+        let len = body
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .map_or(body.len(), |(i, _)| i);
+        if len >= 26 {
+            let mut start = marker;
+            if text[..marker].ends_with(':') {
+                let head = text[..marker - 1]
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                    .map_or(0, |(i, c)| i + c.len_utf8());
+                if marker - 1 - head >= 4 {
+                    start = head;
+                }
+            }
+            ranges.push(SensitiveRange {
+                start,
+                end: marker + len,
+            });
+        }
+        from = marker + 6;
     }
 }
 
@@ -709,6 +950,11 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "TOTP",
         "MFA",
         "JWT",
+        // Wi-Fi pre-shared keys (`psk=…`, `wpa_psk=…` in
+        // wpa_supplicant/hostapd configs) name the same
+        // secret as `wpa_passphrase=`; component-only so
+        // an ordinary identifier containing it stays.
+        "PSK",
     ] {
         let upper = text.to_ascii_uppercase();
         let mut from = 0;
@@ -740,6 +986,7 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     | "TOTP"
                     | "MFA"
                     | "JWT"
+                    | "PSK"
             );
             let word_inside = component_only && {
                 let run_start = text[..name_start]
@@ -2074,6 +2321,10 @@ fn cli_secret_flag(name: &str, parts: &[&str]) -> bool {
             | "otp"
     )
 }) || name == "apikey"
+    // `--pass` / `--db-pass` (redis-cli, mongosh);
+    // `--pass-through` names no secret.
+    || name == "pass"
+    || name.ends_with("-pass")
     // Credential-bearing key flags (`--private-key`,
     // `--license-key`, `--signing-key`); a bare
     // `--key` / `--public-key` / `--sort-key` names
@@ -2095,6 +2346,63 @@ fn cli_secret_flag(name: &str, parts: &[&str]) -> bool {
                     | "auth"
             )
         }))
+}
+
+/// Quoted credentials after the keyword, including
+/// inside a quoted script where token parsing sees
+/// one string.
+fn quoted_credential_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRange>) {
+    // `password "…"` / `PASSWORD '…'` quoted after the
+    // keyword, including inside a quoted script where
+    // token parsing sees one string (AppleScript
+    // `do shell script … password "…"` , SQL
+    // `ALTER USER … PASSWORD '…'` in `psql -c "…"`).
+    // Only a secret-shaped inner value masks, so
+    // `password "reset"` in prose stays readable.
+    for word in ["password", "passwd"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(word) {
+            let start = from + at;
+            let after = start + word.len();
+            let rest = text[after..].trim_start_matches([' ', '\t']);
+            let rest_at = text.len() - rest.len();
+            if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+                let inner = &rest[q.len_utf8()..];
+                if let Some(close) = inner.find(q) {
+                    let value = &inner[..close];
+                    let shaped = value.len() >= 6
+                        && (value.chars().any(|c| c.is_ascii_digit())
+                            || (value.chars().any(|c| c.is_ascii_lowercase())
+                                && value.chars().any(|c| c.is_ascii_uppercase()))
+                            || value
+                                .chars()
+                                .any(|c| !c.is_ascii_alphanumeric() && c != ' '));
+                    if shaped && !value.contains(' ') {
+                        ranges.push(SensitiveRange {
+                            start: rest_at + q.len_utf8(),
+                            end: rest_at + q.len_utf8() + close,
+                        });
+                    }
+                }
+            }
+            from = after;
+        }
+    }
+    // PowerShell `ConvertTo-SecureString <value>
+    // -AsPlainText`: the plaintext argument is the
+    // secret; without `-AsPlainText` the argument is
+    // an encrypted string or a variable and stays.
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("convertto-securestring") {
+        let start = from + at;
+        let after = start + "convertto-securestring".len();
+        let window = &lower[after..(after + 200).min(lower.len())];
+        if window.contains("-asplaintext") {
+            let rest = text[after..].trim_start_matches([' ', '\t', '(']);
+            cli_value_range(text, text.len() - rest.len(), ranges);
+        }
+        from = after;
+    }
 }
 
 /// Space-separated CLI credentials: `--password …`,
@@ -2166,6 +2474,7 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             from = after;
         }
     }
+    quoted_credential_ranges(text, &lower, ranges);
     // `-p` where the command defines it as the password.
     let mut from = 0;
     while let Some(at) = text[from..].find("-p") {
@@ -2182,6 +2491,8 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 .map_or(0, |i| i + 1);
             let segment = &lower[seg_start..start];
             let spaced = segment.contains("sshpass")
+                || segment.contains("mongo")
+                || segment.contains("twine")
                 || (segment.contains("docker") && segment.contains("login"));
             let attached_only = segment.contains("mysql") || segment.contains("mariadb");
             let after = start + 2;
@@ -2194,6 +2505,1216 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             }
         }
         from = start + 2;
+    }
+}
+
+/// One whitespace-separated token on a config line.
+#[derive(Debug, Clone, Copy)]
+struct NetToken {
+    start: usize,
+    end: usize,
+}
+
+/// Tokens on one line: a quoted string is one token
+/// (quotes included), anything else runs to whitespace.
+fn net_tokens(text: &str, start: usize, end: usize) -> Vec<NetToken> {
+    let mut tokens = Vec::new();
+    let mut at = start;
+    while at < end {
+        let rest = &text[at..end];
+        let skipped = rest.len() - rest.trim_start().len();
+        at += skipped;
+        if at >= end {
+            break;
+        }
+        let rest = &text[at..end];
+        let len = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+            rest[q.len_utf8()..]
+                .find(q)
+                .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
+        } else {
+            rest.char_indices()
+                .find(|(_, c)| c.is_whitespace())
+                .map_or(rest.len(), |(i, _)| i)
+        };
+        tokens.push(NetToken {
+            start: at,
+            end: at + len,
+        });
+        at += len.max(1);
+    }
+    tokens
+}
+
+/// A token as a lowercase keyword: trailing sentence
+/// punctuation (`secret;`, `olcRootPW:`) is not part
+/// of the command word.
+fn net_kw(text: &str, token: NetToken) -> String {
+    let raw = &text[token.start..token.end];
+    let stripped = raw.trim_end_matches([';', ':', ',']);
+    // A lone `:` (the ipsec.secrets separator) is the
+    // keyword itself, not punctuation after one.
+    if stripped.is_empty() {
+        raw.to_ascii_lowercase()
+    } else {
+        stripped.to_ascii_lowercase()
+    }
+}
+
+/// Whether token `idx` is the keyword `word`.
+fn net_is(text: &str, tokens: &[NetToken], idx: usize, word: &str) -> bool {
+    tokens
+        .get(idx)
+        .is_some_and(|token| net_kw(text, *token) == word)
+}
+
+/// The maskable span of a value token: inside the
+/// quotes when quoted, without trailing `;`/`,` when
+/// bare. Placeholders (`<password>`, `$TOKEN`, `***`)
+/// and short values are not secrets; a `$9$…` hash or
+/// an LDAP `{SSHA}…` value is, despite opening with
+/// the placeholder characters.
+fn net_value_span(text: &str, token: NetToken) -> Option<(usize, usize)> {
+    let raw = &text[token.start..token.end];
+    let (start, end) = if raw.len() >= 2
+        && ((raw.starts_with('"') && raw.ends_with('"'))
+            || (raw.starts_with('\'') && raw.ends_with('\'')))
+    {
+        (token.start + 1, token.end - 1)
+    } else {
+        let trimmed = raw.trim_end_matches([';', ',']);
+        (token.start, token.start + trimmed.len())
+    };
+    let value = &text[start..end];
+    // A YAML anchor/tag (`&anchor`, `!!str`) prefixes
+    // an assigned value; it is not the value itself.
+    let placeholder = value.starts_with(['<', '[', '&', '!'])
+        || (value.starts_with('{')
+            && !["{SSHA", "{SHA}", "{SMD5}", "{MD5}", "{CRYPT}"]
+                .iter()
+                .any(|scheme| value.starts_with(scheme)))
+        || (value.starts_with('$')
+            && value[1..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || matches!(c, '_' | '{')))
+        || value.chars().all(|c| matches!(c, '*' | 'x' | 'X'));
+    (value.len() >= 4 && !placeholder && !value.eq_ignore_ascii_case("none"))
+        .then_some((start, end))
+}
+
+/// Whether a value looks like a credential rather
+/// than an English word: digits, mixed case, or
+/// symbol-bearing, at a plausible length. This is
+/// what lets `password hunter2pass` mask mid-sentence
+/// while `password reset instructions` stays prose.
+fn net_secret_shaped(text: &str, token: NetToken) -> bool {
+    let Some((start, end)) = net_value_span(text, token) else {
+        return false;
+    };
+    let value = &text[start..end];
+    value.len() >= 20
+        || (value.len() >= 6
+            && (value.chars().any(|c| c.is_ascii_digit())
+                || (value.chars().any(|c| c.is_ascii_lowercase())
+                    && value.chars().any(|c| c.is_ascii_uppercase()))
+                || (value.chars().any(|c| c.is_ascii_alphabetic())
+                    && value
+                        .chars()
+                        .any(|c| !c.is_ascii_alphanumeric() && c != '-' && c != '_'))))
+}
+
+/// Whether the token after a value reads as config
+/// trailing matter (`community X RO`, `key X address
+/// …`) rather than the next word of a sentence.
+fn net_trailing(text: &str, tokens: &[NetToken], idx: usize) -> bool {
+    let Some(token) = tokens.get(idx) else {
+        return false;
+    };
+    let kw = net_kw(text, *token);
+    kw.chars().all(|c| c.is_ascii_digit()) && !kw.is_empty()
+        || matches!(
+            kw.as_str(),
+            "ro" | "rw"
+                | "view"
+                | "authorization"
+                | "address"
+                | "hostname"
+                | "role"
+                | "auth"
+                | "priv"
+                | "version"
+                | "traps"
+                | "informs"
+                | "transmit-key"
+                | "level"
+                | "expire"
+                | "access-class"
+                | "local"
+                | "remote"
+                | "udp-port"
+                | "timeout"
+                | "login"
+                | "acl"
+                | "aes"
+                | "tkip"
+                | "{"
+                | "}"
+                | ";"
+        )
+}
+
+/// Mask the value at token `idx` when the line shape
+/// claims it: forced by a distinctive command, last
+/// on the line, followed by config trailing matter,
+/// or secret-shaped. A plain word followed by more
+/// prose (`password reset in the panel`) stays.
+fn net_mask_value(
+    text: &str,
+    tokens: &[NetToken],
+    idx: usize,
+    force: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let Some(token) = tokens.get(idx) else {
+        return;
+    };
+    let claimed = force
+        || idx + 1 == tokens.len()
+        || net_trailing(text, tokens, idx + 1)
+        || net_secret_shaped(text, *token);
+    if claimed && let Some((start, end)) = net_value_span(text, *token) {
+        ranges.push(SensitiveRange { start, end });
+    }
+}
+
+/// Step over the modifier tokens between a command
+/// keyword and its value: an encryption-type digit
+/// (`password 7 …`, `secret 9 …`), an algorithm name
+/// (`secret sha512 …`, `message-digest-key 1 md5 …`),
+/// or a form word (`wpa-psk ascii 0 …`,
+/// `pre-shared-key local …`, `community read …`,
+/// `password cipher …`, `FortiGate` `set password ENC
+/// …`). A modifier that is itself the last plausible
+/// value (`community read RO`) is not stepped over.
+fn net_value_idx(text: &str, tokens: &[NetToken], mut idx: usize) -> usize {
+    while idx + 1 < tokens.len() {
+        let kw = net_kw(text, tokens[idx]);
+        let next = net_kw(text, tokens[idx + 1]);
+        let type_digit = kw.len() == 1 && kw.chars().all(|c| c.is_ascii_digit());
+        let key_id = !kw.is_empty()
+            && kw.chars().all(|c| c.is_ascii_digit())
+            && matches!(next.as_str(), "md5" | "sha1" | "sha256" | "sha512");
+        // WEP key size (`encryption key 1 size 128bit
+        // 0 …`) rides between the slot and the key.
+        let bit_size = kw
+            .strip_suffix("bit")
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        let modifier = type_digit
+            || key_id
+            || bit_size
+            || matches!(
+                kw.as_str(),
+                "sha512"
+                    | "sha384"
+                    | "sha256"
+                    | "sha224"
+                    | "sha1"
+                    | "sha"
+                    | "md5"
+                    | "hmac-md5"
+                    | "hmac-sha1"
+                    | "hmac-sha256"
+                    | "hmac-sha512"
+                    | "aes128"
+                    | "aes192"
+                    | "aes256"
+                    | "des"
+                    | "3des"
+                    | "ascii"
+                    | "hex"
+                    | "ascii-text"
+                    | "hexadecimal"
+                    | "cipher"
+                    | "irreversible-cipher"
+                    | "simple"
+                    | "hash"
+                    | "hashed"
+                    | "encrypted"
+                    | "size"
+                    | "enc"
+                    | "local"
+                    | "remote"
+                    | "read"
+                    | "write"
+                    | "type"
+            );
+        // A digit after a modifier is the next modifier
+        // (`wpa-psk ascii 0 …`, `md5 7 …`), not trailing
+        // matter; a trailing word (`community read RO`)
+        // means the modifier word was the value itself.
+        let next_trailing = net_trailing(text, tokens, idx + 1)
+            && !(next.len() == 1 && next.chars().all(|c| c.is_ascii_digit()));
+        if !modifier || next_trailing {
+            break;
+        }
+        idx += 1;
+    }
+    idx
+}
+
+/// `password is …` / `secret is …` in prose: only a
+/// secret-shaped value masks, so `password is
+/// required` stays readable.
+fn net_is_value(text: &str, tokens: &[NetToken], idx: usize, ranges: &mut Vec<SensitiveRange>) {
+    if let Some(token) = tokens.get(idx)
+        && net_secret_shaped(text, *token)
+        && let Some((start, end)) = net_value_span(text, *token)
+    {
+        ranges.push(SensitiveRange { start, end });
+    }
+}
+
+/// Distinctive keyword shapes handled before the
+/// main keyword match; returns whether token `i`
+/// was claimed.
+fn network_mode_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    kw: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    // Huawei/H3C mode commands carry the value
+    // after algorithm + form words (`authentication-
+    // mode sha cipher …`, `privacy-mode aes128
+    // cipher …`, OSPF/IS-IS `…-authentication-mode
+    // md5 1 cipher …`). A stepped-over cipher/simple
+    // forces the value; a bare algorithm name at
+    // line end is public config, not a secret.
+    if kw == "privacy-mode" || kw == "authentication-mode" || kw.ends_with("-authentication-mode") {
+        let value = net_value_idx(text, tokens, i + 1);
+        let form = (i + 1..value).any(|j| {
+            matches!(
+                net_kw(text, tokens[j]).as_str(),
+                "cipher" | "simple" | "irreversible-cipher"
+            )
+        });
+        let bare_algo = value == tokens.len() - 1
+            && tokens.get(value).is_some_and(|token| {
+                matches!(
+                    net_kw(text, *token).as_str(),
+                    "md5"
+                        | "sha"
+                        | "sha224"
+                        | "sha256"
+                        | "sha384"
+                        | "sha512"
+                        | "hmac-md5"
+                        | "hmac-sha256"
+                        | "aes128"
+                        | "aes192"
+                        | "aes256"
+                        | "des"
+                        | "3des"
+                )
+            });
+        if !bare_algo {
+            net_mask_value(text, tokens, value, form, ranges);
+        }
+        return true;
+    }
+    // nmcli property names are distinctive enough
+    // to claim the next token (`wifi-sec.psk …`,
+    // `802-11-wireless-security.wep-key0 …`,
+    // `802-1x.password …`, `…leap-password …`,
+    // `802-1x.private-key-password …`, `gsm.pin …`).
+    // `vpn.secrets` carries either a bare value or a
+    // compound `password=…,group-password=…` string;
+    // the compound's assignments mask value-wise, so
+    // only the bare form claims the whole token.
+    let dotted = kw.rsplit_once('.').map_or("", |(_, tail)| tail);
+    if matches!(dotted, "psk" | "password")
+        || dotted.ends_with("-password")
+        || dotted.starts_with("wep-key")
+        || (dotted == "pin" && (kw.starts_with("gsm.") || kw.contains("802-1x.")))
+    {
+        net_mask_value(text, tokens, i + 1, true, ranges);
+        return true;
+    }
+    if dotted == "secrets"
+        && tokens
+            .get(i + 1)
+            .is_some_and(|token| !text[token.start..token.end].contains('='))
+    {
+        net_mask_value(text, tokens, i + 1, true, ranges);
+        return true;
+    }
+    // OpenWrt UCI WEP slots (`option key1 '…'`);
+    // the unnumbered `option key` is the `key` arm.
+    if matches!(kw, "key0" | "key1" | "key2" | "key3" | "key4")
+        && i > 0
+        && net_is(text, tokens, i - 1, "option")
+    {
+        net_mask_value(text, tokens, i + 1, false, ranges);
+        return true;
+    }
+    // iwconfig's `enc` spelling of the WEP key;
+    // mode words after it are public.
+    if kw == "enc" && net_is(text, tokens, 0, "iwconfig") {
+        if !matches!(
+            tokens
+                .get(i + 1)
+                .map(|token| net_kw(text, *token))
+                .as_deref(),
+            Some("open" | "restricted" | "off" | "on")
+        ) {
+            net_mask_value(text, tokens, i + 1, true, ranges);
+        }
+        return true;
+    }
+    false
+}
+
+/// Keyword-led network-device secrets on one line:
+/// `enable secret/password`, `username … secret`,
+/// bare `password`/`passphrase`/`psk` values, SNMP
+/// `community`, the hyphenated key commands, and the
+/// LDAP/net-snmp spellings. No `=`/`:` separator
+/// claims any of these; the command word plus the
+/// value's place on the line is the shape.
+fn network_keyword_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    indented: bool,
+    set_line: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    for i in 0..tokens.len() {
+        let kw = net_kw(text, tokens[i]);
+        if network_mode_ranges(text, tokens, i, &kw, ranges) {
+            continue;
+        }
+        match kw.as_str() {
+            "enable"
+                if net_is(text, tokens, i + 1, "secret")
+                    || net_is(text, tokens, i + 1, "password") =>
+            {
+                let mut at = i + 2;
+                if net_is(text, tokens, at, "level") {
+                    at += 2;
+                }
+                let value = net_value_idx(text, tokens, at);
+                net_mask_value(text, tokens, value, set_line || value != at, ranges);
+            }
+            "username" => {
+                for j in i + 2..tokens.len().min(i + 10) {
+                    if net_is(text, tokens, j, "nopassword") {
+                        break;
+                    }
+                    if net_is(text, tokens, j, "password") || net_is(text, tokens, j, "secret") {
+                        let value = net_value_idx(text, tokens, j + 1);
+                        net_mask_value(text, tokens, value, set_line || value != j + 1, ranges);
+                        break;
+                    }
+                }
+            }
+            "password" | "passphrase" | "pass-phrase" | "psk" | "psksecret" => {
+                if net_is(text, tokens, i + 1, "is") {
+                    net_is_value(text, tokens, i + 2, ranges);
+                } else {
+                    let value = net_value_idx(text, tokens, i + 1);
+                    net_mask_value(text, tokens, value, set_line, ranges);
+                }
+            }
+            "secret" => {
+                if net_is(text, tokens, i + 1, "is") {
+                    net_is_value(text, tokens, i + 2, ranges);
+                } else {
+                    // A bare `secret` is an English word
+                    // (`secret ingredient`): it claims a
+                    // value only on a config line (set/
+                    // indented, as in BIND/Junos blocks)
+                    // or when the value is secret-shaped.
+                    let value = net_value_idx(text, tokens, i + 1);
+                    let shaped = tokens
+                        .get(value)
+                        .is_some_and(|token| net_secret_shaped(text, *token));
+                    if set_line || indented || shaped {
+                        net_mask_value(text, tokens, value, set_line, ranges);
+                    }
+                }
+            }
+            "community" => {
+                let value = net_value_idx(text, tokens, i + 1);
+                // Only the hyphenated command or a Junos
+                // `set` line forces the value: plain
+                // `snmp community strings should …` is
+                // prose, and the guard still masks a
+                // value last on the line or before `RO`.
+                let context = set_line
+                    || (i > 0
+                        && matches!(
+                            net_kw(text, tokens[i - 1]).as_str(),
+                            "snmp-server" | "snmp-agent"
+                        ));
+                net_mask_value(text, tokens, value, context, ranges);
+            }
+            "key-string"
+            | "wpa-psk"
+            | "authentication-key"
+            | "message-digest-key"
+            | "shared-key"
+            | "shared-secret"
+            | "encrypted-password"
+            | "plain-text-password" => {
+                let value = net_value_idx(text, tokens, i + 1);
+                net_mask_value(text, tokens, value, set_line, ranges);
+            }
+            "pre-shared-key" => {
+                if net_is(text, tokens, i + 1, "address") || net_is(text, tokens, i + 1, "hostname")
+                {
+                    // IKEv2 keyring: `pre-shared-key
+                    // address <ip> key <value>`; the
+                    // address is not the secret.
+                    for j in i + 2..tokens.len().min(i + 6) {
+                        if net_is(text, tokens, j, "key") {
+                            let value = net_value_idx(text, tokens, j + 1);
+                            net_mask_value(text, tokens, value, true, ranges);
+                            break;
+                        }
+                    }
+                } else {
+                    let value = net_value_idx(text, tokens, i + 1);
+                    net_mask_value(text, tokens, value, set_line, ranges);
+                }
+            }
+            "authentication" => {
+                // HSRP simple authentication carries the
+                // password bare (`standby 1 authentication
+                // <value>`); only a secret-shaped value
+                // claims it, so `authentication required`
+                // and `authentication mode md5` stay.
+                net_is_value(text, tokens, i + 1, ranges);
+            }
+            // Redis config auth (`requirepass …`,
+            // `masterauth …`, sentinel `auth-pass …`):
+            // distinctive enough to force the value.
+            "requirepass" | "masterauth" | "auth-pass" | "rootpw" | "bindpw" | "olcrootpw"
+            | "defcommunity" | "defauthpassphrase" | "defprivpassphrase" => {
+                net_mask_value(text, tokens, i + 1, true, ranges);
+            }
+            "key" => network_key_ranges(text, tokens, i, indented, set_line, ranges),
+            _ => {}
+        }
+    }
+}
+
+/// The weak keyword `key`: it claims a value only in
+/// a config context — indented under a block
+/// (`radius server` / key-chain `key-string` lines),
+/// quoted on a Junos `set` line, `FortiGate`
+/// `set key ENC …`, after `pre-shared`, or as a bare
+/// secret-shaped line. A named block (`key "rndc-key"
+/// {` in BIND/DHCP) names the key, not its secret.
+fn network_key_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    indented: bool,
+    set_line: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    if net_is(text, tokens, i + 2, "{") {
+        return;
+    }
+    // WEP key commands: Cisco `encryption key 1 size
+    // 128bit 0 <hex> transmit-key`, `wep key …`, and
+    // iwconfig `key s:…` / `key <hex>` (mode words
+    // stay). A hex-shaped value forces the mask even
+    // mid-line; prose (`encryption key management …`)
+    // is neither hex nor claimed by place.
+    let prev = (i > 0).then(|| net_kw(text, tokens[i - 1]));
+    if matches!(prev.as_deref(), Some("encryption" | "wep")) {
+        let value = net_value_idx(text, tokens, i + 1);
+        let hex = tokens.get(value).is_some_and(|token| {
+            let raw = &text[token.start..token.end];
+            raw.len() >= 10
+                && raw
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || matches!(c, '-' | ':'))
+        });
+        net_mask_value(text, tokens, value, hex, ranges);
+        return;
+    }
+    if net_is(text, tokens, 0, "iwconfig") {
+        if !matches!(
+            tokens
+                .get(i + 1)
+                .map(|token| net_kw(text, *token))
+                .as_deref(),
+            Some("open" | "restricted" | "off" | "on")
+        ) {
+            net_mask_value(text, tokens, i + 1, true, ranges);
+        }
+        return;
+    }
+    // H3C RADIUS scheme keys: `key authentication
+    // cipher …` / `key accounting simple …`.
+    if net_is(text, tokens, i + 1, "authentication") || net_is(text, tokens, i + 1, "accounting") {
+        let value = net_value_idx(text, tokens, i + 2);
+        let form = (i + 2..value).any(|j| {
+            matches!(
+                net_kw(text, tokens[j]).as_str(),
+                "cipher" | "simple" | "irreversible-cipher"
+            )
+        });
+        net_mask_value(text, tokens, value, form, ranges);
+        return;
+    }
+    let value = net_value_idx(text, tokens, i + 1);
+    let quoted = tokens
+        .get(value)
+        .is_some_and(|token| text[token.start..token.end].starts_with(['"', '\'']));
+    let context = (i > 0
+        && (net_is(text, tokens, i - 1, "pre-shared")
+            || net_is(text, tokens, i - 1, "authentication")))
+        || (set_line && (quoted || value != i + 1));
+    if context {
+        net_mask_value(text, tokens, value, true, ranges);
+    } else if indented {
+        net_mask_value(text, tokens, value, false, ranges);
+    } else if i == 0 && tokens.len() == 2 {
+        net_is_value(text, tokens, value, ranges);
+    }
+}
+
+/// `SNMPv3` auth/priv passphrases after their algorithm
+/// (`auth sha <value> priv aes 128 <value>`).
+fn network_snmp_user_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    start: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    for i in start..tokens.len() {
+        let kw = net_kw(text, tokens[i]);
+        let algo = tokens.get(i + 1).map(|token| net_kw(text, *token));
+        let claimed = matches!(
+            (kw.as_str(), algo.as_deref()),
+            (
+                "auth",
+                Some("md5" | "sha" | "sha224" | "sha256" | "sha384" | "sha512")
+            ) | (
+                "priv",
+                Some("des" | "3des" | "aes" | "aes128" | "aes192" | "aes256")
+            )
+        );
+        if claimed {
+            let mut at = i + 2;
+            if tokens
+                .get(at)
+                .is_some_and(|token| matches!(net_kw(text, *token).as_str(), "128" | "192" | "256"))
+            {
+                at += 1;
+            }
+            let value = net_value_idx(text, tokens, at);
+            net_mask_value(text, tokens, value, true, ranges);
+        }
+    }
+}
+
+/// Command-led network-device secrets on one line:
+/// `snmp-server host/user`, AAA server keys, ISAKMP
+/// keys, net-snmp `createUser`, and the
+/// strongSwan `ipsec.secrets` colon form.
+fn network_command_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<SensitiveRange>) {
+    for i in 0..tokens.len() {
+        let kw = net_kw(text, tokens[i]);
+        match kw.as_str() {
+            "snmp-server" if net_is(text, tokens, i + 1, "host") => {
+                // `snmp-server host <ip> [traps]
+                // [version 1|2c] <community>`; version 3
+                // ends in a username, which stays.
+                let mut last = tokens.len() - 1;
+                if last >= i + 3 && net_is(text, tokens, last - 1, "udp-port") {
+                    last -= 2;
+                }
+                let version = (i + 2..tokens.len()).find(|j| net_is(text, tokens, *j, "version"));
+                let v3 = version.is_some_and(|j| net_is(text, tokens, j + 1, "3"));
+                if !v3
+                    && last > i + 2
+                    && !matches!(
+                        net_kw(text, tokens[last]).as_str(),
+                        "traps" | "informs" | "version" | "1" | "2c"
+                    )
+                {
+                    net_mask_value(text, tokens, last, true, ranges);
+                }
+            }
+            "snmp-server" if net_is(text, tokens, i + 1, "user") => {
+                network_snmp_user_ranges(text, tokens, i + 2, ranges);
+            }
+            "tacacs-server" | "radius-server" | "tacplus-server" => {
+                for j in i + 1..tokens.len() {
+                    if net_is(text, tokens, j, "key") {
+                        let value = net_value_idx(text, tokens, j + 1);
+                        net_mask_value(text, tokens, value, true, ranges);
+                        break;
+                    }
+                }
+            }
+            "crypto"
+                if net_is(text, tokens, i + 1, "isakmp") && net_is(text, tokens, i + 2, "key") =>
+            {
+                let value = net_value_idx(text, tokens, i + 3);
+                net_mask_value(text, tokens, value, true, ranges);
+            }
+            "createuser" if i == 0 => {
+                // net-snmp: `createUser <name> SHA
+                // "<auth>" AES "<priv>"`; the algorithm
+                // words claim the quoted values after
+                // them.
+                for j in 1..tokens.len() {
+                    let algo = net_kw(text, tokens[j]);
+                    if matches!(
+                        algo.as_str(),
+                        "md5"
+                            | "sha"
+                            | "sha224"
+                            | "sha256"
+                            | "sha384"
+                            | "sha512"
+                            | "des"
+                            | "3des"
+                            | "aes"
+                            | "aes128"
+                            | "aes192"
+                            | "aes256"
+                    ) {
+                        let mut at = j + 1;
+                        if tokens.get(at).is_some_and(|token| {
+                            matches!(net_kw(text, *token).as_str(), "128" | "192" | "256")
+                        }) {
+                            at += 1;
+                        }
+                        let value = net_value_idx(text, tokens, at);
+                        net_mask_value(text, tokens, value, true, ranges);
+                    }
+                }
+            }
+            ":" if tokens.get(i + 1).is_some_and(|token| {
+                matches!(
+                    net_kw(text, *token).as_str(),
+                    "psk" | "eap" | "xauth" | "pin"
+                )
+            }) =>
+            {
+                // strongSwan `ipsec.secrets`:
+                // `<id> : PSK "<value>"`.
+                net_mask_value(text, tokens, i + 2, true, ranges);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Mask token `idx` as a command's credential
+/// argument: forced, but a following flag or a
+/// `$variable` means the command took no literal
+/// value there.
+fn mask_cli_token(text: &str, tokens: &[NetToken], idx: usize, ranges: &mut Vec<SensitiveRange>) {
+    if tokens
+        .get(idx)
+        .is_some_and(|token| !text[token.start..token.end].starts_with(['-', '$']))
+    {
+        net_mask_value(text, tokens, idx, true, ranges);
+    }
+}
+
+/// Mask the attached tail of a flag token
+/// (`7z -p<value>`, `zip -P<value>`).
+fn mask_attached(text: &str, token: NetToken, prefix_len: usize, ranges: &mut Vec<SensitiveRange>) {
+    let raw = &text[token.start..token.end];
+    let value = raw[prefix_len..].trim_end_matches([';', ',']);
+    let placeholder =
+        value.starts_with(['<', '$', '*']) || value.chars().all(|c| matches!(c, '*' | 'x' | 'X'));
+    if value.len() >= 4 && !placeholder {
+        ranges.push(SensitiveRange {
+            start: token.start + prefix_len,
+            end: token.start + prefix_len + value.len(),
+        });
+    }
+}
+
+/// Whether a kv-store key's last path segment names
+/// a secret (`app/password`, `db-secret`).
+fn secret_key_name(key: &str) -> bool {
+    let base = key.rsplit('/').next().unwrap_or(key).to_ascii_lowercase();
+    [
+        "password", "passwd", "secret", "token", "apikey", "api-key", "api_key",
+    ]
+    .iter()
+    .any(|word| base.contains(word))
+}
+
+/// `chpasswd` `user:pass` pairs and Redis ACL
+/// `user … >pass` lines.
+fn pair_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<SensitiveRange>) {
+    // chpasswd reads `user:password` pairs, often
+    // piped in (`echo 'bob:…' | chpasswd`), so the
+    // pair may sit before the command token.
+    if tokens.iter().any(|t| net_kw(text, *t) == "chpasswd") {
+        for token in tokens {
+            let raw = &text[token.start..token.end];
+            if raw.starts_with('-') {
+                continue;
+            }
+            if let Some(colon) = raw.find(':') {
+                let user = raw[..colon].trim_start_matches(['\'', '"']);
+                let pass = raw[colon + 1..].trim_end_matches(['\'', '"', ';', ',']);
+                if !user.is_empty()
+                    && user
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '\\'))
+                    && pass.len() >= 4
+                    && !pass.starts_with(['<', '$', '*'])
+                {
+                    ranges.push(SensitiveRange {
+                        start: token.start + colon + 1,
+                        end: token.start + colon + 1 + pass.len(),
+                    });
+                }
+            }
+        }
+    }
+    // Redis ACL line: `user <name> on >pass …`.
+    if net_is(text, tokens, 0, "user")
+        && tokens
+            .iter()
+            .any(|t| matches!(net_kw(text, *t).as_str(), "on" | "off" | "reset"))
+    {
+        for token in tokens {
+            let raw = &text[token.start..token.end];
+            if (raw.starts_with('>') || raw.starts_with('<')) && raw.len() >= 5 {
+                mask_attached(text, *token, 1, ranges);
+            }
+        }
+    }
+}
+
+/// Account-creation commands: `htpasswd -b`,
+/// `openssl passwd`, Windows `net user`, `dscl -passwd`.
+fn account_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    // Positional (non-flag) token indices after i.
+    let positionals = |from: usize| -> Vec<usize> {
+        (from..tokens.len())
+            .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+            .collect()
+    };
+    match cmd {
+        "htpasswd" => {
+            // Batch mode takes the password as the
+            // last positional (`-nb user pass`,
+            // `-b file user pass`); delete/verify
+            // positionals name no new secret.
+            let flags: String = (i + 1..tokens.len())
+                .map(|j| &text[tokens[j].start..tokens[j].end])
+                .filter(|raw| raw.starts_with('-'))
+                .collect();
+            let pos = positionals(i + 1);
+            if flags.contains('b')
+                && !flags.contains(['D', 'v'])
+                && pos.len() >= 2
+                && let Some(last) = pos.last()
+            {
+                mask_cli_token(text, tokens, *last, ranges);
+            }
+        }
+        "openssl" if net_is(text, tokens, i + 1, "passwd") => {
+            // `openssl passwd [-apr1|-6] [-salt x]
+            // <password>…`; without an algorithm
+            // flag only a secret-shaped positional
+            // claims it (`openssl passwd command`
+            // prose stays).
+            let mut alg = false;
+            let mut j = i + 2;
+            while j < tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if matches!(raw, "-salt" | "-in") {
+                    j += 2;
+                    continue;
+                }
+                if raw.starts_with('-') {
+                    alg |= matches!(
+                        raw,
+                        "-1" | "-5" | "-6" | "-apr1" | "-aixmd5" | "-md5" | "-sha512"
+                    );
+                    j += 1;
+                    continue;
+                }
+                if alg {
+                    mask_cli_token(text, tokens, j, ranges);
+                } else {
+                    net_is_value(text, tokens, j, ranges);
+                }
+                j += 1;
+            }
+        }
+        "net" if net_is(text, tokens, i + 1, "user") => {
+            // `net user <name> <password> [/add]`;
+            // a `/`-switch in the password slot
+            // means no password was given.
+            if tokens
+                .get(i + 3)
+                .is_some_and(|t| !text[t.start..t.end].starts_with('/'))
+            {
+                mask_cli_token(text, tokens, i + 3, ranges);
+            }
+        }
+        "dscl" => {
+            for j in i + 1..tokens.len() {
+                if net_kw(text, tokens[j]) == "-passwd" {
+                    mask_cli_token(text, tokens, j + 2, ranges);
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Keychain, archive, and cache credentials: macOS
+/// `security`, `zip -P`, `7z`/`rar -p<value>`,
+/// `redis-cli -a`.
+fn archive_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "security" => {
+            let flag = match tokens.get(i + 1).map(|t| net_kw(text, *t)).as_deref() {
+                Some("add-generic-password" | "add-internet-password") => Some("-w"),
+                Some("create-keychain" | "set-keychain-password" | "unlock-keychain") => Some("-p"),
+                _ => None,
+            };
+            if let Some(flag) = flag {
+                for j in i + 2..tokens.len() {
+                    let raw = &text[tokens[j].start..tokens[j].end];
+                    if raw == flag {
+                        mask_cli_token(text, tokens, j + 1, ranges);
+                    } else if raw.starts_with(flag) && raw.len() > flag.len() {
+                        mask_attached(text, tokens[j], flag.len(), ranges);
+                    }
+                }
+            }
+        }
+        "zip" | "zipcloak" => {
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw.starts_with('-')
+                    && !raw.starts_with("--")
+                    && let Some(at) = raw.find('P')
+                {
+                    if at + 1 == raw.len() {
+                        mask_cli_token(text, tokens, j + 1, ranges);
+                    } else {
+                        mask_attached(text, tokens[j], at + 1, ranges);
+                    }
+                }
+            }
+        }
+        "7z" | "7za" | "7zz" | "7zr" | "rar" | "unrar" => {
+            // Attached only: a bare `-p` prompts.
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw.starts_with("-hp") && raw.len() > 3 && matches!(cmd, "rar" | "unrar") {
+                    mask_attached(text, tokens[j], 3, ranges);
+                } else if raw.starts_with("-p") && raw.len() > 2 {
+                    mask_attached(text, tokens[j], 2, ranges);
+                }
+            }
+        }
+        "redis-cli" => {
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw == "-a" {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                } else if raw.starts_with("-a") && !raw.starts_with("--") && raw.len() > 2 {
+                    mask_attached(text, tokens[j], 2, ranges);
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// File-share, account-hash, and cloud config-set
+/// credentials: `smbclient -U user%pass`,
+/// `useradd -p <hash>`, `aws configure set`,
+/// `yarn config set`.
+fn share_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "smbclient" | "rpcclient" => {
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                let value = if raw == "-U" {
+                    tokens.get(j + 1).map(|t| (j + 1, *t))
+                } else if raw.starts_with("-U") && raw.len() > 2 {
+                    Some((j, tokens[j]))
+                } else {
+                    None
+                };
+                if let Some((at, token)) = value {
+                    let raw = &text[token.start..token.end];
+                    let skip = if at == j { 2 } else { 0 };
+                    if let Some(pct) = raw[skip..].find('%') {
+                        let pass = raw[skip + pct + 1..].trim_end_matches(['\'', '"', ';', ',']);
+                        if pass.len() >= 4 && !pass.starts_with(['<', '$', '*']) {
+                            ranges.push(SensitiveRange {
+                                start: token.start + skip + pct + 1,
+                                end: token.start + skip + pct + 1 + pass.len(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        "useradd" | "usermod" => {
+            // `-p` takes the crypt hash (quoted or
+            // bare `$6$…`), which the generic `-p`
+            // scan's placeholder guard would skip.
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw == "-p" {
+                    if tokens
+                        .get(j + 1)
+                        .is_some_and(|t| !text[t.start..t.end].starts_with('-'))
+                    {
+                        net_mask_value(text, tokens, j + 1, true, ranges);
+                    }
+                } else if raw.starts_with("-p") && !raw.starts_with("--") && raw.len() > 2 {
+                    mask_attached(text, tokens[j], 2, ranges);
+                }
+            }
+        }
+        "aws" if net_is(text, tokens, i + 1, "configure") && net_is(text, tokens, i + 2, "set") => {
+            if tokens.get(i + 3).is_some_and(|t| {
+                let key = net_kw(text, *t);
+                key.ends_with("aws_secret_access_key") || key.ends_with("aws_session_token")
+            }) {
+                mask_cli_token(text, tokens, i + 4, ranges);
+            }
+        }
+        "yarn" | "npm" | "pnpm"
+            if net_is(text, tokens, i + 1, "config") && net_is(text, tokens, i + 2, "set") =>
+        {
+            if tokens.get(i + 3).is_some_and(|t| {
+                let key = net_kw(text, *t);
+                key.contains("authtoken") || key == "_auth" || key.ends_with("_auth")
+            }) {
+                mask_cli_token(text, tokens, i + 4, ranges);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Config-set spellings: `cargo login`,
+/// `nuget setapikey`,
+/// `gem --key`, `ansible-vault encrypt_string`,
+/// `netlify env:set`, consul/etcd kv puts under a
+/// secret-named key.
+fn config_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    // Positional (non-flag) token indices after i.
+    let positionals = |from: usize| -> Vec<usize> {
+        (from..tokens.len())
+            .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+            .collect()
+    };
+    match cmd {
+        "cargo" if net_is(text, tokens, i + 1, "login") => {
+            let mut j = i + 2;
+            while j < tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if matches!(raw, "--registry" | "--index") {
+                    j += 2;
+                    continue;
+                }
+                if !raw.starts_with('-') {
+                    mask_cli_token(text, tokens, j, ranges);
+                    break;
+                }
+                j += 1;
+            }
+        }
+        "nuget" if net_is(text, tokens, i + 1, "setapikey") => {
+            mask_cli_token(text, tokens, i + 2, ranges);
+        }
+        "gem" => {
+            for j in i + 1..tokens.len() {
+                if net_kw(text, tokens[j]) == "--key" {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        "ansible-vault" if net_is(text, tokens, i + 1, "encrypt_string") => {
+            let mut j = i + 2;
+            while j < tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if matches!(raw, "--name" | "--vault-id" | "--encrypt-vault-id") {
+                    j += 2;
+                    continue;
+                }
+                if !raw.starts_with('-') {
+                    mask_cli_token(text, tokens, j, ranges);
+                    break;
+                }
+                j += 1;
+            }
+        }
+        "netlify" if net_is(text, tokens, i + 1, "env:set") => {
+            if tokens.get(i + 2).is_some_and(|t| {
+                let key = net_kw(text, *t);
+                ["key", "token", "secret", "password", "pass", "auth"]
+                    .iter()
+                    .any(|word| key.contains(word))
+            }) {
+                mask_cli_token(text, tokens, i + 3, ranges);
+            }
+        }
+        "consul" if net_is(text, tokens, i + 1, "kv") && net_is(text, tokens, i + 2, "put") => {
+            let pos = positionals(i + 3);
+            if pos.len() >= 2 && secret_key_name(&net_kw(text, tokens[pos[0]])) {
+                mask_cli_token(text, tokens, pos[1], ranges);
+            }
+        }
+        "etcdctl" => {
+            if let Some(put) = (i + 1..tokens.len()).find(|j| net_is(text, tokens, *j, "put")) {
+                let pos = positionals(put + 1);
+                if pos.len() >= 2 && secret_key_name(&net_kw(text, tokens[pos[0]])) {
+                    mask_cli_token(text, tokens, pos[1], ranges);
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Command-led credentials on one line, where the
+/// command (not a flag name or separator) is the
+/// shape.
+fn command_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<SensitiveRange>) {
+    pair_credential_ranges(text, tokens, ranges);
+    for i in 0..tokens.len() {
+        let kw = net_kw(text, tokens[i]);
+        let cmd = kw.rsplit('/').next().unwrap_or(&kw);
+        // SQL `IDENTIFIED BY '<password>'` (also
+        // `IDENTIFIED WITH <plugin> BY …`).
+        if kw == "identified" {
+            for j in i + 1..tokens.len().min(i + 5) {
+                if net_is(text, tokens, j, "by") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                    break;
+                }
+            }
+        }
+        let _ = account_command_ranges(text, tokens, i, cmd, ranges)
+            || archive_command_ranges(text, tokens, i, cmd, ranges)
+            || share_command_ranges(text, tokens, i, cmd, ranges)
+            || config_command_ranges(text, tokens, i, cmd, ranges);
+    }
+}
+
+/// Network-device config secrets, which are
+/// space-separated rather than assigned: Cisco IOS/
+/// NX-OS/Arista `enable secret 9 …`, `username …
+/// password 7 …`, `snmp-server community … RO`,
+/// AAA/ISAKMP/routing keys, WPA pre-shared keys,
+/// Junos `set … secret/pre-shared-key …`, Huawei/H3C
+/// `pass-phrase`/`shared-key`/`authentication-mode …
+/// cipher`/`password hash`, WEP key commands
+/// (Cisco `encryption key …`, UCI `option key1`,
+/// iwconfig/nmcli), and the
+/// adjacent server spellings (BIND `secret "…"`,
+/// LDAP `rootpw`, net-snmp `defCommunity`/
+/// `createUser`, strongSwan `: PSK "…"`, `MikroTik`
+/// SNMP `name=`). A device prompt (`R1(config)#…`)
+/// is stepped over; prose that merely mentions the
+/// command words keeps its plain words readable.
+fn network_device_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let line_start = offset;
+        offset += line.len();
+        let indented = body.starts_with([' ', '\t']);
+        // Step over a device prompt glued to the
+        // command (`R1(config)#enable secret …`).
+        let trimmed = body.trim_start();
+        let mut start = line_start + (body.len() - trimmed.len());
+        let first = trimmed.split_whitespace().next().unwrap_or("");
+        if let Some(prompt) = first.find(['#', '>'])
+            && prompt > 0
+            && first[prompt + 1..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            start += prompt + 1;
+        }
+        let tokens = net_tokens(text, start, line_start + body.len());
+        if tokens.is_empty() {
+            continue;
+        }
+        let set_line = net_is(text, &tokens, 0, "set");
+        // MikroTik names the community as an ordinary
+        // `name=` parameter: `/snmp community set
+        // name=<community>`.
+        let lower = body.to_ascii_lowercase();
+        if lower.contains("snmp")
+            && lower.contains("community")
+            && let Some(at) = lower.find("name=")
+        {
+            let value = &body[at + "name=".len()..];
+            let len = value
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace() || matches!(c, '"' | '\''))
+                .map_or(value.len(), |(i, _)| i);
+            if len >= 4 {
+                ranges.push(SensitiveRange {
+                    start: line_start + at + "name=".len(),
+                    end: line_start + at + "name=".len() + len,
+                });
+            }
+        }
+        network_keyword_ranges(text, &tokens, indented, set_line, ranges);
+        network_command_ranges(text, &tokens, ranges);
+        command_credential_ranges(text, &tokens, ranges);
     }
 }
 
@@ -2276,12 +3797,412 @@ fn webhook_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// LDAP password hashes (`{SSHA}…`, `{SHA}…`,
+/// `{SMD5}…`, `{CRYPT}$6$…` in slapd/ldif dumps):
+/// the scheme brace names the shape, and a short
+/// body is a mention, not a hash.
+fn ldap_hash_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    for prefix in ["{SSHA512}", "{SSHA}", "{SHA}", "{SMD5}", "{MD5}", "{CRYPT}"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| {
+                    !(c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '+' | '=' | '$'))
+                })
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && len >= 16 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+}
+
+/// Password hashes: bcrypt, argon2, the `crypt(3)`
+/// family (`$6$…` sha512crypt, `$apr1$…` Apache,
+/// `$y$…` yescrypt), MySQL's `*` + 40 hex, and
+/// PostgreSQL's `md5` + 32 hex. A hash is credential
+/// material (offline-crackable), yet no assignment
+/// name or key prefix claims a bare one in a shadow
+/// file, htpasswd line, or database dump. Each shape
+/// is exact enough that a price (`$5$sale`), a shell
+/// variable (`$y$`), or a bare checksum stays.
+fn hash_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // bcrypt: `$2b$12$` then 53 chars of the bcrypt
+    // base64 alphabet (22 salt + 31 hash).
+    for prefix in ["$2a$", "$2b$", "$2x$", "$2y$"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let cost_ok = body.len() > 3
+                && body.as_bytes()[..2].iter().all(u8::is_ascii_digit)
+                && body.as_bytes()[2] == b'$';
+            let len = if cost_ok {
+                body[3..]
+                    .char_indices()
+                    .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '/')))
+                    .map_or(body.len() - 3, |(i, _)| i)
+            } else {
+                0
+            };
+            if boundary(start) && len == 53 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + 3 + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    // argon2 and crypt(3): `$argon2id$v=19$m=…,t=…,p=…$`
+    // salt `$` hash, `$6$rounds=5000$salt$hash`. The
+    // run must carry at least two more `$` fields and
+    // a plausible total length, so `$6$` in prose or a
+    // lone `$apr1$salt` fragment stays readable.
+    for prefix in [
+        "$argon2id$",
+        "$argon2i$",
+        "$argon2d$",
+        "$apr1$",
+        "$md5$",
+        "$sha1$",
+        "$1$",
+        "$5$",
+        "$6$",
+        "$7$",
+        // Cisco IOS type 8 (PBKDF2) and type 9 (scrypt)
+        // `enable secret` hashes: the same `$n$salt$hash`
+        // shape, so a bare one in a config dump masks
+        // even without its command around it.
+        "$8$",
+        "$9$",
+        "$y$",
+    ] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| {
+                    !(c.is_ascii_alphanumeric()
+                        || matches!(c, '.' | '/' | '+' | '=' | ',' | '-' | '_' | '$'))
+                })
+                .map_or(body.len(), |(i, _)| i);
+            let fields = body[..len].matches('$').count();
+            if boundary(start) && fields >= 1 && prefix.len() + len >= 30 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    ldap_hash_ranges(text, ranges);
+    // MySQL password hashes (`*` + 40 uppercase hex)
+    // and PostgreSQL md5 hashes (`md5` + 32 hex): the
+    // marker plus the exact hex length is the shape.
+    for (marker, hex_len, upper_only) in [("*", 40, true), ("md5", 32, false)] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(marker) {
+            let start = from + at;
+            let body = &text[start + marker.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !c.is_ascii_hexdigit() || (upper_only && c.is_ascii_lowercase()))
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && len == hex_len {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + marker.len() + len,
+                });
+            }
+            from = start + marker.len();
+        }
+    }
+}
+
+/// Credential tokens carried as a URL path segment:
+/// `/reset-password/<token>`, `/invite/<token>`,
+/// `/auth/magic/<token>`. No query parameter or
+/// assignment names them, yet whoever holds the link
+/// holds the account. The segment after a credential
+/// label counts only when it is token-shaped (long,
+/// letters and digits, not a hyphenated slug), so
+/// `/invite/team-name` and `/verify/email` stay.
+fn path_token_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for label in [
+        "reset-password",
+        "password-reset",
+        "reset",
+        "invite",
+        "invitation",
+        "verify-email",
+        "email-verify",
+        "verify",
+        "magic-link",
+        "magic",
+        "confirm",
+        "confirmation",
+        "activate",
+        "activation",
+        "unsubscribe",
+        "access-token",
+        "refresh-token",
+        "token",
+    ] {
+        let needle = format!("/{label}/");
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(&needle) {
+            let start = from + at + needle.len();
+            let token = &text[start..];
+            let len = token
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '~' | '%')))
+                .map_or(token.len(), |(i, _)| i);
+            let token = &token[..len];
+            let token_shaped = len >= 24
+                && token.chars().any(|c| c.is_ascii_digit())
+                && token.chars().any(|c| c.is_ascii_alphabetic())
+                && token.matches('-').count() <= 2
+                && token.matches('_').count() <= 2;
+            if token_shaped {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + len,
+                });
+            }
+            from = start;
+        }
+    }
+}
+
+/// Self-identifying credential formats no prefix or
+/// assignment claims: Nostr secret keys (`nsec1…`, the
+/// `npub1…` spelling is public), Discord bot/user
+/// tokens (three dotted segments, the first the
+/// base64 user id), Google refresh tokens (`1//…`),
+/// 1Password secret keys (`A3-…` grouped), New Relic
+/// license keys (a hex run ending `NRAL`), and `PuTTY`
+/// private-key files (a header block, not PEM). Each
+/// shape is exact enough that a lookalike identifier,
+/// a short fragment, or a header mentioned in prose
+/// stays readable.
+fn structured_token_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    let run_len = |from: usize, ok: &dyn Fn(char) -> bool| {
+        text[from..]
+            .char_indices()
+            .find(|(_, c)| !ok(*c))
+            .map_or(text.len() - from, |(i, _)| i)
+    };
+    // Nostr secret key: `nsec1` plus exactly 58 bech32
+    // characters. A longer run is some other string
+    // that merely opens the same way.
+    for (at, _) in text.match_indices("nsec1") {
+        let body_at = at + "nsec1".len();
+        let len = run_len(body_at, &|c| "qpzry9x8gf2tvdw0s3jn54khce6mua7l".contains(c));
+        if boundary(at) && len == 58 {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: body_at + len,
+            });
+        }
+    }
+    // Google refresh token: `1//` plus a long
+    // alphanumeric body. A fraction or path fragment
+    // (`1//2`, `1//home`) never reaches the floor.
+    for (at, _) in text.match_indices("1//") {
+        let body_at = at + 3;
+        let len = run_len(body_at, &|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+        });
+        let body = &text[body_at..body_at + len];
+        if boundary(at)
+            && len >= 20
+            && body.chars().any(|c| c.is_ascii_digit())
+            && body.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: body_at + len,
+            });
+        }
+    }
+    // 1Password secret key: `A3-` then six uppercase
+    // groups of 6/6/5/5/5/5. An ordinary SKU or part
+    // number does not carry all six groups.
+    for (at, _) in text.match_indices("A3-") {
+        let mut cursor = at + 3;
+        let mut shaped = boundary(at);
+        for (group, want) in [6usize, 6, 5, 5, 5, 5].iter().enumerate() {
+            let len = run_len(cursor, &|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+            if len != *want {
+                shaped = false;
+                break;
+            }
+            cursor += len;
+            if group < 5 {
+                if text[cursor..].starts_with('-') {
+                    cursor += 1;
+                } else {
+                    shaped = false;
+                    break;
+                }
+            }
+        }
+        let after_ok = text[cursor..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '-');
+        if shaped && after_ok {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: cursor,
+            });
+        }
+    }
+    // New Relic license key: a long hex run whose
+    // `NRAL` suffix names the provider. The suffix
+    // alone (a word ending in it) claims nothing.
+    for (at, _) in text.match_indices("NRAL") {
+        let start = text[..at]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_hexdigit())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let after_ok = text[at + 4..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if (24..=40).contains(&(at - start)) && boundary(start) && after_ok {
+            ranges.push(SensitiveRange { start, end: at + 4 });
+        }
+    }
+    discord_token_ranges(text, ranges);
+    putty_key_ranges(text, ranges);
+}
+
+/// Discord bot/user tokens: a 24-28 character base64
+/// user id (current ids encode to an `M`/`N`/`O`
+/// opening), a 6-character segment, and a 27-38
+/// character secret, dot-joined. A dotted identifier
+/// of any other segment lengths stays readable.
+fn discord_token_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let segment = |from: usize, ok: &dyn Fn(char) -> bool| {
+        let len = text[from..]
+            .char_indices()
+            .find(|(_, c)| !ok(*c))
+            .map_or(text.len() - from, |(i, _)| i);
+        (from, from + len)
+    };
+    for (at, c) in text.char_indices() {
+        if !matches!(c, 'M' | 'N' | 'O') {
+            continue;
+        }
+        let boundary = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if !boundary {
+            continue;
+        }
+        let (_, id_end) = segment(at, &|c| c.is_ascii_alphanumeric());
+        if !(24..=28).contains(&(id_end - at)) || !text[id_end..].starts_with('.') {
+            continue;
+        }
+        let (_, mid_end) = segment(id_end + 1, &|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+        });
+        if mid_end - id_end - 1 != 6 || !text[mid_end..].starts_with('.') {
+            continue;
+        }
+        let (_, secret_end) = segment(mid_end + 1, &|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+        });
+        let id = &text[at..id_end];
+        let secret = &text[mid_end + 1..secret_end];
+        if (27..=38).contains(&(secret_end - mid_end - 1))
+            && id.chars().any(|c| c.is_ascii_digit())
+            && secret.chars().any(|c| c.is_ascii_digit())
+            && secret.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: secret_end,
+            });
+        }
+    }
+}
+
+/// `PuTTY` private-key files: a `PuTTY-User-Key-File-`
+/// header, public/private line counts with base64
+/// bodies, and a `Private-MAC:` line. The private
+/// lines are the credential and no PEM marker claims
+/// them, so the whole block masks like a PEM block;
+/// a header mentioned without private lines is prose
+/// and stays. A truncated file (no MAC line) masks
+/// to the end rather than showing the lines left.
+fn putty_key_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    for (at, _) in text.match_indices("PuTTY-User-Key-File-") {
+        let rest = &text[at..];
+        // The private lines follow the header within
+        // the file's own size; a `Private-Lines:` far
+        // below a prose mention is some other text.
+        let Some(private_at) = rest.find("\nPrivate-Lines:").filter(|at| *at <= 16_384) else {
+            continue;
+        };
+        let end = rest[private_at..]
+            .find("\nPrivate-MAC:")
+            .map_or(text.len(), |mac| {
+                let line_at = at + private_at + mac + 1;
+                text[line_at..]
+                    .find('\n')
+                    .map_or(text.len(), |nl| line_at + nl)
+            });
+        ranges.push(SensitiveRange { start: at, end });
+    }
+}
+
 /// JSON Web Tokens: three base64url segments, the first two
-/// starting `eyJ` (a JSON object header/claims).
+/// starting `eyJ` (a JSON object header/claims). The
+/// encrypted form (JWE) has five segments and only the
+/// header starts `eyJ` — the encrypted key, IV,
+/// ciphertext, and tag are opaque — so requiring the
+/// second segment to start `eyJ` left a whole JWE
+/// showing. Its second segment may be empty (`dir`
+/// key management), hence the `..`.
 fn jwt_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     for (index, _) in text.match_indices("eyJ") {
+        // Collect the dotted base64url run as segments.
+        let mut segments: Vec<(usize, usize)> = Vec::new();
         let mut cursor = index;
-        let mut segments = 0;
         loop {
             let start = cursor;
             while cursor < text.len()
@@ -2292,19 +4213,40 @@ fn jwt_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             {
                 cursor += 1;
             }
-            if cursor - start < 10 || (segments < 2 && !text[start..].starts_with("eyJ")) {
-                break;
-            }
-            segments += 1;
-            if segments == 3 || !text[cursor..].starts_with('.') {
+            segments.push((start, cursor));
+            if segments.len() == 5 || !text[cursor..].starts_with('.') {
                 break;
             }
             cursor += 1;
         }
-        if segments == 3 {
+        let lens: Vec<usize> = segments.iter().map(|(start, end)| end - start).collect();
+        // A five-segment run is judged as a JWE first:
+        // its encrypted key could start `eyJ` by chance,
+        // and masking only the first three segments
+        // would leave the ciphertext and tag showing.
+        // Otherwise the first three segments are judged
+        // as a JWS, so a trailing `.json` or sentence
+        // period does not unmask a plain JWT.
+        let jwe = segments.len() == 5
+            && lens[0] >= 10
+            && (lens[1] == 0 || lens[1] >= 8)
+            && lens[2] >= 8
+            && lens[3] >= 8
+            && lens[4] >= 8;
+        let jws = segments.len() >= 3
+            && lens[0] >= 10
+            && lens[1] >= 10
+            && lens[2] >= 10
+            && text[segments[1].0..].starts_with("eyJ");
+        if jwe {
             ranges.push(SensitiveRange {
                 start: index,
                 end: cursor,
+            });
+        } else if jws {
+            ranges.push(SensitiveRange {
+                start: index,
+                end: segments[2].1,
             });
         }
     }
@@ -2314,12 +4256,19 @@ fn jwt_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 /// end of the text when the footer is cut off: a truncated
 /// display must not show the body lines that remain).
 fn pem_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
-    // PGP armor spells the label `PRIVATE KEY BLOCK`.
+    // PGP armor spells the label `PRIVATE KEY BLOCK`;
+    // an OpenVPN static key (`tls-auth`/`tls-crypt`) is
+    // the same armored block under its own label, with
+    // no `PRIVATE KEY` in it to claim the body.
     let label_end = |from: usize| {
-        ["PRIVATE KEY BLOCK-----", "PRIVATE KEY-----"]
-            .iter()
-            .filter_map(|label| text[from..].find(label).map(|at| (at, label.len())))
-            .min_by_key(|(at, _)| *at)
+        [
+            "PRIVATE KEY BLOCK-----",
+            "PRIVATE KEY-----",
+            "OpenVPN Static key V1-----",
+        ]
+        .iter()
+        .filter_map(|label| text[from..].find(label).map(|at| (at, label.len())))
+        .min_by_key(|(at, _)| *at)
     };
     let mut from = 0;
     while let Some(at) = text[from..].find("-----BEGIN ") {
@@ -3730,6 +5679,872 @@ mod tests {
             mask_sensitive_text("https://x.test/?policy=privacy"),
             "https://x.test/?policy=privacy"
         );
+    }
+
+    #[test]
+    fn hash_jwe_provider_and_path_leaks_mask() {
+        // Password hashes in shadow/htpasswd/dump shapes.
+        for secret in [
+            "$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+            "$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234",
+            "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHRzYWx0$RdescudvJCsgt3ub+b+dWRWJTmaaJObG",
+            "$6$rounds=5000$saltstring$stuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd",
+            "$apr1$salt1234$abcdefghijklmnopqrstuv",
+            "$1$salt1234$abcdefghijklmnopqrstuv",
+            "*2470C0C06DEE42FD1618BB99005ADCA2EC9D1E19",
+            "md52470c0c06dee42fd1618bb99005adca2",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        // The shadow line masks the hash, keeps the rest.
+        let masked = mask_sensitive_text(
+            "root:$6$rounds=5000$saltstring$stuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd:19000:0:99999:7:::",
+        );
+        assert_eq!(masked, format!("root:{MASK}:19000:0:99999:7:::"));
+        for text in [
+            "price $5$sale ends soon today",
+            "shell $y$ and $1$ are variables here",
+            "checksum md5sum of the file is ready",
+            "star *2470c0c06dee42fd1618bb99005adca2ec9d1e19 lower",
+            "short $2b$12$abcdefghijklmnopqrstuu end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // JWE: five segments, only the header is `eyJ`;
+        // the `dir` spelling has an empty second segment.
+        // A plain JWT with a trailing suffix still masks.
+        for text in [
+            "jwe eyJhbGciOiJSU0EtT0FFUCJ9.abcdefgh12345678.abcdefgh12345678.abcdefgh12345678.abcdefgh12345678 end",
+            "jwe eyJhbGciOiJkaXIiLCJlbmMiOiJBMTI4R0NNIn0..abcdefgh12345678.abcdefgh12345678.abcdefgh12345678 end",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert_eq!(masked, format!("jwe {MASK} end"), "{text}");
+        }
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefgh12345678abcdefgh";
+        assert_eq!(
+            mask_sensitive_text(&format!("file {jwt}.json end")),
+            format!("file {MASK}.json end")
+        );
+        // Provider prefixes and exact-shape tokens.
+        // The concat! spellings keep fake fixtures from
+        // tripping GitHub push protection as real keys.
+        for secret in [
+            "tskey-auth-k123456CNTRL-abcdefgh12345678abcdefgh",
+            "tskey-api-abcdefgh12345678abcdefgh",
+            "dp.st.heroku.abcdefgh12345678abcdefgh12345678",
+            "dp.pt.abcdefgh12345678abcdefgh12345678",
+            "ops_eyJabcdefgh12345678abcdefgh12345678",
+            "CFPAT-abcdefgh12345678abcdefgh",
+            "access-production-12345678-1234-1234-1234-1234567890ab",
+            concat!("pat-", "na1-12345678-1234-1234-1234-1234567890ab"),
+            "secret_abcdefgh12345678abcdefgh12345678abcdefgh1",
+            "re_abcdefgh12345678abcdefgh12345678",
+            concat!("S", "K0123456789abcdef0123456789abcdef"),
+            concat!("key", "-0123456789abcdef0123456789abcdef"),
+            concat!("abcdef0123456789abcdef0123456789", "-us14"),
+            concat!("1/1234567890123456", ":0123456789abcdef0123456789abcdef"),
+            "AAAAabcdefgh:APA91babcdefgh12345678abcdefgh12345678",
+            "EAAAabcdefgh12345678abcdefgh12345678abcdefgh12345678abcdefgh12",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        for text in [
+            "re_compile_the_pattern_for_the_parser end",
+            "secret_rotation_schedule_is_documented_here end",
+            "monkey-0123456789abcdef0123456789abcdef end",
+            "SK0123456789abcdef end",
+            "pattern matching is documented here ok",
+            "pubkey-0123456789abcdef0123456789abcdef end",
+            "cafécafécafécafécafécafécafé-us14 end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Credential tokens as URL path segments; slugs
+        // and short segments under the same labels stay.
+        for text in [
+            "link https://example.com/reset-password/abcdefgh12345678abcdefgh12345678 end",
+            "link https://example.com/invite/abcdefgh12345678abcdefgh end",
+            "link https://example.com/auth/magic/abcdefgh12345678abcdefgh end",
+            "link https://example.com/verify-email/0123456789abcdef0123456789abcdef end",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(masked.contains(MASK), "{text} -> {masked}");
+            assert!(!masked.contains("abcdefgh12345678"), "{masked}");
+            assert!(!masked.contains("0123456789abcdef"), "{masked}");
+        }
+        for text in [
+            "link https://example.com/invite/team-name end",
+            "link https://example.com/verify/email end",
+            "link https://example.com/reset/getting-started-guide-2026 end",
+            "link https://example.com/blog/abcdefgh12345678abcdefgh end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn structured_credential_formats_mask() {
+        // Provider prefixes that name their purpose.
+        for secret in [
+            "gldt-abcdefgh12345678",
+            "glcbt-abcdefgh12345678",
+            "glagent-abcdefgh12345678",
+            "glsoat-abcdefgh12345678",
+            "syt_abcdefgh12345678",
+            "sgp_abcdefgh12345678",
+            "bkua_abcdefgh12345678",
+            "CCIPAT_abcdefgh12345678",
+            "pcsk_abcdefgh12345678",
+            "lsv2_pt_abcdefgh12345678",
+            "tvly-abcdefgh12345678",
+            "pplx-abcdefgh12345678",
+            "sntryu_abcdefgh12345678",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        // Full-length bodies only for the colliding
+        // prefixes; the public extended key stays.
+        let zprv = format!("zprv{}", "a".repeat(107));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {zprv} end")),
+            format!("leak {MASK} end")
+        );
+        let zpub = format!("zpub{}", "a".repeat(107));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {zpub} end")),
+            format!("leak {zpub} end")
+        );
+        assert_eq!(mask_sensitive_text("fw_short end"), "fw_short end");
+
+        // Nostr secret key: exact bech32 length masks,
+        // the public spelling and a fragment stay.
+        let nsec = format!("nsec1{}", "q".repeat(58));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {nsec} end")),
+            format!("leak {MASK} end")
+        );
+        let npub = format!("npub1{}", "q".repeat(58));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {npub} end")),
+            format!("leak {npub} end")
+        );
+        let short = format!("nsec1{}", "q".repeat(57));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {short} end")),
+            format!("leak {short} end")
+        );
+
+        // Discord bot token: exact segment lengths mask;
+        // any other dotted shape stays. Built from
+        // segments so the fixture itself is no literal
+        // credential in the source.
+        let discord = [
+            "MTIzNDU2Nzg5MDEyMzQ1Njc4",
+            "Ab3dEf",
+            "abcdefghijklmnopqrstuvwxyz0",
+        ]
+        .join(".");
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {discord} end")),
+            format!("leak {MASK} end")
+        );
+        for text in [
+            format!(
+                "{} end",
+                [
+                    "MTIzNDU2Nzg5MDEyMzQ1Njc4",
+                    "Ab3dE",
+                    "abcdefghijklmnopqrstuvwxyz0"
+                ]
+                .join(".")
+            ),
+            format!(
+                "{} end",
+                [
+                    "ATIzNDU2Nzg5MDEyMzQ1Njc4",
+                    "Ab3dEf",
+                    "abcdefghijklmnopqrstuvwxyz0"
+                ]
+                .join(".")
+            ),
+            "ModuleName0123456789abcd.Ab3dEf.short end".to_string(),
+        ] {
+            assert_eq!(mask_sensitive_text(&text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn structured_credential_formats_mask_more() {
+        // Google refresh token; fractions and paths stay.
+        let refresh = "1//0gAbCdEfGhIjKlMnOpQrStUvWx";
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {refresh} end")),
+            format!("leak {MASK} end")
+        );
+        for text in ["ratio 1//2 end", "path 1//home/user end"] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+
+        // 1Password secret key: all six groups mask; a
+        // shorter grouped code stays.
+        let secret_key = "A3-ABCDEF-123456-ABCDE-12345-FGHIJ-67890";
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {secret_key} end")),
+            format!("leak {MASK} end")
+        );
+        let sku = "A3-ABCDEF-123456 end";
+        assert_eq!(mask_sensitive_text(sku), sku);
+
+        // New Relic license key: the hex run plus NRAL
+        // masks; the suffix on a short run stays.
+        let license = "0123456789abcdef0123456789abcdef0123NRAL";
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {license} end")),
+            format!("leak {MASK} end")
+        );
+        let short = "0123abcdNRAL end";
+        assert_eq!(mask_sensitive_text(short), short);
+
+        // PuTTY private-key file masks whole, header
+        // through the MAC line; a header mentioned in
+        // prose and a truncated file behave honestly.
+        let putty = "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\nComment: rsa-key\nPublic-Lines: 1\nAAAAB3NzaC1yc2E=\nPrivate-Lines: 1\nAAAAsecretbodyline\nPrivate-MAC: 0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(mask_sensitive_text(putty), MASK);
+        assert_eq!(
+            mask_sensitive_text(&format!("before\n{putty}\nafter")),
+            format!("before\n{MASK}\nafter")
+        );
+        let mention = "the PuTTY-User-Key-File-2 header names the format";
+        assert_eq!(mask_sensitive_text(mention), mention);
+        let truncated = "PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nAAAAsecretbodyline";
+        assert_eq!(mask_sensitive_text(truncated), MASK);
+    }
+
+    #[test]
+    fn network_enable_username_and_line_passwords_mask() {
+        // Cisco IOS/NX-OS/Arista space-separated forms:
+        // type digits and algorithm words are stepped
+        // over, the value masks, the command stays.
+        for (text, expected) in [
+            (
+                "enable secret 9 $9$abcDEF123$xyzABC456defGHI789",
+                format!("enable secret 9 {MASK}"),
+            ),
+            (
+                "enable secret 8 $8$abcDEF123$xyzABC456defGHI789",
+                format!("enable secret 8 {MASK}"),
+            ),
+            (
+                "enable password hunter2pass",
+                format!("enable password {MASK}"),
+            ),
+            ("enable password cisco", format!("enable password {MASK}")),
+            (
+                "enable secret level 15 7 0822455D0A16544541",
+                format!("enable secret level 15 7 {MASK}"),
+            ),
+            (
+                "username admin privilege 15 secret 9 $9$abcDEF123$xyzABC456",
+                format!("username admin privilege 15 secret 9 {MASK}"),
+            ),
+            (
+                "username admin password 7 1511021F0725762776",
+                format!("username admin password 7 {MASK}"),
+            ),
+            (
+                "username admin secret MyPass1234",
+                format!("username admin secret {MASK}"),
+            ),
+            (" password LinePass123", format!(" password {MASK}")),
+            (
+                "ppp chap password 7 0822455D0A16544541",
+                format!("ppp chap password 7 {MASK}"),
+            ),
+            (
+                "ppp pap sent-username bob password PapPass123",
+                format!("ppp pap sent-username bob password {MASK}"),
+            ),
+            (
+                "neighbor 10.0.0.2 password BgpPass123",
+                format!("neighbor 10.0.0.2 password {MASK}"),
+            ),
+            (
+                "R1(config)#enable secret MyEnablePass1",
+                format!("R1(config)#enable secret {MASK}"),
+            ),
+            (
+                "local-user admin password cipher %$%$abcDEF123%$%$",
+                format!("local-user admin password cipher {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // Prose mentioning the same words, public
+        // config, and placeholders stay readable.
+        for text in [
+            "enable password reset in the admin panel",
+            "the username and password fields are required",
+            "username admin privilege 15",
+            "username admin nopassword",
+            "neighbor 10.0.0.2 remote-as 65001",
+            "enable secret <password>",
+            "enable secret $ENABLE_SECRET",
+            "the password is required",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // A password named in prose masks when the
+        // value itself is secret-shaped.
+        assert_eq!(
+            mask_sensitive_text("the wifi password is MyWifiPass1 today"),
+            format!("the wifi password is {MASK} today")
+        );
+    }
+
+    #[test]
+    fn network_snmp_community_and_v3_passphrases_mask() {
+        for (text, expected) in [
+            (
+                "snmp-server community MyCommunity1 RO",
+                format!("snmp-server community {MASK} RO"),
+            ),
+            (
+                "snmp-server community public RO",
+                format!("snmp-server community {MASK} RO"),
+            ),
+            (
+                "snmp-server community read RO",
+                format!("snmp-server community {MASK} RO"),
+            ),
+            (
+                "snmp-agent community write MyCommunity1 acl 2000",
+                format!("snmp-agent community write {MASK} acl 2000"),
+            ),
+            (
+                "set snmp community MyCommunity1 authorization read-only",
+                format!("set snmp community {MASK} authorization read-only"),
+            ),
+            (
+                "snmp-server host 10.0.0.5 traps version 2c MyCommunity1",
+                format!("snmp-server host 10.0.0.5 traps version 2c {MASK}"),
+            ),
+            (
+                "snmp-server host 10.0.0.5 MyCommunity1 udp-port 162",
+                format!("snmp-server host 10.0.0.5 {MASK} udp-port 162"),
+            ),
+            (
+                "snmp-server user bob grp v3 auth sha AuthPass123 priv aes 128 PrivPass123",
+                format!("snmp-server user bob grp v3 auth sha {MASK} priv aes 128 {MASK}"),
+            ),
+            ("defCommunity MyCommunity1", format!("defCommunity {MASK}")),
+            (
+                "createUser bob SHA \"AuthPass123\" AES \"PrivPass123\"",
+                format!("createUser bob SHA \"{MASK}\" AES \"{MASK}\""),
+            ),
+            (
+                "/snmp community set name=MyCommunity1 addresses=10.0.0.0/24",
+                format!("/snmp community set name={MASK} addresses=10.0.0.0/24"),
+            ),
+            (
+                "  community MyCommunity1 {",
+                format!("  community {MASK} {{"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // Location/group/version-3 username are public
+        // config; prose about community strings stays.
+        for text in [
+            "snmp-server location rack 4",
+            "snmp-server group grp v3 auth",
+            "snmp-server host 10.0.0.5 version 3 priv bob",
+            "snmp community strings should be rotated",
+            "snmp-server community *** RO",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn network_key_and_pre_shared_key_lines_mask() {
+        for (text, expected) in [
+            (
+                "tacacs-server key 7 0822455D0A16544541",
+                format!("tacacs-server key 7 {MASK}"),
+            ),
+            (
+                "radius-server key MyRadiusKey1",
+                format!("radius-server key {MASK}"),
+            ),
+            (" key MyRadiusKey1", format!(" key {MASK}")),
+            (
+                "key-string 7 0822455D0A16544541",
+                format!("key-string 7 {MASK}"),
+            ),
+            (
+                "standby 1 authentication md5 key-string HsrpKey123",
+                format!("standby 1 authentication md5 key-string {MASK}"),
+            ),
+            (
+                "standby 1 authentication HsrpPass1",
+                format!("standby 1 authentication {MASK}"),
+            ),
+            (
+                "ip ospf message-digest-key 1 md5 7 0822455D0A16544541",
+                format!("ip ospf message-digest-key 1 md5 7 {MASK}"),
+            ),
+            (
+                "ntp authentication-key 12 md5 NtpKey1234",
+                format!("ntp authentication-key 12 md5 {MASK}"),
+            ),
+            (
+                "authentication key MyKey12345",
+                format!("authentication key {MASK}"),
+            ),
+            (
+                "crypto isakmp key MyPsk12345 address 10.0.0.1",
+                format!("crypto isakmp key {MASK} address 10.0.0.1"),
+            ),
+            (
+                "pre-shared-key local MyPsk12345",
+                format!("pre-shared-key local {MASK}"),
+            ),
+            (
+                "pre-shared-key address 10.0.0.1 key MyPsk12345",
+                format!("pre-shared-key address 10.0.0.1 key {MASK}"),
+            ),
+            (
+                "wpa-psk ascii 0 MyWifiPass1",
+                format!("wpa-psk ascii 0 {MASK}"),
+            ),
+            (
+                "set security ike policy pol pre-shared-key ascii-text \"$9$abcDEF123xyz\"",
+                format!("set security ike policy pol pre-shared-key ascii-text \"{MASK}\""),
+            ),
+            (
+                "set password ENC abcDEF123xyz456",
+                format!("set password ENC {MASK}"),
+            ),
+            (
+                "set psksecret ENC abcDEF123xyz456",
+                format!("set psksecret ENC {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "crypto isakmp policy 10",
+            "the pre-shared key is stored offline",
+            "pre-shared-keys are rotated yearly",
+            "key-string rotation is required",
+            "key findings from the study",
+            "key \"rndc-key\" {",
+            "wpa key management is required",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn network_adjacent_server_and_hash_shapes_mask() {
+        // wpa_supplicant/hostapd assignments, Junos set
+        // lines, BIND/DHCP key blocks, LDAP, and
+        // strongSwan: same space-separated class.
+        for (text, expected) in [
+            ("psk=\"MyWifiPass1\"", format!("psk=\"{MASK}\"")),
+            (
+                "wpa_psk=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                format!("wpa_psk={MASK}"),
+            ),
+            (
+                "set system tacplus-server 10.0.0.5 secret \"$9$abcDEF123xyz\"",
+                format!("set system tacplus-server 10.0.0.5 secret \"{MASK}\""),
+            ),
+            (
+                "set system login user bob authentication encrypted-password \"plainpass1\"",
+                format!("set system login user bob authentication encrypted-password \"{MASK}\""),
+            ),
+            (
+                "secret \"base64secretkeymaterial0123456789==\";",
+                format!("secret \"{MASK}\";"),
+            ),
+            (
+                "rootpw {SSHA}abcDEF123xyz456base64material",
+                format!("rootpw {MASK}"),
+            ),
+            ("bindpw MyLdapPass1", format!("bindpw {MASK}")),
+            (
+                "10.0.0.1 10.0.0.2 : PSK \"MyPsk12345\"",
+                format!("10.0.0.1 10.0.0.2 : PSK \"{MASK}\""),
+            ),
+            ("bob : EAP \"MyPass1234\"", format!("bob : EAP \"{MASK}\"")),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // Bare Cisco type 8/9 hashes and LDAP hashes
+        // mask without their command; an OpenVPN
+        // static-key block masks whole.
+        for secret in [
+            "$9$abcDEF123$xyzABC456defGHI789jklMNOpqrSTUvwxYZ0123456789",
+            "$8$abcDEF123$xyzABC456defGHI789jklMNOpqrSTUvwxYZ0123456789",
+            "{SSHA}abcDEF123xyz456base64material",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        let static_key = "-----BEGIN OpenVPN Static key V1-----\n0123456789abcdef0123456789abcdef\n-----END OpenVPN Static key V1-----";
+        assert_eq!(mask_sensitive_text(static_key), MASK);
+        for text in [
+            "secret ingredient is love",
+            "set system host-name router1",
+            "set system login user bob class super-user",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn network_huawei_h3c_forms_mask() {
+        for (text, expected) in [
+            (
+                "security wpa2 psk pass-phrase MyWifiPass1 aes",
+                format!("security wpa2 psk pass-phrase {MASK} aes"),
+            ),
+            (
+                "security wpa2 psk pass-phrase guestpass aes",
+                format!("security wpa2 psk pass-phrase {MASK} aes"),
+            ),
+            (
+                "pass-phrase cipher %$%$abcDEF123%$%$",
+                format!("pass-phrase cipher {MASK}"),
+            ),
+            (
+                "radius-server shared-key cipher MyRadiusKey1",
+                format!("radius-server shared-key cipher {MASK}"),
+            ),
+            (
+                "hwtacacs-server shared-key simple plainword",
+                format!("hwtacacs-server shared-key simple {MASK}"),
+            ),
+            (
+                "snmp-agent community read plainword acl 2000",
+                format!("snmp-agent community read {MASK} acl 2000"),
+            ),
+            (
+                "snmp-agent usm-user v3 bob authentication-mode sha cipher AuthPass123 privacy-mode aes128 cipher PrivPass123",
+                format!(
+                    "snmp-agent usm-user v3 bob authentication-mode sha cipher {MASK} privacy-mode aes128 cipher {MASK}"
+                ),
+            ),
+            (
+                "ospf 1 area 0 authentication-mode md5 1 cipher plainword",
+                format!("ospf 1 area 0 authentication-mode md5 1 cipher {MASK}"),
+            ),
+            (
+                "area-authentication-mode md5 cipher IsisKey123",
+                format!("area-authentication-mode md5 cipher {MASK}"),
+            ),
+            (
+                "authentication-mode hmac-sha256 cipher BgpKey12345",
+                format!("authentication-mode hmac-sha256 cipher {MASK}"),
+            ),
+            (
+                "local-user admin password hash $1$abcDEF123xyz456",
+                format!("local-user admin password hash {MASK}"),
+            ),
+            (
+                "super password hash MyHashValue123",
+                format!("super password hash {MASK}"),
+            ),
+            (
+                "key authentication cipher MyRadiusKey1",
+                format!("key authentication cipher {MASK}"),
+            ),
+            (
+                "key accounting simple plainword",
+                format!("key accounting simple {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "pass-phrase rotation is required",
+            "the shared-key is stored offline",
+            "shared-secret rotation is required",
+            "authentication-mode sha is required",
+            "authentication-mode sha256",
+            "privacy-mode aes128 is required",
+            "the password hash value is stored separately",
+            "key authentication is required",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn network_wep_forms_mask() {
+        for (text, expected) in [
+            (
+                "encryption key 1 size 128bit 0 0123456789ABCDEF0123456789AB transmit-key",
+                format!("encryption key 1 size 128bit 0 {MASK} transmit-key"),
+            ),
+            (
+                "encryption key 1 0 abcdefabcdefabcdefabcdefab transmit-key",
+                format!("encryption key 1 0 {MASK} transmit-key"),
+            ),
+            (
+                "encryption key 2 size 40bit 7 0822455D0A16 transmit-key",
+                format!("encryption key 2 size 40bit 7 {MASK} transmit-key"),
+            ),
+            (
+                "\toption key1 '0123456789abcdef0123456789'",
+                format!("\toption key1 '{MASK}'"),
+            ),
+            (
+                "iwconfig wlan0 key s:MyWepPass123",
+                format!("iwconfig wlan0 key {MASK}"),
+            ),
+            (
+                "iwconfig wlan0 key 0123-4567-89AB-CDEF-0123-4567-89",
+                format!("iwconfig wlan0 key {MASK}"),
+            ),
+            (
+                "iwconfig wlan0 enc MyWepPass123",
+                format!("iwconfig wlan0 enc {MASK}"),
+            ),
+            (
+                "nmcli connection modify home wifi-sec.psk MyWifiPass1",
+                format!("nmcli connection modify home wifi-sec.psk {MASK}"),
+            ),
+            (
+                "nmcli connection modify home 802-11-wireless-security.wep-key0 0123456789abcdef",
+                format!("nmcli connection modify home 802-11-wireless-security.wep-key0 {MASK}"),
+            ),
+            (
+                "nmcli connection modify corp 802-1x.password CorpPass123",
+                format!("nmcli connection modify corp 802-1x.password {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "encryption key management is required",
+            "encryption mode wep mandatory",
+            "iwconfig wlan0 key restricted",
+            "iwconfig wlan0 enc off",
+            "option key1 is the first slot",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn command_led_credentials_mask() {
+        for (text, expected) in [
+            // nmcli: bare vpn.secrets value, dotted
+            // *-password tails, and PIN properties; the
+            // compound form masks value-wise instead.
+            (
+                "nmcli connection modify corp vpn.secrets hunter2secret",
+                format!("nmcli connection modify corp vpn.secrets {MASK}"),
+            ),
+            (
+                "nmcli connection modify corp 802-1x.private-key-password hunter2secret",
+                format!("nmcli connection modify corp 802-1x.private-key-password {MASK}"),
+            ),
+            (
+                "nmcli c modify corp gsm.pin 1234",
+                format!("nmcli c modify corp gsm.pin {MASK}"),
+            ),
+            // Command-led credentials.
+            (
+                "htpasswd -nb admin hunter2secret",
+                format!("htpasswd -nb admin {MASK}"),
+            ),
+            (
+                "htpasswd -bB .htpasswd admin hunter2secret",
+                format!("htpasswd -bB .htpasswd admin {MASK}"),
+            ),
+            (
+                "openssl passwd -apr1 hunter2secret",
+                format!("openssl passwd -apr1 {MASK}"),
+            ),
+            (
+                "openssl passwd -6 -salt xyz hunter2secret",
+                format!("openssl passwd -6 -salt xyz {MASK}"),
+            ),
+            (
+                "net user bob hunter2secret /add",
+                format!("net user bob {MASK} /add"),
+            ),
+            (
+                "dscl . -passwd /Users/bob hunter2secret",
+                format!("dscl . -passwd /Users/bob {MASK}"),
+            ),
+            (
+                "security add-generic-password -a bob -s svc -w hunter2secret",
+                format!("security add-generic-password -a bob -s svc -w {MASK}"),
+            ),
+            (
+                "security unlock-keychain -p hunter2secret login.keychain",
+                format!("security unlock-keychain -p {MASK} login.keychain"),
+            ),
+            (
+                "zip -P hunter2secret archive.zip file",
+                format!("zip -P {MASK} archive.zip file"),
+            ),
+            (
+                "7z a -phunter2secret archive.7z file",
+                format!("7z a -p{MASK} archive.7z file"),
+            ),
+            (
+                "rar a -hphunter2secret archive.rar file",
+                format!("rar a -hp{MASK} archive.rar file"),
+            ),
+            (
+                "redis-cli -a hunter2secret ping",
+                format!("redis-cli -a {MASK} ping"),
+            ),
+            (
+                "redis-cli --pass hunter2secret ping",
+                format!("redis-cli --pass {MASK} ping"),
+            ),
+            (
+                "mongosh -u admin -p hunter2secret",
+                format!("mongosh -u admin -p {MASK}"),
+            ),
+            (
+                "twine upload -p hunter2secret dist/*",
+                format!("twine upload -p {MASK} dist/*"),
+            ),
+            (
+                "smbclient //server/share -U admin%hunter2secret",
+                format!("smbclient //server/share -U admin%{MASK}"),
+            ),
+            (
+                "useradd -p '$6$somesalt$hashhashhash' bob",
+                format!("useradd -p '{MASK}' bob"),
+            ),
+            (
+                "useradd -p $6$somesalt$hashhashhash bob",
+                format!("useradd -p {MASK} bob"),
+            ),
+            (
+                "echo 'bob:hunter2secret' | chpasswd",
+                format!("echo 'bob:{MASK}' | chpasswd"),
+            ),
+            // Config-set spellings.
+            (
+                "aws configure set aws_secret_access_key hunter2secretvalue",
+                format!("aws configure set aws_secret_access_key {MASK}"),
+            ),
+            (
+                "yarn config set npmAuthToken hunter2secretvalue",
+                format!("yarn config set npmAuthToken {MASK}"),
+            ),
+            (
+                "cargo login hunter2secretvalue123",
+                format!("cargo login {MASK}"),
+            ),
+            (
+                "nuget setapikey hunter2secretvalue123",
+                format!("nuget setapikey {MASK}"),
+            ),
+            (
+                "gem push --key hunter2secretvalue",
+                format!("gem push --key {MASK}"),
+            ),
+            (
+                "ansible-vault encrypt_string hunter2secret --name db_pass",
+                format!("ansible-vault encrypt_string {MASK} --name db_pass"),
+            ),
+            (
+                "netlify env:set API_KEY hunter2secretvalue",
+                format!("netlify env:set API_KEY {MASK}"),
+            ),
+            (
+                "consul kv put app/password hunter2secret",
+                format!("consul kv put app/password {MASK}"),
+            ),
+            (
+                "etcdctl put /app/password hunter2secret",
+                format!("etcdctl put /app/password {MASK}"),
+            ),
+            // Quoted after the keyword, inside scripts.
+            (
+                "ConvertTo-SecureString hunter2secret -AsPlainText -Force",
+                format!("ConvertTo-SecureString {MASK} -AsPlainText -Force"),
+            ),
+            (
+                "osascript -e 'do shell script \"x\" password \"hunter2secret\" with administrator privileges'",
+                format!(
+                    "osascript -e 'do shell script \"x\" password \"{MASK}\" with administrator privileges'"
+                ),
+            ),
+            (
+                "CREATE USER 'bob'@'%' IDENTIFIED BY 'hunter2secret';",
+                format!("CREATE USER 'bob'@'%' IDENTIFIED BY '{MASK}';"),
+            ),
+            // Redis config + ACL forms.
+            ("requirepass hunter2secret", format!("requirepass {MASK}")),
+            (
+                "sentinel auth-pass hunter2secret",
+                format!("sentinel auth-pass {MASK}"),
+            ),
+            (
+                "user default on >hunter2secret allcommands",
+                format!("user default on >{MASK} allcommands"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // The nmcli compound masks its values and keeps
+        // the keys readable.
+        let compound =
+            mask_sensitive_text("nmcli c modify corp vpn.secrets \"password=hunter2secret\"");
+        assert!(!compound.contains("hunter2secret"), "{compound}");
+        assert!(compound.contains("password="), "{compound}");
+        // No literal value given, or a non-secret slot:
+        // readable.
+        for text in [
+            "nmcli connection modify corp connection.autoconnect yes",
+            "htpasswd -nb admin",
+            "htpasswd -D .htpasswd admin",
+            "openssl passwd command is required",
+            "net user bob /add",
+            "dscl . -passwd /Users/bob",
+            "security find-generic-password -a bob -w",
+            "zip -r archive.zip dir",
+            "7z a archive.7z file -p",
+            "redis-cli -h cache ping",
+            "tool --pass-through hunter2secret run",
+            "smbclient //server/share -U admin",
+            "aws configure set region us-east-1",
+            "yarn config set registry https://registry.example.com",
+            "useradd -m -s /bin/bash bob",
+            "ConvertTo-SecureString $encrypted -Key $key",
+            "the password \"reset\" link expired",
+            "netlify env:set SITE_NAME hunter2secretvalue",
+            "consul kv put app/config hunter2secret",
+            "user default on nopass allcommands",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
     }
 
     #[test]

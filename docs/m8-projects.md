@@ -74,7 +74,12 @@ and opens the members detail panel (`begin_project_members`,
 shared with the projects-page Members button, which keeps its
 toggle), and the Activity dock panel issues `terminals.list`
 so existing terminals load, not only ones created this
-session. The dock Notes panel is wired to daemon notes
+session, and listed terminals subscribe on list
+(`27ed320`): each unsubscribed terminal subscribes
+once, already-subscribed ones are never re-asked, and
+a refused subscribe, disconnect, or close clears +
+stales the flag so the next list retries instead of
+trusting a silent tab. The dock Notes panel is wired to daemon notes
 (`aac5455`): rows come from the folded `notes.list` state
 (re-listed when the panel is chosen) — the selected thread's
 notes, its project's and the Coordinator project's notes

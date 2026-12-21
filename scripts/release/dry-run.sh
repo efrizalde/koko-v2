@@ -683,6 +683,929 @@ macho_ok() {
 
 
 
+# font_structure_ok <path> <offset> <length>: the sfnt face at
+# that slice is structurally a font, mirroring
+# verify-mvp-artifact.sh font_structure_ok. Magic + size alone counted
+# four magic bytes over padding (a truncated Geist padded back
+# to size, a bit-flipped table) as a shipped face: the artifact
+# verified real and DirectWrite silently fell back to Segoe
+# UI. Table directory bounds, required tables, and every table
+# checksum (plus the whole-font checksum) are the evidence a
+# truncation or bit flip destroys. python3 stdlib only, like
+# the zip integrity check; a missing python3 fails closed.
+font_structure_ok() {
+  python3 - "$1" "$2" "$3" <<'PYEOF_FONT'
+import struct
+import sys
+
+path, offset, length = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+try:
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        data = fh.read(length)
+except OSError:
+    sys.exit(1)
+if len(data) != length:
+    sys.exit(1)
+
+
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+
+
+def check_sfnt(base):
+    if len(data) < base + 12:
+        return False
+    sfnt, num_tables = struct.unpack_from(">IH", data, base)
+    if sfnt not in (0x00010000, 0x74727565, 0x4F54544F):
+        return False
+    if not 1 <= num_tables <= 256:
+        return False
+    dir_end = base + 12 + 16 * num_tables
+    if dir_end > len(data):
+        return False
+    tables = {}
+    for i in range(num_tables):
+        tag, table_sum, table_off, table_len = \
+            struct.unpack_from(">4sIII", data, base + 12 + 16 * i)
+        if any(c < 0x20 or c > 0x7E for c in tag):
+            return False
+        if tag in tables:
+            return False
+        if table_off < dir_end or table_off + table_len > len(data):
+            return False
+        tables[tag] = (table_sum, table_off, table_len)
+    required = {b"head", b"hhea", b"maxp", b"hmtx", b"cmap",
+                b"name", b"post", b"OS/2"}
+    if required - tables.keys():
+        return False
+    if not {b"glyf", b"CFF ", b"CFF2"} & tables.keys():
+        return False
+    if b"glyf" in tables and b"loca" not in tables:
+        return False
+    for tag, (table_sum, table_off, table_len) in tables.items():
+        raw = data[table_off:table_off + table_len]
+        if tag == b"head":
+            if table_len < 54:
+                return False
+            if struct.unpack_from(">I", raw, 12)[0] != 0x5F0F3CF5:
+                return False
+            raw = raw[:8] + b"\0\0\0\0" + raw[12:]
+        if checksum(raw) != table_sum:
+            return False
+    _, maxp_off, maxp_len = tables[b"maxp"]
+    if maxp_len < 6 or struct.unpack_from(
+            ">H", data, maxp_off + 4)[0] == 0:
+        return False
+    _, cmap_off, cmap_len = tables[b"cmap"]
+    if cmap_len < 4 or struct.unpack_from(
+            ">H", data, cmap_off + 2)[0] == 0:
+        return False
+    return base != 0 or checksum(data) == 0xB1B0AFBA
+
+
+if data[:4] == b"ttcf":
+    if len(data) < 12:
+        sys.exit(1)
+    version, num_fonts = struct.unpack_from(">II", data, 4)
+    if version not in (0x00010000, 0x00020000) \
+            or not 1 <= num_fonts <= 64 \
+            or 12 + 4 * num_fonts > len(data):
+        sys.exit(1)
+    ok = all(check_sfnt(struct.unpack_from(
+        ">I", data, 12 + 4 * i)[0]) for i in range(num_fonts))
+else:
+    ok = check_sfnt(0)
+sys.exit(0 if ok else 1)
+PYEOF_FONT
+}
+
+# logic_exports_ok <path> <offset> <length>: the PE slice is
+# the exact logic module, mirroring bundle-windows-exe.py
+# check_logic_exports. PE structure alone counted any
+# DLL-characteristic image as koko_logic.dll: the host
+# resolves the exact_logic_* exports by name with
+# GetProcAddress and refuses a dll without them (another
+# cdylib renamed, or this one truncated in its export
+# section), so the export directory -- names sorted for the
+# binary search, ordinals inside the function table, each
+# required name landing on code in an executable section,
+# not a forwarder string -- is the identity evidence.
+# python3 stdlib only; a missing python3 fails closed.
+logic_exports_ok() {
+  python3 - "$1" "$2" "$3" <<'PYEOF_EXPORTS'
+import struct
+import sys
+
+path, offset, length = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+try:
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        data = fh.read(length)
+except OSError:
+    sys.exit(1)
+if len(data) != length:
+    sys.exit(1)
+
+REQUIRED_EXPORTS = (
+    b"exact_logic_abi",
+    b"exact_logic_alloc",
+    b"exact_logic_call",
+    b"exact_logic_create",
+    b"exact_logic_dealloc",
+    b"exact_logic_destroy",
+    b"exact_logic_output",
+    b"exact_logic_output_len",
+)
+
+
+def logic_exports_problem(data: bytes) -> str | None:
+    """None when the PE export directory carries every export
+    the host resolves by name, else why not. PE structure
+    alone counted any DLL-characteristic image as the logic
+    module: the export directory is the identity evidence,
+    and its tables must be the ones GetProcAddress walks --
+    names sorted for its binary search, ordinals inside the
+    function table, and each required name landing on code
+    in an executable section, not on a forwarder string
+    pointing at some other dll's function."""
+    if len(data) < 64 or not data.startswith(b"MZ"):
+        return "no DOS header"
+    (off,) = struct.unpack_from("<I", data, 60)
+    if off < 64 or off + 24 > len(data) or data[off:off + 4] != b"PE\0\0":
+        return "no PE signature"
+    sections = struct.unpack_from("<H", data, off + 6)[0]
+    (opt_size,) = struct.unpack_from("<H", data, off + 20)
+    (opt_magic,) = struct.unpack_from("<H", data, off + 24)
+    if opt_magic == 0x20B:
+        dirs_at = off + 24 + 112
+    elif opt_magic == 0x10B:
+        dirs_at = off + 24 + 96
+    else:
+        return "bad optional header"
+    if opt_size < dirs_at - (off + 24) + 8 \
+            or dirs_at + 8 > len(data):
+        return "no export data directory"
+    (num_dirs,) = struct.unpack_from("<I", data, dirs_at - 4)
+    export_rva, export_size = struct.unpack_from("<II", data, dirs_at)
+    if num_dirs < 1 or export_rva == 0 or export_size < 40:
+        return "no export directory"
+    table = off + 24 + opt_size
+    if not 1 <= sections <= 96 or table + sections * 40 > len(data):
+        return "section table outside file"
+    spans = []
+    for i in range(sections):
+        vsize, va, raw_size, raw_ptr = struct.unpack_from(
+            "<IIII", data, table + i * 40 + 8)
+        (sec_chars,) = struct.unpack_from(
+            "<I", data, table + i * 40 + 36)
+        spans.append((va, max(vsize, raw_size), raw_size,
+                      raw_ptr, sec_chars))
+
+    def rva_off(rva: int, length: int) -> tuple[int, int] | None:
+        # The section whose virtual span holds the RVA is the
+        # mapping the loader uses; the bytes must also lie in
+        # that section's raw data inside the file (a span
+        # padded past raw_size is zeroes, not a table).
+        for va, span, raw_size, raw_ptr, sec_chars in spans:
+            if va <= rva < va + span:
+                delta = rva - va
+                if delta + length > raw_size \
+                        or raw_ptr + delta + length > len(data):
+                    return None
+                return raw_ptr + delta, sec_chars
+        return None
+
+    def read_name(rva: int) -> bytes | None:
+        got = rva_off(rva, 1)
+        if got is None:
+            return None
+        start = got[0]
+        end = data.find(b"\0", start, start + 513)
+        if end <= start:
+            return None
+        name = data[start:end]
+        if any(c < 0x21 or c > 0x7E for c in name):
+            return None
+        return name
+
+    got = rva_off(export_rva, 40)
+    if got is None:
+        return "export directory outside file"
+    (_chars, _stamp, _major, _minor, name_rva, _base,
+     num_funcs, num_names, addr_funcs, addr_names,
+     addr_ordinals) = struct.unpack_from("<IIHHIIIIIII", data, got[0])
+    if num_funcs < len(REQUIRED_EXPORTS) \
+            or num_names < len(REQUIRED_EXPORTS) \
+            or num_names > num_funcs or num_funcs > 0x100000:
+        return "export table declares too few functions"
+    if name_rva and read_name(name_rva) is None:
+        return "export directory name outside file"
+    tables = []
+    for addr, count, width in ((addr_funcs, num_funcs, 4),
+                               (addr_names, num_names, 4),
+                               (addr_ordinals, num_names, 2)):
+        got = rva_off(addr, count * width)
+        if got is None:
+            return "export table outside file"
+        tables.append(got[0])
+    funcs_at, names_at, ordinals_at = tables
+    seen: list[bytes] = []
+    for i in range(num_names):
+        (name_rva_i,) = struct.unpack_from("<I", data, names_at + 4 * i)
+        name = read_name(name_rva_i)
+        if name is None:
+            return "export name outside file"
+        if seen and name <= seen[-1]:
+            return "export names not sorted for GetProcAddress"
+        seen.append(name)
+        (ordinal,) = struct.unpack_from(
+            "<H", data, ordinals_at + 2 * i)
+        if ordinal >= num_funcs:
+            return "export ordinal outside function table"
+        (func_rva,) = struct.unpack_from(
+            "<I", data, funcs_at + 4 * ordinal)
+        if func_rva == 0:
+            return "named export has no function"
+        if name in REQUIRED_EXPORTS:
+            if export_rva <= func_rva < export_rva + export_size:
+                return f"export {name.decode()} is a forwarder"
+            target = rva_off(func_rva, 1)
+            if target is None or not target[1] & 0x20000000:
+                return f"export {name.decode()} not in " \
+                    "executable section"
+    missing = [name.decode() for name in REQUIRED_EXPORTS
+               if name not in seen]
+    if missing:
+        return f"missing exports {missing}"
+    return None
+
+
+sys.exit(0 if logic_exports_problem(data) is None else 1)
+PYEOF_EXPORTS
+}
+
+# logic_symbols_ok <path> <elf|macho>: the ELF/Mach-O logic
+# module identity, mirroring logic_exports_ok for PE. ELF/
+# Mach-O structure alone counted any loadable library
+# renamed libkoko_logic.so/.dylib -- another cdylib, or this
+# one with its dynamic symbols stripped -- as the module a
+# Linux/macOS host dlopens and resolves exact_logic_* from.
+# The tables the loader walks are the evidence (ELF
+# PT_DYNAMIC symtab + hash tables, Mach-O export trie and/or
+# symtab external-defined range), each required name a
+# defined function in executable memory, not an undefined
+# import, a data object, a hidden/private entry, or a
+# reexport of another image's symbol. python3 stdlib only;
+# a missing python3 fails closed.
+logic_symbols_ok() {
+  python3 - "$1" "$2" <<'PYEOF_SYMBOLS'
+import struct
+import sys
+
+REQUIRED = (
+    b"exact_logic_abi",
+    b"exact_logic_alloc",
+    b"exact_logic_call",
+    b"exact_logic_create",
+    b"exact_logic_dealloc",
+    b"exact_logic_destroy",
+    b"exact_logic_output",
+    b"exact_logic_output_len",
+)
+
+
+def elf_problem(data):
+    """None when the ELF dynamic symbol table exports every
+    exact_logic_* function the host resolves with dlsym, else
+    why not. Structure alone counted any loadable .so renamed
+    libkoko_logic.so -- another cdylib, or this one with its
+    dynamic symbols stripped/zeroed -- as the logic module.
+    The tables dlsym actually walks are the evidence: the
+    PT_DYNAMIC symtab/strtab, the hash table(s) lookup goes
+    through (a stamped symtab the hash cannot reach resolves
+    nothing), and each required name a defined, default-or-
+    protected-visibility global/weak function in an executable
+    PT_LOAD's file bytes, not an undefined import, a data
+    object, or a hidden symbol."""
+    if len(data) < 64 or data[:4] != b"\x7fELF":
+        return "no ELF header"
+    ei_class, ei_data = data[4], data[5]
+    if ei_class not in (1, 2) or ei_data not in (1, 2):
+        return "bad ELF class/encoding"
+    en = "<" if ei_data == 1 else ">"
+    is64 = ei_class == 2
+    e_type = struct.unpack_from(en + "H", data, 16)[0]
+    if e_type != 3:  # ET_DYN: an EXEC cannot be dlopened
+        return "not a shared object"
+    if is64:
+        phoff = struct.unpack_from(en + "Q", data, 32)[0]
+        ehsize, phentsize, phnum = struct.unpack_from(
+            en + "HHH", data, 52)
+        want_phentsize = 56
+    else:
+        phoff = struct.unpack_from(en + "I", data, 28)[0]
+        ehsize, phentsize, phnum = struct.unpack_from(
+            en + "HHH", data, 40)
+        want_phentsize = 32
+    if phentsize != want_phentsize or phnum < 1 or phnum > 4096 \
+            or phoff < ehsize \
+            or phoff + phnum * phentsize > len(data):
+        return "program headers outside file"
+    loads = []  # (offset, vaddr, filesz, flags)
+    dynamic = None
+    for i in range(phnum):
+        at = phoff + i * phentsize
+        if is64:
+            p_type, p_flags, p_off, p_va, _pa, p_fsz, _msz, _al = \
+                struct.unpack_from(en + "IIQQQQQQ", data, at)
+        else:
+            p_type, p_off, p_va, _pa, p_fsz, _msz, p_flags, _al = \
+                struct.unpack_from(en + "IIIIIIII", data, at)
+        if p_type == 1:  # PT_LOAD
+            if p_off + p_fsz > len(data):
+                return "load segment outside file"
+            loads.append((p_off, p_va, p_fsz, p_flags))
+        elif p_type == 2:  # PT_DYNAMIC
+            dynamic = (p_off, p_fsz)
+    if not loads:
+        return "no load segment"
+    if dynamic is None:
+        return "no dynamic segment"
+
+    def va_off(va, length):
+        # The PT_LOAD whose file bytes hold the virtual range
+        # is the mapping the loader uses; a range past filesz
+        # is zero-fill, not a table.
+        for p_off, p_va, p_fsz, _flags in loads:
+            if p_va <= va and va + length <= p_va + p_fsz:
+                off = p_off + (va - p_va)
+                if off + length <= len(data):
+                    return off
+                return None
+        return None
+
+    dyn_off, dyn_fsz = dynamic
+    ent = 16 if is64 else 8
+    if dyn_fsz < ent or dyn_fsz % ent \
+            or dyn_off + dyn_fsz > len(data):
+        return "dynamic segment outside file"
+    tags = {}
+    for at in range(dyn_off, dyn_off + dyn_fsz, ent):
+        if is64:
+            tag, val = struct.unpack_from(en + "qQ", data, at)
+        else:
+            tag, val = struct.unpack_from(en + "iI", data, at)
+        if tag == 0:  # DT_NULL
+            break
+        tags.setdefault(tag, val)
+    else:
+        return "dynamic segment has no terminator"
+    # DT_SYMTAB/DT_STRTAB/DT_STRSZ: without them dlsym has
+    # no names to resolve at all.
+    if not {5, 6, 10} <= tags.keys():
+        return "no dynamic symbol/string table"
+    syment = 24 if is64 else 16
+    if tags.get(11, syment) != syment:  # DT_SYMENT
+        return "bad dynamic symbol entry size"
+    strsz = tags[10]
+    if strsz < 2 or strsz > len(data):
+        return "dynamic string table outside file"
+    str_off = va_off(tags[5], strsz)
+    if str_off is None:
+        return "dynamic string table outside file"
+    strtab = data[str_off:str_off + strsz]
+    if strtab[0] != 0:
+        return "dynamic string table has no empty first string"
+
+    def gnu_hash(name):
+        h = 5381
+        for c in name:
+            h = (h * 33 + c) & 0xFFFFFFFF
+        return h
+
+    def elf_hash(name):
+        h = 0
+        for c in name:
+            h = (h << 4) + c
+            g = h & 0xF0000000
+            if g:
+                h ^= g >> 24
+            h &= ~g
+        return h & 0xFFFFFFFF
+
+    # Symbol count and lookup reachability come from the hash
+    # table(s): dlsym finds a name only through them, so a
+    # symtab entry no hash chain reaches is not an export.
+    # At least one table must exist and bound the symtab.
+    counts = []
+    gnu = None
+    if 0x6FFFFEF5 in tags:  # DT_GNU_HASH
+        at = va_off(tags[0x6FFFFEF5], 16)
+        if at is None:
+            return "gnu hash table outside file"
+        nbuckets, symoffset, bloom_size, bloom_shift = \
+            struct.unpack_from(en + "IIII", data, at)
+        word = 8 if is64 else 4
+        if nbuckets < 1 or nbuckets > 0x100000 \
+                or bloom_size < 1 or bloom_size > 0x100000 \
+                or symoffset < 1:
+            return "bad gnu hash header"
+        bloom_at = at + 16
+        buckets_at = bloom_at + bloom_size * word
+        chain_at = buckets_at + nbuckets * 4
+        if chain_at > len(data):
+            return "gnu hash table outside file"
+        buckets = struct.unpack_from(
+            en + "%dI" % nbuckets, data, buckets_at)
+        top = max(buckets)
+        if top < symoffset:
+            return "gnu hash table names no symbols"
+        count = top
+        while True:
+            idx = count - symoffset
+            if chain_at + 4 * (idx + 1) > len(data) \
+                    or count > 0x1000000:
+                return "gnu hash chain outside file"
+            val = struct.unpack_from(
+                en + "I", data, chain_at + 4 * idx)[0]
+            count += 1
+            if val & 1:
+                break
+        counts.append(count)
+        gnu = (nbuckets, symoffset, bloom_size, bloom_shift,
+               bloom_at, buckets, chain_at)
+    sysv = None
+    if 4 in tags:  # DT_HASH
+        at = va_off(tags[4], 8)
+        if at is None:
+            return "hash table outside file"
+        nbucket, nchain = struct.unpack_from(en + "II", data, at)
+        if nbucket < 1 or nbucket > 0x100000 or nchain < 1 \
+                or at + 8 + 4 * (nbucket + nchain) > len(data):
+            return "hash table outside file"
+        counts.append(nchain)
+        sysv = (nbucket, nchain, at)
+    if not counts:
+        return "no dynamic hash table"
+    if len(set(counts)) != 1:
+        return "dynamic hash tables disagree on symbol count"
+    count = counts[0]
+    sym_off = va_off(tags[6], count * syment)
+    if sym_off is None:
+        return "dynamic symbol table outside file"
+
+    def sym_name(idx):
+        at = sym_off + idx * syment
+        st_name = struct.unpack_from(en + "I", data, at)[0]
+        if st_name >= strsz:
+            return None
+        end = strtab.find(b"\0", st_name)
+        if end <= st_name:
+            return None
+        return strtab[st_name:end]
+
+    defined = {}
+    for idx in range(count):
+        name = sym_name(idx)
+        if name is None or name not in REQUIRED:
+            continue
+        at = sym_off + idx * syment
+        if is64:
+            _n, info, other, shndx, value, _size = \
+                struct.unpack_from(en + "IBBHQQ", data, at)
+        else:
+            _n, value, _size, info, other, shndx = \
+                struct.unpack_from(en + "IIIBBH", data, at)
+        if shndx == 0:  # undefined import, not this module's
+            continue
+        defined.setdefault(name, []).append(
+            (idx, info, other, shndx, value))
+
+    def in_exec_load(value):
+        return any(flags & 1 and p_va <= value < p_va + p_fsz
+                   for _off, p_va, p_fsz, flags in loads)
+
+    for name in REQUIRED:
+        entries = defined.get(name, [])
+        if len(entries) != 1:
+            return "missing dynamic symbol %s" % name.decode()
+        idx, info, other, shndx, value = entries[0]
+        bind, typ = info >> 4, info & 0xF
+        if bind not in (1, 2):  # GLOBAL / WEAK
+            return "dynamic symbol %s is not global" % name.decode()
+        if typ not in (2, 10):  # FUNC / GNU_IFUNC
+            return "dynamic symbol %s is not a function" \
+                % name.decode()
+        if other & 3 not in (0, 3):  # DEFAULT / PROTECTED
+            return "dynamic symbol %s is hidden" % name.decode()
+        if shndx >= 0xFF00:  # ABS/COMMON/reserved, not code here
+            return "dynamic symbol %s is not defined here" \
+                % name.decode()
+        if not in_exec_load(value):
+            return "dynamic symbol %s not in executable load" \
+                % name.decode()
+        # Reachable through every hash table present: glibc
+        # walks .gnu.hash, musl the SysV table; a name only
+        # one of them reaches does not resolve everywhere.
+        if gnu is not None:
+            nbuckets, symoffset, bloom_size, bloom_shift, \
+                bloom_at, buckets, chain_at = gnu
+            h = gnu_hash(name)
+            wordbits = 64 if is64 else 32
+            bloom = struct.unpack_from(
+                en + ("Q" if is64 else "I"), data,
+                bloom_at + ((h // wordbits) % bloom_size)
+                * (wordbits // 8))[0]
+            if not (bloom >> (h % wordbits)) & 1 \
+                    or not (bloom >> ((h >> bloom_shift)
+                                      % wordbits)) & 1:
+                return "dynamic symbol %s not in gnu hash" \
+                    % name.decode()
+            start = buckets[h % nbuckets]
+            found = False
+            i = start
+            while start >= symoffset and i < count:
+                val = struct.unpack_from(
+                    en + "I", data,
+                    chain_at + 4 * (i - symoffset))[0]
+                if (val | 1) == (h | 1) and sym_name(i) == name:
+                    found = True
+                    break
+                if val & 1:
+                    break
+                i += 1
+            if not found:
+                return "dynamic symbol %s not in gnu hash" \
+                    % name.decode()
+        if sysv is not None:
+            nbucket, _nchain, at = sysv
+            buckets_at = at + 8
+            chain_at = buckets_at + 4 * nbucket
+            i = struct.unpack_from(
+                en + "I", data,
+                buckets_at + 4 * (elf_hash(name) % nbucket))[0]
+            found = False
+            steps = 0
+            while i != 0 and i < count and steps <= count:
+                if sym_name(i) == name:
+                    found = True
+                    break
+                i = struct.unpack_from(
+                    en + "I", data, chain_at + 4 * i)[0]
+                steps += 1
+            if not found:
+                return "dynamic symbol %s not in hash table" \
+                    % name.decode()
+    return None
+
+
+def _uleb(data, pos, end):
+    result = 0
+    shift = 0
+    while pos < end and shift < 64:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return result, pos
+        shift += 7
+    return None, pos
+
+
+def _trie_exports(data, off, size):
+    """{name: (flags, address)} from a dyld export trie, or
+    None when the trie does not parse inside its range."""
+    end = off + size
+    if off < 0 or size < 1 or end > len(data):
+        return None
+    exports = {}
+    stack = [(off, b"")]
+    visited = 0
+    while stack:
+        pos, prefix = stack.pop()
+        visited += 1
+        if visited > 0x100000 or pos < off or pos >= end:
+            return None
+        term_size, pos = _uleb(data, pos, end)
+        if term_size is None or pos + term_size > end:
+            return None
+        if term_size:
+            flags, p = _uleb(data, pos, pos + term_size)
+            if flags is None:
+                return None
+            if flags & 0x2:  # REEXPORT: another image's symbol
+                exports[prefix] = (flags, 0)
+            else:
+                addr, p = _uleb(data, p, pos + term_size)
+                if addr is None:
+                    return None
+                exports[prefix] = (flags, addr)
+            pos += term_size
+        if pos >= end:
+            return None
+        children = data[pos]
+        pos += 1
+        for _ in range(children):
+            label_end = data.find(b"\0", pos, end)
+            if label_end < 0:
+                return None
+            label = data[pos:label_end]
+            node, pos = _uleb(data, label_end + 1, end)
+            if node is None or node >= size:
+                return None
+            stack.append((off + node, prefix + label))
+    return exports
+
+
+def _macho_thin_problem(data, base, size):
+    """None when one thin 64-bit Mach-O slice exports every
+    _exact_logic_* function dyld resolves, else why not."""
+    if size < 32 or base + size > len(data):
+        return "slice outside file"
+    magic = data[base:base + 4]
+    if magic == b"\xcf\xfa\xed\xfe":
+        en = "<"
+    elif magic == b"\xfe\xed\xfa\xcf":
+        en = ">"
+    else:
+        return "no Mach-O header"
+    _magic, _cpu, _sub, filetype, ncmds, sizeofcmds = \
+        struct.unpack_from(en + "IIIIII", data, base)
+    if filetype not in (6, 8):  # DYLIB / BUNDLE, not EXECUTE
+        return "not a dylib"
+    if ncmds < 1 or ncmds > 4096 or 32 + sizeofcmds > size:
+        return "load commands outside file"
+    segments = []  # (vmaddr, vmsize, fileoff, filesize, initprot)
+    sections = []  # (addr, size, flags, segment index)
+    symtab = None
+    dysymtab = None
+    trie = None
+    pos = base + 32
+    end = pos + sizeofcmds
+    for _ in range(ncmds):
+        if pos + 8 > end:
+            return "load commands outside file"
+        cmd, cmdsize = struct.unpack_from(en + "II", data, pos)
+        if cmdsize < 8 or cmdsize % 8 or pos + cmdsize > end:
+            return "bad load command"
+        raw = cmd & 0x7FFFFFFF
+        if raw == 0x19:  # LC_SEGMENT_64
+            if cmdsize < 72:
+                return "bad segment command"
+            _c, _s, _name, vmaddr, vmsize, fileoff, filesize, \
+                _maxprot, initprot, nsects, _flags = \
+                struct.unpack_from(en + "II16sQQQQiiII", data, pos)
+            if cmdsize < 72 + nsects * 80:
+                return "segment sections outside command"
+            if filesize and fileoff + filesize > size:
+                return "segment outside file"
+            segments.append(
+                (vmaddr, vmsize, fileoff, filesize, initprot))
+            for j in range(nsects):
+                at = pos + 72 + j * 80
+                _sn, _sg, addr, ssize, _off, _al, _ro, _nrel, \
+                    sflags = struct.unpack_from(
+                        en + "16s16sQQIIIII", data, at)
+                sections.append(
+                    (addr, ssize, sflags, len(segments) - 1))
+        elif raw == 0x2:  # LC_SYMTAB
+            if cmdsize < 24:
+                return "bad symtab command"
+            symtab = struct.unpack_from(en + "IIII", data, pos + 8)
+        elif raw == 0xB:  # LC_DYSYMTAB
+            if cmdsize < 80:
+                return "bad dysymtab command"
+            fields = struct.unpack_from(en + "18I", data, pos + 8)
+            dysymtab = (fields[2], fields[3])  # iextdef, nextdef
+        elif raw == 0x33:  # LC_DYLD_EXPORTS_TRIE
+            if cmdsize < 16:
+                return "bad exports trie command"
+            trie = struct.unpack_from(en + "II", data, pos + 8)
+        elif raw == 0x22:  # LC_DYLD_INFO(_ONLY): export range
+            if cmdsize < 48:
+                return "bad dyld info command"
+            exp_off, exp_size = struct.unpack_from(
+                en + "II", data, pos + 40)
+            if exp_size:
+                trie = (exp_off, exp_size)
+        pos += cmdsize
+    if pos != end:
+        return "load commands do not sum to sizeofcmds"
+    if not segments:
+        return "no segment"
+
+    def in_exec_segment(addr):
+        return any(initprot & 4 and vmaddr <= addr
+                   < vmaddr + max(vmsize, filesize)
+                   for vmaddr, vmsize, _fo, filesize, initprot
+                   in segments)
+
+    # dyld resolves through the export trie when one is
+    # present, else the symtab's external defined range. A
+    # table that is present but does not carry the symbols
+    # is evidence against the image, not a table to skip:
+    # a stamped symtab beside a trie without the names (or
+    # the reverse) is not the module dyld loads.
+    if trie is None and symtab is None:
+        return "no symbol table or export trie"
+    if trie is not None:
+        exports = _trie_exports(data, base + trie[0], trie[1]) \
+            if trie[0] + trie[1] <= size else None
+        if exports is None:
+            return "export trie outside file"
+        for name in REQUIRED:
+            got = exports.get(b"_" + name)
+            if got is None:
+                return "missing export %s" % name.decode()
+            flags, addr = got
+            if flags & 0x2:
+                return "export %s is a reexport" % name.decode()
+            if not addr or not in_exec_segment(addr):
+                return "export %s not in executable segment" \
+                    % name.decode()
+    if symtab is not None:
+        symoff, nsyms, stroff, strsize = symtab
+        if nsyms < 1 or nsyms > 0x1000000 \
+                or symoff + nsyms * 16 > size \
+                or stroff + strsize > size or strsize < 2:
+            return "symbol table outside file"
+        strtab = data[base + stroff:base + stroff + strsize]
+        found = {}
+        for idx in range(nsyms):
+            at = base + symoff + idx * 16
+            n_strx, n_type, n_sect, _desc, n_value = \
+                struct.unpack_from(en + "IBBH Q".replace(" ", ""),
+                                   data, at)
+            if n_strx >= strsize:
+                continue
+            name_end = strtab.find(b"\0", n_strx)
+            if name_end <= n_strx:
+                continue
+            name = strtab[n_strx:name_end]
+            if name[1:] in REQUIRED and name[:1] == b"_":
+                found.setdefault(name[1:], []).append(
+                    (idx, n_type, n_sect, n_value))
+        for name in REQUIRED:
+            entries = found.get(name, [])
+            ok = False
+            for idx, n_type, n_sect, n_value in entries:
+                # Defined external in a section: N_EXT set,
+                # N_PEXT clear, type N_SECT. An undefined
+                # import or a private/local entry of the same
+                # name is not this module's export.
+                if not n_type & 0x01 or n_type & 0x10 \
+                        or n_type & 0x0E != 0x0E:
+                    continue
+                if dysymtab is not None and not (
+                        dysymtab[0] <= idx
+                        < dysymtab[0] + dysymtab[1]):
+                    continue
+                if n_sect < 1 or n_sect > len(sections):
+                    continue
+                addr, ssize, sflags, seg_idx = sections[n_sect - 1]
+                if not sflags & 0x80000400:  # instruction attrs
+                    continue
+                if not segments[seg_idx][4] & 4:  # VM_PROT_EXECUTE
+                    continue
+                if not addr <= n_value < addr + ssize:
+                    continue
+                ok = True
+            if not ok:
+                return "missing defined symbol %s" % name.decode()
+    return None
+
+
+def macho_problem(data):
+    """None when every slice of the (possibly fat) Mach-O
+    exports the exact_logic_* functions. Structure alone
+    counted any loadable dylib renamed libkoko_logic.dylib
+    as the logic module."""
+    if len(data) < 4:
+        return "no Mach-O header"
+    magic = data[:4]
+    if magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
+        return _macho_thin_problem(data, 0, len(data))
+    if magic in (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+        en = ">" if magic == b"\xca\xfe\xba\xbe" else "<"
+        if len(data) < 8:
+            return "bad fat header"
+        nfat = struct.unpack_from(en + "I", data, 4)[0]
+        if nfat < 1 or nfat > 16 or 8 + nfat * 20 > len(data):
+            return "bad fat header"
+        for i in range(nfat):
+            _cpu, _sub, off, sz, _align = struct.unpack_from(
+                en + "IIIII", data, 8 + i * 20)
+            problem = _macho_thin_problem(data, off, sz)
+            if problem:
+                return problem
+        return None
+    return "no Mach-O header"
+
+
+path, kind = sys.argv[1], sys.argv[2]
+try:
+    with open(path, "rb") as fh:
+        blob = fh.read()
+except OSError:
+    sys.exit(1)
+problem = elf_problem(blob) if kind == "elf" \
+    else macho_problem(blob)
+sys.exit(0 if problem is None else 1)
+PYEOF_SYMBOLS
+}
+
+# installer_ok <path>: koko-setup.exe is Koko's Inno Setup
+# installer, not any padded exe carrying the SetupID string
+# in its section padding and not another app's real Inno
+# installer renamed. Exit 1 = not an Inno installer with a
+# payload overlay, 3 = Inno installer but not Koko's (see
+# the version-resource evidence in the python below).
+# python3 stdlib only; a missing python3 fails closed as 1.
+installer_ok() {
+  python3 - "$1" <<'PYEOF_INSTALLER'
+import re
+import struct
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, "rb") as fh:
+        data = fh.read()
+except OSError:
+    sys.exit(1)
+
+# Exit 1: not an Inno Setup installer carrying a payload.
+# Exit 3: an Inno installer, but not Koko's (another app's
+# installer renamed koko-setup.exe). A substring search for
+# the SetupID alone counted both: the marker stamped into a
+# padded host exe's section padding, and any real Inno
+# installer for anything else, verified as the installer a
+# tester double-clicks. The evidence a real koko-setup.exe
+# (packaging/windows/koko.iss) carries: the SetupID as its
+# 64-byte NUL-padded field in the appended setup data past
+# the PE sections, an overlay big enough to be the
+# compressed single-file build it wraps, and the version
+# resource Inno writes from the .iss -- its own Comments
+# line and VersionInfoDescription naming Koko -- inside
+# .rsrc, where Explorer/SmartScreen read it.
+if len(data) < 64 or not data.startswith(b"MZ"):
+    sys.exit(1)
+(off,) = struct.unpack_from("<I", data, 60)
+if off < 64 or off + 24 > len(data) \
+        or data[off:off + 4] != b"PE\0\0":
+    sys.exit(1)
+sections = struct.unpack_from("<H", data, off + 6)[0]
+(opt_size,) = struct.unpack_from("<H", data, off + 20)
+table = off + 24 + opt_size
+if not 1 <= sections <= 96 or table + sections * 40 > len(data):
+    sys.exit(1)
+overlay_at = 0
+rsrc = b""
+for i in range(sections):
+    at = table + i * 40
+    name = data[at:at + 8].split(b"\0")[0]
+    raw_size, raw_ptr = struct.unpack_from("<II", data, at + 16)
+    if raw_size:
+        if raw_ptr + raw_size > len(data):
+            sys.exit(1)
+        overlay_at = max(overlay_at, raw_ptr + raw_size)
+        if name == b".rsrc":
+            rsrc = data[raw_ptr:raw_ptr + raw_size]
+# The installer wraps the whole single-file koko.exe
+# (lzma2/ultra64 solid, packaging/windows/koko.iss); the
+# appended setup data is megabytes, not a marker in the
+# padding of a 1 MiB padded exe. Floor at the exe floor.
+if len(data) - overlay_at < 1048576:
+    sys.exit(1)
+setup_id = None
+for match in re.finditer(
+        rb"Inno Setup Setup Data \((\d+)\.(\d+)\.(\d+)\)",
+        data[overlay_at:]):
+    start = overlay_at + match.start()
+    field = data[start:start + 64]
+    # TSetupID is a 64-byte field: the text, then NUL
+    # padding to the full width, in the appended data.
+    if len(field) == 64 \
+            and field[len(match.group()):] == \
+            b"\0" * (64 - len(match.group())) \
+            and int(match.group(1)) >= 6:
+        setup_id = match
+        break
+if setup_id is None:
+    sys.exit(1)
+if "This installation was built with Inno Setup." \
+        .encode("utf-16le") not in rsrc:
+    sys.exit(1)
+if "Koko for Windows (unsigned dev build)" \
+        .encode("utf-16le") not in rsrc:
+    sys.exit(3)
+sys.exit(0)
+PYEOF_INSTALLER
+}
+
 # bundle_ok <path>: mirror the verifier's bundle parse -- a bare
 # host exe renamed koko.exe (MZ/PE/size only) must not count as
 # the single-file build here while the verifier calls the same
@@ -693,6 +1616,7 @@ bundle_ok() {
   local path=$1 size footer payload_len count pos end i
   local name_len name name_lower data_len data_start font_magic
   local seen="" have_plan=0 have_dll=0 have_font=0
+  local faces="" have_licence=0 face
   bundle_reason=""
   size=$(file_size "$path")
   case "$size" in ''|*[!0-9]*) bundle_reason=unreadable; return 1 ;; esac
@@ -812,13 +1736,19 @@ bundle_ok() {
         [ "$data_len" -ge 102400 ] ||
           { bundle_reason=trivial-koko_logic.dll; return 1; }
         pe_ok "$path" "$data_start" "$data_len" dll ||
-          { bundle_reason=bad-dll-pe; return 1; } ;;
+          { bundle_reason=bad-dll-pe; return 1; }
+        # Mirror the verifier's export gate: a PE dll
+        # without the exact_logic_* exports is not the
+        # logic module the host loads by name.
+        logic_exports_ok "$path" "$data_start" "$data_len" ||
+          { bundle_reason=bad-dll-exports; return 1; } ;;
       fonts/*.ttf|fonts/*.otf|fonts/*.ttc|fonts/*.TTF|fonts/*.OTF|fonts/*.TTC)
         case "${name#fonts/}" in
           */*|.*|*' '*|*.)
             bundle_reason=unsafe-entry-name; return 1 ;;
         esac
         have_font=1
+        faces="$faces ${name#fonts/}"
         [ "$data_len" -ge 65536 ] ||
           { bundle_reason=trivial-font-entry; return 1; }
         font_magic=$(dd if="$path" bs=1 skip="$data_start" count=4 \
@@ -826,7 +1756,11 @@ bundle_ok() {
         case "$font_magic" in
           00010000|74727565|4f54544f|74746366) ;;
           *) bundle_reason=bad-font-magic; return 1 ;;
-        esac ;;
+        esac
+        # Magic over padding is not a face: mirror the
+        # verifier's sfnt structure/checksum gate.
+        font_structure_ok "$path" "$data_start" "$data_len" ||
+          { bundle_reason=bad-font-structure; return 1; } ;;
       fonts/*)
         # Licence/readme companions the bundler copies verbatim;
         # anything else under fonts/ is not a staged face -- an
@@ -839,7 +1773,12 @@ bundle_ok() {
           *.txt|*.md|fonts/license|fonts/licence|fonts/notice|\
           fonts/readme|fonts/ofl|fonts/copying) ;;
           *) bundle_reason=unexpected-entry; return 1 ;;
-        esac ;;
+        esac
+        if [ "$name" = "fonts/OFL.txt" ] && [ "$data_len" -ge 1 ] &&
+           dd if="$path" bs=1 skip="$data_start" count="$data_len" \
+             2>/dev/null | grep -aq '[^[:space:]]'; then
+          have_licence=1
+        fi ;;
       *)
         bundle_reason=unexpected-entry; return 1 ;;
     esac
@@ -852,6 +1791,18 @@ bundle_ok() {
   [ "$have_plan" -eq 1 ] || { bundle_reason=missing-app.plan; return 1; }
   [ "$have_dll" -eq 1 ] || { bundle_reason=missing-koko_logic.dll; return 1; }
   [ "$have_font" -eq 1 ] || { bundle_reason=no-font-entry; return 1; }
+  # The shipped Geist set plus licence, mirroring the
+  # verifier: one face is not the single-file build.
+  for face in Geist-Regular.ttf Geist-Medium.ttf \
+              Geist-SemiBold.ttf Geist-Bold.ttf \
+              GeistMono-Regular.ttf; do
+    case " $faces " in
+      *" $face "*) ;;
+      *) bundle_reason="missing-font-face-$face"; return 1 ;;
+    esac
+  done
+  [ "$have_licence" -eq 1 ] ||
+    { bundle_reason=missing-font-licence; return 1; }
   return 0
 }
 
@@ -1337,12 +2288,15 @@ zip_ok() { # <path> <entry-name>: central directory must list
       grep -aqF "$(printf 'PK\005\006')" &&
     zip_cd_has_entry "$1" "$2"
 }
-font_ok() { # <path>
-  local hex
+font_ok() { # <path>: magic plus sfnt structure/checksums,
+  # mirroring the verifier; magic over padding is not a face.
+  local hex size
   [ -f "$1" ] || return 1
   hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
-  case "$hex" in 00010000|74727565|4f54544f|74746366) return 0 ;; esac
-  return 1
+  case "$hex" in 00010000|74727565|4f54544f|74746366) ;; *) return 1 ;; esac
+  size=$(file_size "$1")
+  case "$size" in ''|*[!0-9]*) return 1 ;; esac
+  font_structure_ok "$1" 0 "$size"
 }
 # payload_file_ok <path>: mirror verify's extra-payload scan --
 # every payload-extension file clears the 100 KiB floor and
@@ -1355,14 +2309,40 @@ payload_file_ok() {
   [ -n "${name%.*}" ] || return 1
   size_at_least "$1" 102400 || return 1
   case "$lower" in
-    *.exe|*.dll) magic_is "$1" MZ && pe_ok "$1" ;;
+    *.exe|*.dll)
+      magic_is "$1" MZ && pe_ok "$1" || return 1
+      # Mirror verify's extra-payload scan: the logic
+      # module's name anywhere in the tree carries its
+      # exact_logic_* exports or it is mislabelled bits.
+      case "$lower" in
+        koko_logic.dll|libkoko_logic.dll)
+          logic_exports_ok "$1" 0 "$(file_size "$1")" ;;
+      esac
+      ;;
     *.zip|*.msix|*.apk|*.aab)
       magic_is "$1" PK && zip_cd_has_entry "$1" "" ;;
     *.msi)
       [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" \
         = d0cf11e0 ] ;;
-    *.so|*.so.*) elf_ok "$1" ;;
-    *.dylib|*.dylib.*) macho_ok "$1" ;;
+    *.so|*.so.*)
+      elf_ok "$1" || return 1
+      # Mirror verify's extra-payload scan: the logic
+      # module's name anywhere in the tree exports its
+      # exact_logic_* dynamic symbols or it is mislabelled.
+      case "$lower" in
+        koko_logic.so|koko_logic.so.*|\
+        libkoko_logic.so|libkoko_logic.so.*)
+          logic_symbols_ok "$1" elf ;;
+      esac
+      ;;
+    *.dylib|*.dylib.*)
+      macho_ok "$1" || return 1
+      case "$lower" in
+        koko_logic.dylib|koko_logic.dylib.*|\
+        libkoko_logic.dylib|libkoko_logic.dylib.*)
+          logic_symbols_ok "$1" macho ;;
+      esac
+      ;;
     *) return 0 ;;
   esac
 }
@@ -1623,9 +2603,11 @@ EOF
       # Machine consistency + installer identity mirror the
       # verifier: an ARM64 form/koko/dll or a non-I386,
       # non-host installer beside x64 hosts, and any padded
-      # exe (or byte copy of host/koko) renamed koko-setup.exe
-      # without Inno Setup's SetupID, must not count as real
-      # here while the verifier calls the tree invalid.
+      # exe (or byte copy of host/koko, or another app's
+      # Inno installer) renamed koko-setup.exe without the
+      # SetupID field in a payload overlay and Koko's
+      # version resource, must not count as real here while
+      # the verifier calls the tree invalid.
       host_machine=""; pe_ok "$dir/exact-windows.exe" &&
         host_machine=$pe_machine
       form_machine=""; pe_ok "$dir/exact-windows-form.exe" &&
@@ -1646,6 +2628,8 @@ EOF
          size_at_least "$dir/koko_logic.dll" 102400 &&
          magic_is "$dir/koko_logic.dll" MZ &&
          pe_ok "$dir/koko_logic.dll" &&
+         logic_exports_ok "$dir/koko_logic.dll" 0 \
+           "$(file_size "$dir/koko_logic.dll")" &&
          size_at_least "$dir/koko.exe" 1048576 &&
          magic_is "$dir/koko.exe" MZ &&
          pe_ok "$dir/koko.exe" &&
@@ -1659,8 +2643,7 @@ EOF
          [ "$koko_machine" = "$host_machine" ] &&
          { [ "$setup_machine" = 332 ] ||
            [ "$setup_machine" = "$host_machine" ]; } &&
-         grep -aqF 'Inno Setup Setup Data (' \
-           "$dir/koko-setup.exe" &&
+         installer_ok "$dir/koko-setup.exe" &&
          ! bundle_ok "$dir/koko-setup.exe" &&
          ! cmp -s "$dir/koko-setup.exe" "$dir/koko.exe" &&
          ! cmp -s "$dir/koko-setup.exe" "$dir/exact-windows.exe" &&
@@ -1807,11 +2790,38 @@ EOF
         lib_magic_ok=0
         case "$lib_name" in
           *.dll|*.exe)
-            magic_is "$lib" MZ && pe_ok "$lib" && lib_magic_ok=1 ;;
+            magic_is "$lib" MZ && pe_ok "$lib" && lib_magic_ok=1
+            # Mirror the verifier: a payload wearing the
+            # logic module's name must carry its exports.
+            case "$lib_name" in
+              koko_logic.dll|libkoko_logic.dll)
+                logic_exports_ok "$lib" 0 "$(file_size "$lib")" ||
+                  lib_magic_ok=0
+                ;;
+            esac
+            ;;
           *.so|*.so.*)
-            elf_ok "$lib" && lib_magic_ok=1 ;;
+            elf_ok "$lib" && lib_magic_ok=1
+            # Mirror the verifier: a payload wearing the
+            # logic module's name must export its symbols.
+            case "$lib_name" in
+              koko_logic.so|koko_logic.so.*|\
+              libkoko_logic.so|libkoko_logic.so.*)
+                logic_symbols_ok "$lib" elf ||
+                  lib_magic_ok=0
+                ;;
+            esac
+            ;;
           *.dylib|*.dylib.*)
-            macho_ok "$lib" && lib_magic_ok=1 ;;
+            macho_ok "$lib" && lib_magic_ok=1
+            case "$lib_name" in
+              koko_logic.dylib|koko_logic.dylib.*|\
+              libkoko_logic.dylib|libkoko_logic.dylib.*)
+                logic_symbols_ok "$lib" macho ||
+                  lib_magic_ok=0
+                ;;
+            esac
+            ;;
         esac
         if size_at_least "$lib" 102400 && [ "$lib_magic_ok" -eq 1 ]; then
           lib_ok=$((lib_ok + 1))

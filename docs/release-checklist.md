@@ -1,7 +1,87 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `d73ced7`
-(CI run 50757086124 success, 10/10;
+State at 2026-12-21, integration HEAD `bf01c88`
+(CI run 50764847410 failed only the measure-idle
+D-state flake, fix pushed, re-verify pending;
+round 97 merged at `bf01c88` — docs69 `2b76043`,
+tests81 `7d38b1c` (settle malformed onboarding
+answers like failures; data 868 tests),
+testscore71 `bda3d14` (Huawei/H3C and WEP
+space-separated privacy leaks; core 637),
+quality43 `0df3399` (logic-dll export silent
+passes closed; test-scripts 1224); CI run
+50792566759 success all 10 jobs at `bf01c88`;
+transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
+round 96 merged at `8760d09` — docs68 `106ab6b`,
+tests80 `624d6e2` (invalidate cleared searches,
+settle malformed verdicts; data 862 tests),
+testscore70 `56e0b89` (network-device
+space-separated privacy leaks; core 635),
+quality42 `a71250d` (font-face structure/set
+silent passes closed; test-scripts 1202); CI run
+50786137011 success all 10 jobs at `8760d09`,
+superseding the rerun-pending/not-claimed-green
+note; transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
+round 95 merged at `ac3d219` — docs67 `bf4070d`,
+tests79 `147412a` (malformed settings answers settle
+like failures; data 857 tests), testscore69 `88c18dd`
+(structured credential format privacy leaks; core 630),
+quality41 `437a2e0` (fakedaemon/text-chunk silent
+passes closed; test-scripts 1179, superseding the
+quality40 unmerged/dirty note); CI run 50778325009
+failed the Rust job on clippy `too_many_lines`, fixed
+at `b58b8d2`, rerun pending — not claimed green (last
+green CI run 50772530653 success all 10 jobs at
+`77cf887`); transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope (device
+test zero);
+round 94 merged at `77cf887` — docs66 `c759e6f`,
+tests78 `0202725` (malformed shell answers settle like
+failures instead of leaving pending/loading state stuck;
+data 851 tests), testscore68 `b33e5ae`
+(hash/JWE/provider/path-token privacy leaks; core 629);
+CI run 50772530653 success all 10 jobs (the measure-idle
+D-state flake fix `22234bc` re-verified green, superseding
+the round-66 re-verify-pending note);
+transcript ~85.5% remains the largest parity gap;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test
+zero); quality40 scripts slice still unmerged/dirty;
+round 93 merged — docs65 `fd1e0d6`, tests77 `27ed320`
+(terminals subscribe-on-list landed: terminals found by
+`terminals.list` subscribe once, already-subscribed never
+re-asked, refused/disconnect/close clear + stale so the
+next list retries; stopped settles, exited never
+resurrected), testscore67 `0644ab2`
+(provider/payment/labelled-code privacy leaks);
+popover-host-placement `cc17b06` (`ebdf6fa`: model picker
+restored to 404px border-box, workspace-card
+`overflow="hidden"` dropped so picker/completion
+popovers paint unclipped over the title bar — the 322px
+cap and its y=331 reading superseded, clipping at the
+card top edge y=47 was the real divergence);
+idle-flake fix `22234bc` (retry idle sleeper sample on
+transient D state); CI run 50764847410 failed only the
+measure-idle D-state flake, fix pushed, re-verify
+pending (last green CI run 50757086124 success 10/10 at
+`d73ced7`); MVP run 50765089914 in progress at audit
+start, no result claimed;
+transcript ~85.5% remains the largest parity gap;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test
+zero);
 round 92 merged at `d73ced7` — docs64 `f433459`,
 tests76 `d46bd8e` (terminals failure surfacing landed:
 `terminals.create`/`input`/`subscribe` failures now

@@ -101,7 +101,12 @@ impl Koko {
                 {
                     self.search_results.clear();
                     self.search_cursor = None;
+                    // No new ask issues, so an answer still
+                    // in flight would repopulate the cleared
+                    // search; invalidate it here.
+                    self.search_stale_answer = true;
                 } else if self.link.is_live() {
+                    self.search_stale_answer = false;
                     let params = koko_core::projects::palette_params(self.search_tab, &self.search);
                     if let Ok(value) = serde_json::to_value(&params) {
                         let out = self
@@ -261,6 +266,7 @@ impl Koko {
                 self.search_append = false;
                 self.search_cursor = None;
                 if self.link.is_live() {
+                    self.search_stale_answer = false;
                     let params = koko_core::projects::palette_params(self.search_tab, &self.search);
                     if let Ok(value) = serde_json::to_value(&params) {
                         let out = self
@@ -333,7 +339,12 @@ impl Koko {
                 if self.m8_note_search_query.trim().is_empty() {
                     self.m8_note_search.clear();
                     self.m8_note_search_pending = false;
+                    // No new ask issues, so an answer still
+                    // in flight would repopulate the cleared
+                    // search; invalidate it here.
+                    self.m8_note_search_stale_answer = true;
                 } else {
+                    self.m8_note_search_stale_answer = false;
                     self.m8_note_search_pending = true;
                     let req = projects::notes_search(&self.m8_note_search_query);
                     self.send_m8(store, req);

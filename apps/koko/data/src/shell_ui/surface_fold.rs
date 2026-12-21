@@ -278,17 +278,42 @@ impl Koko {
                 // The answer must name the thread the ask
                 // named: another thread's summary would
                 // paint its archived bar over this one.
-                if let Ok(thread) = ThreadSummary::deserialize(result)
-                    && let Some(thread) = crate::canonical_thread(thread)
-                    && archive_thread
-                        .as_deref()
-                        .is_none_or(|asked| crate::same_id(asked, &thread.id))
-                    && self
-                        .selected_id
-                        .as_deref()
-                        .is_some_and(|selected| crate::same_id(selected, &thread.id))
-                {
-                    self.shell.archived_selected = Some(thread);
+                let answered = ThreadSummary::deserialize(result)
+                    .ok()
+                    .and_then(crate::canonical_thread)
+                    .filter(|thread| {
+                        archive_thread
+                            .as_deref()
+                            .is_none_or(|asked| crate::same_id(asked, &thread.id))
+                    });
+                match answered {
+                    Some(thread)
+                        if self
+                            .selected_id
+                            .as_deref()
+                            .is_some_and(|selected| crate::same_id(selected, &thread.id)) =>
+                    {
+                        self.shell.archived_selected = Some(thread);
+                    }
+                    // Archiving an unselected thread paints
+                    // no bar; that answer is complete.
+                    Some(_) => {}
+                    // A success naming no (or another)
+                    // thread settles nothing: the row left
+                    // optimistically, so resync like the
+                    // failure fold instead of trusting it.
+                    None => {
+                        if let Some(thread_id) = &archive_thread
+                            && self
+                                .shell
+                                .archived_selected
+                                .as_ref()
+                                .is_some_and(|thread| crate::same_id(&thread.id, thread_id))
+                        {
+                            self.shell.archived_selected = None;
+                        }
+                        frames.extend(self.link.refresh_threads(None).send);
+                    }
                 }
             }
             "threads.unarchive" => {
@@ -322,6 +347,11 @@ impl Koko {
                     {
                         frames.extend(self.shell_select_thread(&id));
                     }
+                } else {
+                    // The bar/row stay, as on failure; say
+                    // why instead of looking ignored.
+                    self.shell.archived.error =
+                        "Unable to restore thread: the daemon returned no thread.".to_string();
                 }
             }
             "threads.release" => {
@@ -395,6 +425,12 @@ impl Koko {
                         .and_then(Json::as_str)
                         .and_then(crate::canonical_id);
                     self.shell.archived.has_more = self.shell.archived.cursor.is_some();
+                    self.shell.archived.error.clear();
+                } else {
+                    // Rows/cursor from the last good page
+                    // stay, as on failure; an unreadable
+                    // answer is not an empty result.
+                    self.shell.archived.error = "Unable to search archived threads.".to_string();
                 }
             }
             "palette.search" => {
@@ -411,6 +447,10 @@ impl Koko {
                             seen.insert(hit.thread.id.clone()).then_some(hit)
                         })
                         .collect();
+                } else {
+                    // The previous query's hits must not
+                    // read as this query's answer.
+                    self.shell.palette.hits.clear();
                 }
             }
             "coordinator.open" => {
@@ -449,6 +489,15 @@ impl Koko {
                         }
                         _ => {}
                     }
+                    self.shell.coord_error.clear();
+                } else {
+                    // No winner named: the pending open
+                    // would read busy forever and the
+                    // opening text would vanish with it.
+                    // Settle like the failure fold.
+                    self.shell.coord_pending = None;
+                    self.shell.coord_error =
+                        "Unable to open Coordinator: the daemon returned no thread.".to_string();
                 }
             }
             "coordinator.switch" | "coordinator.setup" => {
@@ -459,15 +508,28 @@ impl Koko {
                     if tag == "coordinator.setup" {
                         frames.extend(self.shell_select_thread(&id));
                     }
+                    self.shell.coord_error.clear();
+                } else {
+                    self.shell.coord_error =
+                        "Unable to switch Coordinator: the daemon returned no thread.".to_string();
                 }
             }
             "coordinator.refresh" => {
                 self.shell.coord_refreshing = false;
-                self.shell.coord_context_tokens = result
+                // An answer naming no count is not a
+                // count of none: keep the last known
+                // reading instead of clearing it.
+                if let Some(tokens) = result
                     .get("context_used_tokens")
                     .or_else(|| result.get("tokens"))
                     .or_else(|| result.get("used_tokens"))
-                    .and_then(Json::as_u64);
+                    .and_then(Json::as_u64)
+                {
+                    self.shell.coord_context_tokens = Some(tokens);
+                    self.shell.coord_error.clear();
+                } else {
+                    self.shell.coord_error = "Unable to refresh Coordinator.".to_string();
+                }
             }
             "sessions.resume" => {
                 self.shell.sessions.dialog.opening = false;
@@ -484,7 +546,13 @@ impl Koko {
                 {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     self.shell.sessions.open = false;
+                    self.shell.sessions.error.clear();
                     frames.extend(self.shell_select_thread(&id));
+                } else {
+                    // The dialog stays, as on failure; say
+                    // why instead of looking ignored.
+                    self.shell.sessions.error =
+                        "Unable to resume session: the daemon returned no thread.".to_string();
                 }
             }
             "projects.update" => {
@@ -507,14 +575,20 @@ impl Koko {
                         .space_id
                         .and_then(|space| crate::canonical_id(&space));
                     *existing = project;
+                } else {
+                    // The optimistic edit is unconfirmed
+                    // (unreadable, mismatched, or for a
+                    // project no longer listed): resync
+                    // like the failure fold.
+                    frames.extend(self.link.refresh_projects().send);
                 }
             }
             "projects.remove" => {
                 frames.extend(self.link.refresh_projects().send);
             }
             "spaces.list" => {
-                self.shell.spaces_loaded = true;
                 if let Ok(list) = SpacesListResult::deserialize(result) {
+                    self.shell.spaces_loaded = true;
                     let mut spaces = crate::dedupe_by_id(
                         list.spaces
                             .into_iter()
@@ -528,6 +602,20 @@ impl Koko {
                     );
                     spaces.sort_by_key(|space| space.position);
                     self.shell.spaces = spaces;
+                } else {
+                    // An unreadable list is not an empty
+                    // one, and must not claim spaces are
+                    // supported: keep the cache and say so,
+                    // as a refused list does.
+                    self.shell_push_toast(
+                        store,
+                        ToastKind::Notice,
+                        "Unable to load spaces".to_string(),
+                        "The daemon returned no space list.".to_string(),
+                        self.selected_id.clone(),
+                        ToastAction::None,
+                        Some(DEFAULT_TOAST_TTL_MS),
+                    );
                 }
             }
             "spaces.create" => {
@@ -544,6 +632,20 @@ impl Koko {
                             Some(space_id),
                             MoveAnnouncement::Announce,
                         ));
+                    } else if crate::canonical_id(&entry.project_id).is_some() {
+                        // A move was owed (a palette create
+                        // owes none) but the entry closed
+                        // without it: without a word the
+                        // create looks like it did both.
+                        self.shell_push_toast(
+                            store,
+                            ToastKind::Notice,
+                            "Project not moved".to_string(),
+                            "The daemon returned no space to move it into.".to_string(),
+                            self.selected_id.clone(),
+                            ToastAction::None,
+                            Some(DEFAULT_TOAST_TTL_MS),
+                        );
                     }
                 }
             }
@@ -554,20 +656,28 @@ impl Koko {
             "worktree.inspect" | "worktree.remove" => {
                 if let Some(worktree) = &mut self.shell.worktree {
                     worktree.busy = false;
-                    worktree.error.clear();
-                    worktree.inspection = Some(WorktreeInspection::from_json(result));
-                    worktree.force = false;
-                    let exists = worktree
-                        .inspection
-                        .as_ref()
-                        .is_some_and(|inspection| inspection.exists);
-                    if !exists
-                        && let Some(thread) = self
-                            .threads
-                            .iter_mut()
-                            .find(|t| crate::same_id(&t.id, &worktree.thread_id))
-                    {
-                        thread.worktree = None;
+                    // An answer naming no `exists` is not
+                    // a removed worktree: folding it as
+                    // one cleared the thread's worktree
+                    // and the dialog's inspection.
+                    if result.get("exists").and_then(Json::as_bool).is_none() {
+                        worktree.error = "Unable to inspect worktree.".to_string();
+                    } else {
+                        worktree.error.clear();
+                        worktree.inspection = Some(WorktreeInspection::from_json(result));
+                        worktree.force = false;
+                        let exists = worktree
+                            .inspection
+                            .as_ref()
+                            .is_some_and(|inspection| inspection.exists);
+                        if !exists
+                            && let Some(thread) = self
+                                .threads
+                                .iter_mut()
+                                .find(|t| crate::same_id(&t.id, &worktree.thread_id))
+                        {
+                            thread.worktree = None;
+                        }
                     }
                 }
             }
@@ -582,6 +692,12 @@ impl Koko {
                         .is_none_or(|asked| crate::same_id(asked, &id))
                 {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
+                    self.shell.changes.status_error.clear();
+                } else {
+                    // As on failure: the child row still
+                    // shows its worktree, so say why.
+                    self.shell.changes.status_error =
+                        "Unable to remove worktree: the daemon returned no thread.".to_string();
                 }
             }
             "github.pr.action" => {
@@ -731,6 +847,20 @@ impl Koko {
                         })
                         .collect();
                     self.shell.tasks = crate::dedupe_by_id(tasks, |task| &mut task.id);
+                } else {
+                    // No list named is not an empty list:
+                    // the cached tasks stay and the
+                    // failure surfaces, as a refused list
+                    // does.
+                    self.shell_push_toast(
+                        store,
+                        ToastKind::Notice,
+                        "Unable to load tasks".to_string(),
+                        "The daemon returned no task list.".to_string(),
+                        self.selected_id.clone(),
+                        ToastAction::None,
+                        Some(DEFAULT_TOAST_TTL_MS),
+                    );
                 }
             }
             "tasks.stop" => {
@@ -741,17 +871,38 @@ impl Koko {
                 if let Ok(summary) = UsageSummaryResult::deserialize(result) {
                     self.shell.usage.buckets =
                         crate::dedupe_by_id(summary.buckets, |bucket| &mut bucket.key);
+                    self.shell.usage.error.clear();
+                } else {
+                    // Cached buckets stay, as on failure;
+                    // an unreadable answer is not zero
+                    // usage.
+                    self.shell.usage.error = "Unable to load usage.".to_string();
                 }
             }
             "usage.limits" => {
-                self.shell.usage.limits = result.clone();
+                // Any junk stored here wiped the cached
+                // limits to empty rows with no word: an
+                // unreadable answer settles like its
+                // failure fold, cache kept. (The settings
+                // panel already reads it this way.)
+                if koko_protocol::settings::UsageLimitsResult::deserialize(result).is_ok() {
+                    self.shell.usage.limits = result.clone();
+                } else {
+                    self.shell.usage.loading = false;
+                    self.shell.usage.error = "Unable to load usage limits.".to_string();
+                }
             }
             "usage.limits.changed" => {
                 // The push is newer than any limits fetch
                 // still in flight: its answer must not
                 // repaint the older limits over the push.
-                self.invalidate_surface("usage.limits");
-                self.shell.usage.limits = result.clone();
+                // An unreadable push is no newer word: it
+                // neither wipes the cache nor invalidates
+                // the fetch that could still answer.
+                if koko_protocol::settings::UsageLimitsResult::deserialize(result).is_ok() {
+                    self.invalidate_surface("usage.limits");
+                    self.shell.usage.limits = result.clone();
+                }
             }
             "github.pr.create" => {
                 self.shell.changes.pr_busy = false;
@@ -807,8 +958,19 @@ impl Koko {
                     .selected_id
                     .as_deref()
                     .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
-                    && let Ok(found) = CheckpointsResult::deserialize(result)
                 {
+                    let Ok(found) = CheckpointsResult::deserialize(result) else {
+                        // Unreadable is not "no checkpoints":
+                        // settle like the failure fold
+                        // instead of loading forever.
+                        if self.shell.changes.scope == ChangesScope::Turn {
+                            self.shell.changes.loading = false;
+                            self.shell.changes.loaded = true;
+                            self.shell.changes.diff_error =
+                                "Unable to load checkpoints.".to_string();
+                        }
+                        return frames;
+                    };
                     // A checkpoint naming another thread is
                     // stale junk for this panel (picking it
                     // would diff that turn under this thread);
@@ -866,8 +1028,20 @@ impl Koko {
                     .selected_id
                     .as_deref()
                     .is_some_and(|id| crate::same_id(id, &self.shell.changes.thread_id))
-                    && let Ok(found) = GitLogResult::deserialize(result)
                 {
+                    let Ok(found) = GitLogResult::deserialize(result) else {
+                        // Unreadable is not an empty repo:
+                        // settle like the failure fold
+                        // instead of loading forever.
+                        self.shell.changes.commits.clear();
+                        self.shell.changes.commit.clear();
+                        if self.shell.changes.scope == ChangesScope::Commit {
+                            self.shell.changes.loading = false;
+                            self.shell.changes.loaded = true;
+                            self.shell.changes.diff_error = "Unable to load commits.".to_string();
+                        }
+                        return frames;
+                    };
                     self.shell.changes.commits = crate::dedupe_by_id(
                         found
                             .commits
@@ -1018,16 +1192,41 @@ impl Koko {
                     .unwrap_or_default();
             }
             "network.status" => {
-                self.shell.machines = machines_from_json(result, &self.machine_name);
+                if result.get("machines").and_then(Json::as_array).is_some() {
+                    self.shell.machines = machines_from_json(result, &self.machine_name);
+                } else {
+                    // No list named is not a single
+                    // machine: wiping the cache hid every
+                    // other machine (and move/filter with
+                    // it) until reconnect. Keep it and
+                    // say so, as a refused status does.
+                    self.shell_push_toast(
+                        store,
+                        ToastKind::Notice,
+                        "Unable to load machines".to_string(),
+                        "The daemon returned no machine list.".to_string(),
+                        self.selected_id.clone(),
+                        ToastAction::None,
+                        Some(DEFAULT_TOAST_TTL_MS),
+                    );
+                }
             }
             "fork.note" => {
                 if let Some(fork) = &mut self.shell.fork {
                     fork.note_loading = false;
-                    fork.note = result
+                    // An answer naming no note is not an
+                    // empty note: keep the one shown.
+                    match result
                         .get("note")
                         .and_then(Json::as_str)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| result.as_str().unwrap_or_default().to_string());
+                        .or_else(|| result.as_str())
+                    {
+                        Some(note) => {
+                            fork.note = note.to_string();
+                            fork.error.clear();
+                        }
+                        None => fork.error = "Unable to load fork note.".to_string(),
+                    }
                 }
             }
             "fork.confirm" => {
@@ -1042,6 +1241,10 @@ impl Koko {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
                     self.shell.fork = None;
                     frames.extend(self.shell_select_thread(&id));
+                } else if let Some(fork) = &mut self.shell.fork {
+                    // The sheet stays, as on failure; say
+                    // why instead of looking ignored.
+                    fork.error = "Unable to fork: the daemon returned no thread.".to_string();
                 }
             }
             _ => {
@@ -1049,8 +1252,8 @@ impl Koko {
                     .strip_prefix("sessions.list:")
                     .and_then(crate::canonical_id)
                 {
-                    let sessions = SessionsListResult::deserialize(result)
-                        .map(|list| {
+                    let sessions = match SessionsListResult::deserialize(result) {
+                        Ok(list) => {
                             list.sessions
                                 .into_iter()
                                 .filter_map(|mut session| {
@@ -1068,8 +1271,18 @@ impl Koko {
                                     Some(session)
                                 })
                                 .collect()
-                        })
-                        .unwrap_or_default();
+                        }
+                        Err(_) => {
+                            // Unreadable is not "no sessions":
+                            // name it like the failure fold,
+                            // or the dialog reads empty.
+                            self.shell.sessions.errors.push(format!(
+                                "{}: the daemon returned no session list",
+                                provider_label(&provider)
+                            ));
+                            Vec::new()
+                        }
+                    };
                     let sessions = crate::dedupe_by_id(sessions, |session| &mut session.id);
                     self.shell.sessions.partial.insert(provider, sessions);
                     self.shell.sessions.outstanding =

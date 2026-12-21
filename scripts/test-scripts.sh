@@ -64,6 +64,51 @@ expect_no_file() { # <name> <path>
   if [ ! -e "$2" ]; then ok; else bad "$1: unexpected file $2"; fi
 }
 
+# stamp_logic_exports <path>: write a real PE export
+# directory into a make_file/forge_bundle dll fixture (PE32+
+# optional header at 88, one .text section VA 0x1000 raw at
+# 512): the exact_logic_* names the host resolves, sorted,
+# ordinals and function RVAs into the executable section.
+# A dll fixture without it encoded the silent pass where any
+# DLL-characteristic PE counted as the logic module.
+stamp_logic_exports() {
+  python3 - "$1" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+names = [b"exact_logic_abi", b"exact_logic_alloc",
+         b"exact_logic_call", b"exact_logic_create",
+         b"exact_logic_dealloc", b"exact_logic_destroy",
+         b"exact_logic_output", b"exact_logic_output_len"]
+base_off, base_rva = 512, 0x1000
+funcs_off = base_off + 40
+names_off = funcs_off + 4 * len(names)
+ordinals_off = names_off + 4 * len(names)
+strings_off = ordinals_off + 2 * len(names)
+strings = b"koko_logic.dll\0"
+name_rvas = []
+for name in names:
+    name_rvas.append(base_rva + strings_off - base_off
+                     + len(strings))
+    strings += name + b"\0"
+def rva(off):
+    return base_rva + off - base_off
+struct.pack_into("<I", data, 196, 16)  # NumberOfRvaAndSizes
+struct.pack_into("<II", data, 200, base_rva,
+                 strings_off + len(strings) - base_off)
+struct.pack_into("<IIHHIIIIIII", data, base_off,
+                 0, 0, 0, 0, rva(strings_off), 1,
+                 len(names), len(names), rva(funcs_off),
+                 rva(names_off), rva(ordinals_off))
+for i, name_rva in enumerate(name_rvas):
+    struct.pack_into("<I", data, funcs_off + 4 * i,
+                     base_rva + 0x400 + 16 * i)
+    struct.pack_into("<I", data, names_off + 4 * i, name_rva)
+    struct.pack_into("<H", data, ordinals_off + 2 * i, i)
+data[strings_off:strings_off + len(strings)] = strings
+open(path, "wb").write(bytes(data))
+PYEOF
+}
 # make_file <path> <bytes> [magic-prefix]
 make_file() {
   mkdir -p "$(dirname "$1")"
@@ -129,6 +174,10 @@ make_file() {
           dd of="$1" bs=1 seek=344 conv=notrunc 2>/dev/null
         printf '\000\002\000\000' |
           dd of="$1" bs=1 seek=348 conv=notrunc 2>/dev/null
+        case "$1" in
+          *.dll|*.DLL)
+            [ "$2" -ge 2048 ] && stamp_logic_exports "$1" ;;
+        esac
       fi
     fi
     if [ "$3" = PK ] && [ "$2" -ge 22 ]; then
@@ -156,44 +205,289 @@ with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
 PYEOF
 }
 # make_elf <path> <bytes>: a structurally real ELF64 shared
-# object (header + one program header inside the file), not
-# magic padded to the floor.
+# object (header + program headers inside the file), not
+# magic padded to the floor, carrying the exact_logic_*
+# dynamic symbols a logic module exports: PT_DYNAMIC with
+# dynsym/dynstr and both hash tables dlsym walks (a loadable
+# .so without them encoded the silent pass where any other
+# cdylib renamed libkoko_logic.so counted as the module).
 make_elf() {
   mkdir -p "$(dirname "$1")"
   python3 - "$1" "$2" <<'PYEOF'
 import struct, sys
 path, size = sys.argv[1], int(sys.argv[2])
 data = bytearray(size)
+names = [b"exact_logic_abi", b"exact_logic_alloc",
+         b"exact_logic_call", b"exact_logic_create",
+         b"exact_logic_dealloc", b"exact_logic_destroy",
+         b"exact_logic_output", b"exact_logic_output_len"]
+def gnu_hash(name):
+    h = 5381
+    for c in name:
+        h = (h * 33 + c) & 0xFFFFFFFF
+    return h
+def elf_hash(name):
+    h = 0
+    for c in name:
+        h = (h << 4) + c
+        g = h & 0xF0000000
+        if g:
+            h ^= g >> 24
+        h &= ~g
+    return h & 0xFFFFFFFF
+# Dynsym order grouped by gnu-hash bucket, as ld emits: the
+# chain walk increments through same-bucket symbols.
+nbuckets = 4
+order = sorted(names, key=lambda n: gnu_hash(n) % nbuckets)
+strtab = b"\0"
+name_off = {}
+for name in order:
+    name_off[name] = len(strtab)
+    strtab += name + b"\0"
+str_at, sym_at = 256, 512
+gnu_at, hash_at, dyn_at = 768, 1024, 1280
 data[0:16] = b"\x7fELF\x02\x01\x01" + b"\0" * 9
 # e_type=DYN, e_machine=x86-64, e_version=1, e_entry=0,
 # e_phoff=64, e_shoff=0, e_flags=0, e_ehsize=64,
-# e_phentsize=56, e_phnum=1, rest 0.
+# e_phentsize=56, e_phnum=2, rest 0.
 struct.pack_into("<HHIQQQIHHHHHH", data, 16,
-                 3, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+                 3, 62, 1, 0, 64, 0, 0, 64, 56, 2, 0, 0, 0)
 # One PT_LOAD covering the file: a zeroed program header
 # (PT_NULL) maps nothing, however real the ELF header looks.
 struct.pack_into("<IIQQQQQQ", data, 64,
                  1, 5, 0, 0, 0, size, size, 0x1000)
+# PT_DYNAMIC: type 2, flags R, offset/vaddr dyn_at.
+struct.pack_into("<IIQQQQQQ", data, 120,
+                 2, 4, dyn_at, dyn_at, dyn_at, 112, 112, 8)
+data[str_at:str_at + len(strtab)] = strtab
+# Dynsym: index 0 is the null symbol; the rest are defined
+# GLOBAL FUNC symbols in the executable load.
+for i, name in enumerate(order):
+    struct.pack_into("<IBBHQQ", data, sym_at + 24 * (i + 1),
+                     name_off[name], (1 << 4) | 2, 0, 1,
+                     0x2000 + 16 * i, 16)
+# .gnu.hash: nbuckets, symoffset=1, bloom_size=1,
+# bloom_shift=6, one bloom word, buckets, chain.
+bloom = 0
+for name in names:
+    h = gnu_hash(name)
+    bloom |= 1 << (h % 64)
+    bloom |= 1 << ((h >> 6) % 64)
+buckets = [0] * nbuckets
+for i, name in enumerate(order):
+    bucket = gnu_hash(name) % nbuckets
+    if buckets[bucket] == 0:
+        buckets[bucket] = i + 1
+struct.pack_into("<IIIIQ", data, gnu_at,
+                 nbuckets, 1, 1, 6, bloom)
+struct.pack_into("<%dI" % nbuckets, data, gnu_at + 24, *buckets)
+for i, name in enumerate(order):
+    last = i + 1 == len(order) or \
+        gnu_hash(order[i + 1]) % nbuckets != \
+        gnu_hash(name) % nbuckets
+    struct.pack_into("<I", data, gnu_at + 24 + 4 * nbuckets + 4 * i,
+                     (gnu_hash(name) & ~1) | (1 if last else 0))
+# .hash: nbucket, nchain, buckets, chain (linked by bucket).
+count = len(names) + 1
+sysv_buckets = [0] * nbuckets
+sysv_chain = [0] * count
+for i, name in enumerate(order):
+    bucket = elf_hash(name) % nbuckets
+    sysv_chain[i + 1] = sysv_buckets[bucket]
+    sysv_buckets[bucket] = i + 1
+struct.pack_into("<II", data, hash_at, nbuckets, count)
+struct.pack_into("<%dI" % nbuckets, data, hash_at + 8,
+                 *sysv_buckets)
+struct.pack_into("<%dI" % count, data, hash_at + 8 + 4 * nbuckets,
+                 *sysv_chain)
+# Dynamic entries: SYMTAB, STRTAB, STRSZ, SYMENT, HASH,
+# GNU_HASH, NULL (vaddr == file offset under the PT_LOAD).
+for i, (tag, val) in enumerate([
+        (6, sym_at), (5, str_at), (10, len(strtab)), (11, 24),
+        (4, hash_at), (0x6FFFFEF5, gnu_at), (0, 0)]):
+    struct.pack_into("<qQ", data, dyn_at + 16 * i, tag, val)
 open(path, "wb").write(bytes(data))
 PYEOF
 }
 # make_macho <path> <bytes>: a structurally real Mach-O 64
-# dylib header (filetype=DYLIB, one load command inside).
+# dylib (filetype=DYLIB, load commands inside), carrying the
+# _exact_logic_* exports a logic module has: LC_SYMTAB +
+# LC_DYSYMTAB external-defined range and the dyld export
+# trie (a loadable dylib without them encoded the silent
+# pass where any other cdylib renamed libkoko_logic.dylib
+# counted as the module).
 make_macho() {
   mkdir -p "$(dirname "$1")"
   python3 - "$1" "$2" <<'PYEOF'
 import struct, sys
 path, size = sys.argv[1], int(sys.argv[2])
 data = bytearray(size)
+names = [b"_exact_logic_abi", b"_exact_logic_alloc",
+         b"_exact_logic_call", b"_exact_logic_create",
+         b"_exact_logic_dealloc", b"_exact_logic_destroy",
+         b"_exact_logic_output", b"_exact_logic_output_len"]
+# Export trie over the names, terminal (flags=0, address).
+def uleb(n):
+    out = bytearray()
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+class Node:
+    def __init__(self):
+        self.terminal = None
+        self.children = {}  # edge label -> Node
+root = Node()
+for i, name in enumerate(names):
+    node = root
+    for ch in name:
+        node = node.children.setdefault(bytes([ch]), Node())
+    node.terminal = 0x1000 + 16 * i
+# Compress single-child chains into edge labels, as ld does.
+def compress(node):
+    children = {}
+    for label, child in node.children.items():
+        while child.terminal is None and len(child.children) == 1:
+            (next_label, child), = child.children.items()
+            label += next_label
+        children[label] = compress(child)
+    node.children = children
+    return node
+root = compress(root)
+def node_bytes(node, offsets):
+    if node.terminal is None:
+        term = b""
+    else:
+        term = uleb(0) + uleb(node.terminal)
+    out = uleb(len(term)) + term + bytes([len(node.children)])
+    for label, child in sorted(node.children.items()):
+        out += label + b"\0" + uleb(offsets[id(child)])
+    return out
+def layout(node, offsets, pos):
+    offsets[id(node)] = pos
+    pos += len(node_bytes(node, offsets))
+    for _label, child in sorted(node.children.items()):
+        pos = layout(child, offsets, pos)
+    return pos
+offsets = {}
+def seed(node):
+    offsets[id(node)] = 0
+    for child in node.children.values():
+        seed(child)
+seed(root)
+for _ in range(8):  # uleb widths settle as offsets settle
+    total = layout(root, offsets, 0)
+trie = bytearray(total)
+def emit(node):
+    raw = node_bytes(node, offsets)
+    trie[offsets[id(node)]:offsets[id(node)] + len(raw)] = raw
+    for child in node.children.values():
+        emit(child)
+emit(root)
+str_at, sym_at, trie_at = 1024, 1280, 1536
+strtab = b"\0"
+name_off = {}
+for name in names:
+    name_off[name] = len(strtab)
+    strtab += name + b"\0"
 # magic (LE 64), cputype x86_64, subtype, filetype=DYLIB,
-# ncmds=1, sizeofcmds=72, flags, reserved.
+# ncmds=4, sizeofcmds=272, flags, reserved.
 struct.pack_into("<IIIIIIII", data, 0,
-                 0xFEEDFACF, 0x01000007, 3, 6, 1, 72, 0, 0)
-# One LC_SEGMENT_64 covering the file: a zeroed load command
-# (cmd=0, cmdsize=0) maps nothing, however real the header.
+                 0xFEEDFACF, 0x01000007, 3, 6, 4, 272, 0, 0)
+# LC_SEGMENT_64 covering the file with one __text section:
+# a zeroed load command (cmd=0, cmdsize=0) maps nothing,
+# however real the header.
 struct.pack_into("<II16sQQQQiiII", data, 32,
-                 0x19, 72, b"__TEXT\0\0\0\0\0\0\0\0\0\0",
-                 0, size, 0, size, 7, 5, 0, 0)
+                 0x19, 152, b"__TEXT\0\0\0\0\0\0\0\0\0\0",
+                 0, size, 0, size, 7, 5, 1, 0)
+struct.pack_into("<16s16sQQIIIIIIII", data, 104,
+                 b"__text\0\0\0\0\0\0\0\0\0\0",
+                 b"__TEXT\0\0\0\0\0\0\0\0\0\0",
+                 0x1000, 0x1000, 0x1000, 4, 0, 0,
+                 0x80000400, 0, 0, 0)
+# LC_SYMTAB, LC_DYSYMTAB (external defined = all 8),
+# LC_DYLD_EXPORTS_TRIE.
+struct.pack_into("<IIIIII", data, 184,
+                 0x2, 24, sym_at, len(names), str_at, len(strtab))
+struct.pack_into("<II18I", data, 208, 0xB, 80,
+                 0, 0, 0, len(names), len(names), 0,
+                 *([0] * 12))
+struct.pack_into("<IIII", data, 288,
+                 0x80000033, 16, trie_at, len(trie))
+data[str_at:str_at + len(strtab)] = strtab
+for i, name in enumerate(names):
+    # nlist64: N_SECT|N_EXT, section 1, value in __text.
+    struct.pack_into("<IBBH Q".replace(" ", ""), data,
+                     sym_at + 16 * i,
+                     name_off[name], 0x0F, 1, 0, 0x1000 + 16 * i)
+data[trie_at:trie_at + len(trie)] = trie
+open(path, "wb").write(bytes(data))
+PYEOF
+}
+# make_font <path> <bytes>: a structurally real sfnt face
+# (offset table, required tables inside the file, table and
+# whole-font checksums correct), padded through the glyf
+# table to <bytes>. Four magic bytes over padding is the
+# garbage face the gates now refuse, so fixtures must not be
+# that.
+make_font() {
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$2" <<'PYEOF'
+import struct, sys
+path, size = sys.argv[1], int(sys.argv[2])
+
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+
+head = bytearray(54)
+struct.pack_into(">I", head, 12, 0x5F0F3CF5)  # head magic
+struct.pack_into(">H", head, 18, 1000)        # unitsPerEm
+maxp = bytearray(32)
+struct.pack_into(">IH", maxp, 0, 0x00010000, 1)  # version, glyphs
+cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + b"\0" * 4
+tables = [
+    (b"OS/2", bytes(96)),
+    (b"cmap", cmap),
+    (b"glyf", b""),  # padded below to reach the size floor
+    (b"head", bytes(head)),
+    (b"hhea", bytes(36)),
+    (b"hmtx", bytes(4)),
+    (b"loca", bytes(8)),
+    (b"maxp", bytes(maxp)),
+    (b"name", struct.pack(">HHH", 0, 0, 6)),
+    (b"post", bytes(32)),
+]
+num = len(tables)
+dir_end = 12 + 16 * num
+fixed = sum((len(raw) + 3) & ~3 for _, raw in tables)
+glyf_len = max(4, size - dir_end - fixed)
+tables = [(tag, bytes(glyf_len) if tag == b"glyf" else raw)
+          for tag, raw in tables]
+data = bytearray()
+entry_selector = num.bit_length() - 1
+search_range = 16 * (1 << entry_selector)
+data += struct.pack(">IHHHH", 0x00010000, num, search_range,
+                    entry_selector, 16 * num - search_range)
+offset = dir_end
+records = []
+for tag, raw in tables:
+    records.append((tag, offset, raw))
+    offset += (len(raw) + 3) & ~3
+for tag, table_off, raw in records:
+    data += struct.pack(">4sIII", tag, checksum(raw),
+                        table_off, len(raw))
+for tag, table_off, raw in records:
+    data += raw + b"\0" * ((-len(raw)) % 4)
+# checkSumAdjustment makes the whole font sum to 0xB1B0AFBA.
+head_off = next(off for tag, off, _ in records if tag == b"head")
+adjustment = (0xB1B0AFBA - checksum(bytes(data))) & 0xFFFFFFFF
+struct.pack_into(">I", data, head_off + 8, adjustment)
 open(path, "wb").write(bytes(data))
 PYEOF
 }
@@ -203,9 +497,7 @@ make_win_fonts() {
   for font in Geist-Regular.ttf Geist-Medium.ttf \
               Geist-SemiBold.ttf Geist-Bold.ttf \
               GeistMono-Regular.ttf; do
-    make_file "$1/fonts/$font" 130000
-    printf '\000\001\000\000' |
-      dd of="$1/fonts/$font" bs=1 conv=notrunc 2>/dev/null
+    make_font "$1/fonts/$font" 130000
   done
   make_text "$1/fonts/OFL.txt" "SIL Open Font License"
 }
@@ -219,14 +511,44 @@ make_koko_exe() {
     "$1/exact-windows.exe" "$1/app.plan" "$1/koko_logic.dll" \
     "$1/fonts" "$1/koko.exe" >/dev/null
 }
-# make_setup <path>: an installer-shaped PE carrying Inno
-# Setup's SetupID, as the appended setup data of a real
-# koko-setup.exe does; a bare MZ fixture here encoded the
-# silent pass where any padded exe counted as the installer.
+# make_setup <path>: an installer-shaped PE with the shape
+# a real koko-setup.exe carries -- .text loader, .rsrc with
+# Inno's Comments line and Koko's VersionInfoDescription
+# (packaging/windows/koko.iss) as UTF-16, then appended
+# setup data past the sections: the 64-byte SetupID field
+# and a payload overlay over the exe floor. A bare MZ
+# fixture (or the SetupID string stamped into section
+# padding) encoded the silent pass where any padded exe --
+# or another app's Inno installer -- counted as Koko's.
 make_setup() {
-  make_file "$1" 1100000 MZ
-  printf 'Inno Setup Setup Data (6.3.0)' |
-    dd of="$1" bs=1 seek=600000 conv=notrunc 2>/dev/null
+  # Loader sections stay small so the ~70 win-real copies
+  # the suite makes do not grow by the overlay floor each:
+  # .text 512..8192, .rsrc 8192..12288, overlay past that.
+  make_file "$1" 1064960 MZ
+  python3 - "$1" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+# COFF at 68: two sections now (.text + .rsrc).
+struct.pack_into("<H", data, 70, 2)
+# .text (header at 328): raw 512..8192.
+struct.pack_into("<II", data, 336, 7680, 0x1000)
+struct.pack_into("<II", data, 344, 7680, 512)
+# .rsrc (header at 368): raw 8192..12288, read-only data.
+data[368:376] = b".rsrc\0\0\0"
+struct.pack_into("<IIII", data, 376, 4096, 0x100000, 4096, 8192)
+struct.pack_into("<I", data, 404, 0x40000040)
+rsrc = ("This installation was built with Inno Setup."
+        .encode("utf-16le") + b"\0\0"
+        + "Koko for Windows (unsigned dev build)"
+        .encode("utf-16le") + b"\0\0")
+data[8192:8192 + len(rsrc)] = rsrc
+# Appended setup data: 64-byte NUL-padded SetupID field at
+# the overlay start (12288), payload padding behind it.
+setup_id = b"Inno Setup Setup Data (6.3.0)"
+data[12288:12288 + 64] = setup_id + b"\0" * (64 - len(setup_id))
+open(path, "wb").write(bytes(data))
+PYEOF
 }
 
 VERIFY="bash $ROOT/scripts/verify-mvp-artifact.sh"
@@ -1049,19 +1371,16 @@ echo "== bundle-windows-exe =="
 # all bundled exit 0 into a koko.exe that only failed on the
 # tester's machine, and the workflow only logs the bundle step.
 bs=$TMP/bundle-src
-make_file "$bs/host.exe" 100000 MZ
-make_file "$bs/app.plan" 50000
-make_file "$bs/koko_logic.dll" 50000 MZ
-make_file "$bs/fonts/Geist-Regular.ttf" 70000
-printf '\000\001\000\000' |
-  dd of="$bs/fonts/Geist-Regular.ttf" bs=1 conv=notrunc 2>/dev/null
-make_text "$bs/fonts/OFL.txt" "SIL Open Font License"
+make_file "$bs/host.exe" 1100000 MZ
+make_file "$bs/app.plan" 200000
+make_file "$bs/koko_logic.dll" 200000 MZ
+make_win_fonts "$bs"
 bundle() { run python3 "$ROOT/scripts/bundle-windows-exe.py" "$@"; }
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/koko.exe"
 expect_status "bundle happy path" 0
 expect_file "bundle output written" "$bs/koko.exe"
-expect_contains "bundle reports entries" "4 bundled entries"
+expect_contains "bundle reports entries" "8 bundled entries"
 # Re-bundling a bundle buries a stale payload under the new one.
 bundle "$bs/koko.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/koko2.exe"
@@ -1072,11 +1391,11 @@ bundle "$bs/host.exe" "$bs/empty.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle empty plan rejected" 2
 expect_no_file "empty plan writes no output" "$bs/out.exe"
-make_file "$bs/bad.dll" 50000 ZZ
+make_file "$bs/bad.dll" 200000 ZZ
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/bad.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle non-MZ dll rejected" 2
-make_file "$bs/bad.exe" 100000 ZZ
+make_file "$bs/bad.exe" 1100000 ZZ
 bundle "$bs/bad.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle non-MZ host rejected" 2
@@ -1164,13 +1483,13 @@ bundle "$bs/host.exe"
 expect_status "bundle usage rejected" 2
 # MZ alone is a DOS stub, not a PE: host and dll both bundled
 # exit 0 and only failed on the tester's machine.
-head -c 100000 /dev/zero > "$bs/mz-only.exe"
+head -c 1100000 /dev/zero > "$bs/mz-only.exe"
 printf 'MZ' | dd of="$bs/mz-only.exe" bs=1 conv=notrunc 2>/dev/null
 bundle "$bs/mz-only.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle MZ-only host rejected" 2
 expect_contains "MZ-only host named" "not a PE image"
-head -c 50000 /dev/zero > "$bs/mz-only.dll"
+head -c 200000 /dev/zero > "$bs/mz-only.dll"
 printf 'MZ' | dd of="$bs/mz-only.dll" bs=1 conv=notrunc 2>/dev/null
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/mz-only.dll" \
   "$bs/fonts" "$bs/out.exe"
@@ -1228,7 +1547,20 @@ for spec in specs:
     exe_image = size.endswith(":exeimg")
     if exe_image:
         size = size[:-7]
+    garbage_font = size.endswith(":garbagefont")
+    if garbage_font:
+        size = size[:-12]
+    # :noexp is the old dll shape (PE structure, no export
+    # directory); :missingexp drops one required name and
+    # :fwdexp forwards one to another dll.
+    dll_variant = ""
+    for suffix in (":noexp", ":missingexp", ":fwdexp"):
+        if size.endswith(suffix):
+            dll_variant = suffix[1:]
+            size = size[:-len(suffix)]
     data = bytearray(int(size))
+    if name.endswith((".txt", ".md")):
+        data = bytearray(b"x" * int(size))
     if name.endswith(".dll"):
         data[0:2] = b"MZ"
         if not mz_only and len(data) >= 512:
@@ -1243,9 +1575,117 @@ for spec in specs:
             struct.pack_into("<H", data, 88, 0x20B)
             struct.pack_into("<H", data, 156, 3)
             data[328:336] = b".text\0\0\0"
-            struct.pack_into("<II", data, 344, len(data) - 512, 512)
+            # vsize/VA/raw size/raw ptr, characteristics
+            # CODE|EXECUTE|READ: the section shape make_file
+            # writes (VA 0 here made the entry a dll whose
+            # section maps nowhere).
+            struct.pack_into("<IIII", data, 336, len(data) - 512,
+                             0x1000, len(data) - 512, 512)
+            struct.pack_into("<I", data, 364, 0x60000020)
+            if dll_variant != "noexp" and len(data) >= 2048:
+                # Same export directory stamp_logic_exports
+                # writes into loose dll fixtures.
+                names = [b"exact_logic_abi",
+                         b"exact_logic_alloc",
+                         b"exact_logic_call",
+                         b"exact_logic_create",
+                         b"exact_logic_dealloc",
+                         b"exact_logic_destroy",
+                         b"exact_logic_output",
+                         b"exact_logic_output_len"]
+                if dll_variant == "missingexp":
+                    names[2] = b"exact_logic_cXll"
+                base_off, base_rva = 512, 0x1000
+                funcs_off = base_off + 40
+                names_off = funcs_off + 4 * len(names)
+                ordinals_off = names_off + 4 * len(names)
+                strings_off = ordinals_off + 2 * len(names)
+                strings = b"koko_logic.dll\0"
+                name_rvas = []
+                for export_name in names:
+                    name_rvas.append(
+                        base_rva + strings_off - base_off
+                        + len(strings))
+                    strings += export_name + b"\0"
+                def rva(off):
+                    return base_rva + off - base_off
+                struct.pack_into("<I", data, 196, 16)
+                struct.pack_into(
+                    "<II", data, 200, base_rva,
+                    strings_off + len(strings) - base_off)
+                struct.pack_into(
+                    "<IIHHIIIIIII", data, base_off,
+                    0, 0, 0, 0, rva(strings_off), 1,
+                    len(names), len(names), rva(funcs_off),
+                    rva(names_off), rva(ordinals_off))
+                for i, name_rva in enumerate(name_rvas):
+                    struct.pack_into(
+                        "<I", data, funcs_off + 4 * i,
+                        base_rva if dll_variant == "fwdexp"
+                        and i == 0 else base_rva + 0x400 + 16 * i)
+                    struct.pack_into(
+                        "<I", data, names_off + 4 * i, name_rva)
+                    struct.pack_into(
+                        "<H", data, ordinals_off + 2 * i, i)
+                data[strings_off:
+                     strings_off + len(strings)] = strings
     if name.endswith((".ttf", ".otf", ".ttc")):
-        data[0:4] = b"\x00\x01\x00\x00"
+        if garbage_font:
+            # Magic over padding: the face that verified real
+            # before the sfnt structure gate.
+            data[0:4] = b"\x00\x01\x00\x00"
+        else:
+            # Same structurally real sfnt make_font writes.
+            def checksum(raw):
+                raw += b"\0" * ((-len(raw)) % 4)
+                return sum(struct.unpack(
+                    ">%dI" % (len(raw) // 4), raw)) & 0xFFFFFFFF
+            head = bytearray(54)
+            struct.pack_into(">I", head, 12, 0x5F0F3CF5)
+            struct.pack_into(">H", head, 18, 1000)
+            maxp = bytearray(32)
+            struct.pack_into(">IH", maxp, 0, 0x00010000, 1)
+            tables = [
+                (b"OS/2", bytes(96)),
+                (b"cmap", struct.pack(">HHHHI", 0, 1, 3, 1, 12)
+                 + b"\0" * 4),
+                (b"glyf", b""),
+                (b"head", bytes(head)),
+                (b"hhea", bytes(36)),
+                (b"hmtx", bytes(4)),
+                (b"loca", bytes(8)),
+                (b"maxp", bytes(maxp)),
+                (b"name", struct.pack(">HHH", 0, 0, 6)),
+                (b"post", bytes(32)),
+            ]
+            num = len(tables)
+            dir_end = 12 + 16 * num
+            fixed = sum((len(raw) + 3) & ~3 for _, raw in tables)
+            glyf_len = max(4, len(data) - dir_end - fixed)
+            tables = [(tag, bytes(glyf_len) if tag == b"glyf"
+                       else raw) for tag, raw in tables]
+            font = bytearray()
+            entry_selector = num.bit_length() - 1
+            search_range = 16 * (1 << entry_selector)
+            font += struct.pack(
+                ">IHHHH", 0x00010000, num, search_range,
+                entry_selector, 16 * num - search_range)
+            offset = dir_end
+            records = []
+            for tag, raw in tables:
+                records.append((tag, offset, raw))
+                offset += (len(raw) + 3) & ~3
+            for tag, table_off, raw in records:
+                font += struct.pack(">4sIII", tag, checksum(raw),
+                                    table_off, len(raw))
+            for tag, table_off, raw in records:
+                font += raw + b"\0" * ((-len(raw)) % 4)
+            head_off = next(off for tag, off, _ in records
+                            if tag == b"head")
+            struct.pack_into(
+                ">I", font, head_off + 8,
+                (0xB1B0AFBA - checksum(bytes(font))) & 0xFFFFFFFF)
+            data[:len(font)] = font
     entries.append((name, bytes(data)))
 payload = b""
 for name, data in entries:
@@ -2361,9 +2801,23 @@ expect_status "collect apk with empty manifest rejected" 1
 expect_contains "collect empty-manifest apk named" "AndroidManifest.xml"
 
 echo "== measure-idle =="
-sleep 5 &
-sleeper=$!
-run bash "$ROOT/scripts/release/measure-idle.sh" "$sleeper" 1 50
+# A fresh sleeper can transiently sit in D state on a loaded CI
+# runner; measure-idle rightly refuses that sample, so retry with a
+# fresh sleeper a few times before judging the idle path.
+sleeper=""
+for _idle_try in 1 2 3; do
+  sleep 5 &
+  sleeper=$!
+  run bash "$ROOT/scripts/release/measure-idle.sh" "$sleeper" 1 50
+  case "$OUT" in
+    *"already in state D"*)
+      kill "$sleeper" 2>/dev/null
+      wait "$sleeper" 2>/dev/null
+      sleeper=""
+      ;;
+    *) break ;;
+  esac
+done
 expect_status "idle sleeper under budget" 0
 expect_contains "idle report" "idle CPU"
 bash -c 'while :; do :; done' &
@@ -3386,6 +3840,10 @@ cp "$TMP/dry-setup-host-copy/exact-windows.exe" \
   "$TMP/dry-setup-host-copy/koko-setup.exe"
 regen_sums "$TMP/dry-setup-host-copy"
 update_manifest_hash "$TMP/dry-setup-host-copy" koko-setup.exe
+setup_new_size=$(wc -c < \
+  "$TMP/dry-setup-host-copy/koko-setup.exe" | tr -d ' ')
+sed -i "s|^  koko-setup.exe  [0-9]* bytes|  koko-setup.exe  $setup_new_size bytes|" \
+  "$TMP/dry-setup-host-copy/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" \
   "$TMP/dry-setup-host-copy"
 expect_status "dry-run host copy as installer forged real" 1
@@ -5194,6 +5652,576 @@ expect_status "ppm missing output dir rejected" 2
 run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
   "$TMP/no-such.ppm" "$TMP/shot.png"
 expect_status "ppm missing input rejected" 2
+# fakedaemon argv: a mistyped profile in argv[3] was ignored
+# (default seed served silently), a non-numeric port
+# tracebacked, and port 0 bound ephemeral while the log
+# claimed 127.0.0.1:0. Wire-level rejections (wrong path,
+# unmasked frames, malformed RPC) live in test_fakedaemon.py.
+for fdargs61 in '44173 full extra' 'abc' '0' '65536' '+44173'; do
+  # shellcheck disable=SC2086
+  run python3 "$ROOT/scripts/parity/fakedaemon.py" $fdargs61
+  expect_status "fakedaemon bad argv rejected: $fdargs61" 2
+done
+# compare.py text chunks were not validated at all and tIME
+# accepted Feb 31 / year 0: identical malformed copies
+# compared as a clean 100% screenshot.
+python3 - "$TMP" <<'PYEOF61'
+import os, struct, sys, zlib
+def chunk(t, p):
+    return struct.pack(">I", len(p)) + t + p + struct.pack(
+        ">I", zlib.crc32(t + p) & 0xFFFFFFFF)
+ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+idat = chunk(b"IDAT", zlib.compress(b"\x00\x01\x02\x03"))
+iend = chunk(b"IEND", b"")
+sig = b"\x89PNG\r\n\x1a\n"
+cases = {
+    "text61.png": chunk(b"tEXt", b"keywordonly"),
+    "ztxt61.png": chunk(b"zTXt", b"k\x00\x00notzlib"),
+    "itxt61.png": chunk(b"iTXt", b"k\x00\x00\x00en\x00k\x00\xff"),
+    "time61.png": chunk(b"tIME", struct.pack(
+        ">HBBBBB", 2026, 2, 31, 0, 0, 0)),
+    "clean61.png": chunk(b"tEXt", b"Comment\x00seeded"),
+}
+for name, extra in cases.items():
+    with open(os.path.join(sys.argv[1], name), "wb") as fh:
+        fh.write(sig + ihdr + extra + idat + iend)
+PYEOF61
+for bad61 in text61 ztxt61 itxt61 time61; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/$bad61.png" "$TMP/clean61.png"
+  expect_status "malformed $bad61 chunk rejected" 2
+done
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/clean61.png" "$TMP/clean61.png"
+expect_status "same-file clean61 still refused" 2
+cp "$TMP/clean61.png" "$TMP/clean61-copy.png"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/clean61.png" "$TMP/clean61-copy.png"
+expect_status "well-formed text chunk passes" 0
+
+echo "== silent-pass gates (round 61) =="
+# Font faces were four magic bytes over padding: a truncated
+# or bit-flipped Geist bundled and verified as a real face
+# while DirectWrite silently fell back to Segoe UI, a bundle
+# missing four of five faces verified real, and the bundler
+# accepted sub-floor plan/dll/host its own verifier rejects.
+cp -R "$bs/fonts" "$bs/garbage-face-fonts"
+make_file "$bs/garbage-face-fonts/Geist-Bold.ttf" 130000
+printf '\000\001\000\000' |
+  dd of="$bs/garbage-face-fonts/Geist-Bold.ttf" bs=1 \
+    conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/garbage-face-fonts" "$bs/out.exe"
+expect_status "bundle magic-over-padding face rejected" 2
+expect_contains "garbage face named" \
+  "not a structurally valid font"
+cp -R "$bs/fonts" "$bs/flipped-face-fonts"
+printf '\377' | dd of="$bs/flipped-face-fonts/Geist-Bold.ttf" \
+  bs=1 seek=60000 conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/flipped-face-fonts" "$bs/out.exe"
+expect_status "bundle bit-flipped face rejected" 2
+expect_contains "bit-flipped face named" "checksum mismatch"
+cp -R "$bs/fonts" "$bs/missing-face-fonts"
+rm "$bs/missing-face-fonts/Geist-Bold.ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/missing-face-fonts" "$bs/out.exe"
+expect_status "bundle missing Geist-Bold rejected" 2
+expect_contains "missing face named" "missing shipped faces"
+cp -R "$bs/fonts" "$bs/no-licence-fonts"
+rm "$bs/no-licence-fonts/OFL.txt"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/no-licence-fonts" "$bs/out.exe"
+expect_status "bundle missing OFL rejected" 2
+expect_contains "missing licence named" "no non-blank OFL.txt"
+make_file "$bs/stub.plan" 50000
+bundle "$bs/host.exe" "$bs/stub.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle sub-floor plan rejected" 2
+expect_contains "sub-floor plan named" "under the 102400-byte floor"
+make_file "$bs/stub.dll" 50000 MZ
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/stub.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle sub-floor dll rejected" 2
+make_file "$bs/stub-host.exe" 100000 MZ
+bundle "$bs/stub-host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle sub-floor host rejected" 2
+# The verifier bundle gate mirrors it: forged bundles with a
+# garbage face, a missing face, or no licence are not real,
+# and a complete forged set still is.
+forge_faces="fonts/Geist-Regular.ttf=130000 \
+fonts/Geist-Medium.ttf=130000 fonts/Geist-SemiBold.ttf=130000 \
+fonts/Geist-Bold.ttf=130000 fonts/GeistMono-Regular.ttf=130000"
+cp -R "$TMP/win-real" "$TMP/win-garbage-face-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-garbage-face-bundle/koko.exe" \
+  "$TMP/win-garbage-face-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/Geist-Medium.ttf=130000 \
+  fonts/Geist-SemiBold.ttf=130000 \
+  fonts/Geist-Bold.ttf=130000:garbagefont \
+  fonts/GeistMono-Regular.ttf=130000 fonts/OFL.txt=100
+verify windows-exact "$TMP/win-garbage-face-bundle"
+expect_status "windows-exact garbage bundled face invalid" 1
+expect_contains "garbage bundled face named" "bad-font-structure"
+cp -R "$TMP/win-real" "$TMP/win-missing-face-bundle"
+forge_bundle "$TMP/win-missing-face-bundle/koko.exe" \
+  "$TMP/win-missing-face-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/Geist-Medium.ttf=130000 \
+  fonts/Geist-SemiBold.ttf=130000 \
+  fonts/GeistMono-Regular.ttf=130000 fonts/OFL.txt=100
+verify windows-exact "$TMP/win-missing-face-bundle"
+expect_status "windows-exact missing bundled face invalid" 1
+expect_contains "missing bundled face named" \
+  "missing-font-face-Geist-Bold.ttf"
+cp -R "$TMP/win-real" "$TMP/win-no-licence-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-no-licence-bundle/koko.exe" \
+  "$TMP/win-no-licence-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 $forge_faces
+verify windows-exact "$TMP/win-no-licence-bundle"
+expect_status "windows-exact licence-less bundle invalid" 1
+expect_contains "licence-less bundle named" "missing-font-licence"
+cp -R "$TMP/win-real" "$TMP/win-full-forge-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-full-forge-bundle/koko.exe" \
+  "$TMP/win-full-forge-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 $forge_faces \
+  fonts/OFL.txt=100
+verify windows-exact "$TMP/win-full-forge-bundle"
+expect_status "windows-exact complete forged bundle real" 0
+# Loose staged face: magic over padding beside a valid bundle.
+cp -R "$TMP/win-real" "$TMP/win-garbage-loose-face"
+make_file "$TMP/win-garbage-loose-face/fonts/Geist-Bold.ttf" 130000
+printf '\000\001\000\000' |
+  dd of="$TMP/win-garbage-loose-face/fonts/Geist-Bold.ttf" bs=1 \
+    conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-garbage-loose-face"
+expect_status "windows-exact garbage loose face invalid" 1
+expect_contains "garbage loose face named" \
+  "bad-font-structure:fonts/Geist-Bold.ttf"
+# Dry-run mirrors both: garbage loose face, and a bundle
+# missing a face with sums/manifest regenerated so only the
+# bundle gate can fail it.
+cp -R "$TMP/win-real" "$TMP/dry-garbage-face"
+make_file "$TMP/dry-garbage-face/fonts/Geist-Bold.ttf" 130000
+printf '\000\001\000\000' |
+  dd of="$TMP/dry-garbage-face/fonts/Geist-Bold.ttf" bs=1 \
+    conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-garbage-face"
+update_manifest_hash "$TMP/dry-garbage-face" fonts/Geist-Bold.ttf
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-garbage-face"
+expect_status "dry-run garbage loose face rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-missing-face"
+forge_bundle "$TMP/dry-missing-face/koko.exe" \
+  "$TMP/dry-missing-face/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/Geist-Medium.ttf=130000 \
+  fonts/Geist-SemiBold.ttf=130000 \
+  fonts/GeistMono-Regular.ttf=130000 fonts/OFL.txt=100
+regen_sums "$TMP/dry-missing-face"
+update_manifest_hash "$TMP/dry-missing-face" koko.exe
+koko_new_size=$(wc -c < "$TMP/dry-missing-face/koko.exe" | tr -d ' ')
+sed -i "s|^  koko.exe  [0-9]* bytes|  koko.exe  $koko_new_size bytes|" \
+  "$TMP/dry-missing-face/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-missing-face"
+expect_status "dry-run missing bundled face rejected" 1
+
+echo "== logic dll exports =="
+# PE structure alone counted any DLL-characteristic image as
+# koko_logic.dll: another cdylib renamed, or this one with
+# its export section zeroed/truncated, bundled and verified
+# real while the host's GetProcAddress(exact_logic_*) refuses
+# it on the tester's machine. Every gate that names the
+# module -- bundler input, verifier loose/bundled/release-lib,
+# dry-run mirror -- must check the export directory.
+cp "$bs/koko_logic.dll" "$bs/noexp.dll"
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$bs/noexp.dll" bs=1 seek=200 conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/noexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll without export directory rejected" 2
+expect_contains "no-export dll named" "no export directory"
+cp "$bs/koko_logic.dll" "$bs/missingexp.dll"
+python3 - "$bs/missingexp.dll" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+at = data.index(b"exact_logic_call\0")
+data[at:at + 16] = b"exact_logic_cXll"
+open(path, "wb").write(bytes(data))
+PYEOF
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/missingexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll missing one export rejected" 2
+expect_contains "missing export named" "exact_logic_call"
+cp "$bs/koko_logic.dll" "$bs/fwdexp.dll"
+# Function table at 552: point exact_logic_abi back into the
+# export directory, the forwarder-string shape.
+printf '\000\020\000\000' |
+  dd of="$bs/fwdexp.dll" bs=1 seek=552 conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/fwdexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll with forwarded export rejected" 2
+expect_contains "forwarded export named" "forwarder"
+cp "$bs/koko_logic.dll" "$bs/unsortedexp.dll"
+python3 - "$bs/unsortedexp.dll" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+first, second = struct.unpack_from("<II", data, 584)
+struct.pack_into("<II", data, 584, second, first)
+open(path, "wb").write(bytes(data))
+PYEOF
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/unsortedexp.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle dll with unsorted exports rejected" 2
+expect_contains "unsorted exports named" "not sorted"
+# Verifier: loose module beside a valid bundle, and the
+# bundled copy itself (missing/forwarder variants).
+cp -R "$TMP/win-real" "$TMP/win-noexp-loose"
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$TMP/win-noexp-loose/koko_logic.dll" bs=1 seek=200 \
+    conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-noexp-loose"
+expect_status "windows-exact loose dll without exports invalid" 1
+expect_contains "loose no-export dll named" \
+  "bad-logic-exports:koko_logic.dll"
+cp -R "$TMP/win-real" "$TMP/win-missingexp-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-missingexp-bundle/koko.exe" \
+  "$TMP/win-missingexp-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:missingexp \
+  $forge_faces fonts/OFL.txt=100
+verify windows-exact "$TMP/win-missingexp-bundle"
+expect_status "windows-exact bundled dll missing export invalid" 1
+expect_contains "bundled missing export named" "bad-dll-exports"
+cp -R "$TMP/win-real" "$TMP/win-fwdexp-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-fwdexp-bundle/koko.exe" \
+  "$TMP/win-fwdexp-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:fwdexp \
+  $forge_faces fonts/OFL.txt=100
+verify windows-exact "$TMP/win-fwdexp-bundle"
+expect_status "windows-exact bundled forwarded export invalid" 1
+expect_contains "bundled forwarded export named" "bad-dll-exports"
+# Release-lib payload wearing the module's name.
+d=$TMP/lib-noexp
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.dll" 200000 MZ
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$d/libkoko_logic.dll" bs=1 seek=200 conv=notrunc 2>/dev/null
+verify release-lib "$d"
+expect_status "release-lib logic dll without exports invalid" 1
+expect_contains "release-lib no-export dll named" \
+  "bad-logic-exports:libkoko_logic.dll"
+# A stray module-named dll in another kind's tree is the
+# same mislabelled bits, not a generic extra payload.
+cp -R "$TMP/mac-real" "$TMP/mac-noexp-dll"
+make_file "$TMP/mac-noexp-dll/koko_logic.dll" 200000 MZ
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$TMP/mac-noexp-dll/koko_logic.dll" bs=1 seek=200 \
+    conv=notrunc 2>/dev/null
+verify macos "$TMP/mac-noexp-dll"
+expect_status "macos stray dll without exports invalid" 1
+expect_contains "stray no-export dll named" \
+  "bad-logic-exports:koko_logic.dll"
+# Dry-run mirrors loose, bundled and release-lib: forged
+# manifests/sums regenerated so only the export gate fails.
+cp -R "$TMP/win-real" "$TMP/dry-noexp-loose"
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$TMP/dry-noexp-loose/koko_logic.dll" bs=1 seek=200 \
+    conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-noexp-loose"
+update_manifest_hash "$TMP/dry-noexp-loose" koko_logic.dll
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-noexp-loose"
+expect_status "dry-run loose dll without exports rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-noexp-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/dry-noexp-bundle/koko.exe" \
+  "$TMP/dry-noexp-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000:noexp \
+  $forge_faces fonts/OFL.txt=100
+regen_sums "$TMP/dry-noexp-bundle"
+update_manifest_hash "$TMP/dry-noexp-bundle" koko.exe
+koko_new_size=$(wc -c < "$TMP/dry-noexp-bundle/koko.exe" | tr -d ' ')
+sed -i "s|^  koko.exe  [0-9]* bytes|  koko.exe  $koko_new_size bytes|" \
+  "$TMP/dry-noexp-bundle/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-noexp-bundle"
+expect_status "dry-run bundled dll without exports rejected" 1
+d=$TMP/dry-lib-noexp
+make_text "$d/README.txt" "dev libraries"
+make_file "$d/libkoko_logic.dll" 200000 MZ
+verify release-lib "$d"
+expect_status "release-lib logic dll with exports real" 0
+printf '\000\000\000\000\000\000\000\000' |
+  dd of="$d/libkoko_logic.dll" bs=1 seek=200 conv=notrunc 2>/dev/null
+regen_sums "$d"
+update_manifest_hash "$d" libkoko_logic.dll
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run release-lib dll without exports rejected" 1
+
+echo "== logic elf/macho symbols + installer identity =="
+# ELF/Mach-O structure alone counted any loadable library
+# renamed libkoko_logic.so/.dylib as the logic module, and
+# the SetupID substring alone counted a marker stamped into
+# section padding and another app's Inno installer as
+# Koko's. The loader evidence is the gate now.
+d=$TMP/lib-elf-nosym
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libkoko_logic.so" 200000
+poke "$d/libkoko_logic.so" 120 '\000\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib logic .so without dynamic rejected" 1
+expect_contains "no-dynamic .so named" \
+  "bad-logic-symbols:libkoko_logic.so"
+d=$TMP/lib-elf-other
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libother.so" 200000
+poke "$d/libother.so" 120 '\000\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib generic .so keeps structural gate" 0
+d=$TMP/lib-elf-versioned
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libkoko_logic.so.1" 200000
+verify release-lib "$d"
+expect_status "release-lib versioned logic .so real" 0
+# One symbol renamed in dynstr, made undefined, hidden, a
+# data object, or pointed outside the executable load: the
+# host's dlsym/exact_logic_call refuses each.
+for variant in renamed undef hidden object outside exec; do
+  d=$TMP/lib-elf-$variant
+  make_text "$d/README.txt" "dev libraries"
+  make_elf "$d/libkoko_logic.so" 200000
+  python3 - "$d/libkoko_logic.so" "$variant" <<'PYEOF'
+import struct, sys
+path, variant = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+if variant == "renamed":
+    at = data.index(b"exact_logic_call\0")
+    data[at:at + 16] = b"exact_logic_cXll"
+elif variant == "exec":
+    struct.pack_into("<H", data, 16, 2)  # ET_EXEC, not DYN
+else:
+    name_off = data.index(b"exact_logic_call\0") - 256
+    for i in range(9):
+        at = 512 + 24 * i
+        if struct.unpack_from("<I", data, at)[0] == name_off:
+            if variant == "undef":
+                struct.pack_into("<H", data, at + 6, 0)
+            elif variant == "hidden":
+                data[at + 5] = 2  # STV_HIDDEN
+            elif variant == "object":
+                data[at + 4] = (1 << 4) | 1  # GLOBAL OBJECT
+            elif variant == "outside":
+                struct.pack_into("<Q", data, at + 8, 0x7FFF0000)
+open(path, "wb").write(bytes(data))
+PYEOF
+  verify release-lib "$d"
+  expect_status "release-lib logic .so $variant rejected" 1
+  expect_contains "logic .so $variant named" \
+    "bad-logic-symbols:libkoko_logic.so"
+done
+# A symtab no hash table reaches resolves nothing: zeroing
+# either table's buckets must fail, not fall back to the
+# other table's say-so.
+for table in gnu sysv; do
+  d=$TMP/lib-elf-nohash-$table
+  make_text "$d/README.txt" "dev libraries"
+  make_elf "$d/libkoko_logic.so" 200000
+  if [ "$table" = gnu ]; then
+    poke "$d/libkoko_logic.so" 792 \
+      '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000'
+  else
+    poke "$d/libkoko_logic.so" 1032 \
+      '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000'
+  fi
+  verify release-lib "$d"
+  expect_status "release-lib logic .so $table hash zeroed rejected" 1
+done
+# A stray module-named .so in another kind's tree is the
+# same mislabelled bits, not a generic extra payload.
+cp -R "$TMP/mac-real" "$TMP/mac-nosym-so"
+make_elf "$TMP/mac-nosym-so/libkoko_logic.so" 200000
+poke "$TMP/mac-nosym-so/libkoko_logic.so" 120 '\000\000\000\000'
+verify macos "$TMP/mac-nosym-so"
+expect_status "macos stray .so without symbols invalid" 1
+expect_contains "stray no-symbol .so named" \
+  "bad-logic-symbols:libkoko_logic.so"
+# Mach-O: no symtab and no trie is another cdylib renamed;
+# trie alone is the stripped real shape and stays real.
+d=$TMP/lib-macho-nosym
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libkoko_logic.dylib" 200000
+poke "$d/libkoko_logic.dylib" 184 '\033\000\000\000'
+poke "$d/libkoko_logic.dylib" 288 '\033\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib logic dylib without symbols rejected" 1
+expect_contains "no-symbol dylib named" \
+  "bad-logic-symbols:libkoko_logic.dylib"
+d=$TMP/lib-macho-stripped
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libkoko_logic.dylib" 200000
+poke "$d/libkoko_logic.dylib" 184 '\033\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib stripped logic dylib (trie) real" 0
+d=$TMP/lib-macho-other
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libother.dylib" 200000
+poke "$d/libother.dylib" 184 '\033\000\000\000'
+poke "$d/libother.dylib" 288 '\033\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib generic dylib keeps structural gate" 0
+# One symbol renamed in the strtab (trie still carries it:
+# the tables disagree), made undefined, or made private.
+for variant in renamed undef private; do
+  d=$TMP/lib-macho-$variant
+  make_text "$d/README.txt" "dev libraries"
+  make_macho "$d/libkoko_logic.dylib" 200000
+  python3 - "$d/libkoko_logic.dylib" "$variant" <<'PYEOF'
+import sys
+path, variant = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+if variant == "renamed":
+    at = data.index(b"_exact_logic_call\0", 1024, 1280)
+    data[at:at + 17] = b"_exact_logic_cXll"
+elif variant == "undef":
+    data[1280 + 32 + 4] = 0x01  # N_EXT|N_UNDF, entry 2
+elif variant == "private":
+    data[1280 + 32 + 4] = 0x1F  # N_PEXT|N_SECT|N_EXT
+open(path, "wb").write(bytes(data))
+PYEOF
+  verify release-lib "$d"
+  expect_status "release-lib logic dylib $variant rejected" 1
+  expect_contains "logic dylib $variant named" \
+    "bad-logic-symbols:libkoko_logic.dylib"
+done
+# A fat dylib whose slice is the real module stays real.
+d=$TMP/lib-macho-fat
+make_text "$d/README.txt" "dev libraries"
+make_macho "$TMP/thin-logic.dylib" 200000
+python3 - "$TMP/thin-logic.dylib" "$d/libkoko_logic.dylib" <<'PYEOF'
+import struct, sys
+thin = open(sys.argv[1], "rb").read()
+hdr = struct.pack(">II", 0xCAFEBABE, 1) + struct.pack(
+    ">IIIII", 0x01000007, 3, 4096, len(thin), 12)
+open(sys.argv[2], "wb").write(
+    hdr + b"\0" * (4096 - len(hdr)) + thin)
+PYEOF
+verify release-lib "$d"
+expect_status "release-lib fat logic dylib real" 0
+# Installer: the SetupID stamped into section padding (the
+# old fixture shape), a payload overlay too small to wrap
+# the build, an unpadded/old-version SetupID field, and
+# another app's Inno installer (Koko's description gone
+# from .rsrc, even copied into the overlay) all verified
+# as koko-setup.exe before.
+cp -R "$TMP/win-real" "$TMP/win-setup-marker-padding"
+make_file "$TMP/win-setup-marker-padding/koko-setup.exe" 1100000 MZ
+printf 'Inno Setup Setup Data (6.3.0)' |
+  dd of="$TMP/win-setup-marker-padding/koko-setup.exe" bs=1 \
+    seek=600000 conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-setup-marker-padding"
+expect_status "windows-exact marker-in-padding installer invalid" 1
+expect_contains "marker-in-padding installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-small-overlay"
+python3 - "$TMP/win-setup-small-overlay/koko-setup.exe" <<'PYEOF'
+import sys
+path = sys.argv[1]
+open(path, "wb").write(open(path, "rb").read()[:1050000])
+PYEOF
+verify windows-exact "$TMP/win-setup-small-overlay"
+expect_status "windows-exact small-overlay installer invalid" 1
+expect_contains "small-overlay installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-unpadded-id"
+poke "$TMP/win-setup-unpadded-id/koko-setup.exe" 12317 'X'
+verify windows-exact "$TMP/win-setup-unpadded-id"
+expect_status "windows-exact unpadded SetupID installer invalid" 1
+expect_contains "unpadded SetupID installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-old-inno"
+printf '(5.5.7)' |
+  dd of="$TMP/win-setup-old-inno/koko-setup.exe" bs=1 \
+    seek=12310 conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-setup-old-inno"
+expect_status "windows-exact Inno 5 installer invalid" 1
+expect_contains "Inno 5 installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-other-app"
+python3 - "$TMP/win-setup-other-app/koko-setup.exe" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+desc = "Koko for Windows (unsigned dev build)".encode("utf-16le")
+at = data.index(desc)
+data[at:at + len(desc)] = \
+    "Othe for Windows (unsigned dev build)".encode("utf-16le")
+# Koko's description copied into the overlay padding does
+# not move it into the version resource.
+data[700000:700000 + len(desc)] = desc
+open(path, "wb").write(bytes(data))
+PYEOF
+verify windows-exact "$TMP/win-setup-other-app"
+expect_status "windows-exact other-app installer invalid" 1
+expect_contains "other-app installer named" \
+  "installer-not-koko:koko-setup.exe"
+# Dry-run mirrors ELF, Mach-O and installer identity:
+# forged manifests/sums regenerated so only the identity
+# gate fails.
+d=$TMP/dry-lib-elf-nosym
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libkoko_logic.so" 200000
+verify release-lib "$d"
+expect_status "release-lib logic .so with symbols real" 0
+poke "$d/libkoko_logic.so" 120 '\000\000\000\000'
+regen_sums "$d"
+update_manifest_hash "$d" libkoko_logic.so
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run logic .so without symbols rejected" 1
+d=$TMP/dry-lib-macho-nosym
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libkoko_logic.dylib" 200000
+verify release-lib "$d"
+expect_status "release-lib logic dylib with symbols real" 0
+poke "$d/libkoko_logic.dylib" 184 '\033\000\000\000'
+poke "$d/libkoko_logic.dylib" 288 '\033\000\000\000'
+regen_sums "$d"
+update_manifest_hash "$d" libkoko_logic.dylib
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run logic dylib without symbols rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-setup-other-app"
+python3 - "$TMP/dry-setup-other-app/koko-setup.exe" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+desc = "Koko for Windows (unsigned dev build)".encode("utf-16le")
+at = data.index(desc)
+data[at:at + len(desc)] = \
+    "Othe for Windows (unsigned dev build)".encode("utf-16le")
+open(path, "wb").write(bytes(data))
+PYEOF
+regen_sums "$TMP/dry-setup-other-app"
+update_manifest_hash "$TMP/dry-setup-other-app" koko-setup.exe
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-setup-other-app"
+expect_status "dry-run other-app installer rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-setup-marker-padding"
+make_file "$TMP/dry-setup-marker-padding/koko-setup.exe" 1100000 MZ
+printf 'Inno Setup Setup Data (6.3.0)' |
+  dd of="$TMP/dry-setup-marker-padding/koko-setup.exe" bs=1 \
+    seek=600000 conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-setup-marker-padding"
+update_manifest_hash "$TMP/dry-setup-marker-padding" koko-setup.exe
+setup_new_size=$(wc -c < \
+  "$TMP/dry-setup-marker-padding/koko-setup.exe" | tr -d ' ')
+sed -i "s|^  koko-setup.exe  [0-9]* bytes|  koko-setup.exe  $setup_new_size bytes|" \
+  "$TMP/dry-setup-marker-padding/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" \
+  "$TMP/dry-setup-marker-padding"
+expect_status "dry-run marker-in-padding installer rejected" 1
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot

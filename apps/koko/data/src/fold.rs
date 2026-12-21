@@ -168,6 +168,13 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::HistorySearch(page) => {
+                    // The cleared palette query's in-flight
+                    // answer must not repopulate its results
+                    // or cursor.
+                    if std::mem::take(&mut self.search_stale_answer) {
+                        self.announce();
+                        continue;
+                    }
                     let hits = dedupe_by_id(
                         page.threads
                             .into_iter()
@@ -332,7 +339,18 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::M8CallFailed { method, message } => {
-                    if method == koko_protocol::projects::methods::GIT_LOG {
+                    // A cleared search's in-flight failure
+                    // settles nothing and paints no error
+                    // over the cleared surface.
+                    if (method == koko_protocol::projects::methods::NOTES_SEARCH
+                        && std::mem::take(&mut self.m8_note_search_stale_answer))
+                        || (method == koko_protocol::projects::methods::THREADS_SEARCH
+                            && std::mem::take(&mut self.search_stale_answer))
+                        || (method == koko_protocol::projects::methods::THREADS_FIND
+                            && std::mem::take(&mut self.shell.find.stale_answer))
+                    {
+                        self.announce();
+                    } else if method == koko_protocol::projects::methods::GIT_LOG {
                         // Clear loading; paging keeps has_more
                         // and its offset, so the footer retries
                         // the same page.
@@ -691,12 +709,23 @@ impl Koko {
                     // newer ask's.
                     let base = self.surface_tag_current(&tag);
                     if tag.starts_with("pr.detail:") {
-                        if let Some((project, number)) = base.as_deref().and_then(pr_detail_tag)
-                            && let Ok(detail) =
-                                koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
-                            && let Some(detail) = canonical_pr_detail(detail, number)
-                        {
-                            self.pr_details.insert((project, number), detail);
+                        if let Some((project, number)) = base.as_deref().and_then(pr_detail_tag) {
+                            match koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
+                                .ok()
+                                .and_then(|detail| canonical_pr_detail(detail, number))
+                            {
+                                Some(detail) => {
+                                    self.pr_details.insert((project, number), detail);
+                                }
+                                // An unreadable detail (or one
+                                // naming another PR) settles
+                                // like the failure fold: left
+                                // marked requested, no later
+                                // transcript fold ever retries.
+                                None => {
+                                    self.pr_requested.remove(&(project, number));
+                                }
+                            }
                         }
                         self.announce();
                     } else if tag.starts_with("visual.frame:") {
@@ -704,32 +733,54 @@ impl Koko {
                             .as_deref()
                             .and_then(|base| base.strip_prefix("visual.frame:"))
                             .and_then(canonical_id);
-                        if let Some(visual_id) = visual_id
-                            && let Ok(frame) =
+                        if let Some(visual_id) = visual_id {
+                            let url =
                                 koko_protocol::surfaces::VisualFrameResult::deserialize(&result)
-                            && let Ok(endpoint) = self.endpoint()
-                        {
-                            let base = daemon_http_base(&endpoint.ws_url);
-                            let frame_url = frame.url.trim();
-                            let ticket = frame.ticket.trim();
-                            let url = if frame_url.starts_with("http://")
-                                || frame_url.starts_with("https://")
-                            {
-                                Some(frame_url.to_string())
-                            } else if frame_url.starts_with('/') {
-                                Some(format!("{base}{frame_url}"))
-                            } else if !frame_url.is_empty() {
-                                Some(format!("{base}/{frame_url}"))
-                            } else if !ticket.is_empty() {
-                                Some(format!(
-                                    "{base}/visual-frame/{}",
-                                    url_encode(ticket).replace('/', "%2F")
-                                ))
-                            } else {
-                                None
-                            };
-                            if let Some(url) = url {
-                                self.visual_urls.insert(visual_id, url);
+                                    .ok()
+                                    .and_then(|frame| {
+                                        let endpoint = self.endpoint().ok()?;
+                                        let base = daemon_http_base(&endpoint.ws_url);
+                                        let frame_url = frame.url.trim();
+                                        let ticket = frame.ticket.trim();
+                                        if frame_url.starts_with("http://")
+                                            || frame_url.starts_with("https://")
+                                        {
+                                            Some(frame_url.to_string())
+                                        } else if frame_url.starts_with('/') {
+                                            Some(format!("{base}{frame_url}"))
+                                        } else if !frame_url.is_empty() {
+                                            Some(format!("{base}/{frame_url}"))
+                                        } else if !ticket.is_empty() {
+                                            Some(format!(
+                                                "{base}/visual-frame/{}",
+                                                url_encode(ticket).replace('/', "%2F")
+                                            ))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                            match url {
+                                Some(url) => {
+                                    self.visual_urls.insert(visual_id, url);
+                                }
+                                // An answer naming no frame (or
+                                // one this build cannot read)
+                                // folded nowhere: the press
+                                // looked ignored and the row
+                                // kept no way to say why. Settle
+                                // like the failure fold; a frame
+                                // already shown stays.
+                                None => {
+                                    self.shell_push_toast(
+                                        store,
+                                        shell_ui::ToastKind::Notice,
+                                        "Unable to load visual".to_string(),
+                                        "The daemon returned no visual frame.".to_string(),
+                                        self.selected_id.clone(),
+                                        shell_ui::ToastAction::None,
+                                        Some(shell_ui::DEFAULT_TOAST_TTL_MS),
+                                    );
+                                }
                             }
                         }
                         self.announce();
@@ -761,6 +812,32 @@ impl Koko {
                         // failure clears nothing: the retry it
                         // was superseded by is still in flight.
                         self.pr_requested.remove(&key);
+                    }
+                    if tag.starts_with("visual.frame:") {
+                        // No failure arm anywhere: a refused
+                        // frame press looked ignored. A stale
+                        // failure (superseded re-open) stays
+                        // silent, as its success would.
+                        let current = self
+                            .surface_tag_current(&tag)
+                            .as_deref()
+                            .and_then(|base| base.strip_prefix("visual.frame:"))
+                            .and_then(canonical_id);
+                        if current.is_some() {
+                            self.shell_push_toast(
+                                store,
+                                shell_ui::ToastKind::Notice,
+                                "Unable to load visual".to_string(),
+                                if message.trim().is_empty() {
+                                    "The visual could not be opened.".to_string()
+                                } else {
+                                    message.clone()
+                                },
+                                self.selected_id.clone(),
+                                shell_ui::ToastAction::None,
+                                Some(shell_ui::DEFAULT_TOAST_TTL_MS),
+                            );
+                        }
                     }
                     if tag.starts_with("secrets.")
                         || tag == crate::requests::LOGIN_HANDOFF_TAG
@@ -894,8 +971,11 @@ impl Koko {
                 }
                 LinkEvent::ThreadFind { thread_id, result } => {
                     // Typed path folds into the same find state the
-                    // surface call uses; stale threads are dropped.
-                    if same_id(&self.shell.find.thread_id, &thread_id)
+                    // surface call uses; stale threads are dropped,
+                    // as is the cleared query's in-flight answer.
+                    if std::mem::take(&mut self.shell.find.stale_answer) {
+                        self.announce();
+                    } else if same_id(&self.shell.find.thread_id, &thread_id)
                         || self
                             .selected_id
                             .as_deref()
@@ -914,7 +994,10 @@ impl Koko {
                     result,
                 } => {
                     // Append only; the current hit stays put.
-                    if self.fold_thread_find_page_event(&thread_id, offset, &result) {
+                    // The cleared query's page drops likewise.
+                    if std::mem::take(&mut self.shell.find.stale_answer)
+                        || self.fold_thread_find_page_event(&thread_id, offset, &result)
+                    {
                         self.announce();
                     }
                 }

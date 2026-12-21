@@ -80,7 +80,15 @@ impl Koko {
             return Vec::new();
         }
         let provider = self.active_target().provider;
-        let key = format!("{}/{}", provider.kind, provider.instance);
+        // A blank kind names no provider: the link drops
+        // that call, so marking it requested would wedge
+        // the chip exactly like the offline case. The key
+        // is canonical, as the answer fold keys it; a
+        // padded spelling keyed a slot no answer fills.
+        let Some(kind) = crate::canonical_id(&provider.kind) else {
+            return Vec::new();
+        };
+        let key = format!("{kind}/{}", provider.instance.trim());
         if self.composer.catalogs.contains_key(&key) || !self.composer.catalog_requested.insert(key)
         {
             return Vec::new();
@@ -92,12 +100,12 @@ impl Koko {
 
     /// Provider status for a kind (account catalog preferred).
     pub fn status_for(&self, provider: &ProviderInstance) -> Option<&ProviderStatus> {
-        let key = format!("{}/{}", provider.kind, provider.instance);
+        let key = format!("{}/{}", provider.kind.trim(), provider.instance.trim());
         self.composer.catalogs.get(&key).or_else(|| {
             self.composer
                 .providers
                 .iter()
-                .find(|p| p.kind == provider.kind)
+                .find(|p| crate::same_id(&p.kind, &provider.kind))
         })
     }
 

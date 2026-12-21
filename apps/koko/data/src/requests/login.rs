@@ -231,10 +231,14 @@ impl Koko {
             return;
         }
         state.catching = false;
+        // A whitespace-only url is no url: untrimmed it
+        // read as a ready link and suppressed the
+        // paste-the-address fallback.
         state.url = result
             .get("url")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
+            .trim()
             .to_string();
         state.fallback = if state.url.is_empty() {
             Some(CallbackFallback::Unreachable)
