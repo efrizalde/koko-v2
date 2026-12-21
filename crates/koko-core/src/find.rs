@@ -338,6 +338,15 @@ fn fold_char(ch: char) -> char {
     match ch {
         '\u{3c2}' => '\u{3c3}',
         '\u{b5}' => '\u{3bc}',
+        // Long s and the Greek symbol variants fold to
+        // their letters in caseless matching too.
+        '\u{17f}' => 's',
+        '\u{3d0}' => '\u{3b2}',
+        '\u{3d5}' => '\u{3c6}',
+        '\u{3d6}' => '\u{3c0}',
+        '\u{3f0}' => '\u{3ba}',
+        '\u{3d1}' | '\u{3f1}' => '\u{3c1}',
+        '\u{3f5}' => '\u{3b5}',
         _ => ch.to_lowercase().next().unwrap_or(ch),
     }
 }
@@ -778,6 +787,33 @@ mod tests {
         assert_eq!(
             highlight_ranges("οδος", "οδοσ", CaseSensitivity::Sensitive),
             Vec::new()
+        );
+    }
+
+    #[test]
+    fn highlight_fold_unifies_long_s_and_greek_symbols() {
+        // Caseless matching folds long s to s and the Greek
+        // symbol variants to their letters; plain lowercase
+        // leaves every one of these distinct.
+        assert_eq!(
+            highlight_ranges("\u{17f}ecret", "s", CaseSensitivity::Insensitive),
+            vec![(0, 1)]
+        );
+        assert_eq!(
+            highlight_ranges(
+                "\u{3d1} \u{3d5} \u{3d6}",
+                "\u{3c1}",
+                CaseSensitivity::Insensitive
+            ),
+            vec![(0, 1)]
+        );
+        assert_eq!(
+            highlight_ranges("\u{3d5}", "\u{3c6}", CaseSensitivity::Insensitive),
+            vec![(0, 1)]
+        );
+        assert_eq!(
+            highlight_ranges("\u{3d6}", "\u{3c0}", CaseSensitivity::Insensitive),
+            vec![(0, 1)]
         );
     }
 

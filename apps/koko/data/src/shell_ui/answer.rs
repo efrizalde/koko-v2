@@ -423,7 +423,14 @@ impl Koko {
                     }));
                 }
             }
-            "sessionsClose" => self.shell.sessions.open = false,
+            "sessionsClose" => {
+                // Closing abandons a resume in flight; its
+                // answer must not select over whatever the
+                // user does next or reopen the dialog state.
+                self.invalidate_surface("sessions.resume");
+                self.shell.sessions.dialog.opening = false;
+                self.shell.sessions.open = false;
+            }
             "sessionsSearch" => {
                 if let Some(query) = arg_str_opt(args, 0) {
                     self.shell.sessions.dialog.query = query;
@@ -660,7 +667,10 @@ impl Koko {
             }
             "newSpaceOpen" => {
                 // Rail "+" opens the same name entry as the
-                // project menu, with no project to move.
+                // project menu, with no project to move. It
+                // abandons the previous entry's ask like
+                // `shell_new_space_open` does.
+                self.invalidate_surface("spaces.create");
                 self.shell.new_space = Some(NewSpaceUi {
                     project_id: String::new(),
                     name: String::new(),
@@ -675,7 +685,10 @@ impl Koko {
                 }
             }
             "newSpaceCommit" => frames.extend(self.shell_new_space_commit()),
-            "newSpaceCancel" => self.shell.new_space = None,
+            "newSpaceCancel" => {
+                self.invalidate_surface("spaces.create");
+                self.shell.new_space = None;
+            }
             "machineRow" => frames.extend(self.shell_machine_row_press(store)),
             "machinePick" => {
                 if let Some(id) = arg_str_opt(args, 0)
@@ -716,7 +729,11 @@ impl Koko {
                 }
             }
             "forkConfirm" => frames.extend(self.shell_fork_confirm()),
-            "forkClose" => self.shell.fork = None,
+            "forkClose" => {
+                self.invalidate_surface("fork.note");
+                self.invalidate_surface("fork.confirm");
+                self.shell.fork = None;
+            }
             "worktreeForce" => {
                 if let Some(worktree) = &mut self.shell.worktree
                     && let Some(value) = crate::settings_ui::arg_bool_opt(args, 0)

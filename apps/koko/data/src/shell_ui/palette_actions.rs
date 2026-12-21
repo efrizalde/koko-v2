@@ -374,9 +374,14 @@ impl Koko {
                     opening_text: text.to_string(),
                 });
                 let value = serde_json::to_value(&params).unwrap_or(Json::Null);
+                // Tagged: a second send replaces the pending
+                // slot, and this answer must not consume the
+                // newer pending (resending its text to this
+                // winner) or select over it.
+                let tag = self.tagged_surface("coordinator.open");
                 frames.extend(
                     self.link
-                        .surface_call("coordinator.open", methods::coordinator::OPEN, value)
+                        .surface_call(&tag, methods::coordinator::OPEN, value)
                         .send,
                 );
             }
@@ -447,13 +452,10 @@ impl Koko {
             permission_mode: mode,
         };
         let value = serde_json::to_value(&params).unwrap_or(Json::Null);
+        let tag = self.tagged_surface("coordinator.switch");
         frames.extend(
             self.link
-                .surface_call(
-                    "coordinator.switch",
-                    methods::coordinator::SWITCH_HARNESS,
-                    value,
-                )
+                .surface_call(&tag, methods::coordinator::SWITCH_HARNESS, value)
                 .send,
         );
         frames
@@ -614,6 +616,10 @@ impl Koko {
 
     /// Opens the resume-sessions dialog.
     pub fn shell_sessions_open(&mut self, project_id: Option<String>) -> Vec<String> {
+        // Reopening abandons a resume still in flight: its
+        // answer must not close this dialog or select the
+        // session picked in the one since left.
+        self.invalidate_surface("sessions.resume");
         self.shell.sessions.open = true;
         self.shell.sessions.scoped = project_id.is_some();
         self.shell.sessions.project = project_id;
@@ -691,9 +697,10 @@ impl Koko {
                 if let Some(project_id) = project_id {
                     params["project_id"] = json!(project_id);
                 }
+                let tag = self.tagged_surface("sessions.resume");
                 frames.extend(
                     self.link
-                        .surface_call("sessions.resume", methods::sessions::RESUME, params)
+                        .surface_call(&tag, methods::sessions::RESUME, params)
                         .send,
                 );
             }

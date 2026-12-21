@@ -19,6 +19,21 @@ fn surface_generation_key(base: &str) -> &str {
         // so an older answer cannot repaint the machines
         // (or clear a code shown since) over the newer.
         "settings.network.changed" => "settings.network.status",
+        // The coordinator harness slot: a switch and a
+        // redo-setup both replace the coordinator thread,
+        // so whichever was asked later supersedes the
+        // other (a stale setup must not select its thread
+        // over a newer switch, nor paint its error).
+        "coordinator.setup" => "coordinator.switch",
+        // The space name entry is one slot whether it
+        // creates or renames: a stale answer must not take
+        // or clear the entry opened since it was asked
+        // (moving that entry's project into the old space).
+        "spaces.update" => "spaces.create",
+        // Archive and its undo are one slot: an archive
+        // answer landing after the undo must not resurrect
+        // the archived bar, and vice versa.
+        "threads.unarchive" => "threads.archive",
         "settings.daemon_update.status"
         | "settings.daemon_update.check"
         | "settings.daemon_update.run" => "settings.daemon_update",

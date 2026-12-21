@@ -186,6 +186,8 @@ mod shell_text_bogus_tests;
 #[cfg(test)]
 mod stale_confirm_tests;
 #[cfg(test)]
+mod stale_dialog_tests;
+#[cfg(test)]
 mod stale_editor_tests;
 #[cfg(test)]
 mod stale_fold_tests;

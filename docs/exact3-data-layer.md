@@ -1,8 +1,16 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `2e40413`
-(CI run 50730295908 success 10/10;
-round 85 merged at `2e40413` — docs57 `25a1b7e`,
+State as of 2026-12-21 at integration HEAD `b26eb5c`
+(CI run 50737126645 success 10/10;
+round 86 merged at `b26eb5c` — docs58 `7b938ca`,
+testscore60 `342114e` (foreign events, split utf8,
+privacy value leaks), tests70 `0d8c11e` (stale
+projects.add picker answers drop); MVP run
+50724873513 success; popover/transcript-pitch
+main-chat slices and quality40 scripts slice in
+flight, not merged; transcript ~85.5% remains the
+largest parity gap; round 85 merged at `2e40413`
+— docs57 `25a1b7e`,
 testscore59 `2271ea6` (sigma fold, table escapes,
 ghost terminal toast), tests69 `e0d5753`
 (stale list/status answers drop); round 84 merged

@@ -1,9 +1,17 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `2e40413`; CI is 10 jobs including `cargo-deny`
-> (CI run 50730295908 success, all 10 passing;
-> round 85 merged at `2e40413` — docs57 `25a1b7e`,
+> HEAD `b26eb5c`; CI is 10 jobs including `cargo-deny`
+> (CI run 50737126645 success, all 10 passing;
+> round 86 merged at `b26eb5c` — docs58 `7b938ca`,
+> testscore60 `342114e` (foreign events, split utf8,
+> privacy value leaks), tests70 `0d8c11e` (stale
+> projects.add picker answers drop); MVP run
+> 50724873513 success; popover/transcript-pitch
+> main-chat slices and quality40 scripts slice in
+> flight, not merged; transcript ~85.5% remains the
+> largest parity gap; round 85 merged at `2e40413`
+> — docs57 `25a1b7e`,
 > testscore59 `2271ea6` (sigma fold, table escapes,
 > ghost terminal toast), tests69 `e0d5753`
 > (stale list/status answers drop); round 84 merged

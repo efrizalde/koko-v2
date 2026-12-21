@@ -461,6 +461,85 @@ fn secret_scan_unicode_boundaries_and_url_authority() {
 }
 
 #[test]
+fn secret_assignment_name_must_be_a_component() {
+    let value = fake_key(40, 21);
+    // `KEY` buried in an ordinary word is not a key
+    // assignment, however random the value looks.
+    for name in ["MONKEY", "TURKEY", "HOCKEY", "betoken"] {
+        assert!(find_secret(&format!("{name}={value}")).is_none(), "{name}");
+    }
+    // Component and compound spellings still catch.
+    for name in ["API_KEY", "apiKey", "APIKEY", "authToken", "AUTHTOKEN"] {
+        let found = find_secret(&format!("{name}={value}")).expect(name);
+        assert_eq!(found.value, value, "{name}");
+    }
+    // A digit-led name is not an environment variable.
+    assert!(find_secret(&format!("123KEY={value}")).is_none());
+    // Trailing sentence/code punctuation is not part of
+    // the stored value.
+    for tail in [";", ",", ")"] {
+        let found = find_secret(&format!("ACME_TOKEN={value}{tail} next")).expect(tail);
+        assert_eq!(found.value, value, "{tail}");
+    }
+    // A Windows path assigned to a key-ish name is a path.
+    assert!(find_secret(&format!("ACME_KEY=C:\\Users\\grope\\{value}")).is_none());
+}
+
+#[test]
+fn secret_export_and_url_trailing_punctuation() {
+    let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
+    // `export` must be its own word: `notexport` keeps its
+    // head when the secret is replaced by the stored token.
+    let text = format!("notexport ANTHROPIC_API_KEY={anthropic}");
+    let found = find_secret(&text).expect("anthropic");
+    assert_eq!(
+        found.replace_with_stored(&text, "ANTHROPIC_API_KEY"),
+        "notexport $ANTHROPIC_API_KEY"
+    );
+    let text = format!("cmd; export ANTHROPIC_API_KEY={anthropic}");
+    let found = find_secret(&text).expect("anthropic");
+    assert_eq!(
+        found.replace_with_stored(&text, "ANTHROPIC_API_KEY"),
+        "cmd; $ANTHROPIC_API_KEY"
+    );
+    // Sentence punctuation after a credentialed URL is not
+    // part of the stored URL.
+    let found = find_secret("(see https://user:s3cret-pw@example.com/x).").expect("url");
+    assert_eq!(found.value, "https://user:s3cret-pw@example.com/x");
+    // Placeholder passwords spelled as variable references
+    // or common stand-ins are not secrets.
+    for password in ["$DB_PASSWORD", "%DB_PASSWORD%", "password123", "letmein"] {
+        let text = format!("postgres://user:{password}@localhost/db");
+        assert!(find_secret(&text).is_none(), "{text}");
+    }
+    // Acronym boundaries split in env names.
+    assert_eq!(to_env_name("APIKey").as_deref(), Some("API_KEY"));
+    assert_eq!(
+        to_env_name("HTTPSConnection").as_deref(),
+        Some("HTTPS_CONNECTION")
+    );
+}
+
+#[test]
+fn secret_pem_header_must_name_a_private_key() {
+    // A certificate block in front of a private key does
+    // not swallow the certificate into the secret value.
+    let text = "-----BEGIN CERTIFICATE-----\nMIIBcertbody\n-----END CERTIFICATE-----\n\
+                -----BEGIN PRIVATE KEY-----\nMIIEkeybody\n-----END PRIVATE KEY-----";
+    let found = find_secret(text).expect("private key");
+    assert!(
+        found.value.starts_with("-----BEGIN PRIVATE KEY-----"),
+        "{}",
+        found.value
+    );
+    assert!(!found.value.contains("CERTIFICATE"), "{}", found.value);
+    // An alg=none JWT (empty signature) still carries claims.
+    let jwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ.";
+    let found = find_secret(&format!("token {jwt} end")).expect("jwt");
+    assert_eq!(found.provider, "a JWT");
+}
+
+#[test]
 fn secret_kept_value_does_not_mask_a_second_secret() {
     use std::collections::BTreeSet;
     let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));

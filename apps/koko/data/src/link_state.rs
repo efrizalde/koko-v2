@@ -318,6 +318,28 @@ impl Koko {
             self.shell_sessions_finish();
         }
         self.shell.sessions.dialog.opening = false;
+        // Dialog mutations whose answers died with the
+        // socket: a late fold after reconnect must not
+        // consume a retry's pending slot, close a reopened
+        // dialog/sheet/entry, clear a retry's busy flag, or
+        // select over the current thread. The retry re-asks
+        // under a fresh generation.
+        for surface in [
+            "coordinator.open",
+            "coordinator.switch",
+            "sessions.resume",
+            "spaces.create",
+            "fork.confirm",
+            "github.pr.create",
+            "dock.commit",
+            "threads.release",
+            "threads.archive",
+        ] {
+            self.invalidate_surface(surface);
+        }
+        if let Some(entry) = &mut self.shell.new_space {
+            entry.sending = false;
+        }
         self.shell.coord_pending = None;
         self.shell.coord_refreshing = false;
         self.shell.find.state.loading = false;

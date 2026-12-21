@@ -276,7 +276,7 @@ impl Koko {
 
     /// Commits and pushes the working tree (`git.commit`).
     pub fn shell_changes_commit(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.as_deref() else {
+        let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
         let ready = self
@@ -289,9 +289,10 @@ impl Koko {
             return Vec::new();
         }
         self.shell.changes.commit_busy = true;
+        let tag = self.tagged_surface("dock.commit");
         self.link
             .surface_call(
-                "dock.commit",
+                &tag,
                 methods::git::COMMIT,
                 json!({ "thread_id": thread_id }),
             )
@@ -301,7 +302,7 @@ impl Koko {
     /// Opens the branch PR tab, or creates the PR when none
     /// exists yet (`github.pr.create`).
     pub fn shell_changes_pr(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.as_deref() else {
+        let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
         if let Some(number) = self
@@ -323,9 +324,10 @@ impl Koko {
             return Vec::new();
         }
         self.shell.changes.pr_busy = true;
+        let tag = self.tagged_surface("github.pr.create");
         self.link
             .surface_call(
-                "github.pr.create",
+                &tag,
                 methods::github::PR_CREATE,
                 json!({ "thread_id": thread_id }),
             )
