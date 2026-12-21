@@ -117,8 +117,8 @@ upload body_from -> 13 line-clamp -> 14 indeterminate
 progress paint -> 15 IME/mid-text editing -> 16 Geist/
 DirectWrite capture parity -> 17 symbol tint, http(s) images,
 multi-run measure -> 18 editor authored fonts, inline Svg
-bound paint, baseline verdict.
-1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, and 18 have
+bound paint, baseline verdict -> 19 inline-code chip paint.
+1, 4, 3, 2, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, and 19 have
 landed, including live daemon-event refresh via the
 announce transport (koko-data/koko-logic now build
 against fork rev `a6be2ba2be`, slice 15): staged daemon
@@ -550,5 +550,35 @@ fork diff minimal for rebase.
     koko-windows-host). Still named: redirecting image
     URLs, seed/state capture deltas (transcript scroll
     ~one turn, sidebar Alpha expanded, empty model-picker
-    popover, unpainted inline-code chip). Device-untested;
-    no parity claim follows.
+    popover, unpainted inline-code chip — since resolved by
+    slice 19). Device-untested; no parity claim follows.
+
+19. Inline-code chip paint: SLICE LANDED on fork branch
+    feat/code-chip-paint (83ca436e8, off bb30a5e2f7; merge to
+    koko-windows-host pending coordinator). Root cause was
+    host-side, not the contract: outside the macOS reader
+    (`exact_mac_markdown`), `markup="markdown"` text flattened
+    to plain displayed text with no runs, so inline code lost
+    its mono face and chip entirely — the seeded transcript's
+    unpainted chip. Pieces now mark inline code (not code
+    blocks), the companion carries its UTF-16 spans into the
+    displayed text (`markdown_code`, the decorations pattern),
+    measure splits it into a mono run at the reader's 0.92
+    scale so wrap matches paint, and the Windows label painter
+    re-faces the span (Geist Mono via generic stack 6) and
+    paints the chip under the glyphs: ink at 10/255 alpha for
+    the ground (≈ surface.code on both schemes), 18/255
+    hairline border (≈ border.hairline), 4px radius, 3px
+    side padding into the surrounding space, height 1.3em
+    centred in the line box, one rect per visual line.
+    Proven locally: exact-markdown pieces test (inline vs
+    block), core-engine measure test (mono run split);
+    labels::inline_code_spans_split_the_displayed_text rides
+    the MVP fork-tests `labels::` + `--lib inline_` filters
+    on windows-latest (no local windows compile: cc deps
+    need lib.exe). No data/logic pin bump: host/engine paint
+    only, module ABI unchanged (pin stays a6be2ba2be; host
+    floats on koko-windows-host). Bold/italic/link runs in
+    prose still flatten — only the code chip is carried.
+    Device-untested; seeded recapture owed after merge, no
+    parity claim follows.
