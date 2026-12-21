@@ -192,10 +192,15 @@ impl Koko {
         if let Some(state) = &mut self.requests.login {
             state.catching = true;
         }
+        // Generation-tagged: a newer login's catch
+        // supersedes this one, whose late answer must not
+        // link its URL (or paint its fallback) on the new
+        // card. The method name stays bare.
+        let tag = self.tagged_surface(LOGIN_HANDOFF_TAG);
         let frames = self
             .link
             .surface_call(
-                LOGIN_HANDOFF_TAG,
+                &tag,
                 LOGIN_HANDOFF_TAG,
                 serde_json::json!({
                     "machine_id": machine_id,

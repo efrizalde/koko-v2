@@ -265,3 +265,200 @@ fn stale_panel_reads_drop_and_shell_summary_stays_out() {
     });
     assert!(koko.settings_panel.accounts.is_none());
 }
+
+fn pr_transcript(thread_id: &str) -> TranscriptState {
+    TranscriptState {
+        thread_id: thread_id.to_string(),
+        blocks: vec![Block::Marker {
+            turn_id: "turn".to_string(),
+            seq: 1,
+            at: String::new(),
+            kind: koko_core::transcript::MarkerKind::PullRequest {
+                link: koko_protocol::transcript::PullRequestLink {
+                    number: 7,
+                    ..Default::default()
+                },
+            },
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn pr_detail_scoped_by_project_and_generation() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.threads = vec![
+        serde_json::from_value(json!({"id": "t1", "project_id": "p1", "title": "One"})).unwrap(),
+        serde_json::from_value(json!({"id": "t2", "project_id": "p2", "title": "Two"})).unwrap(),
+    ];
+    // An unknown transcript thread asks nothing and marks
+    // nothing: an empty project_id fetched another repo's
+    // PR #7 and cached it under this number.
+    koko.transcript = Some(pr_transcript("gone"));
+    assert!(koko.request_pr_details().is_empty());
+    assert!(koko.pr_requested.is_empty());
+    // The ask names the transcript thread's project.
+    koko.transcript = Some(pr_transcript("t1"));
+    let frames = koko.request_pr_details();
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(frames[0].contains("\"project_id\":\"p1\""), "{frames:?}");
+    // A retry supersedes the first ask: its late answer
+    // and late failure both drop (the failure must not
+    // clear the retry's requested marker).
+    let stale = "pr.detail:p1:7#1".to_string();
+    let current = koko.tagged_surface("pr.detail:p1:7");
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::Surface {
+            tag: stale.clone(),
+            result: json!({"number": 7, "title": "Stale"}),
+        }],
+    );
+    assert!(koko.pr_details.is_empty());
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::SurfaceFailed {
+            tag: stale,
+            message: "boom".to_string(),
+        }],
+    );
+    assert!(koko.pr_requested.contains(&("p1".to_string(), 7)));
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::Surface {
+            tag: current,
+            result: json!({"number": 7, "title": "Fix"}),
+        }],
+    );
+    assert_eq!(koko.pr_details[&("p1".to_string(), 7)].title, "Fix");
+    // The same number in another project is another PR:
+    // it fetches and caches separately instead of showing
+    // p1's detail forever.
+    koko.transcript = Some(pr_transcript("t2"));
+    let frames = koko.request_pr_details();
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(frames[0].contains("\"project_id\":\"p2\""), "{frames:?}");
+    let tag = koko.tagged_surface("pr.detail:p2:7");
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::Surface {
+            tag,
+            result: json!({"number": 7, "title": "Other"}),
+        }],
+    );
+    assert_eq!(koko.pr_details[&("p2".to_string(), 7)].title, "Other");
+    assert_eq!(koko.pr_details[&("p1".to_string(), 7)].title, "Fix");
+}
+
+#[test]
+fn stale_visual_frame_url_does_not_overwrite_newer() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.endpoint = Some(Endpoint {
+        ws_url: "ws://127.0.0.1:4173/ws".to_string(),
+        token: String::new(),
+    });
+    let stale = koko.tagged_surface("visual.frame:v1");
+    let current = koko.tagged_surface("visual.frame:v1");
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::Surface {
+            tag: current,
+            result: json!({"url": "/frame/new"}),
+        }],
+    );
+    assert_eq!(koko.visual_urls["v1"], "http://127.0.0.1:4173/frame/new");
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::Surface {
+            tag: stale,
+            result: json!({"ticket": "spent"}),
+        }],
+    );
+    assert_eq!(koko.visual_urls["v1"], "http://127.0.0.1:4173/frame/new");
+}
+
+#[test]
+fn stale_terminal_create_registers_without_stealing_focus() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    let stale = koko.tagged_surface("terminals.create");
+    let current = koko.tagged_surface("terminals.create");
+    let frames = koko.shell_on_surface(
+        &store,
+        &current,
+        &json!({"id": "term2", "thread_id": "t1", "command": "sh", "running": true}),
+    );
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    let active = koko.shell.dock.active_tab.clone();
+    assert!(!active.is_empty());
+    // The superseded create's terminal exists on the
+    // daemon: it registers, subscribes, and opens its tab
+    // in the background, but focus stays with term2.
+    let frames = koko.shell_on_surface(
+        &store,
+        &stale,
+        &json!({"id": "term1", "thread_id": "t1", "command": "sh", "running": true}),
+    );
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(
+        frames[0].contains("\"terminal_id\":\"term1\""),
+        "{frames:?}"
+    );
+    assert_eq!(koko.shell.terminals.len(), 2);
+    assert_eq!(koko.shell.dock.tabs.len(), 2);
+    assert_eq!(koko.shell.dock.active_tab, active);
+}
+
+#[test]
+fn stale_login_handoff_does_not_link_on_newer_card() {
+    let mut koko = live_koko();
+    koko.requests.login = Some(crate::requests::LoginHandoffUi {
+        approval_id: "login-2".to_string(),
+        machine_id: "env-2".to_string(),
+        machine_name: "fedora".to_string(),
+        wants_page: false,
+        catching: true,
+        url: String::new(),
+        fallback: None,
+        callback_text: String::new(),
+    });
+    let stale = koko.tagged_surface(crate::requests::LOGIN_HANDOFF_TAG);
+    let current = koko.tagged_surface(crate::requests::LOGIN_HANDOFF_TAG);
+    koko.requests_on_surface(&stale, &json!({"url": "https://example.test/old"}));
+    let state = koko.requests.login.as_ref().unwrap();
+    assert!(state.catching && state.url.is_empty());
+    koko.requests_on_surface_failed(&stale, "boom");
+    let state = koko.requests.login.as_ref().unwrap();
+    assert!(state.catching && state.fallback.is_none());
+    koko.requests_on_surface(&current, &json!({"url": "https://example.test/new"}));
+    let state = koko.requests.login.as_ref().unwrap();
+    assert!(!state.catching);
+    assert_eq!(state.url, "https://example.test/new");
+}
+
+#[test]
+fn machines_tab_asks_only_network_status() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_open(&mut store, "machines", "");
+    let frames: Vec<String> = store
+        .staged_sockets()
+        .iter()
+        .filter_map(|(_, op)| match op {
+            SocketOp::Text(frame) => Some(frame.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        frames.iter().any(|frame| frame.contains("network.status")),
+        "{frames:?}"
+    );
+    // The dead `machines.info` ask is gone: nothing folded
+    // its answer and the tab renders from network.status.
+    assert!(
+        frames.iter().all(|frame| !frame.contains("machines.info")),
+        "{frames:?}"
+    );
+}

@@ -29,10 +29,10 @@ fn disconnect_settles_loading_busy_and_requested_state() {
         ..Koko::default()
     };
     // PR 7 detail in flight, PR 8 already cached.
-    koko.pr_requested.insert(7);
-    koko.pr_requested.insert(8);
+    koko.pr_requested.insert(("p1".to_string(), 7));
+    koko.pr_requested.insert(("p1".to_string(), 8));
     koko.pr_details.insert(
-        8,
+        ("p1".to_string(), 8),
         koko_protocol::surfaces::PullRequestDetail {
             number: 8,
             ..Default::default()
@@ -122,11 +122,11 @@ fn disconnect_settles_loading_busy_and_requested_state() {
     assert!(!koko.git_graph_loading);
     assert!(!koko.m8_note_search_pending);
     assert!(
-        !koko.pr_requested.contains(&7),
+        !koko.pr_requested.contains(&("p1".to_string(), 7)),
         "in-flight PR detail retries after reconnect"
     );
     assert!(
-        koko.pr_requested.contains(&8),
+        koko.pr_requested.contains(&("p1".to_string(), 8)),
         "cached PR detail stays requested"
     );
     let state = koko.transcript.as_ref().unwrap();

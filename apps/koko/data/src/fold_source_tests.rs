@@ -514,13 +514,13 @@ fn surface_pr_detail_and_visual_frame_urls_fold() {
     };
     fold_one(
         &mut koko,
-        surface("pr.detail:7", json!({"number": 7, "title": "Fix"})),
+        surface("pr.detail:p1:7", json!({"number": 7, "title": "Fix"})),
     );
-    assert_eq!(koko.pr_details[&7].title, "Fix");
+    assert_eq!(koko.pr_details[&("p1".to_string(), 7)].title, "Fix");
     // Undecodable detail and non-numeric tags store nothing.
-    fold_one(&mut koko, surface("pr.detail:8", json!("nope")));
-    fold_one(&mut koko, surface("pr.detail:x", json!({"number": 9})));
-    assert!(!koko.pr_details.contains_key(&8));
+    fold_one(&mut koko, surface("pr.detail:p1:8", json!("nope")));
+    fold_one(&mut koko, surface("pr.detail:p1:x", json!({"number": 9})));
+    assert!(!koko.pr_details.contains_key(&("p1".to_string(), 8)));
     assert_eq!(koko.pr_details.len(), 1);
 
     fold_one(

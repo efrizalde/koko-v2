@@ -345,8 +345,13 @@ impl Koko {
             rows: TERMINAL_ROWS,
         };
         let value = serde_json::to_value(&params).unwrap_or(Json::Null);
+        // Generation-tagged: only the latest create may
+        // steal the active tab/panel; a superseded create
+        // still registers its terminal (it exists on the
+        // daemon) without taking focus.
+        let tag = self.tagged_surface("terminals.create");
         self.link
-            .surface_call("terminals.create", methods::terminals::CREATE, value)
+            .surface_call(&tag, methods::terminals::CREATE, value)
             .send
     }
 

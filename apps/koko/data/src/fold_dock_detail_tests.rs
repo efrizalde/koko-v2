@@ -30,19 +30,19 @@ fn pr_detail_for_another_pr_stores_nothing() {
     fold_one(
         &mut koko,
         surface(
-            "pr.detail:7",
+            "pr.detail:p1:7",
             json!({"number": 9, "title": "Other", "state": "open"}),
         ),
     );
     assert!(koko.pr_details.is_empty());
-    fold_one(&mut koko, surface("pr.detail:0", json!({"number": 0})));
+    fold_one(&mut koko, surface("pr.detail:p1:0", json!({"number": 0})));
     assert!(koko.pr_details.is_empty());
     // A missing number is the requested one by omission, and
     // word/url fields fold canonical.
     fold_one(
         &mut koko,
         surface(
-            "pr.detail:7",
+            "pr.detail:p1:7",
             json!({
                 "title": " Fix ", "state": " open ", "head": " feat ",
                 "base": " main ", "head_sha": " abc ",
@@ -53,7 +53,7 @@ fn pr_detail_for_another_pr_stores_nothing() {
             }),
         ),
     );
-    let detail = &koko.pr_details[&7];
+    let detail = &koko.pr_details[&("p1".to_string(), 7)];
     assert_eq!(detail.number, 7);
     assert_eq!(detail.title, "Fix");
     assert_eq!(detail.state, "open");

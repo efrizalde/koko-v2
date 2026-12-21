@@ -48,6 +48,14 @@ fn surface_generation_key(base: &str) -> &str {
     }
 }
 
+/// Whether a folded terminal create takes focus.
+enum TerminalFocus {
+    /// Latest create: panel and active tab follow it.
+    Take,
+    /// Superseded create: register only, focus stays.
+    Keep,
+}
+
 impl Koko {
     /// Bumps and returns the generation for a repeated
     /// surface call; the issue site tags the call
@@ -100,6 +108,64 @@ impl Koko {
         (self.shell.surface_generations.get(key) == Some(&generation)).then(|| base.to_string())
     }
 
+    /// Folds a `terminals.create` answer: registers and
+    /// subscribes the terminal, opening its tab; `focus`
+    /// decides whether it also takes the panel/active tab
+    /// (a superseded create keeps the newer one's focus).
+    fn shell_terminal_created(&mut self, result: &Json, focus: TerminalFocus) -> Vec<String> {
+        let mut frames = Vec::new();
+        // A blank id subscribes/opens nothing; a
+        // padded one folds so output folds and the
+        // subscribe names the canonical terminal.
+        if let Ok(info) = TerminalInfo::deserialize(result)
+            && let Some(id) = crate::canonical_id(&info.id)
+        {
+            let thread_id = info.thread_id.trim().to_string();
+            let title = if info.command.trim().is_empty() {
+                "Terminal".to_string()
+            } else {
+                info.command.trim().to_string()
+            };
+            if !self
+                .shell
+                .terminals
+                .iter()
+                .any(|t| crate::same_id(&t.id, &id))
+            {
+                self.shell.terminals.push(TerminalUi {
+                    id: id.clone(),
+                    thread_id: thread_id.clone(),
+                    title: title.clone(),
+                    lines: Vec::new(),
+                    partial: String::new(),
+                    running: info.running,
+                    input: String::new(),
+                });
+            }
+            frames.extend(
+                self.link
+                    .surface_call(
+                        "terminals.subscribe",
+                        methods::terminals::SUBSCRIBE,
+                        json!({ "terminal_id": id }),
+                    )
+                    .send,
+            );
+            // The tab opens either way (the terminal
+            // exists); only the latest create takes the
+            // panel and the active tab.
+            let key = dock_tab_open(
+                &mut self.shell.dock.tabs,
+                DockTab::new(TabKind::Terminal, title, thread_id, id),
+            );
+            if matches!(focus, TerminalFocus::Take) {
+                self.shell.dock.choose_panel(ShellPanel::Activity);
+                self.shell.dock.active_tab = key;
+            }
+        }
+        frames
+    }
+
     /// Folds a surface-call result for shell tags.
     #[allow(
         clippy::too_many_lines,
@@ -108,6 +174,15 @@ impl Koko {
     pub fn shell_on_surface(&mut self, store: &Store, tag: &str, result: &Json) -> Vec<String> {
         let mut frames = Vec::new();
         let Some(base) = self.surface_tag_current(tag) else {
+            // A superseded terminal create still registers
+            // its terminal (it exists on the daemon and
+            // output needs the subscribe); it just must
+            // not steal focus from the newer create.
+            if tag.rsplit_once('#').is_some_and(|(base, generation)| {
+                base == "terminals.create" && generation.parse::<u64>().is_ok()
+            }) {
+                return self.shell_terminal_created(result, TerminalFocus::Keep);
+            }
             return frames;
         };
         // A project update tags its project
@@ -400,50 +475,7 @@ impl Koko {
                 }
             }
             "terminals.create" => {
-                // A blank id subscribes/opens nothing; a
-                // padded one folds so output folds and the
-                // subscribe names the canonical terminal.
-                if let Ok(info) = TerminalInfo::deserialize(result)
-                    && let Some(id) = crate::canonical_id(&info.id)
-                {
-                    let thread_id = info.thread_id.trim().to_string();
-                    let title = if info.command.trim().is_empty() {
-                        "Terminal".to_string()
-                    } else {
-                        info.command.trim().to_string()
-                    };
-                    if !self
-                        .shell
-                        .terminals
-                        .iter()
-                        .any(|t| crate::same_id(&t.id, &id))
-                    {
-                        self.shell.terminals.push(TerminalUi {
-                            id: id.clone(),
-                            thread_id: thread_id.clone(),
-                            title: title.clone(),
-                            lines: Vec::new(),
-                            partial: String::new(),
-                            running: info.running,
-                            input: String::new(),
-                        });
-                    }
-                    frames.extend(
-                        self.link
-                            .surface_call(
-                                "terminals.subscribe",
-                                methods::terminals::SUBSCRIBE,
-                                json!({ "terminal_id": id }),
-                            )
-                            .send,
-                    );
-                    self.shell.dock.choose_panel(ShellPanel::Activity);
-                    let key = dock_tab_open(
-                        &mut self.shell.dock.tabs,
-                        DockTab::new(TabKind::Terminal, title, thread_id, id),
-                    );
-                    self.shell.dock.active_tab = key;
-                }
+                frames.extend(self.shell_terminal_created(result, TerminalFocus::Take));
             }
             "terminals.list" => {
                 if let Some(items) = result.get("terminals").and_then(Json::as_array) {
