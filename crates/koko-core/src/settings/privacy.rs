@@ -925,6 +925,23 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 continue;
             }
         }
+        // A protocol-relative authority (`//user@host`)
+        // is userinfo the same way; without this the
+        // address shape claimed user and host whole.
+        if let Some(slashes) = text[..at].rfind("//") {
+            let boundary = text[..slashes].chars().next_back().is_none_or(|c| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '=' | '<')
+            });
+            let authority = &text[slashes + 2..at];
+            if boundary
+                && !authority.is_empty()
+                && !authority
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\''))
+            {
+                continue;
+            }
+        }
         // RFC atext: `first!last@…` is one local part;
         // stopping at `!` would mask only its tail and
         // leave the head of the address showing. Unicode
@@ -1041,6 +1058,133 @@ fn locator_suffix(suffix: &str) -> bool {
         .iter()
         .any(|word| last.eq_ignore_ascii_case(word))
     })
+}
+
+/// Whether a helper/askpass assignment value is a
+/// producer command (`credential-helper = echo …`,
+/// `password_askpass = '!echo …'`): the command
+/// assignment detector masks only its literal, so
+/// the plain assignment claim (which masked the
+/// `echo` and left the literal) must stand down.
+/// A bare helper value (`…_helper = hunter2…`)
+/// still masks whole.
+fn assignment_command_value(suffix: &str, value: &str) -> bool {
+    let helper = suffix.rsplit(['-', '_', '.']).next().is_some_and(|last| {
+        ["helper", "askpass", "extpass"]
+            .iter()
+            .any(|word| last.eq_ignore_ascii_case(word))
+    });
+    if !helper {
+        return false;
+    }
+    let value = value.trim_start_matches([' ', '\t']);
+    let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+    let value = value.strip_prefix('!').unwrap_or(value).trim_start();
+    let word_len = value
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_alphanumeric())
+        .map_or(value.len(), |(i, _)| i);
+    matches!(&value[..word_len], "echo" | "printf" | "yes" | "cat")
+}
+
+/// A command-substitution assignment value
+/// (`PASSWORD=$(echo …)`, `TOKEN=<(printf …)`,
+/// with a glued literal prefix/suffix): the
+/// command names where the secret lives and
+/// stays readable (`$(pass show …)`), only a
+/// producer literal inside it and any glued
+/// literal around it mask. Returns whether the
+/// value was claimed whole; a spaced prefix
+/// still goes through the plain assignment
+/// claim for its own first word.
+fn assignment_substitution_ranges(
+    text: &str,
+    value_at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let value = &text[value_at..];
+    let line = &value[..value.find('\n').unwrap_or(value.len())];
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let base = value_at + (line.len() - trimmed.len());
+    let Some(opener) = ["$(", "<("]
+        .iter()
+        .filter_map(|opener| trimmed.find(opener))
+        .min()
+    else {
+        return false;
+    };
+    let prefix = &trimmed[..opener];
+    if prefix.contains(['"', '\'', '`', '=', ';', '|', '&', '<', '>', '(', ')']) {
+        return false;
+    }
+    let attached = !prefix.chars().any(char::is_whitespace);
+    let mut at = opener;
+    loop {
+        // Matching close, quote-aware.
+        let inner_at = at + 2;
+        let bytes = trimmed.as_bytes();
+        let mut depth = 1usize;
+        let mut quote: Option<u8> = None;
+        let mut i = inner_at;
+        while i < bytes.len() && depth > 0 {
+            match quote {
+                Some(q) => {
+                    if bytes[i] == q {
+                        quote = None;
+                    } else if bytes[i] == b'\\' && q == b'"' {
+                        i += 1;
+                    }
+                }
+                None => match bytes[i] {
+                    b'"' | b'\'' => quote = Some(bytes[i]),
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        let close = if depth == 0 { i - 1 } else { trimmed.len() };
+        stdin_producer_ranges(&trimmed[inner_at..close], base + inner_at, ranges);
+        if !attached {
+            return false;
+        }
+        // A variable prefix names where part of
+        // the secret lives (`$VAULT$(echo …)`);
+        // a literal prefix is part of it.
+        let variable_prefix = prefix.starts_with('$')
+            && prefix[1..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '{' | '}'));
+        if at == opener && !prefix.is_empty() && !variable_prefix {
+            ranges.push(SensitiveRange {
+                start: base,
+                end: base + opener,
+            });
+        }
+        let after = if depth == 0 { close + 1 } else { trimmed.len() };
+        let rest = &trimmed[after..];
+        if rest.starts_with("$(") || rest.starts_with("<(") {
+            at = after;
+            continue;
+        }
+        // A glued literal suffix is part of the
+        // secret (`$(pass show x)tail99`).
+        let suffix_len = rest
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace()
+                    || matches!(c, ';' | ',' | '&' | '|' | '"' | '\'' | ')' | ']' | '}')
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        if suffix_len > 0 {
+            ranges.push(SensitiveRange {
+                start: base + after,
+                end: base + after + suffix_len,
+            });
+        }
+        return true;
+    }
 }
 
 /// Whether a component-only assignment name sits
@@ -1521,9 +1665,13 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 && !namespace
                 && !path_value
                 && !prompt_label
+                && !assignment_command_value(&text[after..after + consumed], &rest[sep_len..])
             {
                 let colon = rest.starts_with([':', '\u{ff1a}']);
-                assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
+                let value_at = text.len() - rest.len() + sep_len;
+                if !assignment_substitution_ranges(text, value_at, ranges) {
+                    assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
+                }
             }
             from = sep_at.max(name_start + name.len());
         }
@@ -3834,15 +3982,42 @@ fn opaque_url_username(user: &str) -> bool {
     {
         return true;
     }
+    // Percent-encoding is not a disguise: the
+    // decoded username (`abcdefgh%2D12345678`,
+    // `%61bcdefgh12345678`, double-encoded
+    // `alice%253Ahunter2`) is judged as itself.
+    if user.contains('%') {
+        let bytes = user.as_bytes();
+        let mut decoded = String::with_capacity(user.len());
+        let mut i = 0;
+        let mut changed = false;
+        while i < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+            {
+                decoded.push(u8::try_from(hi * 16 + lo).map_or('?', char::from));
+                i += 3;
+                changed = true;
+            } else {
+                decoded.push(bytes[i] as char);
+                i += 1;
+            }
+        }
+        if changed && decoded.len() < user.len() {
+            return opaque_url_username(&decoded);
+        }
+    }
     if !user
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '+'))
     {
         return false;
     }
     let letters = user.chars().filter(char::is_ascii_alphabetic).count();
     let digits = user.chars().filter(char::is_ascii_digit).count();
-    let segments: Vec<&str> = user.split(['-', '_', '.']).collect();
+    let segments: Vec<&str> = user.split(['-', '_', '.', '~', '+']).collect();
     if segments.len() == 1 {
         // Digit-heavy (`abcdefgh123456`), hex
         // (`deadbeefcafebabe`), or case-alternating
@@ -3879,8 +4054,20 @@ fn opaque_url_username(user: &str) -> bool {
 /// shape would have caught it.
 fn url_userinfo_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     let mut from = 0;
-    while let Some(at) = text[from..].find("://") {
-        let authority_start = from + at + 3;
+    while let Some(at) = text[from..].find("//") {
+        let slashes = from + at;
+        // A scheme authority (`https://…`) or a
+        // protocol-relative one (`//user@host` at a
+        // word boundary); slashes inside a path
+        // (`a//b@c`) are not an authority.
+        let boundary = text[..slashes].chars().next_back().is_none_or(|c| {
+            c == ':' || c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '[' | '=' | '<')
+        });
+        if !boundary {
+            from = slashes + 2;
+            continue;
+        }
+        let authority_start = slashes + 2;
         let authority_len = text[authority_start..]
             .char_indices()
             .find(|(_, c)| {
@@ -4610,6 +4797,13 @@ fn net_mask_value(
                 .get(idx + 1)
                 .is_some_and(|next| text[next.start..next.end].starts_with([':', '='])))
     {
+        return;
+    }
+    // A substitution value (`password: $(echo …)`,
+    // `secret $(printf …)`): the command stays,
+    // its producer literal masks.
+    if raw.starts_with("$(") || raw.starts_with("<(") {
+        assignment_substitution_ranges(text, token.start, ranges);
         return;
     }
     let claimed = force
@@ -9086,7 +9280,20 @@ fn stdin_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 /// (`pass show …`, `cat /dev/stdin`) stays.
 fn password_command_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     let lower = text.to_ascii_lowercase();
-    for flag in ["--password-command", "--passcommand", "-extpass"] {
+    for flag in [
+        "--password-command",
+        "--passcommand",
+        "--passphrase-command",
+        "--secret-command",
+        "--token-command",
+        "--credential-command",
+        "--auth-command",
+        "--api-key-command",
+        "--password-cmd",
+        "--askpass",
+        "--extpass",
+        "-extpass",
+    ] {
         let mut from = 0;
         while let Some(at) = lower[from..].find(flag) {
             let start = from + at;
@@ -9102,43 +9309,172 @@ fn password_command_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     password_command_assignment_ranges(text, &lower, ranges);
 }
 
-/// The assignment spelling of a password command
-/// (`BORG_PASSCOMMAND='echo …'`,
+/// Whether a command-key stem names a secret:
+/// a component (`api_key_command`, `tokenCmd`,
+/// `BORG_PASSCOMMAND`) or a glued long word
+/// (`mypasswordcommand`). Short glued tails are
+/// ordinary words (`compasscommand`,
+/// `monkey_command`, `keyboard_command`).
+fn secret_command_stem(stem: &str) -> bool {
+    const SECRET: &[&str] = &[
+        "password",
+        "passwd",
+        "passphrase",
+        "passcode",
+        "pass",
+        "secret",
+        "token",
+        "credential",
+        "credentials",
+        "auth",
+        "oauth",
+        "key",
+        "pin",
+        "otp",
+        "totp",
+        "mfa",
+        "bearer",
+        "session",
+        "cookie",
+        "signature",
+        "csrf",
+        "jwt",
+        "psk",
+        "cred",
+        "creds",
+        "pw",
+        "sid",
+    ];
+    let lower = stem.to_ascii_lowercase();
+    let mut components: Vec<String> = Vec::new();
+    for part in stem.split(['-', '_', '.']) {
+        // Camel boundaries only (`tokenCmd`,
+        // `apiKey`); an all-caps component
+        // (`SECRET`, `BORG_PASS`) is one word.
+        let chars: Vec<char> = part.chars().collect();
+        let mut word = String::new();
+        for (i, c) in chars.iter().enumerate() {
+            let boundary = c.is_ascii_uppercase()
+                && !word.is_empty()
+                && (chars[i - 1].is_ascii_lowercase()
+                    || chars.get(i + 1).is_some_and(char::is_ascii_lowercase)
+                        && chars[i - 1].is_ascii_uppercase()
+                        && word.len() > 1);
+            if boundary {
+                components.push(word.to_ascii_lowercase());
+                word = String::new();
+            }
+            word.push(*c);
+        }
+        if !word.is_empty() {
+            components.push(word.to_ascii_lowercase());
+        }
+    }
+    if components.iter().any(|c| SECRET.contains(&c.as_str())) {
+        return true;
+    }
+    [
+        "password",
+        "passphrase",
+        "passcode",
+        "passwd",
+        "secret",
+        "token",
+        "credential",
+        "signature",
+    ]
+    .iter()
+    .any(|word| lower.len() > word.len() && lower.ends_with(word))
+}
+
+/// Mask a secret command's producer literal,
+/// including the git-helper function spelling
+/// (`!f() { echo …; }; f`): each brace/semicolon
+/// piece that is a bare producer claims its
+/// literal, while an assignment-shaped piece
+/// (`echo username=alice`) is left to the
+/// assignment claim for its secret names.
+fn secret_command_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    stdin_producer_ranges(segment, at, ranges);
+    if !segment.contains('{') {
+        return;
+    }
+    let mut offset = 0;
+    for piece in segment.split([';', '{']) {
+        let trimmed = piece.trim_start_matches([' ', '\t', '}', ')']);
+        let piece_at = at + offset + (piece.len() - trimmed.len());
+        let word_len = trimmed
+            .char_indices()
+            .find(|(_, c)| !c.is_ascii_alphanumeric())
+            .map_or(trimmed.len(), |(i, _)| i);
+        let producer = matches!(&trimmed[..word_len], "echo" | "printf" | "yes" | "cat");
+        let assignment_shaped = trimmed[word_len..]
+            .split_whitespace()
+            .next()
+            .is_some_and(|arg| arg.contains('='));
+        if producer && !assignment_shaped {
+            stdin_producer_ranges(trimmed, piece_at, ranges);
+        }
+        offset += piece.len() + 1;
+    }
+}
+
+/// The assignment spelling of a secret-producing
+/// command (`BORG_PASSCOMMAND='echo …'`,
 /// `RESTIC_PASSWORD_COMMAND="echo …"`,
-/// `passcommand = echo …`, a JSON/YAML key): the
-/// locator suffix kept the whole value readable,
-/// echo literal and all. Only a producer literal
-/// inside the value masks; a command reading the
-/// secret from elsewhere (`pass show …`) stays.
+/// `passphrase_command: echo …`,
+/// `TOKEN_COMMAND='echo …'`, `SSH_ASKPASS=…`,
+/// `credential.helper = !echo …`, a JSON/YAML
+/// key, a quoted flag value): the locator suffix
+/// kept the whole value readable, echo literal
+/// and all. Only a producer literal inside the
+/// value masks; a command reading the secret
+/// from elsewhere (`pass show …`) stays. An
+/// ordinary command key (`build_command`,
+/// `monkey_command`) is not claimed.
 fn password_command_assignment_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRange>) {
-    for name in [
-        "password-command",
-        "password_command",
-        "passwordcommand",
-        "password-cmd",
-        "password_cmd",
-        "passcommand",
-        "pass-command",
-        "pass_command",
-        "passcmd",
-        "extpass",
-    ] {
+    for suffix in ["command", "cmd", "eval", "askpass", "helper", "extpass"] {
         let mut from = 0;
-        while let Some(at) = lower[from..].find(name) {
-            let start = from + at;
-            from = start + name.len();
-            // A prefix component rides along
-            // (`BORG_PASSCOMMAND`); a name glued
-            // inside a word (`compasscommand`,
-            // `passcommander`) is not this key.
-            let boundary = text[..start]
+        while let Some(at) = lower[from..].find(suffix) {
+            let suffix_start = from + at;
+            let suffix_end = suffix_start + suffix.len();
+            from = suffix_end;
+            // The suffix ends the key: a glued or
+            // hyphenated continuation
+            // (`passcommander`, `password-command-file`)
+            // is a different key.
+            let after_ok = text[suffix_end..]
                 .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_ascii_alphanumeric());
-            if !boundary {
+                .next()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'));
+            if !after_ok {
                 continue;
             }
-            let rest = &text[start + name.len()..];
+            // The full key name, walking back over
+            // its components (`BORG_PASSCOMMAND`,
+            // `credential.helper`, `--token-command`).
+            let name_start = text[..suffix_start]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+                .map_or(0, |(i, c)| i + c.len_utf8());
+            let stem = &text[name_start..suffix_start];
+            let bare_helper = suffix == "helper" && stem.is_empty();
+            let claimed = match suffix {
+                "askpass" => {
+                    stem.is_empty()
+                        || stem.ends_with(['_', '-', '.'])
+                        || matches!(stem.to_ascii_lowercase().as_str(), "ssh" | "sudo" | "git")
+                }
+                "extpass" => stem.is_empty() || stem.ends_with(['_', '-', '.']),
+                "helper" => bare_helper || secret_command_stem(stem),
+                _ => secret_command_stem(stem),
+            };
+            if !claimed {
+                continue;
+            }
+            let rest = &text[suffix_end..];
+            let spaced = rest.starts_with([' ', '\t']);
             // A quoted key's closing quote sits
             // between the name and its separator.
             let rest = rest
@@ -9147,32 +9483,52 @@ fn password_command_assignment_ranges(text: &str, lower: &str, ranges: &mut Vec<
                 .map_or(rest.trim_start_matches([' ', '\t']), |rest| {
                     rest.trim_start_matches([' ', '\t'])
                 });
-            let Some(value) = rest
+            let value = rest
                 .strip_prefix('=')
                 .filter(|tail| !tail.starts_with('='))
                 .or_else(|| {
                     rest.strip_prefix(':')
                         .filter(|tail| !tail.starts_with([':', '/']))
                 })
-            else {
+                .or_else(|| {
+                    // A quoted flag value
+                    // (`--token-command 'echo …'`,
+                    // `git config credential.helper
+                    // '!echo …'`) and a bare git
+                    // helper bang (`helper !echo …`)
+                    // carry no separator.
+                    let trimmed = rest.trim_start_matches([' ', '\t']);
+                    let quoted = quoted_segment(text, text.len() - trimmed.len()).is_some();
+                    (spaced && (quoted || trimmed.starts_with('!'))).then_some(trimmed)
+                });
+            let Some(value) = value else {
                 continue;
             };
             let value = value.trim_start_matches([' ', '\t']);
             let value_at = text.len() - value.len();
             if let Some((inner_start, inner_end, _)) = quoted_segment(text, value_at) {
-                stdin_producer_ranges(&text[inner_start..inner_end], inner_start, ranges);
+                let inner = &text[inner_start..inner_end];
+                if bare_helper && !inner.starts_with('!') {
+                    continue;
+                }
+                let bang = usize::from(inner.starts_with('!'));
+                secret_command_producer_ranges(&inner[bang..], inner_start + bang, ranges);
                 continue;
             }
             // Unquoted config value: the command
             // runs to the end of the line (a `;`
-            // or `&&` ends it sooner). A lone
-            // trailing quote is the enclosing
-            // string's (`Environment="…=echo …"`),
-            // not part of the command.
+            // or `&&` ends it sooner, unless a
+            // helper function body spans them).
+            // A lone trailing quote is the
+            // enclosing string's
+            // (`Environment="…=echo …"`), not
+            // part of the command.
             let mut end = value.find('\n').unwrap_or(value.len());
-            for sep in [";", " && ", " || "] {
-                if let Some(at) = value[..end].find(sep) {
-                    end = end.min(at);
+            if !value[..end].contains('{') {
+                for sep in [";", " && ", " || "] {
+                    if let Some(at) = value[..end].find(sep) {
+                        end = end.min(at);
+                    }
                 }
             }
             let mut segment = value[..end].trim_end();
@@ -9181,8 +9537,12 @@ fn password_command_assignment_ranges(text: &str, lower: &str, ranges: &mut Vec<
                     segment = segment[..segment.len() - 1].trim_end();
                 }
             }
-            if !segment.is_empty() {
-                stdin_producer_ranges(segment, value_at, ranges);
+            if bare_helper && !segment.starts_with('!') {
+                continue;
+            }
+            let bang = usize::from(segment.starts_with('!'));
+            if segment.len() > bang {
+                secret_command_producer_ranges(&segment[bang..], value_at + bang, ranges);
             }
         }
     }
@@ -15517,6 +15877,274 @@ mod tests {
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
+    }
+
+    #[test]
+    fn secret_command_assignment_forms_mask() {
+        for (text, expected) in [
+            // Any secret stem with a command/cmd/eval
+            // suffix claims its producer literal, not
+            // just the password spellings.
+            (
+                "PASSPHRASE_COMMAND='echo hunter2secret'",
+                format!("PASSPHRASE_COMMAND='echo {MASK}'"),
+            ),
+            (
+                "passphrase-command = echo hunter2secret",
+                format!("passphrase-command = echo {MASK}"),
+            ),
+            (
+                "SECRET_COMMAND='echo hunter2secret'",
+                format!("SECRET_COMMAND='echo {MASK}'"),
+            ),
+            (
+                "TOKEN_COMMAND='echo hunter2secret'",
+                format!("TOKEN_COMMAND='echo {MASK}'"),
+            ),
+            (
+                "api_key_command = echo hunter2secret",
+                format!("api_key_command = echo {MASK}"),
+            ),
+            (
+                "apiKeyCommand = echo hunter2secret",
+                format!("apiKeyCommand = echo {MASK}"),
+            ),
+            (
+                "access-token-command = echo hunter2secret",
+                format!("access-token-command = echo {MASK}"),
+            ),
+            (
+                "auth-command = echo hunter2secret",
+                format!("auth-command = echo {MASK}"),
+            ),
+            (
+                "oauth_command = echo hunter2secret",
+                format!("oauth_command = echo {MASK}"),
+            ),
+            (
+                "key-command = echo hunter2secret",
+                format!("key-command = echo {MASK}"),
+            ),
+            (
+                "pin-command = echo hunter2secret",
+                format!("pin-command = echo {MASK}"),
+            ),
+            (
+                "PASSWORD_EVAL='echo hunter2secret'",
+                format!("PASSWORD_EVAL='echo {MASK}'"),
+            ),
+            (
+                "tokenCmd: echo hunter2secret",
+                format!("tokenCmd: echo {MASK}"),
+            ),
+            (
+                "--token-command 'echo hunter2secret'",
+                format!("--token-command 'echo {MASK}'"),
+            ),
+            (
+                "--secret-command='echo hunter2secret'",
+                format!("--secret-command='echo {MASK}'"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn askpass_and_helper_assignment_forms_mask() {
+        for (text, expected) in [
+            // Askpass programs and credential helpers
+            // print the secret the same way, git's
+            // bang and function spellings included.
+            (
+                "SSH_ASKPASS='echo hunter2secret'",
+                format!("SSH_ASKPASS='echo {MASK}'"),
+            ),
+            (
+                "GIT_ASKPASS='echo hunter2secret'",
+                format!("GIT_ASKPASS='echo {MASK}'"),
+            ),
+            (
+                "askpass = echo hunter2secret",
+                format!("askpass = echo {MASK}"),
+            ),
+            (
+                "credential.helper = !echo hunter2secret",
+                format!("credential.helper = !echo {MASK}"),
+            ),
+            (
+                "credential-helper = echo hunter2secret",
+                format!("credential-helper = echo {MASK}"),
+            ),
+            (
+                "credential-helper = \"echo hunter2secret\"",
+                format!("credential-helper = \"echo {MASK}\""),
+            ),
+            (
+                "helper = !echo hunter2secret",
+                format!("helper = !echo {MASK}"),
+            ),
+            (
+                "helper = !f() { echo hunter2secret; }; f",
+                format!("helper = !f() {{ echo {MASK}; }}; f"),
+            ),
+            (
+                "helper = !f() { echo username=alice; echo password=hunter2secret; }; f",
+                format!("helper = !f() {{ echo username=alice; echo password={MASK}; }}; f"),
+            ),
+            (
+                "git config credential.helper '!echo hunter2secret'",
+                format!("git config credential.helper '!echo {MASK}'"),
+            ),
+            // A bare helper value is still the secret
+            // itself, not a command.
+            (
+                "password_helper = hunter2secret",
+                format!("password_helper = {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Ordinary command keys and commands
+            // reading the secret from elsewhere stay.
+            "build_command = echo hello world",
+            "monkey_command = echo hello",
+            "keyboard_command = echo hello",
+            "TOKEN_COMMAND='pass show token'",
+            "SECRET_COMMAND='cat /etc/secret'",
+            "SSH_ASKPASS=/usr/lib/ssh/ssh-askpass",
+            "SSH_ASKPASS='pass show ssh'",
+            "helper = store",
+            "helper = echo hello",
+            "credential.helper = cache --timeout=3600",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn substitution_assignment_forms_mask() {
+        for (text, expected) in [
+            // A command substitution names where the
+            // secret lives; only its producer literal
+            // (and a glued literal around it) masks.
+            (
+                "PASSWORD=$(echo hunter2secret)",
+                format!("PASSWORD=$(echo {MASK})"),
+            ),
+            (
+                "TOKEN=$(printf %s hunter2secret)",
+                format!("TOKEN=$(printf %s {MASK})"),
+            ),
+            (
+                "export API_KEY=$(echo hunter2secret)",
+                format!("export API_KEY=$(echo {MASK})"),
+            ),
+            (
+                "PASSWORD=$(cat <<< hunter2secret)",
+                format!("PASSWORD=$(cat <<< {MASK})"),
+            ),
+            (
+                "PASSWORD=<(echo hunter2secret)",
+                format!("PASSWORD=<(echo {MASK})"),
+            ),
+            (
+                "password: $(echo hunter2secret)",
+                format!("password: $(echo {MASK})"),
+            ),
+            (
+                "api_key: $(echo hunter2secret)",
+                format!("api_key: $(echo {MASK})"),
+            ),
+            (
+                "password $(echo hunter2secret)",
+                format!("password $(echo {MASK})"),
+            ),
+            (
+                "PASSWORD=$(echo hunter2secret)tail99",
+                format!("PASSWORD=$(echo {MASK}){MASK}"),
+            ),
+            (
+                "PASSWORD=prefix99$(echo hunter2secret)",
+                format!("PASSWORD={MASK}$(echo {MASK})"),
+            ),
+            (
+                "PASSWORD=$(pass show borg)tail99",
+                format!("PASSWORD=$(pass show borg){MASK}"),
+            ),
+            (
+                "PASSWORD=$(echo hunter2secret)$(echo other2secret)",
+                format!("PASSWORD=$(echo {MASK})$(echo {MASK})"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "PASSWORD=$(pass show borg)",
+            "PASSWORD=$(cat /etc/pass)",
+            "PASSWORD=$(echo $VAULT_SECRET)",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn encoded_and_relative_userinfo_forms_mask() {
+        for (text, expected) in [
+            // Percent-encoding (even double) and
+            // `~`/`+` separators do not disguise an
+            // opaque username.
+            (
+                "open https://abcdefgh%2D12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh%5F12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://%61bcdefgh12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://alice%253Ahunter2@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh+12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh~12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            // A protocol-relative authority is
+            // userinfo: the credential masks, the
+            // host stays showing.
+            (
+                "open //abcdefgh12345678@example.com/x now",
+                format!("open //{MASK}@example.com/x now"),
+            ),
+            (
+                "open //alice:hunter2secret@example.com/x now",
+                format!("open //alice:{MASK}@example.com/x now"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "open https://alice%2Esmith99@example.com/x now",
+            "open https://alice+smith99@example.com/x now",
+            "open //alice@example.com/x now",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // A plain address still masks whole.
+        assert_eq!(
+            mask_sensitive_text("mail alice@example.com today"),
+            format!("mail {MASK} today")
+        );
     }
 
     #[test]

@@ -570,16 +570,178 @@ impl Koko {
         }
     }
 
-    pub(crate) fn persist_ui(&self) -> Answer {
+    pub(crate) fn persist_ui(&mut self) -> Answer {
+        // Never write before the persisted state loads:
+        // the sidebar toggle/move/filter arms persist
+        // immediately, and writing the not-yet-loaded
+        // state replaces the file (collapsed sets, dock
+        // memory) the pending read is about to return.
+        // The write stays owed on the tick instead.
+        if !self.ui_loaded {
+            self.shell.persist_dirty = true;
+            return Answer::Now(Reply { ok: true }.to_value());
+        }
         Answer::Later(crate::host::storage_request(
             "fs.atomicWriteFile",
             json!({ "path": SIDEBAR_STATE_PATH, "text": self.ui_state_json() }),
         ))
     }
 
+    /// Loads persisted sidebar state without clobbering
+    /// edits made while its read was in flight: a
+    /// three-way merge of the untouched defaults, the
+    /// live state, and the file. A field the live state
+    /// moved off its default wins over the file; sets
+    /// and maps union per entry, so collapsing one
+    /// project pre-load keeps the file's other collapsed
+    /// projects. An edit that returns a field exactly
+    /// to its default (toggling twice, filtering back
+    /// to all) is indistinguishable from untouched and
+    /// the file's value stands — the same residue the
+    /// composer load carries for picker memory.
+    pub(crate) fn load_ui_state_merged(&mut self, text: &str) {
+        let Ok(loaded) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        if !loaded.is_object() {
+            return;
+        }
+        let parse = |text: String| {
+            serde_json::from_str::<serde_json::Value>(&text).unwrap_or(serde_json::Value::Null)
+        };
+        let base = parse(Koko::default().ui_state_json());
+        let current = parse(self.ui_state_json());
+        // The live dock tabs are not in the persisted
+        // JSON (only per-thread memory is): selecting a
+        // thread pre-load leaves a lone chat tab live,
+        // and switching away would park it over the
+        // saved tabs the load just restored.
+        let live_tabs_fresh = self.shell.dock.tabs.iter().all(|tab| {
+            tab.kind == shell_ui::TabKind::Chat
+                && self
+                    .selected_id
+                    .as_deref()
+                    .is_some_and(|id| tab.ref_id == id)
+        });
+        let merged = merge_ui_value(&base, &current, &loaded, "");
+        self.load_ui_state(&merged.to_string());
+        if live_tabs_fresh
+            && let Some(selected) = self.selected_id.clone()
+            && let Some(saved) = self.shell.dock.per_thread.get(&selected).cloned()
+            && !saved.tabs.is_empty()
+        {
+            self.shell.dock.tabs = saved.tabs;
+            self.shell.dock.active_tab = saved.active_tab;
+        }
+    }
+
     pub(crate) fn toggle(set: &mut HashSet<String>, id: &str) {
         if !set.remove(id) {
             set.insert(id.to_string());
         }
+    }
+}
+
+/// Three-way merge for [`Koko::load_ui_state_merged`]:
+/// `base` is the untouched default, `current` the live
+/// state, `loaded` the file. Untouched fields take the
+/// file; moved fields keep the live value; objects
+/// merge per key (a key absent on one side reads as
+/// the base, so a partial/older file keeps the live
+/// edit and a missing live entry keeps the file's);
+/// arrays merge as sets — live additions join the
+/// file's entries, live removals drop out — except a
+/// pure reorder, which is the live order whole.
+fn merge_ui_value(
+    base: &serde_json::Value,
+    current: &serde_json::Value,
+    loaded: &serde_json::Value,
+    path: &str,
+) -> serde_json::Value {
+    use serde_json::Value as Json;
+    if current == base {
+        return loaded.clone();
+    }
+    if loaded == base || current == loaded {
+        return current.clone();
+    }
+    match (current, loaded) {
+        (Json::Object(current_map), Json::Object(loaded_map)) => {
+            let base_map = base.as_object();
+            let mut keys: Vec<&String> = current_map.keys().chain(loaded_map.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            let mut out = serde_json::Map::new();
+            for key in keys {
+                let child_path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                // A per-thread dock entry the live state
+                // auto-created on select (lone chat tab,
+                // no panels) is the base for that thread,
+                // not an edit: merging against the empty
+                // default would let its fresh fields win
+                // over the saved entry field by field.
+                let fresh_dock;
+                let child_base = if path == "shell.dock_threads" {
+                    fresh_dock = json!({
+                        "open": false,
+                        "panels": [],
+                        "active_panel": "agents",
+                        "tabs": [{
+                            "kind": "chat",
+                            "title": "Chat",
+                            "ref_id": key,
+                        }],
+                        "active_tab": format!("chat:{key}"),
+                    });
+                    &fresh_dock
+                } else {
+                    base_map.and_then(|map| map.get(key)).unwrap_or(&Json::Null)
+                };
+                let child_current = current_map.get(key).unwrap_or(child_base);
+                let child_loaded = loaded_map.get(key).unwrap_or(child_base);
+                out.insert(
+                    key.clone(),
+                    merge_ui_value(child_base, child_current, child_loaded, &child_path),
+                );
+            }
+            Json::Object(out)
+        }
+        (Json::Array(current_list), Json::Array(loaded_list)) => {
+            // Project order is a ranking, not a set: a
+            // pre-load move rewrites the whole list from
+            // the live projects, and set-merging it
+            // against the file would keep the file's
+            // ranking and drop the move.
+            if path == "order" {
+                return current.clone();
+            }
+            let base_list = base.as_array().cloned().unwrap_or_default();
+            let same_members = |a: &[Json], b: &[Json]| {
+                a.len() == b.len() && a.iter().all(|entry| b.contains(entry))
+            };
+            if same_members(current_list, &base_list) {
+                // Pure reorder of the default (dock panels
+                // or tabs): the live order is the edit.
+                return current.clone();
+            }
+            // Keep the file's entries except ones the
+            // live state removed from the base.
+            let mut out: Vec<Json> = loaded_list
+                .iter()
+                .filter(|entry| !(base_list.contains(entry) && !current_list.contains(entry)))
+                .cloned()
+                .collect();
+            for entry in current_list {
+                if !base_list.contains(entry) && !out.contains(entry) {
+                    out.push(entry.clone());
+                }
+            }
+            Json::Array(out)
+        }
+        _ => current.clone(),
     }
 }

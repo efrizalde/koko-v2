@@ -162,6 +162,8 @@ mod fold_surface_tests;
 #[cfg(test)]
 mod link_state_tests;
 #[cfg(test)]
+mod load_pending_tests;
+#[cfg(test)]
 mod m8_detail_fold_tests;
 #[cfg(test)]
 mod malformed_answer_tests;
@@ -514,6 +516,11 @@ pub struct Koko {
     /// after that remind once, including after a restart.
     snooze_woke_baseline: bool,
     ui_loaded: bool,
+    /// Persisted sidebar-state read already issued: a
+    /// second `sidebarRows` ask before it lands must not
+    /// issue a second read whose parse reloads the file
+    /// over edits made since (as the composer load).
+    ui_load_requested: bool,
     // Transcript state (M3).
     transcript: Option<TranscriptState>,
     /// Image cache: source key → data URL or `error:{status}`.
@@ -687,6 +694,7 @@ impl Default for Koko {
             snooze_woke_seen: HashMap::new(),
             snooze_woke_baseline: false,
             ui_loaded: false,
+            ui_load_requested: false,
             transcript: None,
             image_cache: HashMap::new(),
             image_cache_order: std::collections::VecDeque::new(),

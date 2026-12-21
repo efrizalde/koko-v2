@@ -206,14 +206,15 @@ impl Koko {
                     attachments: load_attachments(d.get("attachments")),
                     quotes: load_quotes(d.get("quotes")),
                 };
-                // A draft typed while the read was in
-                // flight is newer than the file's copy.
-                let typed = self
-                    .composer
-                    .drafts
-                    .get(key)
-                    .is_some_and(|current| !current.is_empty());
-                if !typed {
+                // A draft touched while the read was in
+                // flight is newer than the file's copy —
+                // including one typed then cleared (or
+                // sent, or stashed): its entry stands
+                // empty as a tombstone, and reloading the
+                // file's copy would resurrect text the
+                // person already deleted. Only a key with
+                // no entry at all was never touched.
+                if !self.composer.drafts.contains_key(key) {
                     self.composer.drafts.insert(key.clone(), draft);
                 }
             }

@@ -358,6 +358,9 @@ fn model_more_and_pick_agent_reset_cap() {
 #[test]
 fn queue_cancel_edit_clears_editing_and_draft() {
     let mut koko = Koko::default();
+    // Loaded: pre-load the cleared entry stands empty as
+    // a tombstone against the pending persisted load.
+    koko.composer.loaded = true;
     let key = koko.composer_key();
     koko.composer.drafts.entry(key.clone()).or_default().text = "edited".to_string();
     koko.composer.queue.editing = Some("q1".to_string());
