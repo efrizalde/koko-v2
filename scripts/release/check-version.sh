@@ -4,7 +4,10 @@
 # (version.workspace = true); the Tauri MVP shell (separate workspace)
 # must match by hand. apps/koko/app.json and package.json carry no
 # version field at the Exact pin; if one gains a top-level
-# version it must match too (checked below).
+# version it must match too (checked below). The Inno installer's
+# #ifndef version defaults are hand-matched carriers too: CI
+# overrides them with /D defines, so a drifted default only
+# surfaces in a manual ISCC build (checked below).
 #
 # Usage: check-version.sh [vX.Y.Z]
 #   No argument: verify internal consistency only.
@@ -645,6 +648,118 @@ for json_file in apps/koko/app.json apps/koko/package.json; do
       ;;
   esac
 done
+# packaging/windows/koko.iss defaults KokoVersion /
+# KokoVersionInfo behind #ifndef so CI can override them with
+# /DKokoVersion=...; nothing checked the defaults, so bumping
+# the workspace version left a manual ISCC build stamping the
+# old version into AppVersion/VersionInfo while every carrier
+# above agreed. The defaults must match by hand like the
+# Tauri shell, each define must stay #ifndef-guarded (an
+# unguarded or #else-branch define overrides the CI /D value
+# with the stale default), there must be exactly one of each
+# (a second, case-variant define redefines the first in the
+# case-insensitive Inno preprocessor), and AppVersion /
+# VersionInfoVersion must expand the macros rather than carry
+# a literal that bypasses both. Absence is fine (the MVP
+# workflow names the file, so deleting it breaks that build
+# loudly); a directory/FIFO wearing the name is not absence.
+iss_file=packaging/windows/koko.iss
+if [ ! -f "$iss_file" ]; then
+  if [ -e "$iss_file" ] || [ -L "$iss_file" ]; then
+    echo "error: $iss_file exists but is not a regular file" >&2
+    bad=1
+  fi
+else
+  iss_info=$(awk '
+    function trim(s) {
+      sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s
+    }
+    {
+      lower = tolower($0)
+      if (lower ~ /^[ \t]*;/) next
+      if (lower ~ /^[ \t]*\/\//) next
+      if (match(lower, /^[ \t]*#[ \t]*[a-z]+/)) {
+        directive = substr(lower, RSTART, RLENGTH)
+        gsub(/[ \t#]/, "", directive)
+        rest = trim(substr($0, RSTART + RLENGTH))
+        name = rest; sub(/[ \t].*$/, "", name); name = tolower(name)
+        if (directive == "ifndef" || directive == "ifdef" ||
+            directive == "if") {
+          depth++
+          if (directive == "ifndef" && name == "kokoversion" &&
+              !kv_guard) { kv_guard = depth; kv_neg = 0 }
+          if (directive == "ifndef" && name == "kokoversioninfo" &&
+              !kvi_guard) { kvi_guard = depth; kvi_neg = 0 }
+        } else if (directive == "else" || directive == "elif") {
+          if (depth == kv_guard) kv_neg = 1
+          if (depth == kvi_guard) kvi_neg = 1
+        } else if (directive == "endif") {
+          if (depth == kv_guard) kv_guard = 0
+          if (depth == kvi_guard) kvi_guard = 0
+          depth--
+          if (depth < 0) { bad = 1; depth = 0 }
+        } else if (directive == "undef") {
+          if (name ~ /^kokoversion/) bad = 1
+        } else if (directive == "define" &&
+                   name ~ /^kokoversion/) {
+          value = trim(substr(rest, length(name) + 1))
+          q = substr(value, 1, 1)
+          if (q == "\"" || q == "'\''") {
+            close_at = index(substr(value, 2), q)
+            if (!close_at) { bad = 1; value = "" }
+            else {
+              tail = trim(substr(value, close_at + 2))
+              value = substr(value, 2, close_at - 1)
+              if (tail != "" && tail !~ /^;/ && tail !~ /^\/\//)
+                bad = 1
+            }
+          } else {
+            tail = value; sub(/^[^ \t;]+/, "", tail)
+            sub(/[^ \t;].*$/, "", value)
+            tail = trim(tail)
+            if (value == "" ||
+                (tail != "" && tail !~ /^;/ && tail !~ /^\/\//))
+              bad = 1
+          }
+          if (value ~ /[| \t]/) bad = 1
+          if (name == "kokoversion") {
+            kv_count++; kv_value = value
+            kv_guarded = (kv_guard && !kv_neg) ? 1 : 0
+          } else if (name == "kokoversioninfo") {
+            kvi_count++; kvi_value = value
+            kvi_guarded = (kvi_guard && !kvi_neg) ? 1 : 0
+          } else bad = 1
+        }
+        next
+      }
+      if (lower ~ /^[ \t]*appversion[ \t]*=/) {
+        app_count++
+        app_value = trim(substr($0, index($0, "=") + 1))
+      } else if (lower ~ /^[ \t]*versioninfoversion[ \t]*=/) {
+        vi_count++
+        vi_value = trim(substr($0, index($0, "=") + 1))
+      }
+    }
+    END {
+      if (depth != 0) bad = 1
+      printf "%d|%s|%d|%d|%s|%d|%d|%s|%d|%s|%d\n", \
+        kv_count, kv_value, kv_guarded, \
+        kvi_count, kvi_value, kvi_guarded, \
+        app_count, tolower(app_value), \
+        vi_count, tolower(vi_value), bad
+    }
+  ' "$iss_file")
+  # VersionInfoVersion is a numeric quad, so its default is
+  # the semver core plus .0 (a prerelease/build suffix cannot
+  # appear there), while AppVersion carries the full version.
+  iss_core=${ws%%[-+]*}
+  if [ "$iss_info" != \
+       "1|$ws|1|1|$iss_core.0|1|1|{#kokoversion}|1|{#kokoversioninfo}|0" ]; then
+    echo "error: $iss_file version defaults/AppVersion do not" >&2
+    echo "match workspace $ws (parsed '$iss_info')" >&2
+    bad=1
+  fi
+fi
 [ "$bad" -eq 0 ] || exit 1
 
 if [ $# -ge 1 ]; then
