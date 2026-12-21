@@ -225,6 +225,117 @@ require_magic_hex() {
   problems="$problems bad-magic:$3(got-${hex:-none})"
 }
 
+# font_structure_ok <path> <offset> <length>: the sfnt face at
+# that slice is structurally a font, mirroring
+# bundle-windows-exe.py check_font. Magic + size alone counted
+# four magic bytes over padding (a truncated Geist padded back
+# to size, a bit-flipped table) as a shipped face: the artifact
+# verified real and DirectWrite silently fell back to Segoe
+# UI. Table directory bounds, required tables, and every table
+# checksum (plus the whole-font checksum) are the evidence a
+# truncation or bit flip destroys. python3 stdlib only, like
+# the zip integrity check; a missing python3 fails closed.
+font_structure_ok() {
+  python3 - "$1" "$2" "$3" <<'PYEOF_FONT'
+import struct
+import sys
+
+path, offset, length = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+try:
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        data = fh.read(length)
+except OSError:
+    sys.exit(1)
+if len(data) != length:
+    sys.exit(1)
+
+
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+
+
+def check_sfnt(base):
+    if len(data) < base + 12:
+        return False
+    sfnt, num_tables = struct.unpack_from(">IH", data, base)
+    if sfnt not in (0x00010000, 0x74727565, 0x4F54544F):
+        return False
+    if not 1 <= num_tables <= 256:
+        return False
+    dir_end = base + 12 + 16 * num_tables
+    if dir_end > len(data):
+        return False
+    tables = {}
+    for i in range(num_tables):
+        tag, table_sum, table_off, table_len = \
+            struct.unpack_from(">4sIII", data, base + 12 + 16 * i)
+        if any(c < 0x20 or c > 0x7E for c in tag):
+            return False
+        if tag in tables:
+            return False
+        if table_off < dir_end or table_off + table_len > len(data):
+            return False
+        tables[tag] = (table_sum, table_off, table_len)
+    required = {b"head", b"hhea", b"maxp", b"hmtx", b"cmap",
+                b"name", b"post", b"OS/2"}
+    if required - tables.keys():
+        return False
+    if not {b"glyf", b"CFF ", b"CFF2"} & tables.keys():
+        return False
+    if b"glyf" in tables and b"loca" not in tables:
+        return False
+    for tag, (table_sum, table_off, table_len) in tables.items():
+        raw = data[table_off:table_off + table_len]
+        if tag == b"head":
+            if table_len < 54:
+                return False
+            if struct.unpack_from(">I", raw, 12)[0] != 0x5F0F3CF5:
+                return False
+            raw = raw[:8] + b"\0\0\0\0" + raw[12:]
+        if checksum(raw) != table_sum:
+            return False
+    _, maxp_off, maxp_len = tables[b"maxp"]
+    if maxp_len < 6 or struct.unpack_from(
+            ">H", data, maxp_off + 4)[0] == 0:
+        return False
+    _, cmap_off, cmap_len = tables[b"cmap"]
+    if cmap_len < 4 or struct.unpack_from(
+            ">H", data, cmap_off + 2)[0] == 0:
+        return False
+    return base != 0 or checksum(data) == 0xB1B0AFBA
+
+
+if data[:4] == b"ttcf":
+    if len(data) < 12:
+        sys.exit(1)
+    version, num_fonts = struct.unpack_from(">II", data, 4)
+    if version not in (0x00010000, 0x00020000) \
+            or not 1 <= num_fonts <= 64 \
+            or 12 + 4 * num_fonts > len(data):
+        sys.exit(1)
+    ok = all(check_sfnt(struct.unpack_from(
+        ">I", data, 12 + 4 * i)[0]) for i in range(num_fonts))
+else:
+    ok = check_sfnt(0)
+sys.exit(0 if ok else 1)
+PYEOF_FONT
+}
+
+# require_font_structure <path> <label>: a loose shipped face.
+require_font_structure() {
+  [ -f "$1" ] || return 0
+  local size
+  size=$(size_of "$1")
+  case "$size" in
+    ''|*[!0-9]*) return 0 ;; # unreadable already named
+  esac
+  font_structure_ok "$1" 0 "$size" ||
+    problems="$problems bad-font-structure:$2"
+}
+
 # require_nonblank <path> <label>: a log/README of one newline is
 # no evidence anything ran; size >= 1 counted it as a companion.
 require_nonblank() {
@@ -729,8 +840,9 @@ require_macho() {
 # and the workflow's bundle step failure is only logged, so this
 # gate is the one that must catch a missing/forged bundle.
 # Entries must parse exactly to the footer, with app.plan and
-# koko_logic.dll at the same floors as the loose files and at
-# least one real font face; duplicates (case-insensitive, as
+# koko_logic.dll at the same floors as the loose files and the
+# full shipped Geist face set plus its licence, every face
+# structurally a font; duplicates (case-insensitive, as
 # Windows extraction sees them) and names the bundler never
 # writes are forged or stale staging. Sets $bundle_reason.
 bundle_reason=""
@@ -738,6 +850,7 @@ bundle_check() {
   local path=$1 size footer payload_len count pos end i
   local name_len name name_lower data_len data_start font_magic
   local seen="" have_plan=0 have_dll=0 have_font=0
+  local faces="" have_licence=0 face
   bundle_reason=""
   size=$(size_of "$path")
   case "$size" in ''|*[!0-9]*) bundle_reason=unreadable; return 1 ;; esac
@@ -890,6 +1003,7 @@ bundle_check() {
             bundle_reason=unsafe-entry-name; return 1 ;;
         esac
         have_font=1
+        faces="$faces ${name#fonts/}"
         [ "$data_len" -ge "$MIN_FONT" ] ||
           { bundle_reason=trivial-font-entry; return 1; }
         font_magic=$(dd if="$path" bs=1 skip="$data_start" count=4 \
@@ -897,7 +1011,12 @@ bundle_check() {
         case "$font_magic" in
           00010000|74727565|4f54544f|74746366) ;;
           *) bundle_reason=bad-font-magic; return 1 ;;
-        esac ;;
+        esac
+        # Magic over padding is not a face (see
+        # font_structure_ok): a truncated/bit-flipped Geist
+        # verified real here and fell back on the tester.
+        font_structure_ok "$path" "$data_start" "$data_len" ||
+          { bundle_reason=bad-font-structure; return 1; } ;;
       fonts/*)
         # Licence/readme companions the bundler copies verbatim;
         # anything else under fonts/ is not a staged face -- an
@@ -910,7 +1029,14 @@ bundle_check() {
           *.txt|*.md|fonts/license|fonts/licence|fonts/notice|\
           fonts/readme|fonts/ofl|fonts/copying) ;;
           *) bundle_reason=unexpected-entry; return 1 ;;
-        esac ;;
+        esac
+        # The OFL licence travels with the faces it covers; a
+        # blank or stub entry is not it.
+        if [ "$name" = "fonts/OFL.txt" ] && [ "$data_len" -ge 1 ] &&
+           dd if="$path" bs=1 skip="$data_start" count="$data_len" \
+             2>/dev/null | grep -aq '[^[:space:]]'; then
+          have_licence=1
+        fi ;;
       *)
         bundle_reason=unexpected-entry; return 1 ;;
     esac
@@ -923,6 +1049,20 @@ bundle_check() {
   [ "$have_plan" -eq 1 ] || { bundle_reason=missing-app.plan; return 1; }
   [ "$have_dll" -eq 1 ] || { bundle_reason=missing-koko_logic.dll; return 1; }
   [ "$have_font" -eq 1 ] || { bundle_reason=no-font-entry; return 1; }
+  # The shipped set, not any one face: a bundle missing
+  # Geist-Bold verified real and that weight silently fell
+  # back to Segoe UI on the tester. Same list as the loose
+  # fonts/ gate and the bundler.
+  for face in Geist-Regular.ttf Geist-Medium.ttf \
+              Geist-SemiBold.ttf Geist-Bold.ttf \
+              GeistMono-Regular.ttf; do
+    case " $faces " in
+      *" $face "*) ;;
+      *) bundle_reason="missing-font-face-$face"; return 1 ;;
+    esac
+  done
+  [ "$have_licence" -eq 1 ] ||
+    { bundle_reason=missing-font-licence; return 1; }
   return 0
 }
 
@@ -1643,9 +1783,12 @@ case "$kind" in
                   GeistMono-Regular.ttf; do
         require_file "$dir/fonts/$font" "$MIN_FONT" "fonts/$font"
         # Size alone counted a padded garbage file as a Geist
-        # face; TTF/OTF/TTC magic is the container evidence.
+        # face; TTF/OTF/TTC magic is the container evidence,
+        # and the sfnt structure/checksums are the face
+        # evidence magic over padding cannot fake.
         require_magic_hex "$dir/fonts/$font" \
           "00010000 74727565 4f54544f 74746366" "fonts/$font"
+        require_font_structure "$dir/fonts/$font" "fonts/$font"
       done
       require_nonblank "$dir/fonts/OFL.txt" fonts/OFL.txt
       # Extra faces beside the Geist set are payload too: the
@@ -1661,6 +1804,7 @@ case "$kind" in
         require_file "$extra_font" "$MIN_FONT" "$rel"
         require_magic_hex "$extra_font" \
           "00010000 74727565 4f54544f 74746366" "$rel"
+        require_font_structure "$extra_font" "$rel"
       done < <(find "$dir" -type f \
         \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) \
         -print0 2>/dev/null)
