@@ -74,8 +74,49 @@ else
 fi
 # Same parsing as check-version.sh's toml_version (whitespace and
 # quote variants are valid TOML); an empty $ws here would silently
-# skip the heading/tag checks below.
+# skip the heading/tag checks below. Multiline-string content is
+# blanked first, as in check-version: a version = "9.9.9" inside a
+# description = """...""" block before the real key made the
+# heading/tag checks below run against a version nothing carries.
 ws=$(awk '
+  function sanitize(s,   out, i, n, c, d, run, k) {
+    out = ""; i = 1; n = length(s)
+    while (i <= n) {
+      c = substr(s, i, 1)
+      if (ml != "") {
+        if (ml == "\"" && c == "\\") { out = out "  "; i += 2; continue }
+        if (c == ml) {
+          run = 0
+          while (substr(s, i + run, 1) == ml) run++
+          if (run >= 3) {
+            for (k = 3; k < run; k++) out = out " "
+            out = out ml ml ml; i += run; ml = ""; continue
+          }
+          for (k = 0; k < run; k++) out = out " "
+          i += run; continue
+        }
+        out = out " "; i++; continue
+      }
+      if (c == "#") { out = out substr(s, i); break }
+      if (c == "\"" || c == "'\''") {
+        if (substr(s, i, 3) == c c c) {
+          out = out c c c; i += 3; ml = c; continue
+        }
+        out = out c; i++
+        while (i <= n) {
+          d = substr(s, i, 1); out = out d; i++
+          if (c == "\"" && d == "\\" && i <= n) {
+            out = out substr(s, i, 1); i++; continue
+          }
+          if (d == c) break
+        }
+        continue
+      }
+      out = out c; i++
+    }
+    return out
+  }
+  { $0 = sanitize($0) }
   /^[ \t]*\[/ { line = $0; sub(/[ \t]#.*$/, "", line)
            gsub(/[ \t]/, "", line); f = (line == "[workspace.package]") }
   f && /^[ \t]*version[ \t]*=/ {
@@ -96,8 +137,14 @@ ws=$(awk '
 # space/tab run after ## are the same heading ('  ## [0.1.0]'
 # hid a duplicate, '##  [Unreleased]' hid a second section),
 # while suffix junk glued to the bracket ('## [0.1.0]9',
-# '## [Unreleased]XYZ') is not that heading at all. Prints
-# "<count>" then the first heading line.
+# '## [Unreleased]XYZ') is not that heading at all. A heading
+# inside a fenced code block or an HTML comment is example
+# text, not a section: a changelog whose only [Unreleased]
+# sat in a ```markdown fence (or <!-- ... -->) passed as
+# development state with no section at all, and a duplicate
+# hidden the same way was never counted. A setext heading
+# ([Unreleased] over ---) renders as the same H2 and counts
+# too. Prints "<count>" then the first heading line.
 changelog_headings() { # <literal, e.g. '[0.1.0]'>
   awk -v lit="$1" '
     function is_heading(line,   s, i) {
@@ -112,7 +159,62 @@ changelog_headings() { # <literal, e.g. '[0.1.0]'>
       s = substr(s, length(lit) + 1)
       return (s == "" || substr(s, 1, 1) ~ /[ \t]/)
     }
-    is_heading($0) { n++; if (first == "") first = $0 }
+    function fence_run(line,   s, i, c, run) {
+      # Sets fr_char/fr_len/fr_rest for a <=3-space-indented
+      # run of 3+ backticks/tildes; returns the run length.
+      s = line; i = 0
+      while (substr(s, 1, 1) == " " && i < 4) { s = substr(s, 2); i++ }
+      if (i > 3) return 0
+      c = substr(s, 1, 1)
+      if (c != "`" && c != "~") return 0
+      run = 0
+      while (substr(s, run + 1, 1) == c) run++
+      if (run < 3) return 0
+      fr_char = c; fr_len = run; fr_rest = substr(s, run + 1)
+      return run
+    }
+    {
+      if (fence != "") {
+        if (fence_run($0) && fr_char == fence &&
+            fr_len >= fence_len && fr_rest ~ /^[ \t]*$/)
+          fence = ""
+        prev = ""
+        next
+      }
+      if (!in_comment && fence_run($0) &&
+          (fr_char == "~" || index(fr_rest, "`") == 0)) {
+        fence = fr_char; fence_len = fr_len
+        prev = ""
+        next
+      }
+      # Strip HTML comments, state across lines.
+      line = ""; rest = $0
+      while (length(rest) > 0) {
+        if (in_comment) {
+          end = index(rest, "-->")
+          if (end == 0) { rest = ""; break }
+          rest = substr(rest, end + 3); in_comment = 0
+        } else {
+          start = index(rest, "<!--")
+          if (start == 0) { line = line rest; rest = ""; break }
+          line = line substr(rest, 1, start - 1)
+          rest = substr(rest, start + 4); in_comment = 1
+        }
+      }
+      if (is_heading(line)) {
+        n++; if (first == "") first = line
+      } else if (line ~ /^ {0,3}(-+|=+)[ \t]*$/ && prev != "") {
+        # Setext: the previous line is the heading text.
+        s = prev
+        sub(/^ {0,3}/, "", s); sub(/[ \t]+$/, "", s)
+        if (index(s, lit) == 1 &&
+            (length(s) == length(lit) ||
+             substr(s, length(lit) + 1, 1) ~ /[ \t]/)) {
+          n++; if (first == "") first = s
+        }
+      }
+      prev = line
+    }
     END { print n + 0; print first }
   ' CHANGELOG.md
 }

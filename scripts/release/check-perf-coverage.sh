@@ -67,9 +67,15 @@ strip_comments() {
 # preserved so line anchoring holds) for Rust files only;
 # shell has no block comments, and /* in a guarded shell
 # script is code whose removal could hide a reassignment.
+# Char literals and raw strings are string state too: a
+# '"' char literal (or a lone quote inside r#"..."#) left
+# the scanner believing it was inside a string for the rest
+# of the file, so every later /* ... */ survived stripping
+# and a renamed measurement's old label inside one counted
+# as present.
 strip_rust_comments() {
   awk '
-    BEGIN { depth = 0; in_str = 0; in_line = 0 }
+    BEGIN { depth = 0; in_str = 0; in_line = 0; in_raw = 0 }
     {
       out = ""; i = 1; n = length($0)
       while (i <= n) {
@@ -81,6 +87,17 @@ strip_rust_comments() {
           continue
         }
         if (in_line) break
+        if (in_raw) {
+          if (c == "\"") {
+            hashes = 0
+            while (substr($0, i + 1 + hashes, 1) == "#") hashes++
+            if (hashes >= raw_hashes) {
+              out = out substr($0, i, 1 + raw_hashes)
+              i += 1 + raw_hashes; in_raw = 0; continue
+            }
+          }
+          out = out c; i++; continue
+        }
         if (in_str) {
           out = out c
           if (c == "\\") { out = out substr($0, i + 1, 1); i += 2; continue }
@@ -89,6 +106,30 @@ strip_rust_comments() {
         }
         if (d == "//") { in_line = 1; break }
         if (d == "/*") { depth = 1; i += 2; continue }
+        # Raw string opener: r"..." / r#"..."# / br##"..."##,
+        # not glued to an identifier (r#type is a raw ident).
+        prev = (i > 1) ? substr($0, i - 1, 1) : ""
+        if ((c == "r" || c == "b" || c == "c") &&
+            prev !~ /[A-Za-z0-9_]/) {
+          j = i
+          if (c == "b" || c == "c") j++
+          if (substr($0, j, 1) == "r") {
+            k = j + 1; hashes = 0
+            while (substr($0, k, 1) == "#") { hashes++; k++ }
+            if (substr($0, k, 1) == "\"") {
+              out = out substr($0, i, k - i + 1)
+              i = k + 1; in_raw = 1; raw_hashes = hashes
+              continue
+            }
+          }
+        }
+        # Char literal (lifetimes do not match: no closing
+        # quote after one char/escape).
+        if (c == "'\''" &&
+            match(substr($0, i),
+              /^'\''(\\u\{[0-9a-fA-F_]+\}|\\x[0-9a-fA-F][0-9a-fA-F]|\\.|[^'\''\\])'\''/)) {
+          out = out substr($0, i, RLENGTH); i += RLENGTH; continue
+        }
         if (c == "\"") in_str = 1
         out = out c; i++
       }
