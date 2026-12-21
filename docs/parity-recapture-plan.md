@@ -845,7 +845,28 @@ Geist numbers are still the pre-delta ones
 model picker ~90.5-91.3), transcript ~85.5%
 largest gap; device test still zero, unsigned
 exe/installer device-untested, not release-ready;
-honest estimate ~89-90%, not verified 90++)
+honest estimate ~89-90%, not verified 90++), and again at
+`c212da2` (round 107 merged at `a0fdff3` —
+docs79 `4909fc9`, tests91 `70b88eb` row/dock/
+retry double-press guards, data 935;
+testscore81 `279f2da` mask storage/mail admin
+and provider token forms, core 667;
+picker-parity merged at `c212da2` — `d56d58e`
+model picker matched to reference panel +
+`fa3c253` seed stored composer defaults for
+captures; quality52 not landed; transcript
+parity still not re-captured after transcript-
+delta `373199a`; CI run 50880583602 pending at
+`a0fdff3`, result not claimed; MVP build
+50858931699 success at `53d32d0`; latest seeded
+Geist numbers are still the pre-delta ones
+(sidebar ~94.6, transcript ~85.5, composer ~93.5,
+model picker 91.22 light / 91.64 dark
+pre-picker-parity), transcript ~85.5% largest
+gap, picker re-capture owed after `d56d58e`;
+device test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

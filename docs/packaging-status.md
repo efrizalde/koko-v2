@@ -284,9 +284,12 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-79 audit at
-integration `0a90028` (CI run 50860321930 success
-all 10 jobs at `0bf9c23`); earlier round-78 audit
+fork-tests wired `5dfaffa`; round-80 audit at
+integration `c212da2` (CI run 50880583602 pending
+at `a0fdff3`, result not claimed); earlier
+round-79 audit at `0a90028` (CI run 50860321930
+success all 10 jobs at `0bf9c23`); earlier
+round-78 audit
 at `0bf9c23`; earlier round-77 audit at `8e1ba72`,
 CI run 50850054291 success all 10 jobs; earlier
 round-76 audit at `aa73c17`,
@@ -313,6 +316,30 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 107 merged at `a0fdff3` — docs79 `4909fc9`,
+tests91 `70b88eb` (row, dock, and retry
+double-press mutation guards; data 935 tests),
+testscore81 `279f2da` (mask storage/mail admin
+and provider token forms; core 667);
+picker-parity merged at `c212da2` — `d56d58e`
+(model picker matched to reference panel: 140px
+agent column + divider, effort slider, boxed
+Ctrl chips, hover/favorite stars) + `fa3c253`
+(seed stored composer defaults for captures);
+quality52 not landed at `c212da2`;
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap); model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699), re-capture owed;
+CI run 50880583602 pending at `a0fdff3`, result
+not claimed; last claimed CI run 50860321930
+success all 10 jobs at `0bf9c23`; MVP build
+50858931699 success at `53d32d0`; honest
+estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device
+test zero);
 round 106 merged at `0a90028` — docs78 `a5f9c8a`,
 tests90 `78fbb98` (in-flight mutation guards for
 tidy snooze, members retry, scan confirm, editor
