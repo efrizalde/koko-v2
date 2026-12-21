@@ -13,6 +13,11 @@
 //! confirm, and an editor save; and a done cleared the
 //! error line even when the error was raised after the
 //! call was issued (or the done named no counted call).
+//! The same double-press hole held for the M8 row
+//! run/delete buttons, the dock git/PR mutations (a
+//! second stash pop pops the next stash), and the turn
+//! retry surfaces, whose rows stay live until the
+//! answer folds.
 
 use super::*;
 
@@ -538,4 +543,219 @@ fn scan_group_create_in_flight_blocks_second_press() {
     koko.fold(&mut store, vec![LinkEvent::ProjectAdded(Box::new(added))]);
     assert!(koko.m8_scan.is_none(), "the creating scan clears");
     assert!(!koko.m8_mutation_in_flight("projects.add", "/home/u/group"));
+}
+
+#[test]
+fn schedule_run_double_press_sends_once_until_its_done() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    m8(&mut koko, &mut store, "scheduleRun", &[Value::str("s1")]);
+    m8(&mut koko, &mut store, "scheduleRun", &[Value::str("s1")]);
+    assert_eq!(
+        frame_count(&store, "schedules.run"),
+        1,
+        "a second press must not run the schedule twice: {:?}",
+        staged_texts(&store)
+    );
+    // A different schedule's run is its own call.
+    m8(&mut koko, &mut store, "scheduleRun", &[Value::str("s2")]);
+    assert_eq!(frame_count(&store, "schedules.run"), 2);
+    // s1's done settles s1's guard only; s2's still holds.
+    done(&mut koko, &mut store, "schedules.run");
+    m8(&mut koko, &mut store, "scheduleRun", &[Value::str("s2")]);
+    assert_eq!(frame_count(&store, "schedules.run"), 2);
+    m8(&mut koko, &mut store, "scheduleRun", &[Value::str("s1")]);
+    assert_eq!(frame_count(&store, "schedules.run"), 3);
+}
+
+#[test]
+fn row_delete_double_press_sends_once_until_settled() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    for (source, id, method) in [
+        ("scheduleDelete", "s1", "schedules.delete"),
+        ("noteDelete", "n1", "notes.delete"),
+        ("taskDelete", "k1", "tasks.items.delete"),
+    ] {
+        m8(&mut koko, &mut store, source, &[Value::str(id)]);
+        m8(&mut koko, &mut store, source, &[Value::str(id)]);
+        assert_eq!(
+            frame_count(&store, method),
+            1,
+            "{source} twice: {:?}",
+            staged_texts(&store)
+        );
+    }
+    // A failure settles the guard for a retry; a done
+    // settles it the same way.
+    failed(&mut koko, &mut store, "notes.delete");
+    m8(&mut koko, &mut store, "noteDelete", &[Value::str("n1")]);
+    assert_eq!(frame_count(&store, "notes.delete"), 2);
+    done(&mut koko, &mut store, "tasks.items.delete");
+    m8(&mut koko, &mut store, "taskDelete", &[Value::str("k1")]);
+    assert_eq!(frame_count(&store, "tasks.items.delete"), 2);
+}
+
+/// A live koko whose dock is a git dock for thread t1.
+fn dock_koko() -> Koko {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    koko.dock_switch();
+    koko.dock.git = Some(serde_json::from_value(json!({"is_git": true})).unwrap());
+    koko
+}
+
+fn dock(koko: &mut Koko, store: &mut Store, source: &str, args: &[Value]) {
+    let _ = koko.answer_dock(store, source, args);
+}
+
+#[test]
+fn dock_stash_pop_double_press_pops_once_until_settled() {
+    let mut koko = dock_koko();
+    let mut store = Store::default();
+    let pop = |koko: &mut Koko, store: &mut Store, index: f64| {
+        dock(
+            koko,
+            store,
+            "dockM7StashAction",
+            &[Value::Number(index), Value::str("pop")],
+        );
+    };
+    pop(&mut koko, &mut store, 0.0);
+    pop(&mut koko, &mut store, 0.0);
+    assert_eq!(
+        frame_count(&store, "git.stash_pop"),
+        1,
+        "a second pop would pop the next stash: {:?}",
+        staged_texts(&store)
+    );
+    // A different stash index is its own call.
+    pop(&mut koko, &mut store, 1.0);
+    assert_eq!(frame_count(&store, "git.stash_pop"), 2);
+    // The first pop's failure settles its guard only.
+    let context = format!("{}\u{1f}", koko.dock_key);
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::DockFailed {
+            method: "git.stash_pop",
+            context: Some(context),
+            message: "boom".to_string(),
+        }],
+    );
+    pop(&mut koko, &mut store, 1.0);
+    assert_eq!(frame_count(&store, "git.stash_pop"), 2);
+    pop(&mut koko, &mut store, 0.0);
+    assert_eq!(frame_count(&store, "git.stash_pop"), 3);
+}
+
+#[test]
+fn dock_commit_push_stash_pr_double_press_sends_once() {
+    let mut koko = dock_koko();
+    let mut store = Store::default();
+    for (source, args, method) in [
+        ("dockM7Commit", vec![Value::Bool(false)], "git.commit"),
+        ("dockM7Push", vec![], "git.push"),
+        ("dockM7Stash", vec![Value::Bool(false)], "git.stash_create"),
+        (
+            "dockM7PullAction",
+            vec![Value::Number(7.0), Value::str("merge")],
+            "github.pr.action",
+        ),
+    ] {
+        dock(&mut koko, &mut store, source, &args);
+        dock(&mut koko, &mut store, source, &args);
+        assert_eq!(
+            frame_count(&store, method),
+            1,
+            "{source} twice: {:?}",
+            staged_texts(&store)
+        );
+    }
+    // A different PR verb is its own call, and a settled
+    // commit can be pressed again.
+    dock(
+        &mut koko,
+        &mut store,
+        "dockM7PullAction",
+        &[Value::Number(7.0), Value::str("approve")],
+    );
+    assert_eq!(frame_count(&store, "github.pr.action"), 2);
+    let context = format!("{}\u{1f}", koko.dock_key);
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::DockFailed {
+            method: "git.commit",
+            context: Some(context),
+            message: "boom".to_string(),
+        }],
+    );
+    dock(&mut koko, &mut store, "dockM7Commit", &[Value::Bool(false)]);
+    assert_eq!(frame_count(&store, "git.commit"), 2);
+}
+
+#[test]
+fn retry_turn_double_press_sends_prompt_once() {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    koko.transcript = Some(TranscriptState {
+        thread_id: "t1".to_string(),
+        blocks: vec![Block::User {
+            id: "m1".to_string(),
+            turn_id: "turn1".to_string(),
+            seq: 1,
+            at: String::new(),
+            message: koko_protocol::transcript::UserMessage {
+                parts: vec![koko_protocol::transcript::ContentPart::Text {
+                    text: "hello again".to_string(),
+                }],
+            },
+        }],
+        ..TranscriptState::default()
+    });
+    let mut store = Store::default();
+    let _ = koko.answer_shell(&mut store, "retryTurn", &[]);
+    let _ = koko.answer_shell(&mut store, "retryTurn", &[]);
+    let _ = koko.answer_shell(
+        &mut store,
+        "transcriptAction",
+        &[Value::str("retry"), Value::str(""), Value::str("")],
+    );
+    assert_eq!(
+        frame_count(&store, "hello again"),
+        1,
+        "both retry surfaces send once: {:?}",
+        staged_texts(&store)
+    );
+    assert_eq!(koko.pending_sends.sends.len(), 1);
+    // Once that send fails, retrying sends again.
+    let message_id = koko.pending_sends.sends[0].message_id.clone();
+    koko.pending_sends.fail(&message_id, "boom".to_string());
+    let _ = koko.answer_shell(&mut store, "retryTurn", &[]);
+    assert_eq!(frame_count(&store, "hello again"), 2);
+}
+
+#[test]
+fn retry_send_resends_only_a_failed_send() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.pending_sends.add(koko_core::composer::PendingSend {
+        thread_id: "t1".to_string(),
+        message_id: "m1".to_string(),
+        parts: vec![koko_protocol::transcript::ContentPart::Text {
+            text: "hello".to_string(),
+        }],
+        delivery: koko_core::composer::Delivery::Send,
+        state: koko_core::composer::PendingState::Sending,
+        created_ms: 0,
+    });
+    assert!(
+        koko.retry_send(&store, "m1").is_empty(),
+        "a sending send already carries its message"
+    );
+    koko.pending_sends.fail("m1", "boom".to_string());
+    assert_eq!(koko.retry_send(&store, "m1").len(), 1);
+    assert!(
+        koko.retry_send(&store, "m1").is_empty(),
+        "the retry itself is now in flight"
+    );
 }
