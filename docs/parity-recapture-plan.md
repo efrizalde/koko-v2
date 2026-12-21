@@ -884,6 +884,30 @@ the pre-delta ones (sidebar ~94.6, transcript
 largest gap, picker re-capture owed after
 `d56d58e`; device test still zero, unsigned
 exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++), and again at
+`5a2bb2f` (round 109 merged — docs81 `c4b26ae`,
+tests93 `79627a7` composer sends killed by a
+socket drop settle, data 943->949; testscore83
+`e8f219d` mask more stdin-fed and
+password-command secrets, core 674; quality52
+`30dc67f` verdict/roman/spliced-line silent
+passes closed, test-scripts 1451/1451;
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker re-capture owed; transcript
+parity still not re-captured after transcript-
+delta `373199a`; CI run 50895748941 in progress
+at `5a2bb2f` at audit time, 8/10 pass, Release
+scripts + macos pending, result not claimed;
+prior round 108 CI run 50887780394 success all
+10 jobs at `e38ac02`; MVP build 50858931699
+success at `53d32d0`; latest seeded Geist
+numbers are still the pre-delta ones (sidebar
+~94.6, transcript ~85.5, composer ~93.5, model
+picker 91.22 light / 91.64 dark
+pre-picker-parity), transcript ~85.5% largest
+gap, picker re-capture owed after `d56d58e`;
+device test still zero, unsigned
+exe/installer device-untested, not release-ready;
 honest estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

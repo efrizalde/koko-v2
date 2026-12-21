@@ -1,8 +1,33 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `e38ac02`
+State as of 2026-12-21 at integration HEAD `5a2bb2f`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 109 merged at `5a2bb2f` — docs81 `c4b26ae`,
+tests93 `79627a7` (composer sends killed by a
+socket drop settle: draft create, plain send, and
+hand-off; data 943->949 tests),
+testscore83 `e8f219d` (mask more stdin-fed and
+password-command secrets; core 674),
+quality52 `30dc67f` (verdict/roman/spliced-line
+silent passes closed; test-scripts 1451/1451);
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker re-capture owed;
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap); model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699), re-capture owed;
+CI run 50895748941 in progress at `5a2bb2f`
+at audit time, 8/10 pass, Release scripts +
+macos pending, result not claimed; prior round
+108 CI run 50887780394 success all 10 jobs at
+`e38ac02` (superseding its in-progress note);
+MVP build 50858931699 success at `53d32d0`;
+honest estimate ~89-90%, not verified 90++,
+not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 108 merged at `e38ac02` — docs80 `39e7198`,
 tests92 `c128fb1` (edits made during editor saves
 kept: dock autosave, M8 editor, commit draft;

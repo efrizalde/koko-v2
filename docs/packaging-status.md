@@ -284,10 +284,15 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-81 audit at
-integration `e38ac02` (CI run 50887780394 in
-progress, result not claimed; CI run 50880897834
-success all 10 jobs at `c212da2`); earlier
+fork-tests wired `5dfaffa`; round-82 audit at
+integration `5a2bb2f` (CI run 50895748941 in
+progress at audit time, 8/10 pass, Release
+scripts + macos pending, result not claimed;
+CI run 50887780394 success all 10 jobs at
+`e38ac02`); earlier
+round-81 audit at `e38ac02` (CI run 50887780394
+in progress at that audit, since success);
+earlier
 round-80 audit at `c212da2` (CI run 50880583602
 pending at `a0fdff3` at that audit, since success);
 earlier
@@ -320,6 +325,31 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 109 merged at `5a2bb2f` — docs81 `c4b26ae`,
+tests93 `79627a7` (composer sends killed by a
+socket drop settle: draft create, plain send, and
+hand-off; data 943->949 tests),
+testscore83 `e8f219d` (mask more stdin-fed and
+password-command secrets; core 674),
+quality52 `30dc67f` (verdict/roman/spliced-line
+silent passes closed; test-scripts 1451/1451);
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker re-capture owed;
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap); model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699), re-capture owed;
+CI run 50895748941 in progress at `5a2bb2f`
+at audit time, 8/10 pass, Release scripts +
+macos pending, result not claimed; prior round
+108 CI run 50887780394 success all 10 jobs at
+`e38ac02` (superseding its in-progress note);
+MVP build 50858931699 success at `53d32d0`;
+honest estimate ~89-90%, not verified 90++,
+not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 108 merged at `e38ac02` — docs80 `39e7198`,
 tests92 `c128fb1` (edits made during editor saves
 kept: dock autosave, M8 editor, commit draft;
