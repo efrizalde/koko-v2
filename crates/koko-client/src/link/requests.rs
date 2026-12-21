@@ -18,6 +18,7 @@ impl Link {
             thread_subscription: None,
             thread_sub_intent: None,
             thread_sub_gen: 0,
+            terminal_carry: HashMap::new(),
             m8_next_seq: 0,
             latest_search_seq: 0,
             latest_git_log_seq: 0,

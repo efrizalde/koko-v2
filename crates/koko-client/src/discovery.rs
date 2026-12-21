@@ -122,12 +122,20 @@ fn resolve_with(
         (None, Some(port)) => {
             // A garbage port file is a discovery error here,
             // not a confusing connect failure later.
-            let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or_else(|| {
-                ClientError::Discovery(format!(
-                    "invalid daemon.port in {} (is kokod running?)",
-                    dir.display()
-                ))
-            })?;
+            // Digits only: `+4173` parses as a u16 but is
+            // not a port spelling any daemon writes.
+            let port: u16 = port
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| port.parse().ok())
+                .flatten()
+                .filter(|port| *port != 0)
+                .ok_or_else(|| {
+                    ClientError::Discovery(format!(
+                        "invalid daemon.port in {} (is kokod running?)",
+                        dir.display()
+                    ))
+                })?;
             format!("ws://127.0.0.1:{port}/ws")
         }
         (None, None) => {
@@ -147,20 +155,28 @@ fn resolve_with(
 /// `host:65536` carry a port no socket accepts; both are as
 /// unusable as a blank address.
 fn usable_authority(ws_url: &str) -> bool {
+    // Whitespace/control anywhere (path, query, fragment
+    // included) makes the whole URL one no socket accepts;
+    // checking only the authority let `host:4173/my path`
+    // through to fail later as unreachable instead of
+    // falling through / erroring at discovery.
+    if ws_url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
     let Some((_, rest)) = ws_url.split_once("://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return false;
-    }
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    let valid_port = |port: &str| port.parse::<u16>().is_ok_and(|port| port != 0);
+    // Digits only: `+4173` parses as a u16 but is not a
+    // port spelling a URI accepts.
+    let valid_port = |port: &str| {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port != 0)
+    };
     if let Some(bracketed) = host.strip_prefix('[') {
         return bracketed.split_once(']').is_some_and(|(inside, after)| {
             // Bracketed authorities are IPv6 literals; junk
@@ -638,6 +654,35 @@ mod tests {
         // Bare IPv6 still brackets and dials.
         let ep = resolve_with(Some("::1".into()), Some("env-token".into()), Some(&dir.0)).unwrap();
         assert_eq!(ep.ws_url, "ws://[::1]:4173/ws");
+    }
+
+    #[test]
+    fn signed_port_and_spaced_path_are_not_dialable() {
+        let dir = ScratchDir::new("signed-port");
+        dir.write("daemon.token", "file-token");
+        dir.write("daemon.port", "4321");
+        // `+4173` parses as a u16 and a space in the path
+        // is outside the authority; both used to win over
+        // the files and fail later as unreachable.
+        for url in [
+            "ws://daemon.test:+4173/ws",
+            "ws://daemon.test:4173/my path",
+            "ws://daemon.test:4173/ws?x=a b",
+        ] {
+            let ep =
+                resolve_with(Some(url.into()), Some("env-token".into()), Some(&dir.0)).unwrap();
+            assert_eq!(ep.ws_url, "ws://127.0.0.1:4321/ws", "{url}");
+            assert_eq!(ep.token, "file-token", "{url}");
+        }
+        // The same spellings in the listen/port files are
+        // discovery errors, like other garbage.
+        dir.write("daemon.listen", "daemon.test:+4173");
+        let err = resolve_with(None, None, Some(&dir.0)).unwrap_err();
+        assert!(err.to_string().contains("invalid daemon.listen"), "{err}");
+        std::fs::remove_file(dir.0.join("daemon.listen")).unwrap();
+        dir.write("daemon.port", "+4321");
+        let err = resolve_with(None, None, Some(&dir.0)).unwrap_err();
+        assert!(err.to_string().contains("invalid daemon.port"), "{err}");
     }
 
     #[test]

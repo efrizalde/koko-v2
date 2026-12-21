@@ -520,6 +520,17 @@ fn find_paging_and_graph_clamps() {
         ..GitLogEntry::default()
     }]);
     assert_eq!(graph_lane_glyphs(&solo[0]), "●");
+    // Padded subject/author/date trim like hash/refs do.
+    let padded = graph_rows(&[GitLogEntry {
+        hash: " abc ".to_string(),
+        subject: "  fix thing  ".to_string(),
+        author: " Ada ".to_string(),
+        date: " 2026-12-19 ".to_string(),
+        ..GitLogEntry::default()
+    }]);
+    assert_eq!(padded[0].subject, "fix thing");
+    assert_eq!(padded[0].author, "Ada");
+    assert_eq!(padded[0].date, "2026-12-19");
 }
 
 fn schedule(id: &str, name: &str) -> Schedule {

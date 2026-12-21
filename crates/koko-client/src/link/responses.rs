@@ -152,13 +152,23 @@ impl Link {
                 }
             }
             Pending::Revert { thread_id, turn_id } => {
-                let parsed =
-                    serde_json::from_value::<r::ThreadsRevertResult>(result).unwrap_or_default();
-                out.events.push(LinkEvent::Reverted {
-                    thread_id,
-                    turn_id,
-                    result: Box::new(parsed),
-                });
+                // An undecodable success payload is not a
+                // successful revert: reporting `Reverted`
+                // with a default result would tell the shell
+                // the workspace was restored when the reply
+                // was garbage.
+                match serde_json::from_value::<r::ThreadsRevertResult>(result) {
+                    Ok(parsed) => out.events.push(LinkEvent::Reverted {
+                        thread_id,
+                        turn_id,
+                        result: Box::new(parsed),
+                    }),
+                    Err(_) => out.events.push(LinkEvent::RevertFailed {
+                        thread_id,
+                        turn_id,
+                        message: "malformed revert result".to_string(),
+                    }),
+                }
             }
             _ => {}
         }
@@ -384,10 +394,33 @@ impl Link {
         match method.trim() {
             notifications::EVENT => {
                 if let Ok(ev) = serde_json::from_value::<EventNotification>(params) {
-                    if ev.event.seq > self.last_seq {
-                        self.last_seq = ev.event.seq;
+                    // Once a subscription id is known, an
+                    // event naming neither the global nor
+                    // the thread subscription is foreign
+                    // (a stale subscription's frame): folding
+                    // it would apply another stream's state
+                    // and jump `last_seq` past events this
+                    // link never saw, so resubscribe would
+                    // silently skip them. Before any id is
+                    // known the subscribe response may still
+                    // be racing the replay, so accept.
+                    let event_id = ev.subscription_id.trim();
+                    let known =
+                        self.subscription_id.is_some() || self.thread_subscription.is_some();
+                    let ours = self
+                        .subscription_id
+                        .as_ref()
+                        .is_some_and(|id| id.trim() == event_id)
+                        || self
+                            .thread_subscription
+                            .as_ref()
+                            .is_some_and(|(_, id)| id.trim() == event_id);
+                    if !known || ours {
+                        if ev.event.seq > self.last_seq {
+                            self.last_seq = ev.event.seq;
+                        }
+                        out.events.push(LinkEvent::Event(Box::new(ev)));
                     }
-                    out.events.push(LinkEvent::Event(Box::new(ev)));
                 }
             }
             notifications::EVENTS_READY => {
@@ -495,19 +528,62 @@ impl Link {
             }
             notifications::TERMINAL_OUTPUT => {
                 // `terminal.output` carries base64 bytes; the shell
-                // buffer consumes text, so decode here (lossy: a
-                // split multi-byte sequence must not drop output).
+                // buffer consumes text, so decode here. PTY
+                // chunks split multi-byte characters at
+                // arbitrary boundaries: an incomplete tail
+                // is carried per terminal and completed by
+                // the next chunk instead of lossy-decoding
+                // both halves to `�`. Genuinely invalid
+                // bytes still decode lossily in place.
                 if let Ok(n) = serde_json::from_value::<
                     koko_protocol::dock::TerminalOutputNotification,
                 >(params)
                     && let Some(terminal_id) = canonical_id(&n.terminal_id)
                 {
-                    let text = base64_decode(&n.data)
-                        .map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-                    out.events.push(LinkEvent::TerminalOutput {
-                        terminal_id: terminal_id.to_string(),
-                        text,
-                    });
+                    let terminal_id = terminal_id.to_string();
+                    let text = match base64_decode(&n.data) {
+                        Some(bytes) => {
+                            let mut buf =
+                                self.terminal_carry.remove(&terminal_id).unwrap_or_default();
+                            buf.extend_from_slice(&bytes);
+                            let mut text = String::new();
+                            let mut rest: &[u8] = &buf;
+                            loop {
+                                match std::str::from_utf8(rest) {
+                                    Ok(valid) => {
+                                        text.push_str(valid);
+                                        break;
+                                    }
+                                    Err(error) => {
+                                        let valid = error.valid_up_to();
+                                        text.push_str(
+                                            std::str::from_utf8(&rest[..valid]).unwrap_or_default(),
+                                        );
+                                        match error.error_len() {
+                                            // Incomplete sequence at
+                                            // the chunk boundary:
+                                            // carry it over.
+                                            None => {
+                                                self.terminal_carry.insert(
+                                                    terminal_id.clone(),
+                                                    rest[valid..].to_vec(),
+                                                );
+                                                break;
+                                            }
+                                            Some(len) => {
+                                                text.push('\u{fffd}');
+                                                rest = &rest[valid + len..];
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            text
+                        }
+                        None => String::new(),
+                    };
+                    out.events
+                        .push(LinkEvent::TerminalOutput { terminal_id, text });
                 }
             }
             notifications::TERMINAL_EXITED => {
@@ -517,6 +593,18 @@ impl Link {
                     && let Some(terminal_id) = canonical_id(&n.terminal_id)
                 {
                     n.terminal_id = terminal_id.to_string();
+                    // No continuation is coming: flush a
+                    // carried incomplete tail (lossily)
+                    // ahead of the exit instead of dropping
+                    // the terminal's last bytes.
+                    if let Some(carry) = self.terminal_carry.remove(&n.terminal_id)
+                        && !carry.is_empty()
+                    {
+                        out.events.push(LinkEvent::TerminalOutput {
+                            terminal_id: n.terminal_id.clone(),
+                            text: String::from_utf8_lossy(&carry).into_owned(),
+                        });
+                    }
                     out.events.push(LinkEvent::TerminalExited(Box::new(n)));
                 }
             }

@@ -75,9 +75,12 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
             GraphRow {
                 hash: hash.to_string(),
                 short_hash: hash.chars().take(8).collect(),
-                subject: e.subject.clone(),
-                author: e.author.clone(),
-                date: e.date.clone(),
+                // Same padding rule as hash/refs: a padded
+                // subject/author/date is that text, not
+                // text with leading blanks in the row.
+                subject: e.subject.trim().to_string(),
+                author: e.author.trim().to_string(),
+                date: e.date.trim().to_string(),
                 refs,
                 lane: e.lane.min(lane_count - 1),
                 incoming: clamp(&e.incoming),

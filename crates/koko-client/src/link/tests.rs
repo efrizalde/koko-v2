@@ -2184,3 +2184,81 @@ fn subscribe_and_ready_heads_never_rewind_the_list_head() {
     ));
     assert_eq!(link.last_seq(), 41);
 }
+
+#[test]
+fn foreign_subscription_event_does_not_poison_last_seq() {
+    let mut link = live_link();
+    assert_eq!(link.last_seq(), 5);
+    // A stale subscription's frame: folding it would jump
+    // the resubscribe cursor past unseen seqs 6..99.
+    let out = link.on_frame(
+        &json!({"method": "event", "params": {"subscription_id": "stale-sub",
+                "event": {"seq": 99, "kind": "thread.updated"}}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 0);
+    assert_eq!(link.last_seq(), 5);
+    // Our own subscription (padded spelling included) folds.
+    let out = link.on_frame(
+        &json!({"method": "event", "params": {"subscription_id": " s1 ",
+                "event": {"seq": 6, "kind": "thread.updated"}}})
+        .to_string(),
+    );
+    assert!(matches!(out.events[0], LinkEvent::Event(_)));
+    assert_eq!(link.last_seq(), 6);
+}
+
+#[test]
+fn terminal_output_split_multibyte_char_is_carried() {
+    let mut link = live_link();
+    // "é" is 0xC3 0xA9; PTY chunking split it across frames.
+    let out = link.on_frame(
+        &json!({"method": "terminal.output",
+                "params": {"terminal_id": "t1", "data": "ww=="}})
+        .to_string(),
+    );
+    assert!(matches!(&out.events[0],
+        LinkEvent::TerminalOutput { text, .. } if text.is_empty()));
+    let out = link.on_frame(
+        &json!({"method": "terminal.output",
+                "params": {"terminal_id": "t1", "data": "qQ=="}})
+        .to_string(),
+    );
+    assert!(matches!(&out.events[0],
+        LinkEvent::TerminalOutput { text, .. } if text == "é"));
+    // A different terminal's carry is independent, and an
+    // incomplete tail flushes (lossily) ahead of its exit.
+    link.on_frame(
+        &json!({"method": "terminal.output",
+                "params": {"terminal_id": "t2", "data": "ww=="}})
+        .to_string(),
+    );
+    let out = link.on_frame(
+        &json!({"method": "terminal.exited",
+                "params": {"terminal_id": "t2", "exit_code": 0}})
+        .to_string(),
+    );
+    assert_eq!(out.events.len(), 2);
+    assert!(matches!(&out.events[0],
+        LinkEvent::TerminalOutput { terminal_id, text }
+        if terminal_id == "t2" && text == "\u{fffd}"));
+    assert!(matches!(out.events[1], LinkEvent::TerminalExited(_)));
+}
+
+#[test]
+fn malformed_revert_result_reports_failure_not_success() {
+    let mut link = live_link();
+    link.revert("t1", "turn-3");
+    let out = link.on_frame(&json!({"id": 5, "result": "nope"}).to_string());
+    assert!(matches!(&out.events[0],
+        LinkEvent::RevertFailed { thread_id, turn_id, .. }
+        if thread_id == "t1" && turn_id == "turn-3"));
+    // A decodable result still reports the revert.
+    link.revert("t1", "turn-4");
+    let out = link.on_frame(
+        &json!({"id": 6, "result": {"commit": "abc", "conversation_rewound": true}}).to_string(),
+    );
+    assert!(matches!(&out.events[0],
+        LinkEvent::Reverted { turn_id, result, .. }
+        if turn_id == "turn-4" && result.commit == "abc"));
+}

@@ -120,7 +120,7 @@ const KEY_PREFIXES: &[&str] = &[
 ];
 
 fn is_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '=')
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '+' | '=' | '~' | '%')
 }
 
 /// Every sensitive range in `text`, in order, overlaps merged. Best
@@ -177,7 +177,10 @@ fn email_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         let start = text[..at]
             .char_indices()
             .rev()
-            .find(|(_, c)| !(c.is_ascii_alphanumeric() || "._%+-".contains(*c)))
+            // RFC atext: `first!last@…` is one local part;
+            // stopping at `!` would mask only its tail and
+            // leave the head of the address showing.
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || "._%+-!#$&*+/=?^`{|}~".contains(*c)))
             .map_or(0, |(i, c)| i + c.len_utf8());
         let mut end = at + 1;
         for (i, c) in text[at + 1..].char_indices() {
@@ -213,20 +216,35 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let sep_at = after + (rest.len() - trimmed.len());
             let rest = trimmed.trim_start();
             if rest.starts_with('=') || rest.starts_with(':') {
-                // Quoted env values (`TOKEN="…"`) mask inside the quotes.
-                let value = rest[1..]
-                    .trim_start()
-                    .strip_prefix(['"', '\''])
-                    .unwrap_or_else(|| rest[1..].trim_start());
+                // Quoted env values mask inside the quotes,
+                // spaces and all: the closing quote ends the
+                // value, not the first non-token character.
+                // Unquoted, the value runs to whitespace/a
+                // quote: a password with `@`/`~`/`!` must
+                // mask whole, not stop at `@` and (under the
+                // length floor) mask nothing at all.
+                let after_sep = rest[1..].trim_start();
+                let (value, quote) = match after_sep.chars().next() {
+                    Some(q @ ('"' | '\'')) => (&after_sep[q.len_utf8()..], Some(q)),
+                    _ => (after_sep, None),
+                };
                 let value_start = text.len() - value.len();
-                let mut end = value_start;
-                for (i, c) in value.char_indices() {
-                    if is_token_char(c) {
+                let end = if let Some(q) = quote {
+                    value.find(q).map_or(text.len(), |at| value_start + at)
+                } else {
+                    let mut end = value_start;
+                    for (i, c) in value.char_indices() {
+                        // `&`/`;` end an unquoted value too:
+                        // the assignment detector also sees
+                        // `token=` inside a link, where the
+                        // next parameter is not part of it.
+                        if c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '`' | '&' | ';') {
+                            break;
+                        }
                         end = value_start + i + c.len_utf8();
-                    } else {
-                        break;
                     }
-                }
+                    end
+                };
                 if end > value_start && end - value_start >= 4 {
                     ranges.push(SensitiveRange {
                         start: value_start,
@@ -294,13 +312,16 @@ fn link_param_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let mut from = 0;
             while let Some(at) = lower[from..].find(&needle) {
                 let value_start = from + at + needle.len();
+                // The value runs to the next parameter or
+                // delimiter, percent-escapes and all:
+                // stopping at `%`/`~`/`@` would mask only
+                // the head and leave the tail showing.
                 let mut end = value_start;
                 for (i, c) in text[value_start..].char_indices() {
-                    if is_token_char(c) {
-                        end = value_start + i + c.len_utf8();
-                    } else {
+                    if c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | '<' | '>') {
                         break;
                     }
+                    end = value_start + i + c.len_utf8();
                 }
                 if end > value_start {
                     ranges.push(SensitiveRange {
@@ -534,6 +555,39 @@ mod tests {
         assert_eq!(
             mask_sensitive_text("https://x.test/#access_token=abc123&x=1"),
             format!("https://x.test/#access_token={MASK}&x=1")
+        );
+    }
+
+    #[test]
+    fn values_with_punctuation_mask_whole_not_in_part() {
+        // `@`/`~`/`!` inside an assigned password: stopping
+        // at the first non-token char left the value under
+        // the length floor and masked nothing at all.
+        assert_eq!(
+            mask_sensitive_text("PASSWORD=p@ss~w0rd!xyz done"),
+            format!("PASSWORD={MASK} done")
+        );
+        // A quoted value with spaces masks to its closing
+        // quote, quotes surviving.
+        assert_eq!(
+            mask_sensitive_text("TOKEN=\"abc def ghi\" done"),
+            format!("TOKEN=\"{MASK}\" done")
+        );
+        // Percent-escaped link values mask past the escape,
+        // up to the next parameter.
+        assert_eq!(
+            mask_sensitive_text("open https://x.test/?token=abc%20def~ghi&next=1 now"),
+            format!("open https://x.test/?token={MASK}&next=1 now")
+        );
+        // `!` is part of an email local part, not a boundary.
+        assert_eq!(
+            mask_sensitive_text("mail first!last@example.com today"),
+            format!("mail {MASK} today")
+        );
+        // A key body continuing past `~` masks whole.
+        assert_eq!(
+            mask_sensitive_text("use sk-abcdefgh~ijklmnop please"),
+            format!("use {MASK} please")
         );
     }
 
