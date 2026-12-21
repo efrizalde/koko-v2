@@ -23,7 +23,13 @@ a font face was four magic bytes over padding -- a truncated
 or bit-flipped Geist bundled and verified as a real face while
 DirectWrite refused it, and any DLL-characteristic PE counted
 as the logic module although the host resolves the
-exact_logic_* exports by name and refuses a dll without them.
+exact_logic_* exports by name and refuses a dll without them,
+and a required face was any structurally valid font under
+that filename -- Geist-Regular copied over Geist-Bold, or
+another family's face renamed, bundled as the shipped set
+while that weight silently rendered as another face, so a
+required name now also proves its PostScript name and OS/2
+weight class.
 Exit 2 on any invalid input, with no output file written or
 replaced.
 """
@@ -54,6 +60,22 @@ REQUIRED_FACES = (
     "Geist-Bold.ttf",
     "GeistMono-Regular.ttf",
 )
+# Face identity, not just face structure: filename -> (name
+# table PostScript name, OS/2 usWeightClass) of the shipped
+# face in apps/koko/assets/fonts/. A structurally valid font
+# under a required name -- Geist-Regular copied over
+# Geist-Bold by a staging slip, or any other family's face
+# renamed -- bundled and verified real while that weight
+# silently rendered as another (or fell back). The filename
+# is the claim; the name table and weight class are the
+# evidence DirectWrite actually selects by.
+FACE_IDENTITY = {
+    "Geist-Regular.ttf": ("Geist-Regular", 400),
+    "Geist-Medium.ttf": ("Geist-Medium", 500),
+    "Geist-SemiBold.ttf": ("Geist-SemiBold", 600),
+    "Geist-Bold.ttf": ("Geist-Bold", 700),
+    "GeistMono-Regular.ttf": ("GeistMono-Regular", 400),
+}
 FONT_LICENCE = "OFL.txt"
 # The exports the Windows host resolves by name with
 # GetProcAddress before it runs a single turn (fork
@@ -463,6 +485,71 @@ def check_font(data: bytes, label: str, path: Path) -> None:
             f"({problem}): {path}")
 
 
+def font_identity_problem(data: bytes, filename: str) -> str | None:
+    """None when the face is the shipped face its filename
+    claims, else why not. Mirrored in verify-mvp-artifact.sh
+    and release/dry-run.sh font_structure_ok."""
+    want_ps, want_weight = FACE_IDENTITY[filename]
+    if data[:4] == b"ttcf":
+        # A collection under a single-face name: which face
+        # DirectWrite picks from it is not the claimed one
+        # by construction.
+        return "TTC collection under a single-face name"
+    if len(data) < 12:
+        return "truncated offset table"
+    num_tables = struct.unpack_from(">H", data, 4)[0]
+    if not 1 <= num_tables <= 256 or 12 + 16 * num_tables > len(data):
+        return "bad table directory"
+    tables: dict[bytes, tuple[int, int]] = {}
+    for i in range(num_tables):
+        tag, _sum, offset, length = struct.unpack_from(
+            ">4sIII", data, 12 + 16 * i)
+        tables[tag] = (offset, length)
+    if b"name" not in tables or b"OS/2" not in tables:
+        return "missing name/OS/2 table"
+    os2_off, os2_len = tables[b"OS/2"]
+    if os2_len < 6 or os2_off + os2_len > len(data):
+        return "OS/2 table outside file"
+    weight = struct.unpack_from(">H", data, os2_off + 4)[0]
+    if weight != want_weight:
+        return f"OS/2 weight {weight}, want {want_weight}"
+    name_off, name_len = tables[b"name"]
+    if name_len < 6 or name_off + name_len > len(data):
+        return "name table outside file"
+    _fmt, count, storage = struct.unpack_from(">HHH", data, name_off)
+    if 6 + 12 * count > name_len or storage > name_len:
+        return "name table records outside table"
+    ps_names: list[str] = []
+    unicode_ps = 0
+    for i in range(count):
+        platform, _enc, _lang, name_id, length, offset = \
+            struct.unpack_from(">HHHHHH", data, name_off + 6 + 12 * i)
+        if name_id != 6:
+            continue
+        start = name_off + storage + offset
+        if offset > name_len or length > name_len - storage - offset:
+            return "PostScript name string outside name table"
+        raw = data[start:start + length]
+        if platform in (0, 3):
+            unicode_ps += 1
+            try:
+                ps_names.append(raw.decode("utf-16-be"))
+            except UnicodeDecodeError:
+                return "PostScript name is not UTF-16BE"
+        elif platform == 1:
+            ps_names.append(raw.decode("latin-1"))
+        else:
+            return f"PostScript name on unknown platform {platform}"
+    if not unicode_ps:
+        return "no Unicode PostScript name record"
+    # Every record must agree: one correct record beside a
+    # conflicting one is two identities, and which one a
+    # loader reads is its choice, not the bundle's.
+    if any(ps != want_ps for ps in ps_names):
+        return f"PostScript name {ps_names}, want {want_ps!r}"
+    return None
+
+
 def check_entry_name(name: str) -> None:
     # A filename that is not valid UTF-8 arrives with surrogate
     # escapes; bundle() encodes names strictly, so it used to
@@ -538,6 +625,14 @@ def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
                     f"font entry {child.name} is {len(data)} bytes, "
                     f"under the {MIN_FONT}-byte face floor")
             check_font(data, f"font entry {child.name}", child)
+            if child.name in FACE_IDENTITY:
+                problem = font_identity_problem(data, child.name)
+                if problem:
+                    raise BundleError(
+                        f"font entry {child.name} is not the "
+                        f"shipped face its name claims ({problem}): "
+                        f"{child} (that weight would silently "
+                        "render as another face)")
             faces.add(child.name)
         elif child.suffix.lower() not in COMPANION_SUFFIXES \
                 and not (child.suffix == ""

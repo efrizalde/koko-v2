@@ -287,8 +287,12 @@ pub struct SettingsUi {
     pub daemon_update_problem: String,
     /// `daemon.info` (raw) for the About tab.
     pub daemon_info: Option<Json>,
+    /// Daemon info problem line.
+    pub daemon_info_problem: String,
     /// `daemon.activity` counters (raw).
     pub activity: Option<Json>,
+    /// Activity counters problem line.
+    pub activity_problem: String,
     /// `network.status` (raw) for the Machines tab.
     pub network_status: Option<Json>,
     /// Machines problem line.
@@ -461,7 +465,9 @@ impl Default for SettingsUi {
             daemon_update_busy: false,
             daemon_update_problem: String::new(),
             daemon_info: None,
+            daemon_info_problem: String::new(),
             activity: None,
+            activity_problem: String::new(),
             network_status: None,
             machines_problem: String::new(),
             doctor_results: Vec::new(),

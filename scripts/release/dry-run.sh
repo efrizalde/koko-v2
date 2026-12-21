@@ -683,7 +683,7 @@ macho_ok() {
 
 
 
-# font_structure_ok <path> <offset> <length>: the sfnt face at
+# font_structure_ok <path> <offset> <length> [face]: sfnt face at
 # that slice is structurally a font, mirroring
 # verify-mvp-artifact.sh font_structure_ok. Magic + size alone counted
 # four magic bytes over padding (a truncated Geist padded back
@@ -693,12 +693,16 @@ macho_ok() {
 # checksum (plus the whole-font checksum) are the evidence a
 # truncation or bit flip destroys. python3 stdlib only, like
 # the zip integrity check; a missing python3 fails closed.
+# With a required face name, exit 3 (not 1) when the face is
+# structurally a font but not the shipped face that name
+# claims (PostScript name / OS/2 weight mismatch).
 font_structure_ok() {
-  python3 - "$1" "$2" "$3" <<'PYEOF_FONT'
+  python3 - "$1" "$2" "$3" "${4-}" <<'PYEOF_FONT'
 import struct
 import sys
 
 path, offset, length = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+face = sys.argv[4] if len(sys.argv) > 4 else ""
 try:
     with open(path, "rb") as fh:
         fh.seek(offset)
@@ -778,7 +782,84 @@ if data[:4] == b"ttcf":
         ">I", data, 12 + 4 * i)[0]) for i in range(num_fonts))
 else:
     ok = check_sfnt(0)
-sys.exit(0 if ok else 1)
+if not ok:
+    sys.exit(1)
+if face:
+    # Face identity, mirroring bundle-windows-exe.py
+    # font_identity_problem: a required filename is a claim
+    # (Geist-Regular copied over Geist-Bold, or another
+    # family's face renamed, is structurally a font and
+    # verified real while that weight rendered as another
+    # face). Exit 3, distinct from structure's 1, so callers
+    # name bad-font-identity, not bad-font-structure. The
+    # name-table PostScript name and OS/2 weight class are
+    # the evidence DirectWrite selects by.
+    identity = {
+        "Geist-Regular.ttf": ("Geist-Regular", 400),
+        "Geist-Medium.ttf": ("Geist-Medium", 500),
+        "Geist-SemiBold.ttf": ("Geist-SemiBold", 600),
+        "Geist-Bold.ttf": ("Geist-Bold", 700),
+        "GeistMono-Regular.ttf": ("GeistMono-Regular", 400),
+    }
+    if face not in identity:
+        # An extra face beside the shipped set makes no
+        # identity claim; structure above is its whole gate.
+        sys.exit(0)
+    if data[:4] == b"ttcf" or len(data) < 12:
+        sys.exit(3)
+    want_ps, want_weight = identity[face]
+    num_tables = struct.unpack_from(">H", data, 4)[0]
+    if not 1 <= num_tables <= 256 \
+            or 12 + 16 * num_tables > len(data):
+        sys.exit(3)
+    tables = {}
+    for i in range(num_tables):
+        tag, _sum, table_off, table_len = struct.unpack_from(
+            ">4sIII", data, 12 + 16 * i)
+        tables[tag] = (table_off, table_len)
+    if b"name" not in tables or b"OS/2" not in tables:
+        sys.exit(3)
+    os2_off, os2_len = tables[b"OS/2"]
+    if os2_len < 6 or os2_off + os2_len > len(data) \
+            or struct.unpack_from(">H", data, os2_off + 4)[0] \
+            != want_weight:
+        sys.exit(3)
+    name_off, name_len = tables[b"name"]
+    if name_len < 6 or name_off + name_len > len(data):
+        sys.exit(3)
+    _fmt, count, storage = struct.unpack_from(
+        ">HHH", data, name_off)
+    if 6 + 12 * count > name_len or storage > name_len:
+        sys.exit(3)
+    ps_names = []
+    unicode_ps = 0
+    for i in range(count):
+        platform, _enc, _lang, name_id, str_len, str_off = \
+            struct.unpack_from(
+                ">HHHHHH", data, name_off + 6 + 12 * i)
+        if name_id != 6:
+            continue
+        if str_off > name_len \
+                or str_len > name_len - storage - str_off:
+            sys.exit(3)
+        start = name_off + storage + str_off
+        raw = data[start:start + str_len]
+        if platform in (0, 3):
+            unicode_ps += 1
+            try:
+                ps_names.append(raw.decode("utf-16-be"))
+            except UnicodeDecodeError:
+                sys.exit(3)
+        elif platform == 1:
+            ps_names.append(raw.decode("latin-1"))
+        else:
+            sys.exit(3)
+    # Every PostScript record must agree with the claim: one
+    # correct record beside a conflicting one is two
+    # identities, and the loader picks, not the gate.
+    if not unicode_ps or any(ps != want_ps for ps in ps_names):
+        sys.exit(3)
+sys.exit(0)
 PYEOF_FONT
 }
 
@@ -1758,9 +1839,16 @@ bundle_ok() {
           *) bundle_reason=bad-font-magic; return 1 ;;
         esac
         # Magic over padding is not a face: mirror the
-        # verifier's sfnt structure/checksum gate.
-        font_structure_ok "$path" "$data_start" "$data_len" ||
-          { bundle_reason=bad-font-structure; return 1; } ;;
+        # verifier's sfnt structure/checksum gate. A required
+        # face name also proves its identity (PostScript name
+        # + OS/2 weight), as in the verifier.
+        font_structure_ok "$path" "$data_start" "$data_len" \
+          "${name#fonts/}"
+        case $? in
+          0) ;;
+          3) bundle_reason=bad-font-identity; return 1 ;;
+          *) bundle_reason=bad-font-structure; return 1 ;;
+        esac ;;
       fonts/*)
         # Licence/readme companions the bundler copies verbatim;
         # anything else under fonts/ is not a staged face -- an
@@ -2288,15 +2376,19 @@ zip_ok() { # <path> <entry-name>: central directory must list
       grep -aqF "$(printf 'PK\005\006')" &&
     zip_cd_has_entry "$1" "$2"
 }
-font_ok() { # <path>: magic plus sfnt structure/checksums,
-  # mirroring the verifier; magic over padding is not a face.
+font_ok() { # <path> [face]: magic plus sfnt structure/
+  # checksums, mirroring the verifier; magic over padding is
+  # not a face. With a required face name, also its identity
+  # (PostScript name + OS/2 weight): Geist-Regular copied
+  # over Geist-Bold counted as the shipped set here while
+  # that weight rendered as Regular.
   local hex size
   [ -f "$1" ] || return 1
   hex=$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')
   case "$hex" in 00010000|74727565|4f54544f|74746366) ;; *) return 1 ;; esac
   size=$(file_size "$1")
   case "$size" in ''|*[!0-9]*) return 1 ;; esac
-  font_structure_ok "$1" 0 "$size"
+  font_structure_ok "$1" 0 "$size" "${2-}"
 }
 # payload_file_ok <path>: mirror verify's extra-payload scan --
 # every payload-extension file clears the 100 KiB floor and
@@ -2657,7 +2749,7 @@ EOF
                     Geist-SemiBold.ttf Geist-Bold.ttf \
                     GeistMono-Regular.ttf; do
           { size_at_least "$dir/fonts/$font" 65536 &&
-            font_ok "$dir/fonts/$font"; } || payload=0
+            font_ok "$dir/fonts/$font" "$font"; } || payload=0
         done
         nonblank "$dir/fonts/OFL.txt" || payload=0
         # Extra faces beside the Geist set mirror verify: a
