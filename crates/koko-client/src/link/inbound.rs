@@ -82,7 +82,36 @@ impl Link {
             self.on_call_error(kind, err, out);
             return;
         }
-        let Some(result) = resp.result else { return };
+        let Some(result) = resp.result else {
+            // Neither result nor error is no verdict at all:
+            // dropping it leaves the caller waiting on a
+            // pending that no longer exists (a send stuck
+            // "sending", a connect stalled before Live).
+            // Session-critical kinds fail the connect like
+            // an undecodable reply; the rest get their
+            // per-kind failure event.
+            if matches!(
+                kind,
+                Pending::Info | Pending::Projects | Pending::Threads | Pending::Subscribe
+            ) {
+                self.fail(
+                    out,
+                    "The daemon sent an unexpected reply.".to_string(),
+                    FailureSeverity::Fatal,
+                );
+            } else {
+                self.on_call_error(
+                    kind,
+                    koko_protocol::envelope::RpcError {
+                        code: -32603,
+                        message: "The daemon sent an unexpected reply.".to_string(),
+                        data: None,
+                    },
+                    out,
+                );
+            }
+            return;
+        };
         match kind {
             Pending::Info => self.on_info(result, out),
             Pending::Projects => {

@@ -677,6 +677,35 @@ fn group_turns_completed_fallback_picks_last_nonempty() {
 }
 
 #[test]
+fn group_turns_fallback_skips_blank_id_segments() {
+    // The last non-empty segment has a blank id: picking it
+    // would join every blank-id segment into one answer.
+    // The fallback takes the last identified message, and
+    // with none identified there is no answer at all.
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "", "anonymous one", None),
+        assistant_block("t1", 3, "a1", "identified", None),
+        assistant_block("t1", 4, "  ", "anonymous two", None),
+        end_block("t1", 5, StopReason::Completed, None),
+    ];
+    let groups = group_turns(&blocks);
+    let answer = groups[0].answer.as_ref().expect("identified answer");
+    assert_eq!(answer.message_id, "a1");
+    assert_eq!(answer.text, "identified");
+    assert_eq!(groups[0].work, vec![1, 3], "blank segments stay work");
+
+    let blocks = vec![
+        user_block("t1", 1),
+        assistant_block("t1", 2, "", "anonymous", None),
+        end_block("t1", 3, StopReason::Completed, Some("  ")),
+    ];
+    let groups = group_turns(&blocks);
+    assert!(groups[0].answer.is_none());
+    assert_eq!(groups[0].work, vec![1]);
+}
+
+#[test]
 fn group_turns_no_fallback_when_not_completed() {
     for reason in [
         StopReason::Interrupted,
@@ -1404,6 +1433,15 @@ fn failure_card_rate_limit_reset_and_daemon_action_override() {
          or use another account or model, then send your message again."
     );
     assert_eq!(card.primary.unwrap().id, "use_another_account");
+
+    // A decimal in the reset time is not the sentence end.
+    p.hint = Some("Your limit resets at 3.30 PM. More words follow.".to_string());
+    let card = failure_card(Some(&p), "err", "Codex", None);
+    assert!(
+        card.body.starts_with("Your limit resets at 3.30 PM. Wait"),
+        "{}",
+        card.body
+    );
 
     // A hint that is not a reset sentence is not spliced in.
     p.hint = Some("Slow down.".to_string());

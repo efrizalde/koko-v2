@@ -319,9 +319,18 @@ fn permission_card(
                 .hint
                 .as_deref()
                 .map(str::trim)
-                .and_then(|hint| hint.split_inclusive('.').next())
-                .filter(|first| first.starts_with("Your limit resets"))
-                .map(|first| format!("{first} "));
+                .filter(|hint| hint.starts_with("Your limit resets"))
+                .map(|hint| {
+                    // The reset sentence ends at ". ", not at
+                    // the first dot: "resets at 3.30 PM" and
+                    // "resets in 2.5 hours" carry decimals a
+                    // naive split would cut mid-time.
+                    let first = match hint.find(". ") {
+                        Some(end) => &hint[..=end],
+                        None => hint,
+                    };
+                    format!("{first} ")
+                });
             FailureCard {
                 title: format!("{provider_label} reached its usage limit"),
                 body: format!(

@@ -147,7 +147,13 @@ fn settle_answer(blocks: &[Block], indices: &[usize], end_idx: usize) -> Option<
         .or_else(|| {
             if *stop_reason == StopReason::Completed {
                 indices.iter().rev().find_map(|&idx| match &blocks[idx] {
-                    Block::Assistant { id, text, .. } if !text.trim().is_empty() => {
+                    // A blank id names no message: picking it
+                    // would join every blank-id segment into
+                    // one invented answer, so the fallback
+                    // skips to the last identified message.
+                    Block::Assistant { id, text, .. }
+                        if !text.trim().is_empty() && !id.trim().is_empty() =>
+                    {
                         Some(id.trim().to_string())
                     }
                     _ => None,

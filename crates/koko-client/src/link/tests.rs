@@ -70,6 +70,31 @@ fn protocol_mismatch_is_fatal() {
 }
 
 #[test]
+fn empty_response_is_a_failure_not_a_stall() {
+    // Neither result nor error: the pending is gone, so
+    // silence would strand the caller. Session-critical
+    // kinds fail the connect; a surface call gets its
+    // failure event.
+    let mut link = Link::new();
+    link.on_open();
+    let out = link.on_frame(&json!({"id": 1}).to_string());
+    assert!(matches!(
+        out.events[0],
+        LinkEvent::Failed { fatal: true, .. }
+    ));
+
+    let mut link = live_link();
+    link.surface_call("settings.get", "settings.get", json!({}));
+    // live_link consumed ids 1..=4; the surface call is 5.
+    let out = link.on_frame(&json!({"id": 5}).to_string());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::SurfaceFailed { tag, .. } if tag == "settings.get"
+    ));
+    assert!(link.is_live(), "recoverable, not fatal");
+}
+
+#[test]
 fn surface_calls_and_settings_notifications_fold() {
     let mut link = Link::new();
     link.on_open();
@@ -524,11 +549,15 @@ fn unknown_and_duplicate_responses_are_ignored() {
     let out = link.on_frame(&json!({"id": 5, "result": {"archived": false}}).to_string());
     assert!(out.events.is_empty());
     // A response with neither result nor error still
-    // consumes the call: the real answer arriving after
-    // it has nothing to fold into.
+    // consumes the call (the real answer arriving after
+    // it has nothing to fold into), but it surfaces as a
+    // failure instead of stranding the caller in silence.
     link.call_raw("threads.archive", json!({"thread_id": "t1"}));
     let out = link.on_frame(&json!({"id": 6}).to_string());
-    assert!(out.events.is_empty());
+    assert!(matches!(
+        &out.events[0],
+        LinkEvent::Failed { fatal: false, .. }
+    ));
     let out = link.on_frame(&json!({"id": 6, "result": {"archived": true}}).to_string());
     assert!(out.events.is_empty());
     assert!(link.is_live());
