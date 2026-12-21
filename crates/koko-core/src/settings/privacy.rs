@@ -326,6 +326,7 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     builder_append_ranges(text, &mut ranges);
     wifi_qr_ranges(text, &mut ranges);
     stdin_secret_ranges(text, &mut ranges);
+    password_command_ranges(text, &mut ranges);
     terraform_block_ranges(text, &mut ranges);
     encoded_separator_ranges(text, &mut ranges);
     obfuscated_name_ranges(text, &mut ranges);
@@ -5325,6 +5326,32 @@ fn pair_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<Sens
     }
 }
 
+/// Batch-mode password-file commands: mask the
+/// last positional when `-b` is present and no
+/// delete/verify/update flag is.
+fn batch_password_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    excluded: &[char],
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let flags: String = (i + 1..tokens.len())
+        .map(|j| &text[tokens[j].start..tokens[j].end])
+        .filter(|raw| raw.starts_with('-'))
+        .collect();
+    let pos: Vec<usize> = (i + 1..tokens.len())
+        .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+        .collect();
+    if flags.contains('b')
+        && !flags.contains(excluded)
+        && pos.len() >= 2
+        && let Some(last) = pos.last()
+    {
+        mask_cli_token(text, tokens, *last, ranges);
+    }
+}
+
 /// Account-creation commands: `htpasswd -b`,
 /// `openssl passwd`, Windows `net user`, `dscl -passwd`.
 fn account_command_ranges(
@@ -5334,31 +5361,14 @@ fn account_command_ranges(
     cmd: &str,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
-    // Positional (non-flag) token indices after i.
-    let positionals = |from: usize| -> Vec<usize> {
-        (from..tokens.len())
-            .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
-            .collect()
-    };
     match cmd {
-        "htpasswd" => {
-            // Batch mode takes the password as the
-            // last positional (`-nb user pass`,
-            // `-b file user pass`); delete/verify
-            // positionals name no new secret.
-            let flags: String = (i + 1..tokens.len())
-                .map(|j| &text[tokens[j].start..tokens[j].end])
-                .filter(|raw| raw.starts_with('-'))
-                .collect();
-            let pos = positionals(i + 1);
-            if flags.contains('b')
-                && !flags.contains(['D', 'v'])
-                && pos.len() >= 2
-                && let Some(last) = pos.last()
-            {
-                mask_cli_token(text, tokens, *last, ranges);
-            }
-        }
+        // Batch mode takes the password as the
+        // last positional (`htpasswd -nb user
+        // pass`, `mosquitto_passwd -b file user
+        // pass`); delete/verify/update
+        // positionals name no new secret.
+        "htpasswd" => batch_password_ranges(text, tokens, i, &['D', 'v'], ranges),
+        "mosquitto_passwd" => batch_password_ranges(text, tokens, i, &['D', 'U'], ranges),
         "openssl" if net_is(text, tokens, i + 1, "passwd") => {
             // `openssl passwd [-apr1|-6] [-salt x]
             // <password>…`; without an algorithm
@@ -5926,7 +5936,57 @@ fn config_command_ranges(
                 }
             }
         }
-        _ => return config_extra_ranges(text, tokens, i, cmd, ranges),
+        _ => {
+            return config_credential_ranges(text, tokens, i, cmd, ranges)
+                || config_extra_ranges(text, tokens, i, cmd, ranges);
+        }
+    }
+    true
+}
+
+/// Poetry/dotnet credential slots: `poetry
+/// config pypi-token.<repo> <token>`, `poetry
+/// config http-basic.<repo> <user> <password>`,
+/// `dotnet nuget add source … -p <password>`.
+fn config_credential_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let positionals = |from: usize| -> Vec<usize> {
+        (from..tokens.len())
+            .filter(|j| !text[tokens[*j].start..tokens[*j].end].starts_with('-'))
+            .collect()
+    };
+    match cmd {
+        "poetry" if net_is(text, tokens, i + 1, "config") => {
+            // `poetry config pypi-token.<repo>
+            // <token>` and `poetry config
+            // http-basic.<repo> <user> <password>`:
+            // the key names the credential slot.
+            let pos = positionals(i + 2);
+            if pos.len() >= 2 {
+                let key = net_kw(text, tokens[pos[0]]);
+                if secret_key_name(&key) {
+                    mask_cli_token(text, tokens, pos[1], ranges);
+                } else if key.starts_with("http-basic.") && pos.len() >= 3 {
+                    mask_cli_token(text, tokens, pos[2], ranges);
+                }
+            }
+        }
+        "dotnet" if net_is(text, tokens, i + 1, "nuget") => {
+            // `dotnet nuget add source <url> -u
+            // <user> -p <password>`: the short
+            // flag is the password only here.
+            for j in i + 2..tokens.len() {
+                if matches!(net_kw(text, tokens[j]).as_str(), "-p" | "--password") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        _ => return false,
     }
     true
 }
@@ -8027,20 +8087,40 @@ fn secret_file_stdin(words: &[&str]) -> bool {
                     | "auth"
                     | "netrc"
                     | "pass"
+                    | "identity"
             )
         }) || matches!(
             name,
-            "passwordfile" | "passphrasefile" | "tokenfile" | "keyfile"
+            "passwordfile"
+                | "passphrasefile"
+                | "tokenfile"
+                | "keyfile"
+                | "passfile"
+                | "tls-crypt"
+                | "tls-auth"
         );
+        // The file suffix is one spelling; the bare
+        // secret flag fed from stdin is the same
+        // claim (`--key /dev/stdin`, openvpn's
+        // `--secret`/`--tls-crypt`, wg's
+        // `preshared-key -`, age's `--identity -`,
+        // gocryptfs's `-passfile -`).
         let file_shaped = matches!(parts.last(), Some(&"file" | &"path"))
             || matches!(
                 name,
                 "auth-user-pass"
                     | "private-key"
+                    | "preshared-key"
+                    | "tls-crypt"
+                    | "tls-auth"
+                    | "key"
+                    | "secret"
+                    | "identity"
                     | "passwordfile"
                     | "passphrasefile"
                     | "tokenfile"
                     | "keyfile"
+                    | "passfile"
             );
         if !secret || !file_shaped || parts.contains(&"public") {
             continue;
@@ -8051,6 +8131,17 @@ fn secret_file_stdin(words: &[&str]) -> bool {
         }
     }
     false
+}
+
+/// Whether a short flag is fed from stdin, spaced
+/// (`-f /dev/stdin`) or attached (`-f-`).
+fn short_flag_stdin(words: &[&str], flag: &str) -> bool {
+    words
+        .windows(2)
+        .any(|pair| pair[0] == flag && stdin_locator(pair[1]))
+        || words
+            .iter()
+            .any(|w| w.strip_prefix(flag).is_some_and(stdin_locator))
 }
 
 /// Whether a command segment reads its secret from
@@ -8173,7 +8264,112 @@ fn stdin_secret_consumer(segment: &str) -> bool {
         // <name>` reads the plaintext from stdin;
         // the name is a label, not the secret.
         || (lower.contains("encrypt_string") && lower.contains("--stdin-name"))
+        || stdin_secret_consumer_extra(segment)
         || secret_file_stdin(&lower_words)
+}
+
+/// More stdin secret consumers: svn/Bitwarden/
+/// keytool stdin spellings, bare `passwd`,
+/// token-paste logins, `aws configure`, LDAP
+/// `-y`, and key-file flags fed from stdin.
+fn stdin_secret_consumer_extra(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    let words: Vec<&str> = segment.split_whitespace().collect();
+    let lower_words: Vec<&str> = lower
+        .split_whitespace()
+        .map(|w| w.trim_matches(['\'', '"', ';', ',']))
+        .collect();
+    let has = |word: &str| lower_words.contains(&word);
+    let has_cmd = |name: &str| {
+        lower_words
+            .iter()
+            .any(|w| w.rsplit('/').next() == Some(name))
+    };
+    // svn's `--password-from-stdin` and
+    // Bitwarden's `--passwordstdin` name the
+    // pipe outright, as do keytool/jarsigner's
+    // `:stdin` password modifiers
+    // (`-storepass:stdin`; `:env`/`:file` name
+    // where it lives and stay).
+    flag_enabled(&lower, "--password-from-stdin")
+    || flag_enabled(&lower, "--passwordstdin")
+    || lower.contains("pass:stdin")
+    // Bare `passwd [user]` prompts through PAM,
+    // which reads the pipe when there is no
+    // tty; its read-only/aging flags consume
+    // no password and stay readable.
+    || (has_cmd("passwd")
+        && lower_words
+            .iter()
+            .all(|w| !w.starts_with('-') || *w == "--stdin"))
+    // Token-paste logins read the credential
+    // from stdin when no token argument is
+    // given (`cargo login`, `terraform login`,
+    // `pulumi login`); help text and an
+    // explicit access-token flag do not.
+    || ((has_cmd("cargo") || has_cmd("terraform") || has_cmd("tofu"))
+        && has("login")
+        && !has("--help")
+        && !has("-help")
+        && !has("-h"))
+    || (has_cmd("pulumi")
+        && has("login")
+        && !lower.contains("--access-token")
+        && !has("--help")
+        && !has("-h"))
+    // `aws configure` prompts for the access
+    // key pair on stdin; `set`/`list`/`get`
+    // and the SSO flow take no secret there.
+    || (has_cmd("aws")
+        && has("configure")
+        && !has("set")
+        && !has("list")
+        && !has("get")
+        && !has("sso"))
+    // `rclone obscure -` and `systemd-creds
+    // encrypt - …` read the plaintext secret
+    // itself from stdin.
+    || (has_cmd("rclone") && has("obscure") && has("-"))
+    || (has_cmd("systemd-creds") && has("encrypt") && has("-"))
+    // `zfs load-key` prompts for the
+    // passphrase unless a key location names
+    // a file; `-L prompt` is the same claim.
+    || (has_cmd("zfs")
+        && (has("load-key") || has("change-key"))
+        && (has("prompt")
+            || !lower_words
+                .iter()
+                .any(|w| *w == "-l" || w.starts_with("--key-location"))))
+    // LDAP tools read the bind password from
+    // the `-y` file; stdin there is the pipe.
+    || ([
+        "ldapsearch",
+        "ldapwhoami",
+        "ldapmodify",
+        "ldapadd",
+        "ldapdelete",
+        "ldapmodrdn",
+        "ldappasswd",
+        "ldapcompare",
+    ]
+    .iter()
+    .any(|cmd| has_cmd(cmd))
+        && (words
+            .windows(2)
+            .any(|pair| pair[0] == "-y" && stdin_locator(pair[1]))
+            || words.iter().any(|w| {
+                w.strip_prefix("-y").is_some_and(stdin_locator)
+            })))
+    // Key-file flags whose name carries no
+    // secret word: ssh-keygen's `-f`,
+    // minisign/signify's `-s`, age's `-i`,
+    // each fed from stdin.
+    || ((has_cmd("ssh-keygen")
+        && short_flag_stdin(&words, "-f"))
+        || ((has_cmd("minisign") || has_cmd("signify"))
+            && short_flag_stdin(&words, "-s"))
+        || ((has_cmd("age") || has_cmd("rage"))
+            && short_flag_stdin(&words, "-i")))
 }
 
 /// The index just after the last top-level command
@@ -8244,10 +8440,18 @@ fn herestring_word_ranges(rest: &str, at: usize, ranges: &mut Vec<SensitiveRange
         stdin_producer_ranges(&inner[..end], at + 3, ranges);
         return;
     }
-    let len = if let Some(q @ ('"' | '\'')) = trimmed.chars().next() {
-        trimmed[q.len_utf8()..]
-            .find(q)
-            .map_or(trimmed.len(), |close| q.len_utf8() + close + q.len_utf8())
+    // ANSI-C/locale quoting (`<<< $'…'`) is a
+    // literal, not a variable.
+    let unquoted = trimmed
+        .strip_prefix('$')
+        .filter(|tail| tail.starts_with(['"', '\'']))
+        .unwrap_or(trimmed);
+    let dollar = trimmed.len() - unquoted.len();
+    let len = if let Some(q @ ('"' | '\'')) = unquoted.chars().next() {
+        dollar
+            + unquoted[q.len_utf8()..]
+                .find(q)
+                .map_or(unquoted.len(), |close| q.len_utf8() + close + q.len_utf8())
     } else {
         trimmed
             .char_indices()
@@ -8255,11 +8459,11 @@ fn herestring_word_ranges(rest: &str, at: usize, ranges: &mut Vec<SensitiveRange
             .map_or(trimmed.len(), |(i, _)| i)
     };
     let raw = &trimmed[..len];
-    let (start, end) = if raw.len() >= 2
-        && ((raw.starts_with('"') && raw.ends_with('"'))
-            || (raw.starts_with('\'') && raw.ends_with('\'')))
+    let (start, end) = if raw.len() >= 2 + dollar
+        && ((raw[dollar..].starts_with('"') && raw.ends_with('"'))
+            || (raw[dollar..].starts_with('\'') && raw.ends_with('\'')))
     {
-        (at + 1, at + len - 1)
+        (at + dollar + 1, at + len - 1)
     } else {
         (at, at + len)
     };
@@ -8412,10 +8616,18 @@ fn producer_arg_spans(segment: &str, at: usize, rest: &str, base: usize) -> Vec<
             break;
         }
         let rest = &segment[cursor - at..];
+        // ANSI-C/locale quoting (`$'…'`, `$"…"`)
+        // is one argument, spaces and all.
+        let rest = rest
+            .strip_prefix('$')
+            .filter(|tail| tail.starts_with(['"', '\'']))
+            .unwrap_or(rest);
+        let quoted_at = segment[cursor - at..].len() - rest.len();
         let len = if let Some(q @ ('"' | '\'')) = rest.chars().next() {
-            rest[q.len_utf8()..]
-                .find(q)
-                .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
+            quoted_at
+                + rest[q.len_utf8()..]
+                    .find(q)
+                    .map_or(rest.len(), |close| q.len_utf8() + close + q.len_utf8())
         } else {
             rest.char_indices()
                 .find(|(_, c)| c.is_whitespace())
@@ -8465,6 +8677,14 @@ fn producer_arg_ranges(
         {
             continue;
         }
+        // ANSI-C/locale quoting prints its literal
+        // like plain quoting (`echo $'…'`); the
+        // `$` is syntax, not a variable.
+        let raw = raw
+            .strip_prefix('$')
+            .filter(|tail| tail.starts_with(['"', '\'']))
+            .map_or(raw, |_| &raw[1..]);
+        let start = end - raw.len();
         let (value_start, mut value_end) = if raw.len() >= 2
             && ((raw.starts_with('"') && raw.ends_with('"'))
                 || (raw.starts_with('\'') && raw.ends_with('\'')))
@@ -8636,7 +8856,11 @@ fn heredoc_ranges(
                 "encrypt_string",
             ]
             .iter()
-            .any(|word| lower.contains(word));
+            .any(|word| lower.contains(word))
+                // `aws configure` prompts line by
+                // line; the secret key is not the
+                // first answer.
+                || lower.contains("aws configure");
             let mut masked_first = false;
             while index < lines.len() {
                 let (body_start, body_line) = lines[index];
@@ -8676,7 +8900,9 @@ fn heredoc_ranges(
                         at + 2,
                         ranges,
                     );
-                } else if !trimmed.starts_with(['$', '<', '*', '`']) {
+                } else if !trimmed.starts_with(['$', '<', '*', '`'])
+                    || trimmed[1..].starts_with(['"', '\''])
+                {
                     ranges.push(SensitiveRange {
                         start: at,
                         end: at + trimmed.len(),
@@ -8727,6 +8953,19 @@ fn stdin_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             herestring_word_ranges(&body[at + 3..], line_start + at + 3, ranges);
             continue;
         }
+        // Output process substitution feeds the
+        // consumer without a pipe either
+        // (`echo … > >(sudo -S)`); the literal
+        // sits in the producer before the redirect.
+        if let Some(at) = body.find(">(") {
+            let inner = &body[at + 2..];
+            let end = inner.rfind(')').unwrap_or(inner.len());
+            if stdin_secret_consumer(&inner[..end]) {
+                let producer = body[..at].trim_end_matches([' ', '\t', '>']);
+                stdin_producer_ranges(producer, line_start, ranges);
+                continue;
+            }
+        }
         // A herestring feeding a pipeline producer
         // (`cat <<< … | sudo -S`) falls through to
         // the pipeline claim below.
@@ -8748,6 +8987,30 @@ fn stdin_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     line_start + first_start,
                     ranges,
                 );
+            }
+        }
+    }
+}
+
+/// A password-producing command flag
+/// (`--password-command 'echo …'`, borg's
+/// `--passcommand`, gocryptfs's `-extpass`): the
+/// command's stdout is the password, so an
+/// echo/printf literal inside it is the secret.
+/// A command that reads it from elsewhere
+/// (`pass show …`, `cat /dev/stdin`) stays.
+fn password_command_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for flag in ["--password-command", "--passcommand", "-extpass"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(flag) {
+            let start = from + at;
+            from = start + flag.len();
+            let rest = &text[start + flag.len()..];
+            let rest = rest.trim_start_matches([' ', '\t', '=']);
+            let value_at = text.len() - rest.len();
+            if let Some((inner_start, inner_end, _)) = quoted_segment(text, value_at) {
+                stdin_producer_ranges(&text[inner_start..inner_end], inner_start, ranges);
             }
         }
     }
@@ -13119,6 +13382,225 @@ mod tests {
             "echo hello99 | grep hello99",
             "printf '%s\\n' $PASSWORD | sudo -S ls",
             "echo $(cat /etc/pass99) | sudo -S ls",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_consumer_and_producer_forms_mask() {
+        for (text, expected) in [
+            // Bare passwd prompts through PAM on the
+            // pipe; token-paste logins read stdin.
+            (
+                "echo hunter2secret | passwd alice",
+                format!("echo {MASK} | passwd alice"),
+            ),
+            (
+                "echo -e 'hunter2secret\\nhunter2secret' | passwd alice",
+                format!("echo -e '{MASK}' | passwd alice"),
+            ),
+            (
+                "echo hunter2secret | cargo login",
+                format!("echo {MASK} | cargo login"),
+            ),
+            (
+                "echo hunter2secret | terraform login",
+                format!("echo {MASK} | terraform login"),
+            ),
+            (
+                "echo hunter2secret | pulumi login",
+                format!("echo {MASK} | pulumi login"),
+            ),
+            // Flags naming stdin as the password
+            // source: svn, Bitwarden, keytool's
+            // `:stdin` modifier, LDAP's `-y` file.
+            (
+                "echo hunter2secret | svn --password-from-stdin --username alice update",
+                format!("echo {MASK} | svn --password-from-stdin --username alice update"),
+            ),
+            (
+                "svn update --username alice --password-from-stdin <<< hunter2secret",
+                format!("svn update --username alice --password-from-stdin <<< {MASK}"),
+            ),
+            (
+                "echo hunter2secret | bw unlock --passwordstdin --raw",
+                format!("echo {MASK} | bw unlock --passwordstdin --raw"),
+            ),
+            (
+                "echo hunter2secret | keytool -genkeypair -alias a -keystore ks.jks -storepass:stdin",
+                format!(
+                    "echo {MASK} | keytool -genkeypair -alias a -keystore ks.jks -storepass:stdin"
+                ),
+            ),
+            (
+                "echo hunter2secret | ldapsearch -x -D cn=admin,dc=x -y /dev/stdin -b dc=x",
+                format!("echo {MASK} | ldapsearch -x -D cn=admin,dc=x -y /dev/stdin -b dc=x"),
+            ),
+            (
+                "echo hunter2secret | ldapwhoami -x -D cn=admin,dc=x -y -",
+                format!("echo {MASK} | ldapwhoami -x -D cn=admin,dc=x -y -"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_secret_flag_forms_mask() {
+        for (text, expected) in [
+            // Bare secret flags fed from stdin, and
+            // key-file flags with no secret word.
+            (
+                "echo hunter2secret | wg set wg0 peer ABC= preshared-key /dev/stdin",
+                format!("echo {MASK} | wg set wg0 peer ABC= preshared-key /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | wg set wg0 peer ABC= preshared-key -",
+                format!("echo {MASK} | wg set wg0 peer ABC= preshared-key -"),
+            ),
+            (
+                "echo hunter2secret | openvpn --config client.conf --key /dev/stdin",
+                format!("echo {MASK} | openvpn --config client.conf --key /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | openvpn --tls-crypt /dev/stdin --config client.conf",
+                format!("echo {MASK} | openvpn --tls-crypt /dev/stdin --config client.conf"),
+            ),
+            (
+                "echo hunter2secret | curl --cert cert.pem --key /dev/stdin https://x99.test",
+                format!("echo {MASK} | curl --cert cert.pem --key /dev/stdin https://x99.test"),
+            ),
+            (
+                "echo hunter2secret | gocryptfs -passfile - cipher plain",
+                format!("echo {MASK} | gocryptfs -passfile - cipher plain"),
+            ),
+            (
+                "echo hunter2secret | ssh-keygen -y -f /dev/stdin",
+                format!("echo {MASK} | ssh-keygen -y -f /dev/stdin"),
+            ),
+            (
+                "echo hunter2secret | age -d -i - secret.age",
+                format!("echo {MASK} | age -d -i - secret.age"),
+            ),
+            (
+                "echo hunter2secret | age --decrypt --identity /dev/stdin secret.age",
+                format!("echo {MASK} | age --decrypt --identity /dev/stdin secret.age"),
+            ),
+            (
+                "echo hunter2secret | minisign -S -s /dev/stdin -m file.txt",
+                format!("echo {MASK} | minisign -S -s /dev/stdin -m file.txt"),
+            ),
+            // Plaintext-from-stdin consumers and the
+            // aws configure prompt sequence.
+            (
+                "echo hunter2secret | rclone obscure -",
+                format!("echo {MASK} | rclone obscure -"),
+            ),
+            (
+                "echo hunter2secret | systemd-creds encrypt - cred.cred",
+                format!("echo {MASK} | systemd-creds encrypt - cred.cred"),
+            ),
+            (
+                "echo hunter2secret | zfs load-key -L prompt tank/data",
+                format!("echo {MASK} | zfs load-key -L prompt tank/data"),
+            ),
+            (
+                "printf 'keyid99\\nhunter2secret\\nus-east-1\\njson\\n' | aws configure",
+                format!("printf '{MASK}' | aws configure"),
+            ),
+            (
+                "aws configure <<EOF\nkeyid99\nhunter2secret\nus-east-1\njson\nEOF",
+                format!("aws configure <<EOF\n{MASK}\n{MASK}\n{MASK}\n{MASK}\nEOF"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn stdin_producer_and_password_command_forms_mask() {
+        for (text, expected) in [
+            // ANSI-C/locale quoting and output
+            // process substitution print the same
+            // literal into the consumer.
+            (
+                "echo $'hunter2secret' | sudo -S true",
+                format!("echo $'{MASK}' | sudo -S true"),
+            ),
+            (
+                "printf %s $'hunter2secret' | sudo -S true",
+                format!("printf %s $'{MASK}' | sudo -S true"),
+            ),
+            (
+                "sudo -S true <<< $'hunter2secret'",
+                format!("sudo -S true <<< $'{MASK}'"),
+            ),
+            (
+                "echo $\"hunter2secret\" | sudo -S true",
+                format!("echo $\"{MASK}\" | sudo -S true"),
+            ),
+            (
+                "echo hunter2secret > >(sudo -S true)",
+                format!("echo {MASK} > >(sudo -S true)"),
+            ),
+            (
+                "printf hunter2secret > >(docker login --password-stdin -u alice)",
+                format!("printf {MASK} > >(docker login --password-stdin -u alice)"),
+            ),
+            // A password-command's echo literal is
+            // the password it produces.
+            (
+                "restic -r /repo --password-command 'echo hunter2secret' snapshots",
+                format!("restic -r /repo --password-command 'echo {MASK}' snapshots"),
+            ),
+            (
+                "borg list --passcommand 'echo hunter2secret' /repo",
+                format!("borg list --passcommand 'echo {MASK}' /repo"),
+            ),
+            (
+                "gocryptfs -extpass 'echo hunter2secret' cipher plain",
+                format!("gocryptfs -extpass 'echo {MASK}' cipher plain"),
+            ),
+            // Positional/config credential slots.
+            (
+                "mosquitto_passwd -b passwd.txt alice hunter2secret",
+                format!("mosquitto_passwd -b passwd.txt alice {MASK}"),
+            ),
+            (
+                "poetry config http-basic.myrepo alice hunter2secret",
+                format!("poetry config http-basic.myrepo alice {MASK}"),
+            ),
+            (
+                "dotnet nuget add source https://x99.test -n src -u alice -p hunter2secret",
+                format!("dotnet nuget add source https://x99.test -n src -u alice -p {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Read-only/help/locator spellings of the
+            // same commands consume no secret.
+            "echo hello99 | passwd -S alice",
+            "echo hello99 | cargo login --help",
+            "echo hello99 | terraform login -help",
+            "echo hello99 | aws configure list",
+            "echo hello99 | aws configure set region us-east-1",
+            "keytool -list -keystore ks.jks -storepass:env KS_PASS",
+            "echo hello99 | ldapsearch -x -b dc=x",
+            "echo hello99 | wg set wg0 peer ABC= preshared-key /etc/wg/psk",
+            "echo hello99 | zfs load-key -L file:///etc/key99 tank/data",
+            "echo hello99 | age -d -i /etc/age/key.txt secret.age",
+            "echo hello99 | ssh-keygen -y -f /etc/ssh/key99",
+            "echo hello99 | rclone copy src dst",
+            "echo $'hello99' | grep hello99",
+            "echo hello99 > >(cat)",
+            "restic -r /repo --password-command 'pass show restic' snapshots",
+            "mosquitto_passwd -c passwd.txt alice",
+            "mosquitto_passwd -D passwd.txt alice",
+            "poetry config virtualenvs.create true",
+            "dotnet nuget list source",
+            "dotnet build -p:Configuration=Release",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
