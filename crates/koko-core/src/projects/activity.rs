@@ -294,12 +294,21 @@ pub fn build_activity_rows(input: &ActivityInput) -> Vec<ActivityRow> {
                 };
                 wake(a).cmp(&wake(b)).then_with(|| a.id.cmp(&b.id))
             }),
+            // Recency by instant, not string: fractional
+            // seconds and numeric offsets make lexical order
+            // lie. Unparseable stamps sort last in their pin
+            // group, then lexically (as in `sort_threads`).
             _ => threads.sort_by(|a, b| {
                 b.pinned
                     .cmp(&a.pinned)
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    .then_with(|| {
+                        parse_rfc3339_ms(&b.updated_at)
+                            .unwrap_or(i64::MIN)
+                            .cmp(&parse_rfc3339_ms(&a.updated_at).unwrap_or(i64::MIN))
+                    })
+                    .then_with(|| b.updated_at.trim().cmp(a.updated_at.trim()))
                     .then_with(|| b.last_seq.cmp(&a.last_seq))
-                    .then_with(|| a.id.cmp(&b.id))
+                    .then_with(|| a.id.trim().cmp(b.id.trim()))
             }),
         }
         rows.push(ActivityRow::Group {

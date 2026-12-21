@@ -244,12 +244,14 @@ pub fn merge_sessions(lists: &[Vec<SavedSession>]) -> Vec<SavedSession> {
             }
         }
     }
-    // Padded stamps/names sort by their padding, not by
-    // the instant or identity they name.
+    // Recency by instant, not string: padding, fractional
+    // seconds, and numeric offsets all make lexical order
+    // lie. Unparseable stamps sort last, then lexically.
     merged.sort_by(|a, b| {
-        b.updated_at
-            .trim()
-            .cmp(a.updated_at.trim())
+        crate::sidebar::parse_rfc3339_ms(&b.updated_at)
+            .unwrap_or(i64::MIN)
+            .cmp(&crate::sidebar::parse_rfc3339_ms(&a.updated_at).unwrap_or(i64::MIN))
+            .then_with(|| b.updated_at.trim().cmp(a.updated_at.trim()))
             .then(a.provider.trim().cmp(b.provider.trim()))
             .then(a.id.trim().cmp(b.id.trim()))
     });
@@ -1221,6 +1223,16 @@ mod tests {
             session("codex", "new", " 2026-12-02T00:00:00Z"),
         ]]);
         assert_eq!(merged[0].id, "new");
+        // Fractional/offset stamps sort by instant too:
+        // .500Z beats the plain second, +07:00 reads seven
+        // hours earlier than its spelling.
+        let merged = merge_sessions(&[vec![
+            session("codex", "offset", "2026-12-02T15:00:00+07:00"),
+            session("codex", "plain", "2026-12-02T09:00:00Z"),
+            session("codex", "frac", "2026-12-02T09:00:00.500Z"),
+        ]]);
+        let ids: Vec<&str> = merged.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["frac", "plain", "offset"]);
         // set_rows lists one row per identity; blank-id rows
         // still never collapse into one another.
         let mut dialog = SessionsDialog::default();

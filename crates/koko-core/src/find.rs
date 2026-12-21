@@ -147,7 +147,10 @@ impl FindState {
         // An empty page cannot advance the offset; paging
         // stops even if the daemon still claims truncation.
         self.truncated = result.truncated && raw > 0 && self.fetched < u32::MAX;
-        self.through_seq = result.through_seq.max(0);
+        // The watermark only moves forward: a later page
+        // reporting an older through-seq (or a malformed
+        // negative one) must not rewind it.
+        self.through_seq = self.through_seq.max(result.through_seq.max(0));
         if self.index.is_none() && !self.hits.is_empty() {
             self.index = Some(0);
         }
@@ -658,6 +661,14 @@ mod tests {
         page.through_seq = -1;
         assert!(find.append_result(page, 1));
         assert_eq!(find.through_seq, 0);
+        // A later page reporting an older watermark does
+        // not rewind a newer one.
+        find.through_seq = 250;
+        find.fetched = 2;
+        let mut stale = result(vec![hit(9, 0)], false);
+        stale.through_seq = 100;
+        assert!(find.append_result(stale, 2));
+        assert_eq!(find.through_seq, 250);
     }
 
     #[test]

@@ -604,10 +604,14 @@ impl DockState {
             .collect();
         match self.pull_sort {
             PullSort::Readiness => rows.sort_by_key(|p| readiness_rank(p)),
+            // Recency by instant, not string: GitHub stamps
+            // with fractional seconds or offsets sort
+            // lexically wrong. Unparseable stamps last.
             PullSort::Updated => rows.sort_by(|a, b| {
-                b.updated_at
-                    .trim()
-                    .cmp(a.updated_at.trim())
+                crate::sidebar::parse_rfc3339_ms(&b.updated_at)
+                    .unwrap_or(i64::MIN)
+                    .cmp(&crate::sidebar::parse_rfc3339_ms(&a.updated_at).unwrap_or(i64::MIN))
+                    .then_with(|| b.updated_at.trim().cmp(a.updated_at.trim()))
                     .then(a.number.cmp(&b.number))
             }),
             PullSort::Number => rows.sort_by_key(|p| p.number),

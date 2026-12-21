@@ -2918,3 +2918,161 @@ fn notes_and_tasks_fold_padded_blank_and_offset_edges() {
         .collect();
     assert_eq!(keys, ["ADE-0", "ADE-0", "ADE-1", "ADE-2"]);
 }
+
+#[test]
+fn stamp_sorts_use_instants_not_spellings() {
+    // Schedules: fractional seconds and numeric offsets
+    // sort by instant. Lexically "09:00:00.500Z" precedes
+    // "09:00:00Z" and a +07:00 stamp reads seven hours
+    // late; neither may order the list. An unparseable
+    // dated stamp sorts after dated ones, not by spelling.
+    let mut frac = schedule("s-frac", "frac");
+    frac.next_run_at = Some("2026-12-20T09:00:00.500Z".to_string());
+    let mut plain = schedule("s-plain", "plain");
+    plain.next_run_at = Some("2026-12-20T09:00:00Z".to_string());
+    let mut offset = schedule("s-offset", "offset");
+    // 15:00+07:00 is 08:00Z: earliest of the dated three.
+    offset.next_run_at = Some("2026-12-20T15:00:00+07:00".to_string());
+    let mut garbage = schedule("s-garbage", "garbage");
+    garbage.next_run_at = Some("2026-12-20".to_string());
+    let all = [frac, garbage, plain, offset];
+    let mut refs: Vec<&Schedule> = all.iter().collect();
+    sort_schedules(&mut refs);
+    let ids: Vec<&str> = refs.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["s-offset", "s-plain", "s-frac", "s-garbage"]);
+
+    // Side chats oldest-first by created instant: the
+    // +07:00 child was created first despite its later
+    // wall-clock spelling.
+    let fork = |source: &str| ThreadOrg {
+        forked_from: Some(ForkLineageSummary {
+            thread_id: source.to_string(),
+            side_chat: Some(true),
+            ..ForkLineageSummary::default()
+        }),
+        ..ThreadOrg::default()
+    };
+    let threads = vec![
+        thread("c-z", "p1", "2026-12-19T02:00:00Z"),
+        thread("c-offset", "p1", "2026-12-19T08:00:00+07:00"),
+    ];
+    let mut org = HashMap::new();
+    org.insert("c-z".to_string(), fork("t1"));
+    org.insert("c-offset".to_string(), fork("t1"));
+    let ids: Vec<&str> = side_chats_of("t1", &threads, &org)
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(ids, ["c-offset", "c-z"]);
+}
+
+#[test]
+fn search_starts_canonicalize_and_paging_stops_at_saturation() {
+    // History: blank/padded filter words never go on the
+    // wire as real filters.
+    let mut history = HistorySearchState::default();
+    let effect = history
+        .start(koko_protocol::projects::HistorySearchParams {
+            project_id: Some("  ".to_string()),
+            query: Some(" bug ".to_string()),
+            updated_after: Some(" 2026-12-01T00:00:00Z ".to_string()),
+            updated_before: Some(String::new()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(effect.params.get("project_id").is_none());
+    assert_eq!(effect.params["query"], "bug");
+    assert_eq!(effect.params["updated_after"], "2026-12-01T00:00:00Z");
+    assert!(effect.params.get("updated_before").is_none());
+
+    // Find: a blank thread searches nothing and starts no
+    // paging; padding folds, the limit clamps to the
+    // documented cap, blank date bounds drop.
+    let mut find = FindState::default();
+    assert!(
+        find.start(ThreadsFindParams {
+            thread_id: "  ".to_string(),
+            query: "x".to_string(),
+            case_sensitive: None,
+            limit: None,
+            offset: None,
+            from_at: None,
+            to_at: None,
+        })
+        .is_none()
+    );
+    assert!(!find.loading, "no page was started");
+    let effect = find
+        .start(ThreadsFindParams {
+            thread_id: " t1 ".to_string(),
+            query: "x".to_string(),
+            case_sensitive: None,
+            limit: Some(50_000),
+            offset: None,
+            from_at: Some(" ".to_string()),
+            to_at: Some(" 2026-12-20T00:00:00Z ".to_string()),
+        })
+        .unwrap();
+    assert_eq!(effect.params["thread_id"], "t1");
+    assert_eq!(effect.params["limit"], 1000);
+    assert!(effect.params.get("from_at").is_none());
+    assert_eq!(effect.params["to_at"], "2026-12-20T00:00:00Z");
+
+    // A later page omitting the total keeps the known
+    // total instead of erasing it.
+    let page = |total: Option<u32>| -> ThreadsFindResult {
+        serde_json::from_value(serde_json::json!({
+            "hits": [{"seq": 1, "part": "message", "item_id": "m1",
+                      "offset": 0, "length": 1, "snippet": "x"}],
+            "truncated": true, "total": total, "through_seq": 9
+        }))
+        .unwrap()
+    };
+    assert!(find.fold_page(&page(Some(40)), 0));
+    assert_eq!(find.total, Some(40));
+    assert!(find.next_page().is_some());
+    assert!(find.fold_page(&page(None), 1));
+    assert_eq!(find.total, Some(40), "omitted total does not erase");
+    // Saturated loaded count offers no further page.
+    find.loaded = u32::MAX;
+    assert_eq!(find.next_offset(), None);
+    assert!(find.next_page().is_none());
+
+    // Git log: blank query is no search; an append page
+    // with no branch keeps the first page's branch, while
+    // a fresh graph clears it.
+    let mut graph = GitLogState::default();
+    let effect = graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: Some("  ".to_string()),
+        })
+        .unwrap();
+    assert!(effect.params.get("query").is_none());
+    let commits = |hash: &str, branch: Option<&str>| GitLogResult {
+        commits: vec![GitLogEntry {
+            hash: hash.to_string(),
+            ..GitLogEntry::default()
+        }],
+        branch: branch.map(str::to_string),
+        has_more: true,
+    };
+    assert!(graph.fold_page(commits("a", Some("main")), 0));
+    assert!(graph.next_page().is_some());
+    assert!(graph.fold_page(commits("b", None), 1));
+    assert_eq!(graph.branch.as_deref(), Some("main"));
+    graph
+        .start(GitLogParams {
+            thread_id: "t1".to_string(),
+            limit: None,
+            offset: None,
+            all_branches: false,
+            query: None,
+        })
+        .unwrap();
+    assert!(graph.fold_page(commits("c", None), 0));
+    assert_eq!(graph.branch, None, "fresh graph clears the branch");
+}

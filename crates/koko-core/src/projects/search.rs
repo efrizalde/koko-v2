@@ -36,6 +36,14 @@ pub fn palette_params(tab: PaletteTab, query: &str) -> HistorySearchParams {
     }
 }
 
+/// A wire word the daemon keys on: padding is not part of
+/// it, and a blank one names nothing (`None`, not `Some("")`
+/// sent as a real filter).
+fn clean_word(word: Option<String>) -> Option<String> {
+    word.map(|word| word.trim().to_string())
+        .filter(|word| !word.is_empty())
+}
+
 /// Paging state for history search: hits accumulate across
 /// cursor pages, duplicates (a thread updated mid-paging) drop.
 #[derive(Debug, Default)]
@@ -55,6 +63,14 @@ impl HistorySearchState {
     pub fn start(&mut self, params: HistorySearchParams) -> Option<Effect> {
         self.params = params;
         self.params.cursor = None;
+        // Blank/padded filter words name nothing / carry
+        // padding the daemon does not key on: a blank
+        // project id must not scope to a project named "",
+        // and a blank query is no query.
+        self.params.project_id = clean_word(self.params.project_id.take());
+        self.params.query = clean_word(self.params.query.take());
+        self.params.updated_after = clean_word(self.params.updated_after.take());
+        self.params.updated_before = clean_word(self.params.updated_before.take());
         // A zero limit asks for an empty page that still
         // claims a cursor; restore the default page size.
         if self.params.limit == 0 {
@@ -190,12 +206,24 @@ impl FindState {
     /// count does not flicker while it loads.
     pub fn start(&mut self, params: ThreadsFindParams) -> Option<Effect> {
         let mut params = params;
+        // A blank thread id searches no thread: issuing it
+        // would mark paging loading for a thread that does
+        // not exist. Padding is not identity on the wire.
+        params.thread_id = params.thread_id.trim().to_string();
+        if params.thread_id.is_empty() {
+            return None;
+        }
         params.offset = None;
+        params.from_at = clean_word(params.from_at.take());
+        params.to_at = clean_word(params.to_at.take());
         // A zero limit fetches an empty page that cannot
         // advance; let the daemon default apply instead.
-        if params.limit == Some(0) {
-            params.limit = None;
-        }
+        // Past the documented 1000 cap the daemon refuses
+        // the page whole, so clamp to the cap.
+        params.limit = match params.limit {
+            Some(0) | None => None,
+            Some(limit) => Some(limit.min(1000)),
+        };
         self.params = Some(params);
         self.loading = true;
         // The new search has not proven more pages yet: a
@@ -250,7 +278,13 @@ impl FindState {
             .collect();
         self.hits.extend(fresh);
         self.loaded = offset.saturating_add(u32::try_from(result.hits.len()).unwrap_or(u32::MAX));
-        self.total = result.total;
+        // A later page that omits the total did not recount
+        // it; erasing the known total would shrink the
+        // count label and can stop paging early. The first
+        // page's word stands, including "not counted".
+        if offset == 0 || result.total.is_some() {
+            self.total = result.total;
+        }
         self.truncated = result.truncated;
         self.exhausted = result.hits.is_empty();
         true
@@ -264,8 +298,11 @@ impl FindState {
     /// Offset for the next page, when more exist.
     #[must_use]
     pub fn next_offset(&self) -> Option<u32> {
-        let more =
-            !self.exhausted && (self.truncated || self.total.is_some_and(|t| self.loaded < t));
+        // A saturated loaded count cannot advance: another
+        // page would re-request the same offset forever.
+        let more = !self.exhausted
+            && self.loaded < u32::MAX
+            && (self.truncated || self.total.is_some_and(|t| self.loaded < t));
         more.then_some(self.loaded)
     }
     /// Next page effect, when more matches exist, the search
@@ -351,6 +388,9 @@ impl GitLogState {
             return None;
         }
         params.offset = None;
+        // A blank search text is no search, not a search
+        // for the empty string; padding is not part of it.
+        params.query = clean_word(params.query.take());
         // A zero limit fetches an empty page that cannot
         // advance; the page-size default applies instead.
         if params.limit.is_none() || params.limit == Some(0) {
@@ -407,14 +447,21 @@ impl GitLogState {
         self.commits.extend(fresh);
         self.fetched =
             offset.saturating_add(u32::try_from(result.commits.len()).unwrap_or(u32::MAX));
-        // A blank branch names no branch.
-        self.branch = result
+        // A blank branch names no branch. On an append page
+        // it also does not erase the branch the first page
+        // named; only a fresh graph (offset 0) clears it.
+        let branch = result
             .branch
             .map(|branch| branch.trim().to_string())
             .filter(|branch| !branch.is_empty());
-        // An empty page cannot advance the offset; paging
-        // stops even if the daemon still claims more.
-        self.has_more = result.has_more && !result.commits.is_empty();
+        if offset == 0 || branch.is_some() {
+            self.branch = branch;
+        }
+        // An empty page cannot advance the offset, and a
+        // saturated fetched count cannot either; paging
+        // stops even if the daemon still claims more,
+        // instead of re-requesting the same offset forever.
+        self.has_more = result.has_more && !result.commits.is_empty() && self.fetched < u32::MAX;
         true
     }
     /// Next page effect, when the daemon said more exist, the
