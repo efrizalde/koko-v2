@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `584dd7f` (2026-12-22): M1–M4 done;
+Status at integration HEAD `c1738aa` (2026-12-22): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -30,6 +30,35 @@ device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
 green CI run 50772530653 success, all 10 passing;
+round 112 merged at `d4d00a2`, then transcript
+slice merged at HEAD `c1738aa` — docs84 `2afbbfb`,
+tests96 `5faf480` (settings-ui load race, queue
+ghost, and failed steer settle; data 971->978
+tests), testscore86 `aceeec4` (mask interpreter
+producer literals in secret commands; core 683
+tests), quality55 `4fe0373` (grouped-count and
+PNG-meta silent passes closed; test-scripts
+1515/1515); transcript `7732338` (prose baseline
+pad on a wrapper column) merged via `950c210`;
+seeded recapture MVP 50900361869 measured
+transcript 90.81/90.73 light/dark (up from
+90.21/90.11 pre-parity2), recapture still owed
+after `7732338`; picker-parity `d56d58e`/`fa3c253`
+merged earlier at `c212da2`, picker recapture
+still owed; model-picker seeded 91.22 light /
+91.64 dark pre-picker-parity (MVP 50858931699);
+CI run 50921487537 in progress at `c1738aa`
+at audit time, result not claimed; prior CI
+run 50914762564 success all 10 jobs at
+`950c210` and CI run 50911012471 success all
+10 jobs at `584dd7f` (superseding its
+in-progress note); MVP build 50914784907 in
+progress at `950c210` at audit time, result
+not claimed; prior MVP build 50858931699
+success at `53d32d0`; honest estimate ~89-90%,
+not verified 90++, not release-ready,
+single-file `koko.exe` + unsigned installer
+device-untested by Grope (device test zero);
 round 111 merged at `584dd7f` — docs83 `cb2714e`,
 tests95 `4b36558` (shell load, cleared drafts, and
 queue acks settle; data 958->971 tests),
