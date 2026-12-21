@@ -1,8 +1,22 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `78ea8c2`; CI is 10 jobs including `cargo-deny`
-> (CI run 50742905652 success, all 10 passing;
+> HEAD `e4cd8d1`; CI is 10 jobs including `cargo-deny`
+> (CI run 50746263147 success, all 10 passing;
+> round 89 merged at `e4cd8d1` — docs61 `75ea4b3`,
+> tests73 `e3aace6` (PR detail scoped by project,
+> dead `machines.info` call dropped, superseding the
+> round-88 noted-not-fixed claim; data 826 tests),
+> testscore63 `582ca42` (json/xml/block privacy
+> leaks, scheme and session shapes; core 616 tests);
+> MVP run 50740258258 in progress at audit start, no
+> result claimed (prior MVP run 50724873513 success);
+> quality40 scripts slice still in flight, not
+> merged; transcript ~85.5% remains the largest
+> parity gap; honest estimate ~89-90%, not verified
+> 90++, not release-ready, single-file `koko.exe` +
+> unsigned installer device-untested by Grope
+> (device test zero);
 > round 88 merged at `78ea8c2` — docs60 `95e5fc2`,
 > tests72 `9e65f50` (stale slot answers drop on
 > remaining surfaces; +5 data tests), testscore62

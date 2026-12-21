@@ -557,6 +557,25 @@ call noted, not fixed in this docs round; device
 test still zero, single-file `koko.exe` and
 unsigned installer device-untested, not
 release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `e4cd8d1` (round 89
+merged — docs61 `75ea4b3`, tests73 `e3aace6` PR
+detail scoped by project and dead `machines.info`
+call dropped, superseding the round-88
+noted-not-fixed claim, data 826 tests; testscore63
+`582ca42` json/xml/block privacy leaks, scheme and
+session shapes, core 616 tests; CI run 50746263147
+success 10/10; MVP run 50740258258 in progress at
+audit start, no result claimed, prior MVP
+50724873513 success; latest seeded Geist numbers
+unchanged from MVP run 50701718111 — sidebar
+94.65% / 94.58%, transcript 85.48% / 85.40%
+(~85.5%, largest parity gap), composer 93.45% /
+93.57%, model-picker 90.45% / 91.34% light/dark,
+no parity claim, nothing re-captured; quality40
+scripts slice still in flight, not merged; device
+test still zero, single-file `koko.exe` and
+unsigned installer device-untested, not
+release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

@@ -284,9 +284,23 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-61 audit at
-integration `78ea8c2` (CI run 50742905652 success
-10/10; round 88 merged at `78ea8c2` — docs60 `95e5fc2`,
+fork-tests wired `5dfaffa`; round-62 audit at
+integration `e4cd8d1` (CI run 50746263147 success
+10/10; round 89 merged at `e4cd8d1` — docs61 `75ea4b3`,
+tests73 `e3aace6` (PR detail scoped by project,
+dead `machines.info` call dropped, superseding the
+round-88 noted-not-fixed claim; data 826 tests),
+testscore63 `582ca42` (json/xml/block privacy
+leaks, scheme and session shapes; core 616 tests);
+MVP run 50740258258 in progress at audit start, no
+result claimed (prior MVP run 50724873513 success);
+quality40 scripts slice still in flight, not
+merged; transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
+round 88 merged at `78ea8c2` — docs60 `95e5fc2`,
 tests72 `9e65f50` (stale slot answers drop on
 remaining surfaces; +5 data tests), testscore62
 `f280c64` (json/cookie/auth privacy leaks,
